@@ -13,6 +13,7 @@ use crate::fragment::{FragmentInclusion, FragmentResolver, resolve_document_frag
 use crate::id::{CommitId, DocumentId, IR_VERSION_V1_0, IrVersion};
 use crate::layer::Layer;
 use crate::rfid::RfidConfig;
+use crate::validate::{ValidationProfile, ValidationReport, validate_document};
 use crate::variable::VariableSpec;
 
 /// Canonical `zetik-ir` v1.0 industrial label template document.
@@ -128,6 +129,51 @@ impl LabelDocument {
         resolver: &(impl FragmentResolver + ?Sized),
     ) -> Result<Self, IrError> {
         resolve_document_fragments(self, resolver)
+    }
+
+    /// Validates geometry, barcodes, and EU INCO rules in a single exhaustive pass.
+    ///
+    /// Collects every blocking error and advisory warning into a [`ValidationReport`]
+    /// without failing fast on the first issue.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use zetik_ir::{LabelDocument, ValidationProfile};
+    ///
+    /// let raw = r#"{
+    ///     "ir_version": "1.0",
+    ///     "id": "0194f1a2-7b3c-7def-8012-3456789abcde",
+    ///     "canvas": {
+    ///         "width_um": 100000,
+    ///         "height_um": 150000,
+    ///         "media_type": "thermal_transfer"
+    ///     }
+    /// }"#;
+    /// let doc = LabelDocument::from_json(raw)?;
+    /// let report = doc.validate(ValidationProfile::Standard);
+    /// assert!(report.is_valid());
+    /// # Ok::<(), zetik_ir::IrError>(())
+    /// ```
+    #[must_use]
+    pub fn validate(&self, profile: ValidationProfile) -> ValidationReport {
+        validate_document(self, profile)
+    }
+
+    /// Resolves all Master Fragments and validates the resulting flattened document.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`IrError`] if Master Fragment resolution fails (for example,
+    /// missing fragment, cycle, max depth exceeded, coordinate overflow, or
+    /// conflicting shared variables).
+    pub fn validate_with_fragments(
+        &self,
+        resolver: &(impl FragmentResolver + ?Sized),
+        profile: ValidationProfile,
+    ) -> Result<ValidationReport, IrError> {
+        let flattened = self.resolve_fragments(resolver)?;
+        Ok(flattened.validate(profile))
     }
 }
 
