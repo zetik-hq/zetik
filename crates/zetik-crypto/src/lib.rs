@@ -6,6 +6,7 @@
 // Rust guideline compliant 2026-10-09
 
 mod audit;
+mod content_hash;
 mod envelope;
 mod error;
 mod signature;
@@ -16,6 +17,8 @@ mod tag;
 pub use audit::{
     AUDIT_HASH_LEN, AuditChainEntry, AuditHash, compute_audit_entry_hash, verify_audit_chain,
 };
+#[doc(inline)]
+pub use content_hash::{CONTENT_HASH_LEN, ContentHash, compute_content_hash};
 #[doc(inline)]
 pub use envelope::{
     HybridDecapsulationKey, HybridEncapsulationKey, HybridEnvelope, SymmetricKey, decrypt_aead,
