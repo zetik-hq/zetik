@@ -6,6 +6,7 @@
 // Rust guideline compliant 2026-10-09
 
 mod canvas;
+mod diff;
 mod document;
 mod error;
 mod fragment;
@@ -16,6 +17,8 @@ mod variable;
 
 #[doc(inline)]
 pub use canvas::{Canvas, MediaType, Orientation};
+#[doc(inline)]
+pub use diff::{DiffEntry, DiffKind, DiffSection, DocumentDiff, structural_diff};
 #[doc(inline)]
 pub use document::LabelDocument;
 #[doc(inline)]
