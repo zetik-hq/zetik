@@ -2,10 +2,13 @@
 
 // Rust guideline compliant 2026-10-09
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::canvas::Orientation;
 use crate::error::IrError;
+use crate::fragment::rewrite_bound_identifiers;
 
 /// Horizontal text alignment within a text box or table column.
 #[derive(
@@ -24,6 +27,19 @@ pub enum TextAlign {
     Justify,
 }
 
+impl TextAlign {
+    /// Returns the canonical `snake_case` wire representation of this text alignment.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Center => "center",
+            Self::Right => "right",
+            Self::Justify => "justify",
+        }
+    }
+}
+
 /// Visual emphasis applied to EU INCO 1169/2011 allergens in rich text layers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,6 +52,19 @@ pub enum AllergenEmphasis {
     BoldUnderline,
     /// Render allergens in uppercase.
     Uppercase,
+}
+
+impl AllergenEmphasis {
+    /// Returns the canonical `snake_case` wire representation of this allergen emphasis.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bold => "bold",
+            Self::Underline => "underline",
+            Self::BoldUnderline => "bold_underline",
+            Self::Uppercase => "uppercase",
+        }
+    }
 }
 
 /// EU INCO 1169/2011 allergen formatting configuration attached to a rich-text layer.
@@ -100,6 +129,17 @@ pub enum Barcode1dSymbology {
 }
 
 impl Barcode1dSymbology {
+    /// Returns the canonical `snake_case` wire representation of this 1D symbology.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Gs1128 => "gs1_128",
+            Self::Itf14 => "itf14",
+            Self::Ean13 => "ean13",
+            Self::Code128Raw => "code128_raw",
+        }
+    }
+
     /// Returns the normative minimum narrow bar width (X-dimension) in micrometers (`µm`).
     #[must_use]
     pub const fn min_target_module_um(self) -> i64 {
@@ -142,6 +182,16 @@ pub enum Barcode2dSymbology {
 }
 
 impl Barcode2dSymbology {
+    /// Returns the canonical `snake_case` wire representation of this 2D symbology.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Gs1DataMatrix => "gs1_datamatrix",
+            Self::Gs1DigitalLinkQr => "gs1_digital_link_qr",
+            Self::QrRaw => "qr_raw",
+        }
+    }
+
     /// Returns the normative minimum cell (module) size in micrometers (`µm`).
     #[must_use]
     pub const fn min_target_module_um(self) -> i64 {
@@ -299,6 +349,18 @@ pub enum DitherMode {
     FloydSteinberg,
 }
 
+impl DitherMode {
+    /// Returns the canonical `snake_case` wire representation of this dithering mode.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Threshold => "threshold",
+            Self::Atkinson => "atkinson",
+            Self::FloydSteinberg => "floyd_steinberg",
+        }
+    }
+}
+
 /// Monochrome bitmap or pictogram layer positioned in integer micrometers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -401,11 +463,13 @@ impl Layer {
         }
     }
 
-    /// Returns a cloned layer prefixed with `prefix` and translated by `offset` (`(x_um, y_um)`).
-    pub(crate) fn prefixed_and_translated(
+    /// Returns a cloned layer prefixed with `prefix`, translated by `offset` (`(x_um, y_um)`),
+    /// and with bound fragment variable identifiers rewritten in all expression fields.
+    pub(crate) fn prefixed_translated_and_rewritten(
         &self,
         prefix: &str,
         offset: (i64, i64),
+        rewrites: &BTreeMap<String, String>,
     ) -> Result<Self, IrError> {
         let resolved_id = format!("{prefix}/{}", self.layer_id());
         let overflow = || IrError::CoordinateOverflow {
@@ -417,6 +481,7 @@ impl Layer {
                 let mut out = layer.clone();
                 out.x_um = out.x_um.checked_add(offset.0).ok_or_else(overflow)?;
                 out.y_um = out.y_um.checked_add(offset.1).ok_or_else(overflow)?;
+                out.text_expr = rewrite_bound_identifiers(&out.text_expr, rewrites);
                 out.layer_id = resolved_id;
                 Self::RichText(out)
             }
@@ -424,6 +489,12 @@ impl Layer {
                 let mut out = layer.clone();
                 out.x_um = out.x_um.checked_add(offset.0).ok_or_else(overflow)?;
                 out.y_um = out.y_um.checked_add(offset.1).ok_or_else(overflow)?;
+                if let Some(expr) = &out.data_expr {
+                    out.data_expr = Some(rewrite_bound_identifiers(expr, rewrites));
+                }
+                for element in &mut out.gs1_elements {
+                    element.expr = rewrite_bound_identifiers(&element.expr, rewrites);
+                }
                 out.layer_id = resolved_id;
                 Self::Barcode1d(out)
             }
@@ -431,6 +502,12 @@ impl Layer {
                 let mut out = layer.clone();
                 out.x_um = out.x_um.checked_add(offset.0).ok_or_else(overflow)?;
                 out.y_um = out.y_um.checked_add(offset.1).ok_or_else(overflow)?;
+                if let Some(expr) = &out.data_expr {
+                    out.data_expr = Some(rewrite_bound_identifiers(expr, rewrites));
+                }
+                for element in &mut out.gs1_elements {
+                    element.expr = rewrite_bound_identifiers(&element.expr, rewrites);
+                }
                 out.layer_id = resolved_id;
                 Self::Barcode2d(out)
             }
@@ -461,6 +538,9 @@ impl Layer {
                 let mut out = layer.clone();
                 out.x_um = out.x_um.checked_add(offset.0).ok_or_else(overflow)?;
                 out.y_um = out.y_um.checked_add(offset.1).ok_or_else(overflow)?;
+                if let Some(replacement) = rewrites.get(&out.source_var) {
+                    out.source_var = replacement.clone();
+                }
                 out.layer_id = resolved_id;
                 Self::DynamicTable(out)
             }

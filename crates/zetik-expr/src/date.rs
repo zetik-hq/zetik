@@ -169,7 +169,8 @@ impl CivilDate {
     /// # Errors
     /// Returns [`ExprError::InvalidDate`] if `input` is not exactly 10 ASCII bytes
     /// formatted as `YYYY-MM-DD` or represents a non-existent calendar date.
-    pub fn parse(input: &str) -> Result<Self, ExprError> {
+    pub fn parse(input: impl AsRef<str>) -> Result<Self, ExprError> {
+        let input = input.as_ref();
         let bytes = input.as_bytes();
         if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
             return Err(ExprError::InvalidDate {

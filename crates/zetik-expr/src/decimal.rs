@@ -64,7 +64,8 @@ impl FixedDecimal {
     /// # Errors
     /// Returns [`ExprError::InvalidDecimal`] if `input` is malformed, exceeds
     /// [`MAX_DECIMAL_SCALE`], or overflows `i64`.
-    pub fn parse(input: &str) -> Result<Self, ExprError> {
+    pub fn parse(input: impl AsRef<str>) -> Result<Self, ExprError> {
+        let input = input.as_ref();
         let trimmed = input.trim();
         if trimmed.is_empty() {
             return Err(ExprError::InvalidDecimal {

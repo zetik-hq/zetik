@@ -18,6 +18,18 @@ pub enum RfidScheme {
     RawHex,
 }
 
+impl RfidScheme {
+    /// Returns the canonical `snake_case` wire representation of this RFID scheme.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sscc96 => "sscc_96",
+            Self::Sgtin96 => "sgtin_96",
+            Self::RawHex => "raw_hex",
+        }
+    }
+}
+
 /// Optional RFID encoding and verification configuration attached to a `LabelDocument`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

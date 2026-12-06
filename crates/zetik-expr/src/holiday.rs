@@ -46,8 +46,8 @@ impl CountryCode {
     /// # Errors
     /// Returns [`ExprError::InvalidArgument`] if `code` is not one of the 8 supported
     /// European markets (`FR`, `DE`, `ES`, `IT`, `NL`, `BE`, `CH`, `LU`).
-    pub fn parse(code: &str) -> Result<Self, ExprError> {
-        match code.trim().to_ascii_uppercase().as_str() {
+    pub fn parse(code: impl AsRef<str>) -> Result<Self, ExprError> {
+        match code.as_ref().trim().to_ascii_uppercase().as_str() {
             "FR" => Ok(Self::Fr),
             "DE" => Ok(Self::De),
             "ES" => Ok(Self::Es),

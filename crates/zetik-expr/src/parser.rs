@@ -15,7 +15,7 @@ impl Expression {
     /// Returns [`ExprError::ParseError`] on syntax errors,
     /// [`ExprError::InvalidDecimal`] on malformed decimal literals, or
     /// [`ExprError::MaxDepthExceeded`] if nesting exceeds [`DEFAULT_MAX_DEPTH`].
-    pub fn parse(input: &str) -> Result<Self, ExprError> {
+    pub fn parse(input: impl AsRef<str>) -> Result<Self, ExprError> {
         Self::parse_with_max_depth(input, DEFAULT_MAX_DEPTH)
     }
 
@@ -25,8 +25,11 @@ impl Expression {
     /// Returns [`ExprError::ParseError`] on syntax errors,
     /// [`ExprError::InvalidDecimal`] on malformed decimal literals, or
     /// [`ExprError::MaxDepthExceeded`] if nesting exceeds `max_depth`.
-    pub fn parse_with_max_depth(input: &str, max_depth: usize) -> Result<Self, ExprError> {
-        let tokens = tokenize(input)?;
+    pub fn parse_with_max_depth(
+        input: impl AsRef<str>,
+        max_depth: usize,
+    ) -> Result<Self, ExprError> {
+        let tokens = tokenize(input.as_ref())?;
         let mut parser = Parser {
             tokens,
             cursor: 0,

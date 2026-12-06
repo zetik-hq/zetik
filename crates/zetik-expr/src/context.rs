@@ -83,8 +83,8 @@ impl EvalContext {
 
     /// Looks up a variable by `name`.
     #[must_use]
-    pub fn get_var(&self, name: &str) -> Option<&Value> {
-        self.variables.get(name)
+    pub fn get_var(&self, name: impl AsRef<str>) -> Option<&Value> {
+        self.variables.get(name.as_ref())
     }
 
     /// Sets the maximum evaluation fuel budget and returns the updated context.
