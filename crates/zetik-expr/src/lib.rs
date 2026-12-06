@@ -24,6 +24,8 @@
 #![deny(clippy::float_arithmetic)]
 #![deny(clippy::float_cmp)]
 
+mod allergen;
+mod allergen_lexicon;
 mod ast;
 mod context;
 mod date;
@@ -34,6 +36,10 @@ mod holiday;
 mod parser;
 mod value;
 
+#[doc(inline)]
+pub use allergen::{
+    AllergenFamily, AllergenLanguage, SpanStyle, StyledSpan, format_eu_inco_allergens,
+};
 #[doc(inline)]
 pub use ast::{DEFAULT_MAX_DEPTH, Expression};
 #[doc(inline)]

@@ -2,10 +2,11 @@
 
 // Rust guideline compliant 2026-10-09
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+use crate::allergen::AllergenLanguage;
 use crate::date::CivilDate;
 use crate::holiday::{CountryCode, HolidayCalendar, HolidayOverrides};
 use crate::value::Value;
@@ -29,6 +30,12 @@ pub trait AntiCounterfeitTagProvider: Send + Sync + fmt::Debug {
     fn compute_tag(&self, payload: &str, purpose: Option<&str>) -> Result<String, String>;
 }
 
+#[derive(Debug, Clone, Default)]
+struct AllergenOverrides {
+    additions: BTreeSet<String>,
+    exclusions: BTreeSet<String>,
+}
+
 /// Pure, deterministic evaluation context with zero OS clock, filesystem, or network access.
 #[derive(Debug, Clone)]
 pub struct EvalContext {
@@ -38,6 +45,7 @@ pub struct EvalContext {
     holiday_country: Option<CountryCode>,
     holiday_overrides: HolidayOverrides,
     tag_provider: Option<Arc<dyn AntiCounterfeitTagProvider>>,
+    allergen_overrides: BTreeMap<AllergenLanguage, AllergenOverrides>,
 }
 
 impl Default for EvalContext {
@@ -57,6 +65,7 @@ impl EvalContext {
             holiday_country: None,
             holiday_overrides: HolidayOverrides::new(),
             tag_provider: None,
+            allergen_overrides: BTreeMap::new(),
         }
     }
 
@@ -172,5 +181,61 @@ impl EvalContext {
 
     pub(crate) fn tag_provider(&self) -> Option<&dyn AntiCounterfeitTagProvider> {
         self.tag_provider.as_deref()
+    }
+
+    /// Registers a custom allergen term for `language` and returns the updated context.
+    #[must_use]
+    pub fn with_allergen_addition(
+        mut self,
+        language: AllergenLanguage,
+        term: impl Into<String>,
+    ) -> Self {
+        self.add_allergen_addition(language, term);
+        self
+    }
+
+    /// Registers a custom allergen term for `language` in place.
+    pub fn add_allergen_addition(&mut self, language: AllergenLanguage, term: impl Into<String>) {
+        self.allergen_overrides
+            .entry(language)
+            .or_default()
+            .additions
+            .insert(term.into());
+    }
+
+    /// Registers a custom allergen exclusion override for `language` and returns the updated context.
+    #[must_use]
+    pub fn with_allergen_exclusion(
+        mut self,
+        language: AllergenLanguage,
+        term: impl Into<String>,
+    ) -> Self {
+        self.add_allergen_exclusion(language, term);
+        self
+    }
+
+    /// Registers a custom allergen exclusion override for `language` in place.
+    pub fn add_allergen_exclusion(&mut self, language: AllergenLanguage, term: impl Into<String>) {
+        self.allergen_overrides
+            .entry(language)
+            .or_default()
+            .exclusions
+            .insert(term.into());
+    }
+
+    /// Returns an iterator over custom allergen additions configured for `language`.
+    pub fn allergen_additions(&self, language: AllergenLanguage) -> impl Iterator<Item = &str> {
+        self.allergen_overrides
+            .get(&language)
+            .into_iter()
+            .flat_map(|overrides| overrides.additions.iter().map(String::as_str))
+    }
+
+    /// Returns an iterator over custom allergen exclusions configured for `language`.
+    pub fn allergen_exclusions(&self, language: AllergenLanguage) -> impl Iterator<Item = &str> {
+        self.allergen_overrides
+            .get(&language)
+            .into_iter()
+            .flat_map(|overrides| overrides.exclusions.iter().map(String::as_str))
     }
 }
