@@ -8,5 +8,23 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[dependencies]
+aes-gcm = { workspace = true, features = ["aes", "alloc", "zeroize"] }
+ed25519-dalek = { workspace = true, features = ["fast", "zeroize"] }
+getrandom = { workspace = true }
+ml-dsa = { workspace = true, features = ["alloc", "zeroize"] }
+ml-kem = { workspace = true, features = ["alloc", "zeroize"] }
+sha2 = { workspace = true }
+signature = { workspace = true, features = ["alloc"] }
+slh-dsa = { workspace = true, features = ["default", "zeroize"] }
+subtle = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
+tiny-keccak = { workspace = true, features = ["kmac"] }
+x25519-dalek = { workspace = true, features = ["precomputed-tables", "static_secrets", "zeroize"] }
+zeroize = { workspace = true, features = ["alloc", "derive"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }
+
 [lints]
 workspace = true

@@ -40,4 +40,17 @@ unwrap_used = "deny"
 expect_used = "warn"
 
 [workspace.dependencies]
-# Workspace dependencies are added as member crates consume them (M-CARGO-WORKSPACE).
+# Pure-Rust cryptographic dependencies (default-features = false per M-CARGO-WORKSPACE)
+aes-gcm = { version = "0.11.1", default-features = false }
+ed25519-dalek = { version = "3.0.0", default-features = false }
+getrandom = { version = "0.4.3", default-features = false }
+ml-dsa = { version = "0.1.2", default-features = false }
+ml-kem = { version = "0.3.4", default-features = false }
+sha2 = { version = "0.11.3", default-features = false }
+signature = { version = "3.0.0", default-features = false }
+slh-dsa = { version = "0.2.0", default-features = false }
+subtle = { version = "2.6.1", default-features = false }
+thiserror = { version = "2.0.21", default-features = false }
+tiny-keccak = { version = "2.0.2", default-features = false }
+x25519-dalek = { version = "3.0.0", default-features = false }
+zeroize = { version = "1.9.2", default-features = false }

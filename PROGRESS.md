@@ -1,18 +1,18 @@
 # Zetik — Execution Progress
 
-- **Current Epic:** EPIC 1.1 — Monorepo Bootstrap & Post-Quantum Crypto Foundation (`zetik-crypto`)
-- **Last Validated Sub-task:** Repository initialization (`github-init`), monorepo skeleton, governance & CI bootstrap
-- **Immediate Next Action:** Implement `zetik-crypto` in strict TDD vertical slices (PR #1) and verify 100% CI + Wasm green
+- **Current Epic:** EPIC 1.2 — Geometric Model (`zetik-ir`) & Regulatory Expression Engine (`zetik-expr`)
+- **Last Validated Sub-task:** EPIC 1.1 — Monorepo bootstrap, governance/CI & hybrid post-quantum `zetik-crypto` (all tests + Wasm green)
+- **Immediate Next Action:** Begin EPIC 1.2 (`zetik-ir` `i64`/`BTreeMap` `LabelDocument` & `zetik-expr` dates/EU INCO allergens)
 
 ---
 
 ## Milestone 1 — Zetik Community (AGPLv3), Zetik Pro (Single-Site), GS1 Checker & Official Odoo Connector
 
 ### EPIC 1.1 — Monorepo Bootstrap & Post-Quantum Crypto Foundation (`zetik-crypto`)
-- [ ] Initialize Rust Cargo workspace (edition 2024) and TypeScript `pnpm` workspace matching architecture contract `00.1`, with `crates/enterprise/` physically separated from Day 1.
-- [ ] Create `PROGRESS.md` at repository root and configure strict linters (`clippy -D warnings`, `rustfmt`, `cargo-deny` license/security policy, Open Core boundary check).
-- [ ] Implement `zetik-crypto`: self-describing `SuiteId`, strict domain separation, composite signatures (`Ed25519 + ML-DSA-65`, `Ed25519 + ML-DSA-87`), cold signatures (`Ed25519 + SLH-DSA-SHA2-256s`), hybrid KEM (`X25519 + ML-KEM-768`, `X25519 + ML-KEM-1024`) + `AES-256-GCM` AEAD, chained `SHA-512` audit ledger links, and `KMAC256` Base32 Crockford short anti-counterfeit tags.
-- [ ] Verify DoD: `cargo test -p zetik-crypto` 100% green (including 1-bit negative tamper tests on both classical and post-quantum components) and valid `wasm32-unknown-unknown` cross-compilation.
+- [x] Initialize Rust Cargo workspace (edition 2024) and TypeScript `pnpm` workspace matching architecture contract `00.1`, with `crates/enterprise/` physically separated from Day 1.
+- [x] Create `PROGRESS.md` at repository root and configure strict linters (`clippy -D warnings`, `rustfmt`, `cargo-deny` license/security policy, Open Core boundary check).
+- [x] Implement `zetik-crypto`: self-describing `SuiteId`, strict domain separation, composite signatures (`Ed25519 + ML-DSA-65`, `Ed25519 + ML-DSA-87`), cold signatures (`Ed25519 + SLH-DSA-SHA2-256s`), hybrid KEM (`X25519 + ML-KEM-768`, `X25519 + ML-KEM-1024`) + `AES-256-GCM` AEAD, chained `SHA-512` audit ledger links, and `KMAC256` Base32 Crockford short anti-counterfeit tags.
+- [x] Verify DoD: `cargo test -p zetik-crypto` 100% green (including 1-bit negative tamper tests on both classical and post-quantum components) and valid `wasm32-unknown-unknown` cross-compilation.
 
 ### EPIC 1.2 — Geometric Model (`zetik-ir`) & Regulatory Expression Engine (`zetik-expr`)
 - [ ] Implement all `LabelDocument` structures in `zetik-ir` using signed integer micrometers (`i64`) and deterministic `BTreeMap` maps.
