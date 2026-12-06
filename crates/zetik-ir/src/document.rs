@@ -9,7 +9,7 @@ use zetik_crypto::compute_content_hash;
 
 use crate::canvas::Canvas;
 use crate::error::IrError;
-use crate::fragment::FragmentInclusion;
+use crate::fragment::{FragmentInclusion, FragmentResolver, resolve_document_fragments};
 use crate::id::{CommitId, DocumentId, IR_VERSION_V1_0, IrVersion};
 use crate::layer::Layer;
 use crate::rfid::RfidConfig;
@@ -60,24 +60,7 @@ impl LabelDocument {
     /// string value other than `"1.0"`, or [`IrError::JsonDeserialization`] for any
     /// JSON syntax, type, missing-field, or unknown-field violation.
     pub fn from_json(json: impl AsRef<str>) -> Result<Self, IrError> {
-        let raw = json.as_ref();
-        match serde_json::from_str::<Self>(raw) {
-            Ok(doc) => Ok(doc),
-            Err(err) => {
-                if let Ok(serde_json::Value::Object(map)) =
-                    serde_json::from_str::<serde_json::Value>(raw)
-                    && let Some(serde_json::Value::String(version)) = map.get("ir_version")
-                    && version != IR_VERSION_V1_0
-                {
-                    return Err(IrError::UnsupportedIrVersion {
-                        version: version.clone(),
-                    });
-                }
-                Err(IrError::JsonDeserialization {
-                    message: err.to_string(),
-                })
-            }
-        }
+        deserialize_ir_json(json.as_ref())
     }
 
     /// Serializes this document to compact, key-sorted canonical UTF-8 JSON.
@@ -90,12 +73,7 @@ impl LabelDocument {
     ///
     /// Returns [`IrError::JsonSerialization`] if serialization fails unexpectedly.
     pub fn to_canonical_json(&self) -> Result<String, IrError> {
-        let value = serde_json::to_value(self).map_err(|err| IrError::JsonSerialization {
-            message: err.to_string(),
-        })?;
-        serde_json::to_string(&value).map_err(|err| IrError::JsonSerialization {
-            message: err.to_string(),
-        })
+        serialize_canonical_ir_json(self)
     }
 
     /// Computes the canonical `SHA-512` [`CommitId`] over [`Self::to_canonical_json`].
@@ -132,4 +110,52 @@ impl LabelDocument {
         let canonical = self.to_canonical_json()?;
         Ok(CommitId::from(compute_content_hash(canonical.as_bytes())))
     }
+
+    /// Recursively resolves all Master Fragment inclusions into a flattened document.
+    ///
+    /// Nested fragment layers are translated by cumulative `(x_um, y_um)` offsets using
+    /// checked `i64` arithmetic and prefixed deterministically as `<alias>/<layer_id>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`IrError`] if a referenced fragment is missing, a direct or indirect
+    /// cycle is detected, nesting depth exceeds [`crate::MAX_FRAGMENT_DEPTH`], any
+    /// coordinate addition overflows `i64`, a fragment alias or resolved `layer_id` is
+    /// invalid or duplicated, or shared variables, computed expressions, or bindings
+    /// conflict.
+    pub fn resolve_fragments(
+        &self,
+        resolver: &(impl FragmentResolver + ?Sized),
+    ) -> Result<Self, IrError> {
+        resolve_document_fragments(self, resolver)
+    }
+}
+
+pub(crate) fn deserialize_ir_json<T: for<'de> Deserialize<'de>>(raw: &str) -> Result<T, IrError> {
+    match serde_json::from_str::<T>(raw) {
+        Ok(doc) => Ok(doc),
+        Err(err) => {
+            if let Ok(serde_json::Value::Object(map)) =
+                serde_json::from_str::<serde_json::Value>(raw)
+                && let Some(serde_json::Value::String(version)) = map.get("ir_version")
+                && version != IR_VERSION_V1_0
+            {
+                return Err(IrError::UnsupportedIrVersion {
+                    version: version.clone(),
+                });
+            }
+            Err(IrError::JsonDeserialization {
+                message: err.to_string(),
+            })
+        }
+    }
+}
+
+pub(crate) fn serialize_canonical_ir_json<T: Serialize>(doc: &T) -> Result<String, IrError> {
+    let value = serde_json::to_value(doc).map_err(|err| IrError::JsonSerialization {
+        message: err.to_string(),
+    })?;
+    serde_json::to_string(&value).map_err(|err| IrError::JsonSerialization {
+        message: err.to_string(),
+    })
 }

@@ -21,7 +21,7 @@ pub use document::LabelDocument;
 #[doc(inline)]
 pub use error::IrError;
 #[doc(inline)]
-pub use fragment::FragmentInclusion;
+pub use fragment::{FragmentDocument, FragmentInclusion, FragmentResolver, MAX_FRAGMENT_DEPTH};
 #[doc(inline)]
 pub use id::{CommitId, DocumentId, FragmentRef, IR_VERSION_V1_0, IrVersion};
 #[doc(inline)]
