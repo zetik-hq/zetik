@@ -7,6 +7,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::allergen::AllergenLanguage;
+use crate::date::CivilDate;
+use crate::holiday::{CountryCode, HolidayCalendar, HolidayOverrides};
 use crate::value::Value;
 
 /// Default maximum evaluation fuel budget per [`Expression::eval`](crate::Expression::eval) call.
@@ -39,6 +41,9 @@ struct AllergenOverrides {
 pub struct EvalContext {
     variables: BTreeMap<String, Value>,
     max_fuel: u64,
+    reference_date: Option<CivilDate>,
+    holiday_country: Option<CountryCode>,
+    holiday_overrides: HolidayOverrides,
     tag_provider: Option<Arc<dyn AntiCounterfeitTagProvider>>,
     allergen_overrides: BTreeMap<AllergenLanguage, AllergenOverrides>,
 }
@@ -56,6 +61,9 @@ impl EvalContext {
         Self {
             variables: BTreeMap::new(),
             max_fuel: DEFAULT_MAX_FUEL,
+            reference_date: None,
+            holiday_country: None,
+            holiday_overrides: HolidayOverrides::new(),
             tag_provider: None,
             allergen_overrides: BTreeMap::new(),
         }
@@ -90,6 +98,69 @@ impl EvalContext {
     #[must_use]
     pub const fn max_fuel(&self) -> u64 {
         self.max_fuel
+    }
+
+    /// Sets the deterministic reference date returned by `today()`.
+    #[must_use]
+    pub const fn with_reference_date(mut self, date: CivilDate) -> Self {
+        self.reference_date = Some(date);
+        self
+    }
+
+    /// Returns the configured deterministic reference date, if any.
+    #[must_use]
+    pub const fn reference_date(&self) -> Option<CivilDate> {
+        self.reference_date
+    }
+
+    /// Sets the default European [`CountryCode`] for holiday calendar functions.
+    #[must_use]
+    pub const fn with_holiday_country(mut self, country: CountryCode) -> Self {
+        self.holiday_country = Some(country);
+        self
+    }
+
+    /// Returns the configured default [`CountryCode`], if any.
+    #[must_use]
+    pub const fn holiday_country(&self) -> Option<CountryCode> {
+        self.holiday_country
+    }
+
+    /// Replaces the plant-level [`HolidayOverrides`] and returns the updated context.
+    #[must_use]
+    pub fn with_holiday_overrides(mut self, overrides: HolidayOverrides) -> Self {
+        self.holiday_overrides = overrides;
+        self
+    }
+
+    /// Adds a custom holiday or plant closure date and returns the updated context.
+    #[must_use]
+    pub fn with_added_holiday(mut self, date: CivilDate) -> Self {
+        self.holiday_overrides.add(date);
+        self
+    }
+
+    /// Suppresses a statutory holiday date and returns the updated context.
+    #[must_use]
+    pub fn with_removed_holiday(mut self, date: CivilDate) -> Self {
+        self.holiday_overrides.remove(date);
+        self
+    }
+
+    /// Returns the configured plant-level [`HolidayOverrides`].
+    #[must_use]
+    pub const fn holiday_overrides(&self) -> &HolidayOverrides {
+        &self.holiday_overrides
+    }
+
+    /// Builds a [`HolidayCalendar`] for `country` (falling back to the context default) with overrides.
+    #[must_use]
+    pub fn holiday_calendar(&self, country: Option<CountryCode>) -> HolidayCalendar {
+        let base = match country.or(self.holiday_country) {
+            Some(code) => HolidayCalendar::for_country(code),
+            None => HolidayCalendar::custom_only(),
+        };
+        base.with_overrides(self.holiday_overrides.clone())
     }
 
     /// Attaches an [`AntiCounterfeitTagProvider`] for `kmac_tag(...)` calls.

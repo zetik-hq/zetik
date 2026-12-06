@@ -4,3 +4,33 @@
 #![deny(clippy::float_cmp)]
 
 // Rust guideline compliant 2026-10-09
+
+mod canvas;
+mod document;
+mod error;
+mod fragment;
+mod id;
+mod layer;
+mod rfid;
+mod variable;
+
+#[doc(inline)]
+pub use canvas::{Canvas, MediaType, Orientation};
+#[doc(inline)]
+pub use document::LabelDocument;
+#[doc(inline)]
+pub use error::IrError;
+#[doc(inline)]
+pub use fragment::FragmentInclusion;
+#[doc(inline)]
+pub use id::{CommitId, DocumentId, FragmentRef, IR_VERSION_V1_0, IrVersion};
+#[doc(inline)]
+pub use layer::{
+    AllergenEmphasis, Barcode1dLayer, Barcode1dSymbology, Barcode2dLayer, Barcode2dSymbology,
+    DitherMode, DynamicTableLayer, Gs1Element, IncoFormatterConfig, Layer, LineLayer,
+    MonochromeGraphicLayer, RichTextLayer, ShapeBoxLayer, TableColumn, TextAlign,
+};
+#[doc(inline)]
+pub use rfid::{RfidConfig, RfidScheme};
+#[doc(inline)]
+pub use variable::VariableSpec;
