@@ -1,4 +1,13 @@
 {
   "cla_version": "1.0",
-  "signatures": []
+  "signatures": [
+    {
+      "github_id": 27002047,
+      "login": "mpiton",
+      "pr_number": 1,
+      "cla_version": "1.0",
+      "cla_sha256": "21460ffa4bb69d90411fc686d626e0d60060b16b76b5ab8f8146a3f45ad0d69a",
+      "signed_at": "2026-12-06T17:36:09.775Z"
+    }
+  ]
 }
