@@ -24,21 +24,33 @@
 #![deny(clippy::float_arithmetic)]
 #![deny(clippy::float_cmp)]
 
+mod allergen;
+mod allergen_lexicon;
 mod ast;
 mod context;
+mod date;
 mod decimal;
 mod error;
 mod eval;
+mod holiday;
 mod parser;
 mod value;
 
+#[doc(inline)]
+pub use allergen::{
+    AllergenFamily, AllergenLanguage, SpanStyle, StyledSpan, format_eu_inco_allergens,
+};
 #[doc(inline)]
 pub use ast::{DEFAULT_MAX_DEPTH, Expression};
 #[doc(inline)]
 pub use context::{AntiCounterfeitTagProvider, DEFAULT_MAX_FUEL, EvalContext};
 #[doc(inline)]
+pub use date::{CivilDate, DateUnit, MAX_YEAR, MIN_YEAR, Weekday, days_in_month, is_leap_year};
+#[doc(inline)]
 pub use decimal::{FixedDecimal, MAX_DECIMAL_SCALE, RoundingMode};
 #[doc(inline)]
 pub use error::ExprError;
+#[doc(inline)]
+pub use holiday::{CountryCode, HolidayCalendar, HolidayOverrides, RollDirection, easter_sunday};
 #[doc(inline)]
 pub use value::Value;
