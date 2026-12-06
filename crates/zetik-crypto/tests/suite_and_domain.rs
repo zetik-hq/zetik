@@ -1,10 +1,5 @@
 //! Integration tests for `SuiteId`, `Domain`, and `CryptoError`.
 
-#![expect(
-    clippy::expect_used,
-    reason = "integration tests assert fallible results with expect"
-)]
-
 // Rust guideline compliant 2026-10-09
 
 use std::collections::BTreeSet;
