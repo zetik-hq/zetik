@@ -26,9 +26,11 @@
 
 mod ast;
 mod context;
+mod date;
 mod decimal;
 mod error;
 mod eval;
+mod holiday;
 mod parser;
 mod value;
 
@@ -37,8 +39,12 @@ pub use ast::{DEFAULT_MAX_DEPTH, Expression};
 #[doc(inline)]
 pub use context::{AntiCounterfeitTagProvider, DEFAULT_MAX_FUEL, EvalContext};
 #[doc(inline)]
+pub use date::{CivilDate, DateUnit, MAX_YEAR, MIN_YEAR, Weekday, days_in_month, is_leap_year};
+#[doc(inline)]
 pub use decimal::{FixedDecimal, MAX_DECIMAL_SCALE, RoundingMode};
 #[doc(inline)]
 pub use error::ExprError;
+#[doc(inline)]
+pub use holiday::{CountryCode, HolidayCalendar, HolidayOverrides, RollDirection, easter_sunday};
 #[doc(inline)]
 pub use value::Value;

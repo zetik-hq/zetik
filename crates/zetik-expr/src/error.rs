@@ -70,6 +70,13 @@ pub enum ExprError {
         input: String,
     },
 
+    /// Civil date was malformed or outside valid proleptic Gregorian bounds.
+    #[error("invalid civil date: {input}")]
+    InvalidDate {
+        /// Invalid date string or component description.
+        input: String,
+    },
+
     /// Checked integer or fixed-decimal arithmetic overflowed.
     #[error("arithmetic overflow")]
     ArithmeticOverflow,
