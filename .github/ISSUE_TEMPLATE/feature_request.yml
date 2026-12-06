@@ -1,0 +1,29 @@
+name: Feature Request
+description: Propose a new capability or normative enhancement.
+title: "feat(<scope>): <short description>"
+labels: ["enhancement", "status: triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What industrial, regulatory, or operational problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the expected behavior and which crate(s) or app(s) are involved.
+    validations:
+      required: true
+  - type: dropdown
+    id: edition
+    attributes:
+      label: Edition scope
+      options:
+        - Community (AGPL-3.0-only)
+        - Enterprise (crates/enterprise/*)
+        - Unsure
+    validations:
+      required: true

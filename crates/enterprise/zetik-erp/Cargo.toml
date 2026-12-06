@@ -1,0 +1,13 @@
+[package]
+name = "zetik-erp"
+description = "Certified enterprise ERP connectors (SAP BC-XOM/IDoc, Dynamics 365, Sage X3)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file = "../LICENSE-COMMERCIAL"
+publish = false
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true

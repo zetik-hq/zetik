@@ -1,0 +1,14 @@
+Zetik Enterprise Commercial License
+
+Copyright (c) 2026 Zetik (zetik-hq). All rights reserved.
+
+All source code, documentation, and artifacts located under `crates/enterprise/`
+are proprietary software owned exclusively by `zetik-hq` and are NOT licensed
+under the GNU Affero General Public License (AGPL-3.0-only).
+
+Without a valid commercial license agreement executed with `zetik-hq` (Zetik Pro
+or Zetik Enterprise), you may not copy, modify, distribute, sublicense, compile
+into commercial deployments, or use any portion of `crates/enterprise/` in
+production environments.
+
+For commercial licensing inquiries, contact licensing@zetik.io.

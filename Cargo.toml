@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    # Community crates (AGPL-3.0-only)
+    "crates/zetik-crypto",
+    "crates/zetik-ir",
+    "crates/zetik-gs1",
+    "crates/zetik-expr",
+    "crates/zetik-render",
+    "crates/zetik-backends",
+    "crates/zetik-wasm",
+    "crates/zetik-spool",
+    "crates/zetik-migrate",
+    "crates/zetik-assist",
+    "crates/zetik-edge",
+    "relay/zetik-relay",
+    # Enterprise crates (Commercial — physically isolated)
+    "crates/enterprise/zetik-hub",
+    "crates/enterprise/zetik-compliance",
+    "crates/enterprise/zetik-ot",
+    "crates/enterprise/zetik-erp",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "AGPL-3.0-only"
+repository = "https://github.com/zetik-hq/zetik"
+authors = ["Zetik Contributors"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "warn"
+
+[workspace.dependencies]
+# Workspace dependencies are added as member crates consume them (M-CARGO-WORKSPACE).

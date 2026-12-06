@@ -1,0 +1,13 @@
+[package]
+name = "zetik-ot"
+description = "Industrial OT PLC connectors (OPC-UA, Modbus TCP, Sparkplug B) and vision cameras."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file = "../LICENSE-COMMERCIAL"
+publish = false
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true

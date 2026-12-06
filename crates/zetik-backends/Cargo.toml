@@ -1,0 +1,12 @@
+[package]
+name = "zetik-backends"
+description = "Native thermal printer transpilers (ZPL II, TSPL2, SBPL, DPL, PDF/A) for Zetik."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true

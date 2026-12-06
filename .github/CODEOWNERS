@@ -1,0 +1,8 @@
+# Strict owner review on security, licensing, enterprise, and CI boundaries
+/crates/zetik-crypto/** @mpiton
+/crates/enterprise/**   @mpiton
+/.github/**             @mpiton
+/CLA.md                 @mpiton
+/LICENSE                @mpiton
+/deny.toml              @mpiton
+/scripts/check-open-core-boundary.sh @mpiton

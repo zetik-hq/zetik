@@ -1,0 +1,13 @@
+[package]
+name = "zetik-compliance"
+description = "Four-Eyes 21 CFR Part 11 quality governance, GHS/CLP chemistry, and IQ/OQ reports."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file = "../LICENSE-COMMERCIAL"
+publish = false
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true

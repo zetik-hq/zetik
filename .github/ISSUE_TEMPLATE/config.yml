@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GitHub Discussions
+    url: https://github.com/zetik-hq/zetik/discussions
+    about: Ask questions, propose ideas, or discuss architecture with the community.
+  - name: Security Vulnerability Reporting
+    url: https://github.com/zetik-hq/zetik/security/advisories/new
+    about: Privately report security vulnerabilities (do not open public issues).

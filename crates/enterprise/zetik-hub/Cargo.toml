@@ -1,0 +1,13 @@
+[package]
+name = "zetik-hub"
+description = "Multi-site central control plane, PostgreSQL persistence, and offline serial leases."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file = "../LICENSE-COMMERCIAL"
+publish = false
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
