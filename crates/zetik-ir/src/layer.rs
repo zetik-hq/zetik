@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::canvas::Orientation;
+use crate::error::IrError;
 
 /// Horizontal text alignment within a text box or table column.
 #[derive(
@@ -344,5 +345,73 @@ impl Layer {
             Self::MonochromeGraphic(layer) => &layer.layer_id,
             Self::DynamicTable(layer) => &layer.layer_id,
         }
+    }
+
+    /// Returns a cloned layer prefixed with `prefix` and translated by `offset` (`(x_um, y_um)`).
+    pub(crate) fn prefixed_and_translated(
+        &self,
+        prefix: &str,
+        offset: (i64, i64),
+    ) -> Result<Self, IrError> {
+        let resolved_id = format!("{prefix}/{}", self.layer_id());
+        let overflow = || IrError::CoordinateOverflow {
+            layer_id: resolved_id.clone(),
+        };
+
+        let translated = match self {
+            Self::RichText(layer) => {
+                let mut out = layer.clone();
+                out.x_um = out.x_um.checked_add(offset.0).ok_or_else(overflow)?;
+                out.y_um = out.y_um.checked_add(offset.1).ok_or_else(overflow)?;
+                out.layer_id = resolved_id;
+                Self::RichText(out)
+            }
+            Self::Barcode1d(layer) => {
+                let mut out = layer.clone();
+                out.x_um = out.x_um.checked_add(offset.0).ok_or_else(overflow)?;
+                out.y_um = out.y_um.checked_add(offset.1).ok_or_else(overflow)?;
+                out.layer_id = resolved_id;
+                Self::Barcode1d(out)
+            }
+            Self::Barcode2d(layer) => {
+                let mut out = layer.clone();
+                out.x_um = out.x_um.checked_add(offset.0).ok_or_else(overflow)?;
+                out.y_um = out.y_um.checked_add(offset.1).ok_or_else(overflow)?;
+                out.layer_id = resolved_id;
+                Self::Barcode2d(out)
+            }
+            Self::ShapeBox(layer) => {
+                let mut out = layer.clone();
+                out.x_um = out.x_um.checked_add(offset.0).ok_or_else(overflow)?;
+                out.y_um = out.y_um.checked_add(offset.1).ok_or_else(overflow)?;
+                out.layer_id = resolved_id;
+                Self::ShapeBox(out)
+            }
+            Self::Line(layer) => {
+                let mut out = layer.clone();
+                out.x1_um = out.x1_um.checked_add(offset.0).ok_or_else(overflow)?;
+                out.y1_um = out.y1_um.checked_add(offset.1).ok_or_else(overflow)?;
+                out.x2_um = out.x2_um.checked_add(offset.0).ok_or_else(overflow)?;
+                out.y2_um = out.y2_um.checked_add(offset.1).ok_or_else(overflow)?;
+                out.layer_id = resolved_id;
+                Self::Line(out)
+            }
+            Self::MonochromeGraphic(layer) => {
+                let mut out = layer.clone();
+                out.x_um = out.x_um.checked_add(offset.0).ok_or_else(overflow)?;
+                out.y_um = out.y_um.checked_add(offset.1).ok_or_else(overflow)?;
+                out.layer_id = resolved_id;
+                Self::MonochromeGraphic(out)
+            }
+            Self::DynamicTable(layer) => {
+                let mut out = layer.clone();
+                out.x_um = out.x_um.checked_add(offset.0).ok_or_else(overflow)?;
+                out.y_um = out.y_um.checked_add(offset.1).ok_or_else(overflow)?;
+                out.layer_id = resolved_id;
+                Self::DynamicTable(out)
+            }
+        };
+
+        Ok(translated)
     }
 }
