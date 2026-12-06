@@ -7,10 +7,11 @@ on:
 permissions:
   contents: read
   pull-requests: write
+  statuses: write
 
 jobs:
-  cla-check:
-    name: cla-check
+  cla-verify:
+    name: cla-verify
     runs-on: ubuntu-latest
     steps:
       - name: Verify Dual-License CLA signature
@@ -33,11 +34,28 @@ jobs:
             const { owner, repo } = context.repo;
             const pr = context.payload.pull_request;
             const prNumber = pr.number;
+            const headSha = pr.head.sha;
             const authorLogin = pr.user.login;
             const authorId = pr.user.id;
 
+            async function trySetStatus(state, description) {
+              try {
+                await github.rest.repos.createCommitStatus({
+                  owner,
+                  repo,
+                  sha: headSha,
+                  state,
+                  context: 'cla-check',
+                  description,
+                  target_url: `https://github.com/${owner}/${repo}/blob/main/CLA.md`,
+                });
+              } catch (err) {
+                core.info(`Deferred status update to CLA Sign workflow (expected on fork PRs): ${err.message}`);
+              }
+            }
+
             if (BOT_ALLOWLIST.has(authorLogin)) {
-              core.info(`Automated bot (${authorLogin}) is exempt from CLA.`);
+              await trySetStatus('success', `Automated bot (${authorLogin}) exempt from CLA`);
               return;
             }
 
@@ -66,11 +84,10 @@ jobs:
             );
 
             if (signed) {
-              core.info(`Dual-License CLA v${CLA_VERSION} verified for @${authorLogin} (SHA-256 ${claSha256.slice(0, 12)}).`);
+              await trySetStatus('success', `Dual-License CLA v${CLA_VERSION} signed by @${authorLogin}`);
               return;
             }
 
-            // Post a single deduplicated signature prompt when token has pull-requests:write
             try {
               const comments = await github.rest.issues.listComments({
                 owner,
@@ -103,10 +120,7 @@ jobs:
                 });
               }
             } catch (err) {
-              core.info(`Skipping PR comment (expected for external fork PRs): ${err.message}`);
+              core.info(`Deferred PR comment to CLA Sign workflow (expected on fork PRs): ${err.message}`);
             }
 
-            core.setFailed(
-              `@${authorLogin} has not signed the Zetik Dual-License CLA v${CLA_VERSION}. ` +
-              `Review CLA.md and comment: "${SIGN_PHRASE}" on PR #${prNumber}.`
-            );
+            await trySetStatus('failure', `CLA signature required from @${authorLogin}`);
