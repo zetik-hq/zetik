@@ -1,10 +1,5 @@
 //! Integration tests for `Ed25519 + SLH-DSA-SHA2-256s` cold root composite signatures.
 
-#![expect(
-    clippy::expect_used,
-    reason = "integration tests assert fallible results with expect"
-)]
-
 // Rust guideline compliant 2026-10-09
 
 use zetik_crypto::{

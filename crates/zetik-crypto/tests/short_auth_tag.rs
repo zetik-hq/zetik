@@ -1,10 +1,5 @@
 //! Integration tests for `KMAC256` Base32 Crockford short anti-counterfeit tags.
 
-#![expect(
-    clippy::expect_used,
-    reason = "integration tests assert fallible results with expect"
-)]
-
 // Rust guideline compliant 2026-10-09
 
 use zetik_crypto::{CryptoError, Domain, ShortAuthTag, ShortAuthTagKey, TagBitLength};

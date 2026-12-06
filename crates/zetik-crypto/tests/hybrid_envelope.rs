@@ -1,10 +1,5 @@
 //! Integration tests for `X25519 + ML-KEM-768/1024` hybrid KEM and `AES-256-GCM` envelopes.
 
-#![expect(
-    clippy::expect_used,
-    reason = "integration tests assert fallible results with expect"
-)]
-
 // Rust guideline compliant 2026-10-09
 
 use zetik_crypto::{
@@ -59,6 +54,7 @@ fn standalone_aes_256_gcm_round_trip_and_tamper_rejection() {
     );
 }
 
+#[expect(clippy::expect_used, reason = "integration test helper")]
 fn test_hybrid_suite(suite: SuiteId, seed: [u8; 64]) {
     let dk = HybridDecapsulationKey::from_seed(suite, &seed).expect("hybrid keygen must succeed");
     assert_eq!(dk.suite(), suite);

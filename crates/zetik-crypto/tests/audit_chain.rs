@@ -1,10 +1,5 @@
 //! Integration tests for chained `SHA-512` audit ledger links (`print_ledger`).
 
-#![expect(
-    clippy::expect_used,
-    reason = "integration tests assert fallible results with expect"
-)]
-
 // Rust guideline compliant 2026-10-09
 
 use zetik_crypto::{

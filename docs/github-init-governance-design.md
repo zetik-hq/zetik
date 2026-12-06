@@ -1,6 +1,6 @@
 # Zetik — Repository Initialization, CLA Governance & Branch Protection Design
 
-This document captures the architectural and governance decisions made during the initial `grill-with-ui` session for `zetik-hq/zetik` and `zetik-hq/.github`, covering repository visibility, Dual-License CLA automation, `main` branch protection, CI/CD required checks, and the public TDD seams of `zetik-crypto` (Epic 1.1).
+This document captures the architectural and governance decisions made during initial repository setup for `zetik-hq/zetik` and `zetik-hq/.github`, covering repository visibility, Dual-License CLA automation, `main` branch protection, CI/CD required checks, and the public TDD seams of `zetik-crypto` (Epic 1.1).
 
 ## Terms
 

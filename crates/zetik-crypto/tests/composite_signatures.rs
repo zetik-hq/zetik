@@ -1,10 +1,5 @@
 //! Integration tests for `Ed25519 + ML-DSA-65` and `Ed25519 + ML-DSA-87` composite signatures.
 
-#![expect(
-    clippy::expect_used,
-    reason = "integration tests assert fallible results with expect"
-)]
-
 // Rust guideline compliant 2026-10-09
 
 use zetik_crypto::{
@@ -18,6 +13,7 @@ const _: () = {
     assert_send_sync::<CompositeSignature>();
 };
 
+#[expect(clippy::expect_used, reason = "integration test helper")]
 fn test_composite_suite(suite: SuiteId, seed: [u8; 64]) {
     let sk =
         CompositeSigningKey::from_seed(suite, &seed).expect("deterministic keygen must succeed");
