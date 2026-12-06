@@ -78,14 +78,7 @@ impl Evaluator<'_> {
                 then_branch,
                 else_branch,
             } => {
-                let cond = self.eval_node(condition)?;
-                let Some(flag) = cond.as_bool() else {
-                    return Err(ExprError::TypeMismatch {
-                        expected: "bool".to_owned(),
-                        actual: cond.type_name().to_owned(),
-                    });
-                };
-                if flag {
+                if self.eval_bool_operand(condition)? {
                     self.eval_node(then_branch)
                 } else {
                     self.eval_node(else_branch)
@@ -95,6 +88,26 @@ impl Evaluator<'_> {
         }
     }
 
+    fn eval_bool_operand(&mut self, node: &ExprNode) -> Result<bool, ExprError> {
+        let val = self.eval_node(node)?;
+        val.as_bool().ok_or_else(|| ExprError::TypeMismatch {
+            expected: "bool".to_owned(),
+            actual: val.type_name().to_owned(),
+        })
+    }
+
+    fn eval_short_circuit(
+        &mut self,
+        short_circuit_on: bool,
+        left: &ExprNode,
+        right: &ExprNode,
+    ) -> Result<Value, ExprError> {
+        if self.eval_bool_operand(left)? == short_circuit_on {
+            return Ok(Value::Bool(short_circuit_on));
+        }
+        Ok(Value::Bool(self.eval_bool_operand(right)?))
+    }
+
     fn eval_binary(
         &mut self,
         op: BinaryOp,
@@ -102,46 +115,8 @@ impl Evaluator<'_> {
         right: &ExprNode,
     ) -> Result<Value, ExprError> {
         match op {
-            BinaryOp::And => {
-                let lhs = self.eval_node(left)?;
-                let Some(l) = lhs.as_bool() else {
-                    return Err(ExprError::TypeMismatch {
-                        expected: "bool".to_owned(),
-                        actual: lhs.type_name().to_owned(),
-                    });
-                };
-                if !l {
-                    return Ok(Value::Bool(false));
-                }
-                let rhs = self.eval_node(right)?;
-                let Some(r) = rhs.as_bool() else {
-                    return Err(ExprError::TypeMismatch {
-                        expected: "bool".to_owned(),
-                        actual: rhs.type_name().to_owned(),
-                    });
-                };
-                Ok(Value::Bool(r))
-            }
-            BinaryOp::Or => {
-                let lhs = self.eval_node(left)?;
-                let Some(l) = lhs.as_bool() else {
-                    return Err(ExprError::TypeMismatch {
-                        expected: "bool".to_owned(),
-                        actual: lhs.type_name().to_owned(),
-                    });
-                };
-                if l {
-                    return Ok(Value::Bool(true));
-                }
-                let rhs = self.eval_node(right)?;
-                let Some(r) = rhs.as_bool() else {
-                    return Err(ExprError::TypeMismatch {
-                        expected: "bool".to_owned(),
-                        actual: rhs.type_name().to_owned(),
-                    });
-                };
-                Ok(Value::Bool(r))
-            }
+            BinaryOp::And => self.eval_short_circuit(false, left, right),
+            BinaryOp::Or => self.eval_short_circuit(true, left, right),
             _ => {
                 let lhs = self.eval_node(left)?;
                 let rhs = self.eval_node(right)?;
@@ -355,67 +330,74 @@ fn compare_values(lhs: &Value, rhs: &Value) -> Result<Ordering, ExprError> {
     }
 }
 
-fn eval_add(lhs: &Value, rhs: &Value) -> Result<Value, ExprError> {
+enum NumericPair {
+    Ints(i64, i64),
+    Decimals(FixedDecimal, FixedDecimal),
+}
+
+fn promote_numeric_pair(lhs: &Value, rhs: &Value) -> Option<NumericPair> {
     match (lhs, rhs) {
-        (Value::Int(a), Value::Int(b)) => a
-            .checked_add(*b)
-            .map(Value::Int)
-            .ok_or(ExprError::ArithmeticOverflow),
-        (Value::Decimal(a), Value::Decimal(b)) => a.checked_add(*b).map(Value::Decimal),
-        (Value::Int(a), Value::Decimal(b)) => FixedDecimal::from_int(*a)
-            .checked_add(*b)
-            .map(Value::Decimal),
-        (Value::Decimal(a), Value::Int(b)) => a
-            .checked_add(FixedDecimal::from_int(*b))
-            .map(Value::Decimal),
-        (Value::Str(a), Value::Str(b)) => {
-            let mut out = String::with_capacity(a.len() + b.len());
-            out.push_str(a);
-            out.push_str(b);
-            Ok(Value::Str(out))
+        (Value::Int(a), Value::Int(b)) => Some(NumericPair::Ints(*a, *b)),
+        (Value::Decimal(a), Value::Decimal(b)) => Some(NumericPair::Decimals(*a, *b)),
+        (Value::Int(a), Value::Decimal(b)) => {
+            Some(NumericPair::Decimals(FixedDecimal::from_int(*a), *b))
         }
-        _ => Err(ExprError::TypeMismatch {
-            expected: "matching numeric or string operands".to_owned(),
-            actual: format!("{} and {}", lhs.type_name(), rhs.type_name()),
-        }),
+        (Value::Decimal(a), Value::Int(b)) => {
+            Some(NumericPair::Decimals(*a, FixedDecimal::from_int(*b)))
+        }
+        _ => None,
     }
+}
+
+fn eval_add(lhs: &Value, rhs: &Value) -> Result<Value, ExprError> {
+    if let Some(pair) = promote_numeric_pair(lhs, rhs) {
+        return match pair {
+            NumericPair::Ints(a, b) => a
+                .checked_add(b)
+                .map(Value::Int)
+                .ok_or(ExprError::ArithmeticOverflow),
+            NumericPair::Decimals(a, b) => a.checked_add(b).map(Value::Decimal),
+        };
+    }
+    if let (Value::Str(a), Value::Str(b)) = (lhs, rhs) {
+        let mut out = String::with_capacity(a.len() + b.len());
+        out.push_str(a);
+        out.push_str(b);
+        return Ok(Value::Str(out));
+    }
+    Err(ExprError::TypeMismatch {
+        expected: "matching numeric or string operands".to_owned(),
+        actual: format!("{} and {}", lhs.type_name(), rhs.type_name()),
+    })
 }
 
 fn eval_sub(lhs: &Value, rhs: &Value) -> Result<Value, ExprError> {
-    match (lhs, rhs) {
-        (Value::Int(a), Value::Int(b)) => a
-            .checked_sub(*b)
-            .map(Value::Int)
-            .ok_or(ExprError::ArithmeticOverflow),
-        (Value::Decimal(a), Value::Decimal(b)) => a.checked_sub(*b).map(Value::Decimal),
-        (Value::Int(a), Value::Decimal(b)) => FixedDecimal::from_int(*a)
-            .checked_sub(*b)
-            .map(Value::Decimal),
-        (Value::Decimal(a), Value::Int(b)) => a
-            .checked_sub(FixedDecimal::from_int(*b))
-            .map(Value::Decimal),
-        (Value::Date(a), Value::Date(b)) => Ok(Value::Int(b.days_until(*a))),
-        _ => Err(ExprError::TypeMismatch {
-            expected: "numeric or date operands".to_owned(),
-            actual: format!("{} and {}", lhs.type_name(), rhs.type_name()),
-        }),
+    if let Some(pair) = promote_numeric_pair(lhs, rhs) {
+        return match pair {
+            NumericPair::Ints(a, b) => a
+                .checked_sub(b)
+                .map(Value::Int)
+                .ok_or(ExprError::ArithmeticOverflow),
+            NumericPair::Decimals(a, b) => a.checked_sub(b).map(Value::Decimal),
+        };
     }
+    if let (Value::Date(a), Value::Date(b)) = (lhs, rhs) {
+        return Ok(Value::Int(b.days_until(*a)));
+    }
+    Err(ExprError::TypeMismatch {
+        expected: "numeric or date operands".to_owned(),
+        actual: format!("{} and {}", lhs.type_name(), rhs.type_name()),
+    })
 }
 
 fn eval_mul(lhs: &Value, rhs: &Value) -> Result<Value, ExprError> {
-    match (lhs, rhs) {
-        (Value::Int(a), Value::Int(b)) => a
-            .checked_mul(*b)
+    match promote_numeric_pair(lhs, rhs) {
+        Some(NumericPair::Ints(a, b)) => a
+            .checked_mul(b)
             .map(Value::Int)
             .ok_or(ExprError::ArithmeticOverflow),
-        (Value::Decimal(a), Value::Decimal(b)) => a.checked_mul(*b).map(Value::Decimal),
-        (Value::Int(a), Value::Decimal(b)) => FixedDecimal::from_int(*a)
-            .checked_mul(*b)
-            .map(Value::Decimal),
-        (Value::Decimal(a), Value::Int(b)) => a
-            .checked_mul(FixedDecimal::from_int(*b))
-            .map(Value::Decimal),
-        _ => Err(ExprError::TypeMismatch {
+        Some(NumericPair::Decimals(a, b)) => a.checked_mul(b).map(Value::Decimal),
+        None => Err(ExprError::TypeMismatch {
             expected: "numeric operands".to_owned(),
             actual: format!("{} and {}", lhs.type_name(), rhs.type_name()),
         }),
@@ -423,32 +405,21 @@ fn eval_mul(lhs: &Value, rhs: &Value) -> Result<Value, ExprError> {
 }
 
 fn eval_div_op(lhs: &Value, rhs: &Value) -> Result<Value, ExprError> {
-    match (lhs, rhs) {
-        (Value::Int(a), Value::Int(b)) => {
-            if *b == 0 {
+    match promote_numeric_pair(lhs, rhs) {
+        Some(NumericPair::Ints(a, b)) => {
+            if b == 0 {
                 return Err(ExprError::DivisionByZero);
             }
-            a.checked_div(*b)
+            a.checked_div(b)
                 .map(Value::Int)
                 .ok_or(ExprError::ArithmeticOverflow)
         }
-        (Value::Decimal(a), Value::Decimal(b)) => {
+        Some(NumericPair::Decimals(a, b)) => {
             let scale = a.scale().max(b.scale()).max(DEFAULT_DSL_DIV_SCALE);
-            a.checked_div(*b, scale, RoundingMode::HalfEven)
+            a.checked_div(b, scale, RoundingMode::HalfEven)
                 .map(|d| Value::Decimal(d.normalize()))
         }
-        (Value::Int(a), Value::Decimal(b)) => {
-            let scale = b.scale().max(DEFAULT_DSL_DIV_SCALE);
-            FixedDecimal::from_int(*a)
-                .checked_div(*b, scale, RoundingMode::HalfEven)
-                .map(|d| Value::Decimal(d.normalize()))
-        }
-        (Value::Decimal(a), Value::Int(b)) => {
-            let scale = a.scale().max(DEFAULT_DSL_DIV_SCALE);
-            a.checked_div(FixedDecimal::from_int(*b), scale, RoundingMode::HalfEven)
-                .map(|d| Value::Decimal(d.normalize()))
-        }
-        _ => Err(ExprError::TypeMismatch {
+        None => Err(ExprError::TypeMismatch {
             expected: "numeric operands".to_owned(),
             actual: format!("{} and {}", lhs.type_name(), rhs.type_name()),
         }),

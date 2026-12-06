@@ -3,6 +3,7 @@
 // Rust guideline compliant 2026-10-09
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 use zetik_crypto::compute_content_hash;
@@ -165,6 +166,12 @@ pub(crate) fn resolve_document_fragments(
     Ok(ctx.resolved)
 }
 
+#[derive(Clone)]
+struct BoundVariable {
+    spec: VariableSpec,
+    computed_key: String,
+}
+
 struct ResolutionContext<'a, R: FragmentResolver + ?Sized> {
     resolver: &'a R,
     active_stack: Vec<FragmentRef>,
@@ -179,7 +186,7 @@ impl<R: FragmentResolver + ?Sized> ResolutionContext<'_, R> {
         parent_prefix: &str,
         parent_origin: (i64, i64),
         depth: usize,
-        bound_in_scope: &BTreeMap<String, VariableSpec>,
+        bound_in_scope: &BTreeMap<String, BoundVariable>,
     ) -> Result<(), IrError> {
         if !is_valid_alias(&inclusion.alias) {
             return Err(IrError::InvalidFragmentAlias {
@@ -231,12 +238,14 @@ impl<R: FragmentResolver + ?Sized> ResolutionContext<'_, R> {
 
         let child_bound_scope =
             self.merge_variables_and_bindings(&prefix, inclusion, &fragment, bound_in_scope)?;
-        self.merge_computed(&fragment)?;
+        let active_rewrites = rewrites_from_scope(&child_bound_scope);
+        self.merge_computed(&fragment, &active_rewrites)?;
 
         self.active_stack.push(inclusion.fragment.clone());
 
         for layer in &fragment.layers {
-            let translated = layer.prefixed_and_translated(&prefix, origin)?;
+            let translated =
+                layer.prefixed_translated_and_rewritten(&prefix, origin, &active_rewrites)?;
             let layer_id = translated.layer_id().to_owned();
             if !self.seen_layer_ids.insert(layer_id.clone()) {
                 return Err(IrError::DuplicateLayerId { layer_id });
@@ -257,8 +266,9 @@ impl<R: FragmentResolver + ?Sized> ResolutionContext<'_, R> {
         prefix: &str,
         inclusion: &FragmentInclusion,
         fragment: &FragmentDocument,
-        bound_in_scope: &BTreeMap<String, VariableSpec>,
-    ) -> Result<BTreeMap<String, VariableSpec>, IrError> {
+        bound_in_scope: &BTreeMap<String, BoundVariable>,
+    ) -> Result<BTreeMap<String, BoundVariable>, IrError> {
+        let parent_rewrites = rewrites_from_scope(bound_in_scope);
         let mut child_bound_scope = bound_in_scope.clone();
 
         for (var_name, expr) in &inclusion.bindings {
@@ -269,9 +279,20 @@ impl<R: FragmentResolver + ?Sized> ResolutionContext<'_, R> {
                 });
             };
 
-            let scoped_key = format!("{prefix}/{var_name}");
-            merge_computed_entry(&mut self.resolved.computed, scoped_key, expr)?;
-            child_bound_scope.insert(var_name.clone(), spec.clone());
+            let scoped_key = scoped_binding_key(prefix, var_name);
+            let rewritten_expr = rewrite_bound_identifiers(expr, &parent_rewrites);
+            merge_computed_entry(
+                &mut self.resolved.computed,
+                scoped_key.clone(),
+                &rewritten_expr,
+            )?;
+            child_bound_scope.insert(
+                var_name.clone(),
+                BoundVariable {
+                    spec: spec.clone(),
+                    computed_key: scoped_key,
+                },
+            );
         }
 
         for (var_name, spec) in &fragment.variables {
@@ -279,8 +300,8 @@ impl<R: FragmentResolver + ?Sized> ResolutionContext<'_, R> {
                 continue;
             }
 
-            if let Some(enclosing_spec) = bound_in_scope.get(var_name) {
-                if enclosing_spec != spec {
+            if let Some(enclosing) = bound_in_scope.get(var_name) {
+                if &enclosing.spec != spec {
                     return Err(IrError::VariableConflict {
                         name: var_name.clone(),
                     });
@@ -304,12 +325,110 @@ impl<R: FragmentResolver + ?Sized> ResolutionContext<'_, R> {
         Ok(child_bound_scope)
     }
 
-    fn merge_computed(&mut self, fragment: &FragmentDocument) -> Result<(), IrError> {
+    fn merge_computed(
+        &mut self,
+        fragment: &FragmentDocument,
+        rewrites: &BTreeMap<String, String>,
+    ) -> Result<(), IrError> {
         for (name, expr) in &fragment.computed {
-            merge_computed_entry(&mut self.resolved.computed, name.clone(), expr)?;
+            let rewritten = rewrite_bound_identifiers(expr, rewrites);
+            merge_computed_entry(&mut self.resolved.computed, name.clone(), &rewritten)?;
         }
         Ok(())
     }
+}
+
+fn rewrites_from_scope(scope: &BTreeMap<String, BoundVariable>) -> BTreeMap<String, String> {
+    scope
+        .iter()
+        .map(|(name, bound)| (name.clone(), bound.computed_key.clone()))
+        .collect()
+}
+
+fn scoped_binding_key(prefix: &str, var_name: &str) -> String {
+    let mut out = String::from("__zetik_frag_");
+    for byte in prefix.bytes() {
+        if byte.is_ascii_alphanumeric() {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "_{byte:02x}");
+        }
+    }
+    out.push_str("__");
+    for byte in var_name.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'_' {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "_{byte:02x}");
+        }
+    }
+    out
+}
+
+pub(crate) fn rewrite_bound_identifiers(expr: &str, rewrites: &BTreeMap<String, String>) -> String {
+    if rewrites.is_empty() {
+        return expr.to_owned();
+    }
+
+    let bytes = expr.as_bytes();
+    let mut out = String::with_capacity(expr.len());
+    let mut idx = 0;
+
+    while idx < bytes.len() {
+        let byte = bytes[idx];
+
+        if byte == b'\'' || byte == b'"' {
+            let quote = byte;
+            let start = idx;
+            idx += 1;
+            while idx < bytes.len() {
+                let current = bytes[idx];
+                if current == b'\\' {
+                    idx += 1;
+                    if idx < bytes.len() {
+                        let ch_len = expr[idx..].chars().next().map_or(1, char::len_utf8);
+                        idx += ch_len;
+                    }
+                    continue;
+                }
+                if current == quote {
+                    idx += 1;
+                    break;
+                }
+                let ch_len = expr[idx..].chars().next().map_or(1, char::len_utf8);
+                idx += ch_len;
+            }
+            out.push_str(&expr[start..idx]);
+            continue;
+        }
+
+        if byte.is_ascii_alphabetic() || byte == b'_' {
+            let start = idx;
+            idx += 1;
+            while idx < bytes.len() && (bytes[idx].is_ascii_alphanumeric() || bytes[idx] == b'_') {
+                idx += 1;
+            }
+            let ident = &expr[start..idx];
+
+            let mut lookahead = idx;
+            while lookahead < bytes.len() && bytes[lookahead].is_ascii_whitespace() {
+                lookahead += 1;
+            }
+            let is_fn_call = lookahead < bytes.len() && bytes[lookahead] == b'(';
+
+            match rewrites.get(ident) {
+                Some(replacement) if !is_fn_call => out.push_str(replacement),
+                _ => out.push_str(ident),
+            }
+            continue;
+        }
+
+        let ch_len = expr[idx..].chars().next().map_or(1, char::len_utf8);
+        out.push_str(&expr[idx..idx + ch_len]);
+        idx += ch_len;
+    }
+
+    out
 }
 
 fn merge_computed_entry(

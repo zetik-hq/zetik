@@ -1,9 +1,49 @@
 //! Deterministic integer-micrometer label intermediate representation for Zetik.
+//!
+//! `zetik-ir` defines the canonical `LabelDocument` v1.0 schema, version-pinned
+//! Master Fragment resolution, exhaustive geometric and EU INCO regulatory
+//! validation, and deterministic structural diffing.
+//!
+//! # Architectural Invariants
+//!
+//! - **Integer micrometers (`i64`)**: All coordinates, dimensions, quiet zones,
+//!   and font heights use exact signed integer micrometers (`µm`) with zero
+//!   floating-point arithmetic (`#![deny(clippy::float_arithmetic)]`).
+//! - **Canonical serialization**: Associative maps use [`std::collections::BTreeMap`]
+//!   so JSON serialization is strictly key-sorted and byte-for-byte deterministic
+//!   across native and `wasm32` targets.
+//! - **Cryptographic identity**: Document and fragment [`CommitId`] values are
+//!   computed as `SHA-512` digests over canonical UTF-8 JSON via `zetik-crypto`.
+//!
+//! # Examples
+//!
+//! ```
+//! use zetik_ir::{LabelDocument, ValidationProfile};
+//!
+//! let raw = r#"{
+//!     "ir_version": "1.0",
+//!     "id": "0194f1a2-7b3c-7def-8012-3456789abc01",
+//!     "canvas": {
+//!         "width_um": 100000,
+//!         "height_um": 150000,
+//!         "corner_radius_um": 2000,
+//!         "gap_um": 3000,
+//!         "media_type": "thermal_transfer",
+//!         "orientation": 0
+//!     },
+//!     "layers": []
+//! }"#;
+//!
+//! let doc = LabelDocument::from_json(raw).expect("valid LabelDocument v1.0");
+//! let commit_id = doc.commit_id().expect("canonical SHA-512 commit_id");
+//! assert_eq!(commit_id.as_bytes().len(), 64);
+//! assert!(doc.validate(ValidationProfile::Standard).is_valid());
+//! ```
+
+// Rust guideline compliant 2026-10-09
 
 #![deny(clippy::float_arithmetic)]
 #![deny(clippy::float_cmp)]
-
-// Rust guideline compliant 2026-10-09
 
 mod canvas;
 mod diff;

@@ -76,59 +76,6 @@ impl FromStr for AllergenLanguage {
     }
 }
 
-/// Official EU Regulation 1169/2011 Annex II allergen families.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum AllergenFamily {
-    /// Cereals containing gluten (wheat, rye, barley, oats, spelt, kamut).
-    GlutenCereals,
-    /// Crustaceans and products thereof.
-    Crustaceans,
-    /// Eggs and products thereof.
-    Eggs,
-    /// Fish and products thereof.
-    Fish,
-    /// Peanuts and products thereof.
-    Peanuts,
-    /// Soybeans and products thereof.
-    Soybeans,
-    /// Milk and products thereof (including lactose).
-    Milk,
-    /// Tree nuts (almonds, hazelnuts, walnuts, cashews, pecans, Brazil nuts, pistachios, macadamia).
-    TreeNuts,
-    /// Celery and products thereof.
-    Celery,
-    /// Mustard and products thereof.
-    Mustard,
-    /// Sesame seeds and products thereof.
-    Sesame,
-    /// Sulphur dioxide and sulphites at concentrations above 10 mg/kg or 10 mg/L.
-    Sulphites,
-    /// Lupin and products thereof.
-    Lupin,
-    /// Molluscs and products thereof.
-    Molluscs,
-}
-
-impl AllergenFamily {
-    /// All 14 official EU Regulation 1169/2011 Annex II allergen families.
-    pub const ALL: [Self; 14] = [
-        Self::GlutenCereals,
-        Self::Crustaceans,
-        Self::Eggs,
-        Self::Fish,
-        Self::Peanuts,
-        Self::Soybeans,
-        Self::Milk,
-        Self::TreeNuts,
-        Self::Celery,
-        Self::Mustard,
-        Self::Sesame,
-        Self::Sulphites,
-        Self::Lupin,
-        Self::Molluscs,
-    ];
-}
-
 /// Render-neutral text style emitted by [`format_eu_inco_allergens`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -208,10 +155,11 @@ const MIN_CUSTOM_COMPOUND_STEM_LEN: usize = 4;
 /// ```
 #[must_use]
 pub fn format_eu_inco_allergens(
-    input: &str,
+    input: impl AsRef<str>,
     language: AllergenLanguage,
     ctx: &EvalContext,
 ) -> Vec<StyledSpan> {
+    let input = input.as_ref();
     if input.is_empty() {
         return Vec::new();
     }
@@ -268,7 +216,7 @@ pub fn format_eu_inco_allergens(
     if is_compound_lang {
         let stems = compound_stems(language);
         for &(w_start, w_end) in &words {
-            if is_range_excluded(&excluded, w_start, w_end) {
+            if is_range_fully_excluded(&excluded, w_start, w_end) {
                 continue;
             }
             let matched_embedded = stems.iter().any(|&stem| {
@@ -470,6 +418,10 @@ fn mark_exclusion(
 
 fn is_range_excluded(excluded: &[bool], start: usize, end: usize) -> bool {
     excluded[start..end].iter().any(|&flag| flag)
+}
+
+fn is_range_fully_excluded(excluded: &[bool], start: usize, end: usize) -> bool {
+    excluded[start..end].iter().all(|&flag| flag)
 }
 
 fn has_unexcluded_substring(

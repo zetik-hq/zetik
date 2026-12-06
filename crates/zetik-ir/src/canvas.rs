@@ -18,6 +18,19 @@ pub enum MediaType {
     DieCutBicolorGhs,
 }
 
+impl MediaType {
+    /// Returns the canonical `snake_case` wire representation of this media type.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DirectThermal => "direct_thermal",
+            Self::ThermalTransfer => "thermal_transfer",
+            Self::ContinuousFilm => "continuous_film",
+            Self::DieCutBicolorGhs => "die_cut_bicolor_ghs",
+        }
+    }
+}
+
 /// Clockwise rotation angle in degrees for a canvas or layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum Orientation {

@@ -37,9 +37,7 @@ mod parser;
 mod value;
 
 #[doc(inline)]
-pub use allergen::{
-    AllergenFamily, AllergenLanguage, SpanStyle, StyledSpan, format_eu_inco_allergens,
-};
+pub use allergen::{AllergenLanguage, SpanStyle, StyledSpan, format_eu_inco_allergens};
 #[doc(inline)]
 pub use ast::{DEFAULT_MAX_DEPTH, Expression};
 #[doc(inline)]

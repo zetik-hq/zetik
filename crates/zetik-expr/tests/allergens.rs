@@ -2,19 +2,38 @@
 
 // Rust guideline compliant 2026-10-09
 
-use zetik_expr::{
-    AllergenFamily, AllergenLanguage, EvalContext, SpanStyle, StyledSpan, format_eu_inco_allergens,
-};
+use zetik_expr::{AllergenLanguage, EvalContext, SpanStyle, StyledSpan, format_eu_inco_allergens};
 
 const fn assert_send_sync<T: Send + Sync>() {}
 
 const _: () = {
     assert_send_sync::<AllergenLanguage>();
-    assert_send_sync::<AllergenFamily>();
     assert_send_sync::<SpanStyle>();
     assert_send_sync::<StyledSpan>();
     assert_send_sync::<EvalContext>();
 };
+
+#[derive(Debug, Clone, Copy)]
+enum AllergenFamily {
+    GlutenCereals,
+    Crustaceans,
+    Eggs,
+    Fish,
+    Peanuts,
+    Soybeans,
+    Milk,
+    TreeNuts,
+    Celery,
+    Mustard,
+    Sesame,
+    Sulphites,
+    Lupin,
+    Molluscs,
+}
+
+impl AllergenFamily {
+    const COUNT: usize = 14;
+}
 
 fn reconstruct(spans: &[StyledSpan]) -> String {
     spans.iter().map(|s| s.text.as_str()).collect()
@@ -81,7 +100,6 @@ fn language_code_and_from_str_round_trip() {
         assert_eq!(lower_parsed, lang);
     }
     assert!("JP".parse::<AllergenLanguage>().is_err());
-    assert_eq!(AllergenFamily::ALL.len(), 14);
 }
 
 // Each tuple is (language, family, ingredient_text, expected_highlighted_token).
@@ -605,7 +623,7 @@ fn recognizes_all_14_eu_allergen_families_across_all_6_languages() {
     // Ensure every (language, family) pair is covered (6 * 14 = 84).
     assert_eq!(
         ALL_FAMILY_VECTORS.len(),
-        AllergenLanguage::ALL.len() * AllergenFamily::ALL.len()
+        AllergenLanguage::ALL.len() * AllergenFamily::COUNT
     );
 
     for &(lang, family, input, expected) in ALL_FAMILY_VECTORS {
@@ -760,4 +778,22 @@ fn eval_context_custom_german_addition_matches_compounds() {
     let spans = format_eu_inco_allergens(input, AllergenLanguage::De, &ctx);
     assert_eq!(reconstruct(&spans), input);
     assert_eq!(emphasized_texts(&spans), vec!["Buchweizenmehl"]);
+}
+
+#[test]
+fn detects_mixed_compounds_containing_excluded_prefix_and_real_allergen() {
+    let ctx = EvalContext::new();
+
+    let de_input = "Zutaten: Kakaobutter, Kokosmilch, Kakaobuttermilch, Kokosmilchweizen, Salz.";
+    let de_spans = format_eu_inco_allergens(de_input, AllergenLanguage::De, &ctx);
+    assert_eq!(reconstruct(&de_spans), de_input);
+    assert_eq!(
+        emphasized_texts(&de_spans),
+        vec!["Kakaobuttermilch", "Kokosmilchweizen"]
+    );
+
+    let nl_input = "Ingrediënten: Cacaoboter, Cacaobotermelk, suiker.";
+    let nl_spans = format_eu_inco_allergens(nl_input, AllergenLanguage::Nl, &ctx);
+    assert_eq!(reconstruct(&nl_spans), nl_input);
+    assert_eq!(emphasized_texts(&nl_spans), vec!["Cacaobotermelk"]);
 }

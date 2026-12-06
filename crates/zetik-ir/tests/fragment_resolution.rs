@@ -794,39 +794,103 @@ fn rejects_shared_variable_and_computed_conflicts() {
     );
 }
 
-#[test]
-fn honors_per_inclusion_bindings_and_rejects_unknown_binding_variables() {
-    let mut store = BTreeMap::new();
-    let title_spec = VariableSpec::String {
-        regex: None,
-        max_length: Some(32),
+fn is_valid_dsl_identifier(ident: &str) -> bool {
+    let mut bytes = ident.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
     };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
 
+fn bound_badge_fragment() -> FragmentDocument {
+    let str_spec = VariableSpec::String {
+        regex: None,
+        max_length: Some(64),
+    };
     let mut badge = empty_fragment(0x70);
-    badge.variables.insert("title".to_owned(), title_spec);
-    badge.layers = vec![rich_text("caption", 100, 100, "title")];
-    let badge_ref = register_fragment(&mut store, "badge", badge).expect("register badge");
+    badge.variables.insert("title".to_owned(), str_spec.clone());
+    badge.variables.insert("rows".to_owned(), str_spec);
+    badge.computed.insert(
+        "upper_title".to_owned(),
+        "upper(title) + \" title 'title'\"".to_owned(),
+    );
+    badge.layers = vec![
+        rich_text("caption", 100, 100, "title + ' title' + title_suffix"),
+        Layer::Barcode1d(Barcode1dLayer {
+            layer_id: "code1d".to_owned(),
+            x_um: 100,
+            y_um: 200,
+            width_um: 20_000,
+            height_um: 5_000,
+            symbology: Barcode1dSymbology::Gs1128,
+            target_module_um: 300,
+            quiet_zone_modules: 10,
+            show_human_readable: true,
+            data_expr: Some("title".to_owned()),
+            gs1_elements: vec![zetik_ir::Gs1Element {
+                ai: "10".to_owned(),
+                expr: "upper(title)".to_owned(),
+            }],
+            rotation: Orientation::Deg0,
+        }),
+        Layer::Barcode2d(Barcode2dLayer {
+            layer_id: "code2d".to_owned(),
+            x_um: 100,
+            y_um: 300,
+            width_um: 12_000,
+            height_um: 12_000,
+            symbology: Barcode2dSymbology::Gs1DataMatrix,
+            target_module_um: 500,
+            quiet_zone_modules: 2,
+            data_expr: Some("title".to_owned()),
+            gs1_elements: vec![zetik_ir::Gs1Element {
+                ai: "21".to_owned(),
+                expr: "title".to_owned(),
+            }],
+            rotation: Orientation::Deg0,
+        }),
+        Layer::DynamicTable(DynamicTableLayer {
+            layer_id: "grid".to_owned(),
+            x_um: 100,
+            y_um: 400,
+            width_um: 20_000,
+            height_um: 10_000,
+            source_var: "rows".to_owned(),
+            row_height_um: 3_000,
+            header_height_um: 3_500,
+            stroke_um: 150,
+            columns: vec![TableColumn {
+                header: "SKU".to_owned(),
+                field: "sku".to_owned(),
+                width_um: 10_000,
+                align: TextAlign::Left,
+            }],
+        }),
+    ];
+    badge
+}
 
-    let mut doc = base_label(
-        vec![
-            FragmentInclusion {
-                fragment: badge_ref.clone(),
-                alias: "left".to_owned(),
-                x_um: 0,
-                y_um: 0,
-                bindings: BTreeMap::from([("title".to_owned(), "'Left'".to_owned())]),
-            },
-            FragmentInclusion {
-                fragment: badge_ref.clone(),
-                alias: "right".to_owned(),
-                x_um: 50_000,
-                y_um: 0,
-                bindings: BTreeMap::from([("title".to_owned(), "'Right'".to_owned())]),
-            },
-        ],
+#[test]
+fn honors_per_inclusion_bindings_and_rewrites_expressions_to_valid_identifiers() {
+    let mut store = BTreeMap::new();
+    let badge_ref =
+        register_fragment(&mut store, "badge", bound_badge_fragment()).expect("register badge");
+
+    let mut single_doc = base_label(
+        vec![FragmentInclusion {
+            fragment: badge_ref,
+            alias: "left-side".to_owned(),
+            x_um: 0,
+            y_um: 0,
+            bindings: BTreeMap::from([
+                ("title".to_owned(), "\"Left\"".to_owned()),
+                ("rows".to_owned(), "erp_rows".to_owned()),
+            ]),
+        }],
         Vec::new(),
     );
-    doc.variables.insert(
+    single_doc.variables.insert(
         "title".to_owned(),
         VariableSpec::Int {
             min: Some(1),
@@ -834,7 +898,7 @@ fn honors_per_inclusion_bindings_and_rejects_unknown_binding_variables() {
         },
     );
 
-    let resolved = doc
+    let resolved = single_doc
         .resolve_fragments(&store)
         .expect("per-inclusion bindings resolve cleanly");
     assert_eq!(
@@ -844,18 +908,120 @@ fn honors_per_inclusion_bindings_and_rejects_unknown_binding_variables() {
             max: Some(99),
         })
     );
-    assert_eq!(
-        resolved.computed.get("left/title").map(String::as_str),
-        Some("'Left'")
+
+    let title_key = resolved
+        .computed
+        .iter()
+        .find_map(|(k, v)| (v == "\"Left\"").then_some(k.as_str()))
+        .expect("synthetic computed key for bound title");
+    let rows_key = resolved
+        .computed
+        .iter()
+        .find_map(|(k, v)| (v == "erp_rows").then_some(k.as_str()))
+        .expect("synthetic computed key for bound rows");
+    assert!(
+        is_valid_dsl_identifier(title_key),
+        "synthetic key `{title_key}` must be a valid DSL identifier"
+    );
+    assert!(
+        is_valid_dsl_identifier(rows_key),
+        "synthetic key `{rows_key}` must be a valid DSL identifier"
     );
     assert_eq!(
-        resolved.computed.get("right/title").map(String::as_str),
-        Some("'Right'")
+        resolved.computed.get("upper_title").map(String::as_str),
+        Some(format!("upper({title_key}) + \" title 'title'\"").as_str())
+    );
+
+    match &resolved.layers[0] {
+        Layer::RichText(l) => {
+            assert_eq!(
+                l.text_expr,
+                format!("{title_key} + ' title' + title_suffix")
+            );
+        }
+        other => panic!("unexpected layer: {other:?}"),
+    }
+    match &resolved.layers[1] {
+        Layer::Barcode1d(l) => {
+            assert_eq!(l.data_expr.as_deref(), Some(title_key));
+            assert_eq!(l.gs1_elements[0].expr, format!("upper({title_key})"));
+        }
+        other => panic!("unexpected layer: {other:?}"),
+    }
+    match &resolved.layers[2] {
+        Layer::Barcode2d(l) => {
+            assert_eq!(l.data_expr.as_deref(), Some(title_key));
+            assert_eq!(l.gs1_elements[0].expr, title_key);
+        }
+        other => panic!("unexpected layer: {other:?}"),
+    }
+    match &resolved.layers[3] {
+        Layer::DynamicTable(l) => {
+            assert_eq!(l.source_var, rows_key);
+        }
+        other => panic!("unexpected layer: {other:?}"),
+    }
+}
+
+#[test]
+fn distinct_inclusions_get_distinct_binding_keys_and_unknown_bindings_fail() {
+    let mut store = BTreeMap::new();
+    let mut simple_badge = empty_fragment(0x75);
+    simple_badge.variables.insert(
+        "title".to_owned(),
+        VariableSpec::String {
+            regex: None,
+            max_length: Some(32),
+        },
+    );
+    simple_badge.layers = vec![rich_text("caption", 100, 100, "title")];
+    let simple_ref =
+        register_fragment(&mut store, "simple-badge", simple_badge).expect("register simple");
+    let two_doc = base_label(
+        vec![
+            FragmentInclusion {
+                fragment: simple_ref.clone(),
+                alias: "left".to_owned(),
+                x_um: 0,
+                y_um: 0,
+                bindings: BTreeMap::from([("title".to_owned(), "\"Left\"".to_owned())]),
+            },
+            FragmentInclusion {
+                fragment: simple_ref.clone(),
+                alias: "right".to_owned(),
+                x_um: 50_000,
+                y_um: 0,
+                bindings: BTreeMap::from([("title".to_owned(), "\"Right\"".to_owned())]),
+            },
+        ],
+        Vec::new(),
+    );
+    let resolved_two = two_doc
+        .resolve_fragments(&store)
+        .expect("two inclusions resolve cleanly");
+    let left_key = match &resolved_two.layers[0] {
+        Layer::RichText(l) => l.text_expr.as_str(),
+        other => panic!("unexpected layer: {other:?}"),
+    };
+    let right_key = match &resolved_two.layers[1] {
+        Layer::RichText(l) => l.text_expr.as_str(),
+        other => panic!("unexpected layer: {other:?}"),
+    };
+    assert_ne!(left_key, right_key);
+    assert!(is_valid_dsl_identifier(left_key));
+    assert!(is_valid_dsl_identifier(right_key));
+    assert_eq!(
+        resolved_two.computed.get(left_key).map(String::as_str),
+        Some("\"Left\"")
+    );
+    assert_eq!(
+        resolved_two.computed.get(right_key).map(String::as_str),
+        Some("\"Right\"")
     );
 
     let doc_unknown_binding = base_label(
         vec![FragmentInclusion {
-            fragment: badge_ref,
+            fragment: simple_ref,
             alias: "bad".to_owned(),
             x_um: 0,
             y_um: 0,
@@ -884,7 +1050,7 @@ fn nested_bound_variables_inherit_scope_and_still_check_conflicts() {
     inner
         .variables
         .insert("title".to_owned(), title_spec.clone());
-    inner.layers = vec![rich_text("inner_txt", 0, 0, "title")];
+    inner.layers = vec![rich_text("inner_txt", 0, 0, "upper(title)")];
     let inner_ref = register_fragment(&mut store, "inner-bound", inner).expect("register inner");
 
     let mut outer = empty_fragment(0x72);
@@ -906,7 +1072,7 @@ fn nested_bound_variables_inherit_scope_and_still_check_conflicts() {
             alias: "outer".to_owned(),
             x_um: 0,
             y_um: 0,
-            bindings: BTreeMap::from([("title".to_owned(), "'BoundOnce'".to_owned())]),
+            bindings: BTreeMap::from([("title".to_owned(), "\"BoundOnce\"".to_owned())]),
         }],
         Vec::new(),
     );
@@ -914,13 +1080,16 @@ fn nested_bound_variables_inherit_scope_and_still_check_conflicts() {
         .resolve_fragments(&store)
         .expect("nested bound variable resolves cleanly");
     assert!(!resolved_nested.variables.contains_key("title"));
-    assert_eq!(
-        resolved_nested
-            .computed
-            .get("outer/title")
-            .map(String::as_str),
-        Some("'BoundOnce'")
-    );
+    let outer_key = resolved_nested
+        .computed
+        .iter()
+        .find_map(|(k, v)| (v == "\"BoundOnce\"").then_some(k.as_str()))
+        .expect("outer bound key in computed");
+    assert!(is_valid_dsl_identifier(outer_key));
+    match &resolved_nested.layers[0] {
+        Layer::RichText(l) => assert_eq!(l.text_expr, format!("upper({outer_key})")),
+        other => panic!("unexpected layer: {other:?}"),
+    }
 
     let mut inner_bad = empty_fragment(0x73);
     inner_bad.variables.insert(
