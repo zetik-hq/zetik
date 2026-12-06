@@ -1,0 +1,348 @@
+//! Ordered visual and data layer types for `LabelDocument` v1.0.
+
+// Rust guideline compliant 2026-10-09
+
+use serde::{Deserialize, Serialize};
+
+use crate::canvas::Orientation;
+
+/// Horizontal text alignment within a text box or table column.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlign {
+    /// Align text to the left edge.
+    #[default]
+    Left,
+    /// Center text horizontally.
+    Center,
+    /// Align text to the right edge.
+    Right,
+    /// Justify text across the box width.
+    Justify,
+}
+
+/// Visual emphasis applied to EU INCO 1169/2011 allergens in rich text layers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AllergenEmphasis {
+    /// Render allergens in boldface.
+    Bold,
+    /// Render allergens underlined.
+    Underline,
+    /// Render allergens in boldface and underlined.
+    BoldUnderline,
+    /// Render allergens in uppercase.
+    Uppercase,
+}
+
+/// EU INCO 1169/2011 allergen formatting configuration attached to a rich-text layer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IncoFormatterConfig {
+    /// ISO 639-1 language code for allergen detection (`fr`, `en`, `de`, `es`, `it`, `nl`).
+    pub language: String,
+    /// Visual emphasis applied to detected allergen spans.
+    pub emphasis: AllergenEmphasis,
+}
+
+/// Rich-text layer positioned in integer micrometers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RichTextLayer {
+    /// Stable unique layer identifier within the document.
+    pub layer_id: String,
+    /// Left origin coordinate in micrometers (`µm`).
+    pub x_um: i64,
+    /// Top origin coordinate in micrometers (`µm`).
+    pub y_um: i64,
+    /// Bounding box width in micrometers (`µm`).
+    pub width_um: i64,
+    /// Bounding box height in micrometers (`µm`).
+    pub height_um: i64,
+    /// Embedded or logical font family name.
+    pub font_family: String,
+    /// Nominal font size / x-height in micrometers (`µm`).
+    pub font_size_um: i64,
+    /// Optional minimum font size floor in micrometers (`µm`) when auto-shrinking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_shrink_min_um: Option<i64>,
+    /// Text content or DSL expression evaluated at print time.
+    pub text_expr: String,
+    /// Horizontal text alignment inside the bounding box.
+    #[serde(default)]
+    pub align: TextAlign,
+    /// Optional EU INCO 1169/2011 allergen formatter configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inco_formatter: Option<IncoFormatterConfig>,
+    /// Layer rotation in integer degrees (`0`, `90`, `180`, `270`).
+    #[serde(default)]
+    pub rotation: Orientation,
+}
+
+/// Supported 1D linear barcode symbologies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Barcode1dSymbology {
+    /// GS1-128 structured Application Identifier barcode (`gs1_128`).
+    #[serde(rename = "gs1_128")]
+    Gs1128,
+    /// Interleaved 2-of-5 14-digit carton barcode (`itf14`).
+    #[serde(rename = "itf14")]
+    Itf14,
+    /// European Article Number 13-digit retail barcode (`ean13`).
+    #[serde(rename = "ean13")]
+    Ean13,
+    /// Unstructured raw Code 128 barcode (`code128_raw`).
+    #[serde(rename = "code128_raw")]
+    Code128Raw,
+}
+
+/// Supported 2D matrix barcode symbologies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Barcode2dSymbology {
+    /// GS1 `DataMatrix` ECC 200 symbol (`gs1_datamatrix`).
+    #[serde(rename = "gs1_datamatrix")]
+    Gs1DataMatrix,
+    /// GS1 Digital Link URI QR Code (`gs1_digital_link_qr`).
+    #[serde(rename = "gs1_digital_link_qr")]
+    Gs1DigitalLinkQr,
+    /// Unstructured raw QR Code (`qr_raw`).
+    #[serde(rename = "qr_raw")]
+    QrRaw,
+}
+
+/// GS1 Application Identifier element binding an AI code to a DSL expression.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gs1Element {
+    /// GS1 Application Identifier code (for example `"01"`, `"10"`, `"17"`).
+    pub ai: String,
+    /// DSL expression producing the element value.
+    pub expr: String,
+}
+
+/// 1D linear barcode layer positioned in integer micrometers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Barcode1dLayer {
+    /// Stable unique layer identifier within the document.
+    pub layer_id: String,
+    /// Left origin coordinate in micrometers (`µm`).
+    pub x_um: i64,
+    /// Top origin coordinate in micrometers (`µm`).
+    pub y_um: i64,
+    /// Bounding box width in micrometers (`µm`).
+    pub width_um: i64,
+    /// Bounding box height in micrometers (`µm`).
+    pub height_um: i64,
+    /// 1D barcode symbology.
+    pub symbology: Barcode1dSymbology,
+    /// Target narrow bar (X-dimension) width in micrometers (`µm`).
+    pub target_module_um: i64,
+    /// Quiet zone width expressed in integer modules.
+    pub quiet_zone_modules: u32,
+    /// Whether to render the human-readable interpretation beneath the bars.
+    #[serde(default)]
+    pub show_human_readable: bool,
+    /// Optional raw data expression for non-GS1-element symbologies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_expr: Option<String>,
+    /// Ordered GS1 Application Identifier elements for GS1-128 encoding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gs1_elements: Vec<Gs1Element>,
+    /// Layer rotation in integer degrees (`0`, `90`, `180`, `270`).
+    #[serde(default)]
+    pub rotation: Orientation,
+}
+
+/// 2D matrix barcode layer positioned in integer micrometers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Barcode2dLayer {
+    /// Stable unique layer identifier within the document.
+    pub layer_id: String,
+    /// Left origin coordinate in micrometers (`µm`).
+    pub x_um: i64,
+    /// Top origin coordinate in micrometers (`µm`).
+    pub y_um: i64,
+    /// Bounding box width in micrometers (`µm`).
+    pub width_um: i64,
+    /// Bounding box height in micrometers (`µm`).
+    pub height_um: i64,
+    /// 2D barcode symbology.
+    pub symbology: Barcode2dSymbology,
+    /// Target cell (module) size in micrometers (`µm`).
+    pub target_module_um: i64,
+    /// Quiet zone margin expressed in integer modules.
+    pub quiet_zone_modules: u32,
+    /// Optional raw data expression for `qr_raw` or direct URI payloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_expr: Option<String>,
+    /// Ordered GS1 Application Identifier elements for GS1 `DataMatrix` or Digital Link QR.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gs1_elements: Vec<Gs1Element>,
+    /// Layer rotation in integer degrees (`0`, `90`, `180`, `270`).
+    #[serde(default)]
+    pub rotation: Orientation,
+}
+
+/// Rectangular box shape layer positioned in integer micrometers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShapeBoxLayer {
+    /// Stable unique layer identifier within the document.
+    pub layer_id: String,
+    /// Left origin coordinate in micrometers (`µm`).
+    pub x_um: i64,
+    /// Top origin coordinate in micrometers (`µm`).
+    pub y_um: i64,
+    /// Box width in micrometers (`µm`).
+    pub width_um: i64,
+    /// Box height in micrometers (`µm`).
+    pub height_um: i64,
+    /// Border stroke thickness in micrometers (`µm`).
+    pub stroke_um: i64,
+    /// Corner radius in micrometers (`µm`), or `0` for sharp corners.
+    #[serde(default)]
+    pub corner_radius_um: i64,
+    /// Whether the rectangle interior is filled solid.
+    #[serde(default)]
+    pub filled: bool,
+}
+
+/// Straight line segment layer defined by integer micrometer endpoints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LineLayer {
+    /// Stable unique layer identifier within the document.
+    pub layer_id: String,
+    /// Start X coordinate in micrometers (`µm`).
+    pub x1_um: i64,
+    /// Start Y coordinate in micrometers (`µm`).
+    pub y1_um: i64,
+    /// End X coordinate in micrometers (`µm`).
+    pub x2_um: i64,
+    /// End Y coordinate in micrometers (`µm`).
+    pub y2_um: i64,
+    /// Line stroke thickness in micrometers (`µm`).
+    pub stroke_um: i64,
+}
+
+/// Monochrome thermal dithering algorithm for raster graphics.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DitherMode {
+    /// Hard luminance threshold without error diffusion.
+    #[default]
+    Threshold,
+    /// Atkinson error-diffusion dithering for high-contrast thermal output.
+    Atkinson,
+    /// Floyd-Steinberg error-diffusion dithering.
+    FloydSteinberg,
+}
+
+/// Monochrome bitmap or pictogram layer positioned in integer micrometers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MonochromeGraphicLayer {
+    /// Stable unique layer identifier within the document.
+    pub layer_id: String,
+    /// Left origin coordinate in micrometers (`µm`).
+    pub x_um: i64,
+    /// Top origin coordinate in micrometers (`µm`).
+    pub y_um: i64,
+    /// Target graphic width in micrometers (`µm`).
+    pub width_um: i64,
+    /// Target graphic height in micrometers (`µm`).
+    pub height_um: i64,
+    /// Content-addressed or logical asset identifier.
+    pub asset_ref: String,
+    /// Thermal rasterization dithering algorithm.
+    #[serde(default)]
+    pub dither_mode: DitherMode,
+    /// Layer rotation in integer degrees (`0`, `90`, `180`, `270`).
+    #[serde(default)]
+    pub rotation: Orientation,
+}
+
+/// Column definition inside a [`DynamicTableLayer`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableColumn {
+    /// Column header label or translation key.
+    pub header: String,
+    /// Row object field name bound to this column.
+    pub field: String,
+    /// Column width in micrometers (`µm`).
+    pub width_um: i64,
+    /// Horizontal cell text alignment.
+    #[serde(default)]
+    pub align: TextAlign,
+}
+
+/// Data-driven dynamic table layer for manifests and paginated pallet lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DynamicTableLayer {
+    /// Stable unique layer identifier within the document.
+    pub layer_id: String,
+    /// Left origin coordinate in micrometers (`µm`).
+    pub x_um: i64,
+    /// Top origin coordinate in micrometers (`µm`).
+    pub y_um: i64,
+    /// Table bounding box width in micrometers (`µm`).
+    pub width_um: i64,
+    /// Table bounding box height in micrometers (`µm`).
+    pub height_um: i64,
+    /// ERP variable name providing the row sequence.
+    pub source_var: String,
+    /// Height of each data row in micrometers (`µm`).
+    pub row_height_um: i64,
+    /// Height of the table header row in micrometers (`µm`).
+    pub header_height_um: i64,
+    /// Grid border stroke thickness in micrometers (`µm`).
+    pub stroke_um: i64,
+    /// Ordered column definitions.
+    pub columns: Vec<TableColumn>,
+}
+
+/// Ordered visual or data layer painted on a `LabelDocument` canvas.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Layer {
+    /// Rich text with optional auto-shrink and EU INCO allergen formatting.
+    RichText(RichTextLayer),
+    /// 1D linear barcode (`gs1_128`, `itf14`, `ean13`, `code128_raw`).
+    #[serde(rename = "barcode_1d")]
+    Barcode1d(Barcode1dLayer),
+    /// 2D matrix barcode (`gs1_datamatrix`, `gs1_digital_link_qr`, `qr_raw`).
+    #[serde(rename = "barcode_2d")]
+    Barcode2d(Barcode2dLayer),
+    /// Rectangular frame or filled box.
+    ShapeBox(ShapeBoxLayer),
+    /// Straight divider or rule line.
+    Line(LineLayer),
+    /// Monochrome logo, certification mark, or dithered raster graphic.
+    MonochromeGraphic(MonochromeGraphicLayer),
+    /// Dynamic multi-column data table.
+    DynamicTable(DynamicTableLayer),
+}
+
+impl Layer {
+    /// Returns the stable `layer_id` of this layer.
+    #[must_use]
+    pub fn layer_id(&self) -> &str {
+        match self {
+            Self::RichText(layer) => &layer.layer_id,
+            Self::Barcode1d(layer) => &layer.layer_id,
+            Self::Barcode2d(layer) => &layer.layer_id,
+            Self::ShapeBox(layer) => &layer.layer_id,
+            Self::Line(layer) => &layer.layer_id,
+            Self::MonochromeGraphic(layer) => &layer.layer_id,
+            Self::DynamicTable(layer) => &layer.layer_id,
+        }
+    }
+}
