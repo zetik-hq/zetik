@@ -13,6 +13,7 @@ mod fragment;
 mod id;
 mod layer;
 mod rfid;
+mod validate;
 mod variable;
 
 #[doc(inline)]
@@ -35,5 +36,10 @@ pub use layer::{
 };
 #[doc(inline)]
 pub use rfid::{RfidConfig, RfidScheme};
+#[doc(inline)]
+pub use validate::{
+    INCO_SMALL_PACKAGE_MAX_AREA_UM2, INCO_SMALL_PACKAGE_MIN_FONT_UM, INCO_STANDARD_MIN_FONT_UM,
+    ValidationCode, ValidationDiagnostic, ValidationProfile, ValidationReport, ValidationSeverity,
+};
 #[doc(inline)]
 pub use variable::VariableSpec;
