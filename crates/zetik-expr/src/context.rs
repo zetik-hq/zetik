@@ -1,0 +1,105 @@
+//! Pure deterministic evaluation context and anti-counterfeit tag hook for `zetik-expr`.
+
+// Rust guideline compliant 2026-10-09
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
+
+use crate::value::Value;
+
+/// Default maximum evaluation fuel budget per [`Expression::eval`](crate::Expression::eval) call.
+///
+/// Chosen as `10_000` steps so complex multi-branch label formulas evaluate freely
+/// while guaranteeing bounded execution time on native and WebAssembly runtimes.
+pub const DEFAULT_MAX_FUEL: u64 = 10_000;
+
+/// Hook for computing deterministic anti-counterfeit tags in `kmac_tag(...)` expressions.
+///
+/// Implementations live outside `zetik-expr` (for example in an adapter wrapping
+/// `zetik-crypto`) so `zetik-expr` remains a pure leaf crate with zero
+/// cryptographic dependencies.
+pub trait AntiCounterfeitTagProvider: Send + Sync + fmt::Debug {
+    /// Computes an anti-counterfeit tag string for `payload` and optional `purpose`.
+    ///
+    /// # Errors
+    /// Returns a diagnostic message string if tag computation fails.
+    fn compute_tag(&self, payload: &str, purpose: Option<&str>) -> Result<String, String>;
+}
+
+/// Pure, deterministic evaluation context with zero OS clock, filesystem, or network access.
+#[derive(Debug, Clone)]
+pub struct EvalContext {
+    variables: BTreeMap<String, Value>,
+    max_fuel: u64,
+    tag_provider: Option<Arc<dyn AntiCounterfeitTagProvider>>,
+}
+
+impl Default for EvalContext {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EvalContext {
+    /// Creates an empty [`EvalContext`] using [`DEFAULT_MAX_FUEL`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            variables: BTreeMap::new(),
+            max_fuel: DEFAULT_MAX_FUEL,
+            tag_provider: None,
+        }
+    }
+
+    /// Inserts or replaces a typed variable and returns the updated context.
+    #[must_use]
+    pub fn with_var(mut self, name: impl Into<String>, value: impl Into<Value>) -> Self {
+        self.variables.insert(name.into(), value.into());
+        self
+    }
+
+    /// Inserts or replaces a typed variable in place.
+    pub fn set_var(&mut self, name: impl Into<String>, value: impl Into<Value>) {
+        self.variables.insert(name.into(), value.into());
+    }
+
+    /// Looks up a variable by `name`.
+    #[must_use]
+    pub fn get_var(&self, name: &str) -> Option<&Value> {
+        self.variables.get(name)
+    }
+
+    /// Sets the maximum evaluation fuel budget and returns the updated context.
+    #[must_use]
+    pub const fn with_max_fuel(mut self, max_fuel: u64) -> Self {
+        self.max_fuel = max_fuel;
+        self
+    }
+
+    /// Returns the configured maximum evaluation fuel budget.
+    #[must_use]
+    pub const fn max_fuel(&self) -> u64 {
+        self.max_fuel
+    }
+
+    /// Attaches an [`AntiCounterfeitTagProvider`] for `kmac_tag(...)` calls.
+    #[must_use]
+    pub fn with_tag_provider(
+        mut self,
+        provider: impl AntiCounterfeitTagProvider + 'static,
+    ) -> Self {
+        self.tag_provider = Some(Arc::new(provider));
+        self
+    }
+
+    /// Returns `true` if an [`AntiCounterfeitTagProvider`] is configured.
+    #[must_use]
+    pub fn has_tag_provider(&self) -> bool {
+        self.tag_provider.is_some()
+    }
+
+    pub(crate) fn tag_provider(&self) -> Option<&dyn AntiCounterfeitTagProvider> {
+        self.tag_provider.as_deref()
+    }
+}
