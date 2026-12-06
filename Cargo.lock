@@ -789,6 +789,9 @@ version = "0.1.0"
 [[package]]
 name = "zetik-expr"
 version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
 
 [[package]]
 name = "zetik-gs1"
