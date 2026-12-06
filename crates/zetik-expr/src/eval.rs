@@ -7,8 +7,10 @@ use std::fmt::Write as _;
 
 use crate::ast::{BinaryOp, ExprNode, Expression, UnaryOp};
 use crate::context::EvalContext;
+use crate::date::{CivilDate, DateUnit};
 use crate::decimal::{FixedDecimal, RoundingMode};
 use crate::error::ExprError;
+use crate::holiday::{CountryCode, RollDirection};
 use crate::value::Value;
 
 /// Default fractional scale used by the DSL `/` operator on [`FixedDecimal`] operands.
@@ -165,6 +167,15 @@ impl Evaluator<'_> {
             "abs" => eval_abs(&evaluated),
             "min" => eval_min_max(name, &evaluated, true),
             "max" => eval_min_max(name, &evaluated, false),
+            "date" => eval_date(&evaluated),
+            "today" => self.eval_today(&evaluated),
+            "date_add" => eval_date_add(&evaluated),
+            "date_sub" => eval_date_sub(&evaluated),
+            "date_diff" => eval_date_diff(&evaluated),
+            "end_of_month" => eval_end_of_month(&evaluated),
+            "roll_business_day" => self.eval_roll_business_day(&evaluated),
+            "is_holiday" => self.eval_is_holiday(&evaluated),
+            "weekday" => eval_weekday(&evaluated),
             "kmac_tag" => self.eval_kmac_tag(&evaluated),
             _ => Err(ExprError::UnknownFunction {
                 name: name.to_owned(),
@@ -205,6 +216,65 @@ impl Evaluator<'_> {
             .compute_tag(payload, purpose)
             .map_err(|message| ExprError::TagProviderFailed { message })?;
         Ok(Value::Str(tag))
+    }
+
+    fn eval_today(&self, args: &[Value]) -> Result<Value, ExprError> {
+        if !args.is_empty() {
+            return Err(ExprError::InvalidArgumentCount {
+                function: "today".to_owned(),
+                expected: "0".to_owned(),
+                actual: args.len(),
+            });
+        }
+        self.ctx
+            .reference_date()
+            .map(Value::Date)
+            .ok_or_else(|| ExprError::InvalidArgument {
+                function: "today".to_owned(),
+                message: "no reference_date configured on EvalContext".to_owned(),
+            })
+    }
+
+    fn eval_roll_business_day(&self, args: &[Value]) -> Result<Value, ExprError> {
+        if args.is_empty() || args.len() > 3 {
+            return Err(ExprError::InvalidArgumentCount {
+                function: "roll_business_day".to_owned(),
+                expected: "1 to 3".to_owned(),
+                actual: args.len(),
+            });
+        }
+        let date = expect_date(&args[0])?;
+        let country = if args.len() >= 2 {
+            parse_optional_country_arg(&args[1])?
+        } else {
+            None
+        };
+        let direction = if args.len() == 3 {
+            parse_roll_direction_arg(&args[2])?
+        } else {
+            RollDirection::PreviousBusinessDay
+        };
+        let calendar = self.ctx.holiday_calendar(country);
+        date.roll_business_day(&calendar, direction)
+            .map(Value::Date)
+    }
+
+    fn eval_is_holiday(&self, args: &[Value]) -> Result<Value, ExprError> {
+        if args.len() != 1 && args.len() != 2 {
+            return Err(ExprError::InvalidArgumentCount {
+                function: "is_holiday".to_owned(),
+                expected: "1 or 2".to_owned(),
+                actual: args.len(),
+            });
+        }
+        let date = expect_date(&args[0])?;
+        let country = if args.len() == 2 {
+            parse_optional_country_arg(&args[1])?
+        } else {
+            None
+        };
+        let calendar = self.ctx.holiday_calendar(country);
+        Ok(Value::Bool(calendar.is_holiday(date)))
     }
 }
 
@@ -261,6 +331,7 @@ fn values_equal(lhs: &Value, rhs: &Value) -> Result<bool, ExprError> {
         (Value::Decimal(a), Value::Decimal(b)) => Ok(a == b),
         (Value::Int(a), Value::Decimal(b)) => Ok(&FixedDecimal::from_int(*a) == b),
         (Value::Decimal(a), Value::Int(b)) => Ok(a == &FixedDecimal::from_int(*b)),
+        (Value::Date(a), Value::Date(b)) => Ok(a == b),
         (Value::Str(a), Value::Str(b)) => Ok(a == b),
         _ => Err(ExprError::TypeMismatch {
             expected: lhs.type_name().to_owned(),
@@ -275,6 +346,7 @@ fn compare_values(lhs: &Value, rhs: &Value) -> Result<Ordering, ExprError> {
         (Value::Decimal(a), Value::Decimal(b)) => Ok(a.cmp(b)),
         (Value::Int(a), Value::Decimal(b)) => Ok(FixedDecimal::from_int(*a).cmp(b)),
         (Value::Decimal(a), Value::Int(b)) => Ok(a.cmp(&FixedDecimal::from_int(*b))),
+        (Value::Date(a), Value::Date(b)) => Ok(a.cmp(b)),
         (Value::Str(a), Value::Str(b)) => Ok(a.cmp(b)),
         _ => Err(ExprError::TypeMismatch {
             expected: "comparable operands of matching type".to_owned(),
@@ -322,8 +394,9 @@ fn eval_sub(lhs: &Value, rhs: &Value) -> Result<Value, ExprError> {
         (Value::Decimal(a), Value::Int(b)) => a
             .checked_sub(FixedDecimal::from_int(*b))
             .map(Value::Decimal),
+        (Value::Date(a), Value::Date(b)) => Ok(Value::Int(b.days_until(*a))),
         _ => Err(ExprError::TypeMismatch {
-            expected: "numeric operands".to_owned(),
+            expected: "numeric or date operands".to_owned(),
             actual: format!("{} and {}", lhs.type_name(), rhs.type_name()),
         }),
     }
@@ -554,4 +627,167 @@ fn eval_min_max(name: &str, args: &[Value], is_min: bool) -> Result<Value, ExprE
     } else {
         Ok(args[1].clone())
     }
+}
+
+fn expect_date(value: &Value) -> Result<CivilDate, ExprError> {
+    value.as_date().ok_or_else(|| ExprError::TypeMismatch {
+        expected: "date".to_owned(),
+        actual: value.type_name().to_owned(),
+    })
+}
+
+fn expect_int(value: &Value) -> Result<i64, ExprError> {
+    value.as_int().ok_or_else(|| ExprError::TypeMismatch {
+        expected: "int".to_owned(),
+        actual: value.type_name().to_owned(),
+    })
+}
+
+fn parse_date_unit_arg(function: &str, value: &Value) -> Result<DateUnit, ExprError> {
+    let Some(unit) = value.as_str() else {
+        return Err(ExprError::TypeMismatch {
+            expected: "string".to_owned(),
+            actual: value.type_name().to_owned(),
+        });
+    };
+    match unit {
+        "day" | "days" => Ok(DateUnit::Days),
+        "month" | "months" => Ok(DateUnit::Months),
+        "year" | "years" => Ok(DateUnit::Years),
+        other => Err(ExprError::InvalidArgument {
+            function: function.to_owned(),
+            message: format!("unknown date unit `{other}`; expected `days`, `months`, or `years`"),
+        }),
+    }
+}
+
+fn parse_optional_country_arg(value: &Value) -> Result<Option<CountryCode>, ExprError> {
+    let Some(code) = value.as_str() else {
+        return Err(ExprError::TypeMismatch {
+            expected: "string".to_owned(),
+            actual: value.type_name().to_owned(),
+        });
+    };
+    if code.trim().is_empty() {
+        return Ok(None);
+    }
+    CountryCode::parse(code).map(Some)
+}
+
+fn parse_roll_direction_arg(value: &Value) -> Result<RollDirection, ExprError> {
+    let Some(dir) = value.as_str() else {
+        return Err(ExprError::TypeMismatch {
+            expected: "string".to_owned(),
+            actual: value.type_name().to_owned(),
+        });
+    };
+    match dir {
+        "previous" | "previous_business_day" => Ok(RollDirection::PreviousBusinessDay),
+        "next" | "next_business_day" => Ok(RollDirection::NextBusinessDay),
+        other => Err(ExprError::InvalidArgument {
+            function: "roll_business_day".to_owned(),
+            message: format!("unknown roll direction `{other}`; expected `previous` or `next`"),
+        }),
+    }
+}
+
+fn eval_date(args: &[Value]) -> Result<Value, ExprError> {
+    match args.len() {
+        1 => {
+            let Some(iso) = args[0].as_str() else {
+                return Err(ExprError::TypeMismatch {
+                    expected: "string".to_owned(),
+                    actual: args[0].type_name().to_owned(),
+                });
+            };
+            CivilDate::parse(iso).map(Value::Date)
+        }
+        3 => {
+            let y = expect_int(&args[0])?;
+            let m = expect_int(&args[1])?;
+            let d = expect_int(&args[2])?;
+            let year = i32::try_from(y).map_err(|_| ExprError::InvalidDate {
+                input: format!("{y}-{m}-{d}"),
+            })?;
+            let month = u8::try_from(m).map_err(|_| ExprError::InvalidDate {
+                input: format!("{y}-{m}-{d}"),
+            })?;
+            let day = u8::try_from(d).map_err(|_| ExprError::InvalidDate {
+                input: format!("{y}-{m}-{d}"),
+            })?;
+            CivilDate::new(year, month, day).map(Value::Date)
+        }
+        actual => Err(ExprError::InvalidArgumentCount {
+            function: "date".to_owned(),
+            expected: "1 or 3".to_owned(),
+            actual,
+        }),
+    }
+}
+
+fn eval_date_add(args: &[Value]) -> Result<Value, ExprError> {
+    if args.len() != 3 {
+        return Err(ExprError::InvalidArgumentCount {
+            function: "date_add".to_owned(),
+            expected: "3".to_owned(),
+            actual: args.len(),
+        });
+    }
+    let date = expect_date(&args[0])?;
+    let amount = expect_int(&args[1])?;
+    let unit = parse_date_unit_arg("date_add", &args[2])?;
+    date.add(amount, unit).map(Value::Date)
+}
+
+fn eval_date_sub(args: &[Value]) -> Result<Value, ExprError> {
+    if args.len() != 3 {
+        return Err(ExprError::InvalidArgumentCount {
+            function: "date_sub".to_owned(),
+            expected: "3".to_owned(),
+            actual: args.len(),
+        });
+    }
+    let date = expect_date(&args[0])?;
+    let amount = expect_int(&args[1])?
+        .checked_neg()
+        .ok_or(ExprError::ArithmeticOverflow)?;
+    let unit = parse_date_unit_arg("date_sub", &args[2])?;
+    date.add(amount, unit).map(Value::Date)
+}
+
+fn eval_date_diff(args: &[Value]) -> Result<Value, ExprError> {
+    if args.len() != 2 {
+        return Err(ExprError::InvalidArgumentCount {
+            function: "date_diff".to_owned(),
+            expected: "2".to_owned(),
+            actual: args.len(),
+        });
+    }
+    let end = expect_date(&args[0])?;
+    let start = expect_date(&args[1])?;
+    Ok(Value::Int(start.days_until(end)))
+}
+
+fn eval_end_of_month(args: &[Value]) -> Result<Value, ExprError> {
+    if args.len() != 1 {
+        return Err(ExprError::InvalidArgumentCount {
+            function: "end_of_month".to_owned(),
+            expected: "1".to_owned(),
+            actual: args.len(),
+        });
+    }
+    let date = expect_date(&args[0])?;
+    Ok(Value::Date(date.end_of_month()))
+}
+
+fn eval_weekday(args: &[Value]) -> Result<Value, ExprError> {
+    if args.len() != 1 {
+        return Err(ExprError::InvalidArgumentCount {
+            function: "weekday".to_owned(),
+            expected: "1".to_owned(),
+            actual: args.len(),
+        });
+    }
+    let date = expect_date(&args[0])?;
+    Ok(Value::Int(i64::from(date.weekday().iso_number())))
 }

@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+use crate::date::CivilDate;
 use crate::decimal::FixedDecimal;
 
 /// Typed value stored in [`EvalContext`](crate::EvalContext) or returned by [`Expression::eval`](crate::Expression::eval).
@@ -16,6 +17,8 @@ pub enum Value {
     Int(i64),
     /// Deterministic float-free fixed-point decimal value.
     Decimal(FixedDecimal),
+    /// Proleptic Gregorian civil calendar date.
+    Date(CivilDate),
     /// UTF-8 string value.
     Str(String),
 }
@@ -28,6 +31,7 @@ impl Value {
             Self::Bool(_) => "bool",
             Self::Int(_) => "int",
             Self::Decimal(_) => "decimal",
+            Self::Date(_) => "date",
             Self::Str(_) => "string",
         }
     }
@@ -59,6 +63,15 @@ impl Value {
         }
     }
 
+    /// Returns the inner civil date when this value is [`Value::Date`].
+    #[must_use]
+    pub const fn as_date(&self) -> Option<CivilDate> {
+        match self {
+            Self::Date(d) => Some(*d),
+            _ => None,
+        }
+    }
+
     /// Returns the inner string slice when this value is [`Value::Str`].
     #[must_use]
     pub fn as_str(&self) -> Option<&str> {
@@ -75,6 +88,7 @@ impl fmt::Display for Value {
             Self::Bool(b) => write!(f, "{b}"),
             Self::Int(n) => write!(f, "{n}"),
             Self::Decimal(d) => write!(f, "{d}"),
+            Self::Date(d) => write!(f, "{d}"),
             Self::Str(s) => f.write_str(s),
         }
     }
@@ -95,6 +109,12 @@ impl From<i64> for Value {
 impl From<FixedDecimal> for Value {
     fn from(value: FixedDecimal) -> Self {
         Self::Decimal(value)
+    }
+}
+
+impl From<CivilDate> for Value {
+    fn from(value: CivilDate) -> Self {
+        Self::Date(value)
     }
 }
 
