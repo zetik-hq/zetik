@@ -91,4 +91,15 @@ pub enum Gs1Error {
         /// Human-readable description of the component violation.
         reason: String,
     },
+
+    /// AI `91` authentication tag input or Base32 Crockford syntax was invalid.
+    #[error("invalid AI 91 authentication tag: {reason}")]
+    InvalidAuthTag {
+        /// Human-readable reason the authentication tag or signing input is invalid.
+        reason: String,
+    },
+
+    /// Constant-time `KMAC256` verification of an AI `91` authentication tag failed.
+    #[error("AI 91 authentication tag verification failed")]
+    AuthTagVerificationFailed,
 }
