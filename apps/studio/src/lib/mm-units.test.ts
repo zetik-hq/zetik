@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatUmToMmInput, parseMmToUm } from "./mm-units.js";
+import { formatUmToMmInput, mmNumberToUm, parseMmToUm } from "./mm-units.js";
 
 describe("mm-units deterministic decimal-to-micrometer conversion", () => {
   it("converts exact millimeter strings to integer micrometers without floating-point drift", () => {
@@ -42,5 +42,14 @@ describe("mm-units deterministic decimal-to-micrometer conversion", () => {
     expect(formatUmToMmInput(250)).toBe("0.25");
     expect(formatUmToMmInput(100_000)).toBe("100");
     expect(formatUmToMmInput(-4_250)).toBe("-4.25");
+  });
+
+  it("converts finite numeric millimeter values to exact integer micrometers and guards non-finite inputs", () => {
+    expect(mmNumberToUm(0)).toBe(0);
+    expect(mmNumberToUm(1.5)).toBe(1_500);
+    expect(mmNumberToUm(-0.5)).toBe(-500);
+    expect(mmNumberToUm(8.5)).toBe(8_500);
+    expect(mmNumberToUm(Number.NaN)).toBe(0);
+    expect(mmNumberToUm(Number.POSITIVE_INFINITY)).toBe(0);
   });
 });

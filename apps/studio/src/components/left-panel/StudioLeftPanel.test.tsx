@@ -107,6 +107,65 @@ describe("Studio Left Panel & 25-Template Gallery (#39)", () => {
     wasmClient.dispose();
   });
 
+  it("prevents moving, resizing, editing, or deleting layers of a locked Master Fragment until unlocked", async () => {
+    const user = userEvent.setup();
+    const wasmClient = createFakeWasmClient();
+
+    render(<StudioApp wasmClient={wasmClient} initialLocale="en" initialTheme="light" />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("studio-left-panel")).toBeInTheDocument();
+    });
+
+    // Legal Address Block is locked by default; insert it onto the canvas.
+    await user.click(screen.getByRole("tab", { name: /Fragments/i }));
+    const legalCard = screen.getByTestId("master-fragment-legal_address");
+    expect(within(legalCard).getByTestId("fragment-lock-legal_address")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await user.click(within(legalCard).getByTestId("fragment-insert-legal_address"));
+
+    const frameLayer = await screen.findByTestId("layer-overlay-legal_address/frame");
+    expect(frameLayer).toHaveAttribute("data-locked", "true");
+    const initialX = frameLayer.getAttribute("data-x-um");
+
+    // Select the locked layer: no resize handles, locked banner shown in right inspector, inputs disabled.
+    await user.click(frameLayer);
+    expect(screen.queryByTestId("resize-handle-se")).not.toBeInTheDocument();
+    expect(screen.getByTestId("inspector-locked-fragment-banner")).toBeInTheDocument();
+    expect(screen.getByTestId("inspector-input-x-mm")).toBeDisabled();
+
+    // Keyboard nudge and Delete must be blocked while locked.
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByTestId("layer-overlay-legal_address/frame")).toHaveAttribute(
+      "data-x-um",
+      initialX,
+    );
+    fireEvent.keyDown(window, { key: "Delete" });
+    expect(screen.getByTestId("layer-overlay-legal_address/frame")).toBeInTheDocument();
+
+    // Unlock the fragment -> layer becomes movable, resizable, editable, and deletable.
+    await user.click(within(legalCard).getByTestId("fragment-lock-legal_address"));
+    expect(screen.getByTestId("layer-overlay-legal_address/frame")).toHaveAttribute(
+      "data-locked",
+      "false",
+    );
+    expect(screen.queryByTestId("inspector-locked-fragment-banner")).not.toBeInTheDocument();
+    expect(screen.getByTestId("resize-handle-se")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByTestId("layer-overlay-legal_address/frame")).toHaveAttribute(
+      "data-x-um",
+      String(Number(initialX) + 1_000),
+    );
+
+    fireEvent.keyDown(window, { key: "Delete" });
+    expect(screen.queryByTestId("layer-overlay-legal_address/frame")).not.toBeInTheDocument();
+
+    wasmClient.dispose();
+  });
+
   it("defines, edits, binds to a selected layer, and removes typed ERP variables", async () => {
     const user = userEvent.setup();
     const wasmClient = createFakeWasmClient();

@@ -68,6 +68,7 @@ describe("exporters (ZPL II, TSPL2, SBPL, DPL, PDF/A-2b)", () => {
         "Cold Chain Palette",
         form,
         downloader,
+        "2026-12-07",
       );
 
       expect(result.byteLength).toBeGreaterThan(0);
@@ -77,6 +78,9 @@ describe("exporters (ZPL II, TSPL2, SBPL, DPL, PDF/A-2b)", () => {
     }
 
     expect(compileSpy).toHaveBeenCalledTimes(5);
+    for (const call of compileSpy.mock.calls) {
+      expect(call[2]?.reference_date).toBe("2026-12-07");
+    }
     expect(downloader).toHaveBeenCalledTimes(5);
     wasmClient.dispose();
   });

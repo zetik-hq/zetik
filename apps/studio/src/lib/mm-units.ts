@@ -81,3 +81,15 @@ export function formatUmToMmInput(um: number): string {
   const frac = String(rem).padStart(3, "0").replace(/0+$/, "");
   return `${sign}${whole}.${frac}`;
 }
+
+/**
+ * Converts a finite numeric millimeter value into integer micrometers (`1 mm = 1,000 µm`),
+ * delegating through `parseMmToUm` to avoid IEEE-754 decimal multiplication drift.
+ * Non-finite inputs return `0`.
+ */
+export function mmNumberToUm(mm: number): number {
+  if (!Number.isFinite(mm)) {
+    return 0;
+  }
+  return parseMmToUm(mm.toFixed(6)) ?? 0;
+}

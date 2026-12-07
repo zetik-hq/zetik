@@ -12,8 +12,15 @@ export {
   type StudioTopBarProps,
 } from "./components/StudioTopBar.js";
 export { DiagnosticsDrawer } from "./components/DiagnosticsDrawer.js";
-export { LeftPanelSlot } from "./components/LeftPanelSlot.js";
-export { RightInspectorSlot } from "./components/RightInspectorSlot.js";
+export {
+  StudioLeftPanel,
+  StudioLeftPanel as LeftPanelSlot,
+} from "./components/left-panel/StudioLeftPanel.js";
+export {
+  RightInspectorPanel,
+  RightInspectorPanel as RightInspectorSlot,
+  type RightInspectorPanelProps,
+} from "./components/right-inspector/RightInspectorPanel.js";
 export {
   BASE_PX_PER_MM,
   ThermalCanvasViewport,
@@ -24,6 +31,7 @@ export {
   MIN_ZOOM,
   ZOOM_STEP,
   createStudioStore,
+  isLayerLocked,
   type DocumentStatus,
   type StudioInitialState,
   type StudioState,

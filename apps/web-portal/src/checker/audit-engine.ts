@@ -165,8 +165,8 @@ function extractIncoPreCheck(
 export async function runReadinessAudit(
   wasmClient: WasmClient,
   parsed: ParsedCheckerInput,
+  referenceDate: string = new Date().toISOString().slice(0, 10),
 ): Promise<ReadinessAuditResult> {
-  const referenceDate = new Date().toISOString().slice(0, 10);
 
   // 1. GS1 syntax + Sunrise 2027 & EU Battery Passport string audits
   // Executed sequentially on the same channel so latest-wins cancellation does not abort the first call.

@@ -3,10 +3,12 @@ import {
   IR_HANDOFF_PREFIX,
   MAX_HANDOFF_FRAGMENT_LENGTH,
   buildStudioHandoffUrl,
+  decodeIrHandoffEnvelope,
   decodeIrHandoffFragment,
   encodeIrHandoffFragment,
+  extractIrHashParam,
 } from "./ir-handoff.js";
-import { SAMPLE_LABEL_DOCUMENT } from "./sample.js";
+import { SAMPLE_LABEL_DATA, SAMPLE_LABEL_DOCUMENT } from "./sample.js";
 import type { LabelDocument } from "./types.js";
 
 describe("IR #ir= URL fragment handoff codec", () => {
@@ -48,5 +50,21 @@ describe("IR #ir= URL fragment handoff codec", () => {
     const invalidDocJson = JSON.stringify({ not_a_label: true });
     const badFragment = await encodeIrHandoffFragment(invalidDocJson as unknown as LabelDocument);
     await expect(decodeIrHandoffFragment(badFragment.fragment)).rejects.toThrow(/LabelDocument/i);
+  });
+
+  it("preserves { document, sampleData, name } envelopes and multi-parameter hashes", async () => {
+    const encoded = await encodeIrHandoffFragment({
+      document: SAMPLE_LABEL_DOCUMENT,
+      sampleData: SAMPLE_LABEL_DATA,
+      name: "Sunrise 2027 Checker Export",
+    });
+
+    const multiParamHash = `#source=checker&${encoded.fragment.slice(1)}&mode=edit`;
+    expect(extractIrHashParam(multiParamHash)).toBe(encoded.fragment.slice(IR_HANDOFF_PREFIX.length));
+
+    const envelope = await decodeIrHandoffEnvelope(multiParamHash);
+    expect(envelope.document).toEqual(SAMPLE_LABEL_DOCUMENT);
+    expect(envelope.sampleData).toEqual(SAMPLE_LABEL_DATA);
+    expect(envelope.name).toBe("Sunrise 2027 Checker Export");
   });
 });

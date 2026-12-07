@@ -6,6 +6,8 @@ import {
 } from "./domain-components.js";
 import {
   DEFAULT_MASTER_FRAGMENTS,
+  buildCanonicalFragmentPayload,
+  computeFragmentCommitId,
   createMasterFragment,
   insertFragmentIntoDocument,
 } from "./master-fragments.js";
@@ -72,10 +74,21 @@ describe("domain-components, master-fragments & erp-variables", () => {
     }
   });
 
-  it("authors, locks, and inserts Master Fragments preserving FragmentInclusion and prefixed relative layers", () => {
+  it("authors, locks, and inserts Master Fragments preserving real SHA-512 FragmentInclusion and prefixed relative layers", async () => {
     expect(DEFAULT_MASTER_FRAGMENTS.length).toBeGreaterThanOrEqual(3);
 
-    const custom = createMasterFragment({
+    // NIST FIPS 180-4 SHA-512("abc") independent reference vector
+    expect(await computeFragmentCommitId("abc")).toBe(
+      "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+    );
+
+    // Every built-in Master Fragment carries the exact SHA-512 digest of its canonical payload.
+    for (const builtin of DEFAULT_MASTER_FRAGMENTS) {
+      const expectedDigest = await computeFragmentCommitId(buildCanonicalFragmentPayload(builtin));
+      expect(builtin.commitId).toBe(expectedDigest);
+    }
+
+    const custom = await createMasterFragment({
       name: "EU Importer Block",
       alias: "eu_importer",
       widthMm: 45,
@@ -86,6 +99,9 @@ describe("domain-components, master-fragments & erp-variables", () => {
 
     expect(custom.locked).toBe(true);
     expect(custom.commitId).toMatch(/^[0-9a-f]{128}$/);
+    expect(custom.commitId).toBe(
+      await computeFragmentCommitId(buildCanonicalFragmentPayload(custom)),
+    );
     expect(custom.width_um).toBe(45_000);
     expect(custom.height_um).toBe(14_000);
 

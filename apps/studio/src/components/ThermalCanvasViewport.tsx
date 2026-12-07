@@ -22,6 +22,7 @@ import {
   type SnapGuide,
 } from "../lib/geometry.js";
 import { useStudioStore, useStudioStoreApi } from "../store/StudioStoreProvider.js";
+import { isLayerLocked } from "../store/studio-store.js";
 
 /** Base screen pixels per physical millimeter at 100% zoom. */
 export const BASE_PX_PER_MM = 4;
@@ -84,6 +85,8 @@ export function ThermalCanvasViewport() {
   const { t } = useI18n(STUDIO_DICTIONARY);
   const storeApi = useStudioStoreApi();
   const document = useStudioStore((s) => s.document);
+  const masterFragments = useStudioStore((s) => s.masterFragments);
+  const lockedFragmentAliases = useStudioStore((s) => s.lockedFragmentAliases);
   const dpi = useStudioStore((s) => s.dpi);
   const zoom = useStudioStore((s) => s.zoom);
   const snapToGrid = useStudioStore((s) => s.snapToGrid);
@@ -154,7 +157,9 @@ export function ThermalCanvasViewport() {
         );
         setSnapGuides(snap.guides);
 
-        const selectedSet = new Set(state.selectedLayerIds);
+        const selectedSet = new Set(
+          state.selectedLayerIds.filter((id) => !isLayerLocked(state, id)),
+        );
         state.updateDocumentTransient((doc) => ({
           ...doc,
           layers: interaction.baseLayers.map((layer) =>
@@ -196,13 +201,23 @@ export function ThermalCanvasViewport() {
   const startLayerDrag = (event: React.PointerEvent, layer: LabelLayer) => {
     event.stopPropagation();
     const state = storeApi.getState();
+    const clickedLocked = isLayerLocked(state, layer.layer_id);
     const alreadySelected = state.selectedLayerIds.includes(layer.layer_id);
-    if (!alreadySelected || event.shiftKey) {
+    if (!alreadySelected || event.shiftKey || (clickedLocked && state.selectedLayerIds.length > 1)) {
       selectLayer(layer.layer_id, event.shiftKey);
     }
 
     const updatedState = storeApi.getState();
-    const selectedSet = new Set(updatedState.selectedLayerIds);
+    if (clickedLocked) {
+      return;
+    }
+    const movableIds = updatedState.selectedLayerIds.filter(
+      (id) => !isLayerLocked(updatedState, id),
+    );
+    if (movableIds.length === 0) {
+      return;
+    }
+    const selectedSet = new Set(movableIds);
     const otherBounds = updatedState.document.layers
       .filter((item) => !selectedSet.has(item.layer_id))
       .map((item) => getLayerBoundsUm(item));
@@ -227,6 +242,9 @@ export function ThermalCanvasViewport() {
   ) => {
     event.stopPropagation();
     const state = storeApi.getState();
+    if (isLayerLocked(state, layer.layer_id)) {
+      return;
+    }
     state.beginGesture();
     interactionRef.current = {
       kind: "resize",
@@ -239,6 +257,11 @@ export function ThermalCanvasViewport() {
       baseLayer: structuredClone(layer),
     };
   };
+
+  const lockState = { document, masterFragments, lockedFragmentAliases };
+  const allSelectedLocked =
+    selectedLayerIds.length > 0 &&
+    selectedLayerIds.every((id) => isLayerLocked(lockState, id));
 
   const quietZones: OverlayBox[] = (previewFrame?.overlays ?? []).filter(
     (overlay) => overlay.kind === "quiet_zone",
@@ -323,6 +346,7 @@ export function ThermalCanvasViewport() {
                 type="button"
                 size="sm"
                 variant="secondary"
+                disabled={allSelectedLocked}
                 onClick={deleteSelectedLayers}
                 className="h-7 gap-1 px-2"
               >
@@ -581,6 +605,7 @@ export function ThermalCanvasViewport() {
               {document.layers.map((layer) => {
                 const bounds = getLayerBoundsUm(layer);
                 const isSelected = selectedLayerIds.includes(layer.layer_id);
+                const isLocked = isLayerLocked(lockState, layer.layer_id);
                 const leftPx = bounds.x_um * pxPerUm;
                 const topPx = bounds.y_um * pxPerUm;
                 const widthPx = Math.max(8, bounds.width_um * pxPerUm);
@@ -592,6 +617,7 @@ export function ThermalCanvasViewport() {
                     data-testid={`layer-overlay-${layer.layer_id}`}
                     data-layer-id={layer.layer_id}
                     data-selected={isSelected ? "true" : "false"}
+                    data-locked={isLocked ? "true" : "false"}
                     data-x-um={bounds.x_um}
                     data-y-um={bounds.y_um}
                     data-width-um={bounds.width_um}
@@ -607,9 +633,13 @@ export function ThermalCanvasViewport() {
                         selectLayer(layer.layer_id, event.shiftKey);
                       }
                     }}
-                    className={`pointer-events-auto absolute cursor-move transition-colors ${
+                    className={`pointer-events-auto absolute transition-colors ${
+                      isLocked ? "cursor-not-allowed" : "cursor-move"
+                    } ${
                       isSelected
-                        ? "border-2 border-[var(--color-thermal-orange)] bg-[var(--color-thermal-orange)]/5"
+                        ? isLocked
+                          ? "border-2 border-[var(--color-industrial-amber)] bg-[var(--color-industrial-amber)]/10"
+                          : "border-2 border-[var(--color-thermal-orange)] bg-[var(--color-thermal-orange)]/5"
                         : "border border-transparent hover:border-[#0f172a]/35"
                     }`}
                     style={{
@@ -621,22 +651,29 @@ export function ThermalCanvasViewport() {
                   >
                     {isSelected && (
                       <>
-                        <span className="pointer-events-none absolute -top-5 left-0 rounded-[var(--radius-control)] bg-[var(--color-thermal-orange)] px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-white">
-                          {layer.layer_id}
+                        <span
+                          className={`pointer-events-none absolute -top-5 left-0 rounded-[var(--radius-control)] px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-white ${
+                            isLocked
+                              ? "bg-[var(--color-industrial-amber)]"
+                              : "bg-[var(--color-thermal-orange)]"
+                          }`}
+                        >
+                          {isLocked ? `LOCKED: ${layer.layer_id}` : layer.layer_id}
                         </span>
-                        {RESIZE_HANDLES.map(({ handle, xRatio, yRatio, cursor }) => (
-                          <div
-                            key={handle}
-                            data-testid={`resize-handle-${handle}`}
-                            onPointerDown={(event) => startLayerResize(event, layer, handle)}
-                            className="absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-[2px] border border-[var(--color-thermal-orange)] bg-white"
-                            style={{
-                              left: `${xRatio * 100}%`,
-                              top: `${yRatio * 100}%`,
-                              cursor,
-                            }}
-                          />
-                        ))}
+                        {!isLocked &&
+                          RESIZE_HANDLES.map(({ handle, xRatio, yRatio, cursor }) => (
+                            <div
+                              key={handle}
+                              data-testid={`resize-handle-${handle}`}
+                              onPointerDown={(event) => startLayerResize(event, layer, handle)}
+                              className="absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-[2px] border border-[var(--color-thermal-orange)] bg-white"
+                              style={{
+                                left: `${xRatio * 100}%`,
+                                top: `${yRatio * 100}%`,
+                                cursor,
+                              }}
+                            />
+                          ))}
                       </>
                     )}
                   </div>

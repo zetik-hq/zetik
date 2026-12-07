@@ -10,12 +10,15 @@ export interface MasterFragmentRecord {
   alias: string;
   category: MasterFragmentCategory;
   locked: boolean;
+  description?: string;
   width_um: number;
   height_um: number;
   layers: LabelLayer[];
+  updatedAt?: number;
 }
 
 export interface CreateMasterFragmentInput {
+  id?: string;
   name: string;
   alias: string;
   widthMm: number;
@@ -32,25 +35,35 @@ export interface InsertFragmentResult {
   insertedLayerIds: string[];
 }
 
-/**
- * Deterministic 128-char lowercase hex digest (SHA-512 width) for synchronous
- * browser-local Master Fragment pinning (`<id>@<commitId>`).
- */
-export function computeFragmentCommitId(payload: string): string {
-  // 16 independent 32-bit FNV-1a lanes -> 64 bytes -> 128 lowercase hex chars.
-  let hex = "";
-  for (let lane = 0; lane < 16; lane += 1) {
-    let hash = (0x811c9dc5 ^ (lane * 0x9e3779b1)) >>> 0;
-    for (let i = 0; i < payload.length; i += 1) {
-      hash ^= payload.charCodeAt(i) + lane;
-      hash = Math.imul(hash, 0x01000193) >>> 0;
-    }
-    hex += hash.toString(16).padStart(8, "0");
-  }
-  return hex;
+/** Builds the canonical JSON payload hashed by SHA-512 for Master Fragment commit pinning. */
+export function buildCanonicalFragmentPayload(input: {
+  id: string;
+  width_um: number;
+  height_um: number;
+  layers: LabelLayer[];
+}): string {
+  return JSON.stringify({
+    ir_version: "1.0",
+    id: input.id,
+    width_um: input.width_um,
+    height_um: input.height_um,
+    layers: input.layers,
+  });
 }
 
-function sanitizeAlias(raw: string): string {
+/**
+ * Computes a real SHA-512 lowercase hex digest (128 hex chars) via Web Crypto SubtleCrypto
+ * for Master Fragment commit pinning (`<id>@<commitId>`).
+ */
+export async function computeFragmentCommitId(payload: string): Promise<string> {
+  const bytes = new TextEncoder().encode(payload);
+  const digestBuffer = await globalThis.crypto.subtle.digest("SHA-512", bytes);
+  return Array.from(new Uint8Array(digestBuffer), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+export function sanitizeFragmentAlias(raw: string): string {
   const cleaned = raw
     .trim()
     .toLowerCase()
@@ -59,38 +72,17 @@ function sanitizeAlias(raw: string): string {
   return cleaned.length > 0 ? cleaned : "fragment";
 }
 
-function deterministicUuidFromSeed(seed: string): string {
-  const hex = computeFragmentCommitId(seed);
+async function deterministicUuidFromSeed(seed: string): Promise<string> {
+  const hex = await computeFragmentCommitId(seed);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-7${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-function buildFragmentRecord(input: {
-  id: string;
-  name: string;
-  alias: string;
-  category: MasterFragmentCategory;
-  locked: boolean;
-  width_um: number;
-  height_um: number;
-  layers: LabelLayer[];
-}): MasterFragmentRecord {
-  const canonicalPayload = JSON.stringify({
-    ir_version: "1.0",
-    id: input.id,
-    width_um: input.width_um,
-    height_um: input.height_um,
-    layers: input.layers,
-  });
-  return {
-    ...input,
-    commitId: computeFragmentCommitId(canonicalPayload),
-  };
-}
-
-/** Pre-configured industrial Master Fragments available out of the box. */
+/** Pre-configured industrial Master Fragments available out of the box with real SHA-512 digests. */
 export const DEFAULT_MASTER_FRAGMENTS: readonly MasterFragmentRecord[] = [
-  buildFragmentRecord({
+  {
     id: "0195f2c0-7a1b-7000-8000-00000000f001",
+    commitId:
+      "4b8f4afd29b39034705e173669c5120f214795960b27a8e61fbdebeda1b6808258328eb2b372655648091d50f39b94a4e0e2f9047b1948a13c92d1940a4dc936",
     name: "Legal Address Block",
     alias: "legal_address",
     category: "legal",
@@ -123,9 +115,11 @@ export const DEFAULT_MASTER_FRAGMENTS: readonly MasterFragmentRecord[] = [
         rotation: 0,
       },
     ],
-  }),
-  buildFragmentRecord({
+  },
+  {
     id: "0195f2c0-7a1b-7000-8000-00000000f002",
+    commitId:
+      "70566ecb80b05fb5daa1a280ca5124355efc0c2ee849129948cbd932b6d2cf4d7a6ddeb63d0e5ade616f0e7d1c1ce4d370ce8d692169fbe6aa2377eb930625f3",
     name: "CE / Bio / Triman Mark",
     alias: "ce_triman",
     category: "compliance",
@@ -158,9 +152,11 @@ export const DEFAULT_MASTER_FRAGMENTS: readonly MasterFragmentRecord[] = [
         rotation: 0,
       },
     ],
-  }),
-  buildFragmentRecord({
+  },
+  {
     id: "0195f2c0-7a1b-7000-8000-00000000f003",
+    commitId:
+      "ef40c3b44ceb2047b425d5c7e4b7d48e39c418f6f37e3b418bb8e8e170342be5f784c8e84bb607e3d66764d88bf9a4bad19b648b2ca344ba3b69b8bae81a5a45",
     name: "Cold-Chain Handling Block",
     alias: "handling_block",
     category: "handling",
@@ -193,14 +189,16 @@ export const DEFAULT_MASTER_FRAGMENTS: readonly MasterFragmentRecord[] = [
         rotation: 0,
       },
     ],
-  }),
+  },
 ];
 
-/** Authors a new reusable Master Fragment with integer-micrometer geometry and commit digest. */
-export function createMasterFragment(input: CreateMasterFragmentInput): MasterFragmentRecord {
+/** Authors a new reusable Master Fragment with integer-micrometer geometry and real SHA-512 commit digest. */
+export async function createMasterFragment(
+  input: CreateMasterFragmentInput,
+): Promise<MasterFragmentRecord> {
   const widthUm = Math.max(4_000, mmToUm(input.widthMm));
   const heightUm = Math.max(4_000, mmToUm(input.heightMm));
-  const alias = sanitizeAlias(input.alias || input.name);
+  const alias = sanitizeFragmentAlias(input.alias || input.name);
   const escapedText = JSON.stringify(input.text.trim() || input.name.trim() || "FRAGMENT");
   const layers: LabelLayer[] =
     input.layers && input.layers.length > 0
@@ -232,9 +230,20 @@ export function createMasterFragment(input: CreateMasterFragmentInput): MasterFr
           },
         ];
 
-  const id = deterministicUuidFromSeed(`${alias}:${widthUm}:${heightUm}:${escapedText}`);
-  return buildFragmentRecord({
+  const id =
+    input.id ??
+    (await deterministicUuidFromSeed(`${alias}:${widthUm}:${heightUm}:${escapedText}`));
+  const canonicalPayload = buildCanonicalFragmentPayload({
     id,
+    width_um: widthUm,
+    height_um: heightUm,
+    layers,
+  });
+  const commitId = await computeFragmentCommitId(canonicalPayload);
+
+  return {
+    id,
+    commitId,
     name: input.name.trim() || alias,
     alias,
     category: input.category ?? "custom",
@@ -242,7 +251,8 @@ export function createMasterFragment(input: CreateMasterFragmentInput): MasterFr
     width_um: widthUm,
     height_um: heightUm,
     layers,
-  });
+    updatedAt: Date.now(),
+  };
 }
 
 function nextUniqueAlias(baseAlias: string, existingAliases: ReadonlySet<string>): string {
