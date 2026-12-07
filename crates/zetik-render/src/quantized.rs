@@ -3,7 +3,7 @@
 // Rust guideline compliant 2026-10-09
 
 use serde::{Deserialize, Serialize};
-use zetik_ir::{DocumentId, Orientation, TextAlign};
+use zetik_ir::{DitherMode, DocumentId, Orientation, TextAlign};
 
 use crate::bitmap::Bitmap1Bit;
 use crate::font::EmbeddedFontFamily;
@@ -139,6 +139,23 @@ pub struct QuantizedDynamicTable {
     pub raster: Bitmap1Bit,
 }
 
+/// Quantized 1-bit monochrome graphic layer in final post-orientation thermal dot coordinates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuantizedMonochromeGraphic {
+    /// Source IR `layer_id`.
+    pub layer_id: String,
+    /// Asset identifier from `MonochromeGraphicLayer.asset_ref`.
+    pub asset_ref: String,
+    /// Final bounding box in thermal dots.
+    pub bounds: DotRect,
+    /// Dithering algorithm applied during quantification.
+    pub dither_mode: DitherMode,
+    /// Final composed clockwise orientation (layer rotation plus canvas orientation).
+    pub orientation: Orientation,
+    /// Pre-dithered, post-orientation 1-bit monochrome bitmap matching `bounds`.
+    pub bitmap: Bitmap1Bit,
+}
+
 /// Resolved, dot-snapped layer ready for 1-bit rasterization or native printer transpilation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -152,6 +169,8 @@ pub enum QuantizedLayer {
     RichText(QuantizedRichText),
     /// Paginated dynamic table slice with repeated headers and grid borders.
     DynamicTable(QuantizedDynamicTable),
+    /// Pre-dithered 1-bit monochrome graphic block.
+    MonochromeGraphic(QuantizedMonochromeGraphic),
 }
 
 impl QuantizedLayer {
@@ -163,6 +182,7 @@ impl QuantizedLayer {
             Self::Line(l) => &l.layer_id,
             Self::RichText(rt) => &rt.layer_id,
             Self::DynamicTable(dt) => &dt.layer_id,
+            Self::MonochromeGraphic(g) => &g.layer_id,
         }
     }
 }

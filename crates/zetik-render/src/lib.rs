@@ -12,6 +12,7 @@
 
 mod asset;
 mod bitmap;
+mod dither;
 mod error;
 mod font;
 mod geometry;
@@ -19,13 +20,16 @@ mod overlay;
 mod pipeline;
 mod profile;
 mod quantized;
+mod stencil;
 mod table;
 mod text;
 
 #[doc(inline)]
-pub use asset::{AssetResolver, EmptyAssetResolver, ResolvedAsset};
+pub use asset::{AssetResolver, EmptyAssetResolver, GrayImage, ResolvedAsset};
 #[doc(inline)]
 pub use bitmap::{Bitmap1Bit, DEFAULT_INK_RGBA, DEFAULT_MEDIA_RGBA, MAX_BITMAP_DOTS};
+#[doc(inline)]
+pub use dither::{dither_grayscale, quantize_asset_to_bitmap, resize_grayscale};
 #[doc(inline)]
 pub use error::RenderError;
 #[doc(inline)]
@@ -45,7 +49,12 @@ pub use profile::{
 };
 #[doc(inline)]
 pub use quantized::{
-    QuantizedDynamicTable, QuantizedLabel, QuantizedLayer, QuantizedLine, QuantizedRichText,
-    QuantizedShapeBox, QuantizedTableColumn, RenderDiagnostic, RenderDiagnosticCode,
-    RenderDiagnosticSeverity, StyledTextSpan,
+    QuantizedDynamicTable, QuantizedLabel, QuantizedLayer, QuantizedLine,
+    QuantizedMonochromeGraphic, QuantizedRichText, QuantizedShapeBox, QuantizedTableColumn,
+    RenderDiagnostic, RenderDiagnosticCode, RenderDiagnosticSeverity, StyledTextSpan,
+};
+#[doc(inline)]
+pub use stencil::{
+    B3_STENCIL_DEFAULT_SIZE_UM, BUILTIN_B3_STENCIL_URI, BuiltinAssetResolver, render_b3_stencil,
+    render_b3_stencil_for_profile,
 };
