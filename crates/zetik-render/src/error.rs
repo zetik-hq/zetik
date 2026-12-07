@@ -99,6 +99,55 @@ pub enum RenderError {
         reason: String,
     },
 
+    /// Barcode payload or GS1 structure could not be encoded for the symbology.
+    #[error("barcode encoding failed in layer `{layer_id}` ({symbology}): {reason}")]
+    BarcodeEncoding {
+        /// Identifier of the offending barcode layer.
+        layer_id: String,
+        /// Canonical snake-case symbology name.
+        symbology: &'static str,
+        /// Human-readable encoding failure explanation.
+        reason: String,
+    },
+
+    /// Barcode module width falls below the symbology's GS1/ISO normative floor.
+    #[error(
+        "barcode module in layer `{layer_id}` ({symbology}) below normative floor: requested {requested_um} um (snapped {snapped_nm} nm) < min {min_um} um"
+    )]
+    ModuleBelowNormativeFloor {
+        /// Identifier of the offending barcode layer.
+        layer_id: String,
+        /// Canonical snake-case symbology name.
+        symbology: &'static str,
+        /// Requested target module width in micrometers.
+        requested_um: i64,
+        /// Normative minimum module width in micrometers.
+        min_um: i64,
+        /// Snapped module width in nanometers.
+        snapped_nm: i64,
+    },
+
+    /// Barcode symbol and mandatory Quiet Zones exceed the layer bounding box.
+    #[error(
+        "barcode overflow in layer `{layer_id}` ({symbology}): required {required_width_dots}x{required_height_dots} dots, available {available_width_dots}x{available_height_dots} dots ({reason})"
+    )]
+    BarcodeOverflow {
+        /// Identifier of the offending barcode layer.
+        layer_id: String,
+        /// Canonical snake-case symbology name.
+        symbology: &'static str,
+        /// Required total width in thermal dots (symbol plus Quiet Zones).
+        required_width_dots: i64,
+        /// Available width in thermal dots inside the layer bounds.
+        available_width_dots: i64,
+        /// Required total height in thermal dots (symbol plus Quiet Zones/HRI).
+        required_height_dots: i64,
+        /// Available height in thermal dots inside the layer bounds.
+        available_height_dots: i64,
+        /// Human-readable explanation of the overflow condition.
+        reason: String,
+    },
+
     /// Layer type is not yet supported by the active pipeline stage.
     #[error("unsupported layer `{layer_id}` of type `{layer_type}`")]
     UnsupportedLayer {

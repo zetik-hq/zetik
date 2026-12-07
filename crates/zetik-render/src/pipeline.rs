@@ -10,6 +10,9 @@ use zetik_ir::{
 };
 
 use crate::asset::{AssetResolver, ResolvedAsset};
+use crate::barcode::{
+    quantize_barcode_1d, quantize_barcode_2d, rasterize_barcode_1d, rasterize_barcode_2d,
+};
 use crate::bitmap::Bitmap1Bit;
 use crate::dither::quantize_asset_to_bitmap;
 use crate::error::RenderError;
@@ -28,13 +31,40 @@ use crate::text::quantize_rich_text;
 
 enum PreparedEntry {
     Static {
-        layer: QuantizedLayer,
-        overlay: OverlayBox,
+        layer: Box<QuantizedLayer>,
+        overlays: Vec<OverlayBox>,
     },
     PaginatedTable {
         pages: Vec<QuantizedDynamicTable>,
         overlay: OverlayBox,
     },
+}
+
+impl PreparedEntry {
+    fn static_box(
+        layer: QuantizedLayer,
+        kind: OverlayKind,
+        bounds: DotRect,
+        label: Option<String>,
+    ) -> Self {
+        let overlay = OverlayBox {
+            layer_id: layer.layer_id().to_owned(),
+            kind,
+            bounds,
+            label,
+        };
+        Self::Static {
+            layer: Box::new(layer),
+            overlays: vec![overlay],
+        }
+    }
+
+    fn static_multi(layer: QuantizedLayer, overlays: Vec<OverlayBox>) -> Self {
+        Self::Static {
+            layer: Box::new(layer),
+            overlays,
+        }
+    }
 }
 
 /// Evaluates `doc.computed` expressions on top of runtime `data` in deterministic dependency order.
@@ -212,30 +242,23 @@ fn prepare_layer(
     match layer {
         Layer::ShapeBox(shape) => {
             let quantized = quantize_shape_box(shape, profile, raw_w, raw_h, orientation)?;
-            let overlay = OverlayBox {
-                layer_id: quantized.layer_id.clone(),
-                kind: OverlayKind::ShapeBox,
-                bounds: quantized.bounds,
-                label: None,
-            };
-            Ok(PreparedEntry::Static {
-                layer: QuantizedLayer::ShapeBox(quantized),
-                overlay,
-            })
+            let bounds = quantized.bounds;
+            Ok(PreparedEntry::static_box(
+                QuantizedLayer::ShapeBox(quantized),
+                OverlayKind::ShapeBox,
+                bounds,
+                None,
+            ))
         }
         Layer::Line(line) => {
             let quantized = quantize_line(line, profile, raw_w, raw_h, orientation)?;
             let bounds = line_bounding_rect(quantized.start, quantized.end, quantized.stroke_dots);
-            let overlay = OverlayBox {
-                layer_id: quantized.layer_id.clone(),
-                kind: OverlayKind::Line,
+            Ok(PreparedEntry::static_box(
+                QuantizedLayer::Line(quantized),
+                OverlayKind::Line,
                 bounds,
-                label: None,
-            };
-            Ok(PreparedEntry::Static {
-                layer: QuantizedLayer::Line(quantized),
-                overlay,
-            })
+                None,
+            ))
         }
         Layer::RichText(rt) => {
             let (quantized, diag) =
@@ -243,16 +266,13 @@ fn prepare_layer(
             if let Some(d) = diag {
                 diagnostics.push(d);
             }
-            let overlay = OverlayBox {
-                layer_id: quantized.layer_id.clone(),
-                kind: OverlayKind::TextBox,
-                bounds: quantized.bounds,
-                label: None,
-            };
-            Ok(PreparedEntry::Static {
-                layer: QuantizedLayer::RichText(quantized),
-                overlay,
-            })
+            let bounds = quantized.bounds;
+            Ok(PreparedEntry::static_box(
+                QuantizedLayer::RichText(quantized),
+                OverlayKind::TextBox,
+                bounds,
+                None,
+            ))
         }
         Layer::DynamicTable(table) => {
             let table_pages =
@@ -268,28 +288,52 @@ fn prepare_layer(
                 overlay,
             })
         }
+        Layer::Barcode1d(barcode) => {
+            let mut layer_overlays = Vec::new();
+            let quantized = quantize_barcode_1d(
+                barcode,
+                resolved_ctx,
+                profile,
+                raw_w,
+                raw_h,
+                orientation,
+                &mut layer_overlays,
+                diagnostics,
+            )?;
+            Ok(PreparedEntry::static_multi(
+                QuantizedLayer::Barcode1d(quantized),
+                layer_overlays,
+            ))
+        }
+        Layer::Barcode2d(barcode) => {
+            let mut layer_overlays = Vec::new();
+            let quantized = quantize_barcode_2d(
+                barcode,
+                resolved_ctx,
+                profile,
+                raw_w,
+                raw_h,
+                orientation,
+                &mut layer_overlays,
+                diagnostics,
+            )?;
+            Ok(PreparedEntry::static_multi(
+                QuantizedLayer::Barcode2d(quantized),
+                layer_overlays,
+            ))
+        }
         Layer::MonochromeGraphic(graphic) => {
             let quantized =
                 quantize_monochrome_graphic(graphic, profile, raw_w, raw_h, orientation, assets)?;
-            let overlay = OverlayBox {
-                layer_id: quantized.layer_id.clone(),
-                kind: OverlayKind::Graphic,
-                bounds: quantized.bounds,
-                label: Some(quantized.asset_ref.clone()),
-            };
-            Ok(PreparedEntry::Static {
-                layer: QuantizedLayer::MonochromeGraphic(quantized),
-                overlay,
-            })
+            let bounds = quantized.bounds;
+            let label = Some(quantized.asset_ref.clone());
+            Ok(PreparedEntry::static_box(
+                QuantizedLayer::MonochromeGraphic(quantized),
+                OverlayKind::Graphic,
+                bounds,
+                label,
+            ))
         }
-        Layer::Barcode1d(l) => Err(RenderError::UnsupportedLayer {
-            layer_id: l.layer_id.clone(),
-            layer_type: "barcode_1d",
-        }),
-        Layer::Barcode2d(l) => Err(RenderError::UnsupportedLayer {
-            layer_id: l.layer_id.clone(),
-            layer_type: "barcode_2d",
-        }),
     }
 }
 
@@ -318,9 +362,9 @@ fn assemble_pages(
 
         for entry in entries {
             match entry {
-                PreparedEntry::Static { layer, overlay } => {
-                    page_layers.push(layer.clone());
-                    page_overlays.push(overlay.clone());
+                PreparedEntry::Static { layer, overlays } => {
+                    page_layers.push(layer.as_ref().clone());
+                    page_overlays.extend(overlays.iter().cloned());
                 }
                 PreparedEntry::PaginatedTable { pages, overlay } => {
                     if let Some(table_slice) = pages.get(page_idx) {
@@ -375,6 +419,12 @@ pub fn rasterize(label: &QuantizedLabel) -> Result<Bitmap1Bit, RenderError> {
             }
             QuantizedLayer::DynamicTable(table) => {
                 bitmap.blit(&table.raster, table.bounds.x, table.bounds.y);
+            }
+            QuantizedLayer::Barcode1d(barcode) => {
+                rasterize_barcode_1d(&mut bitmap, barcode);
+            }
+            QuantizedLayer::Barcode2d(barcode) => {
+                rasterize_barcode_2d(&mut bitmap, barcode);
             }
             QuantizedLayer::MonochromeGraphic(graphic) => {
                 bitmap.blit(&graphic.bitmap, graphic.bounds.x, graphic.bounds.y);

@@ -11,6 +11,7 @@
 // Rust guideline compliant 2026-10-09
 
 mod asset;
+mod barcode;
 mod bitmap;
 mod dither;
 mod error;
@@ -26,6 +27,12 @@ mod text;
 
 #[doc(inline)]
 pub use asset::{AssetResolver, EmptyAssetResolver, GrayImage, ResolvedAsset};
+#[doc(inline)]
+pub use barcode::{
+    LinearBarcodeSymbol, MatrixBarcodeSymbol, ModuleSnapResult, encode_code128_raw, encode_ean13,
+    encode_gs1_128, encode_gs1_datamatrix, encode_gs1_digital_link_qr, encode_itf14, encode_qr_raw,
+    snap_barcode_module_dots,
+};
 #[doc(inline)]
 pub use bitmap::{Bitmap1Bit, DEFAULT_INK_RGBA, DEFAULT_MEDIA_RGBA, MAX_BITMAP_DOTS};
 #[doc(inline)]
@@ -49,9 +56,10 @@ pub use profile::{
 };
 #[doc(inline)]
 pub use quantized::{
-    QuantizedDynamicTable, QuantizedLabel, QuantizedLayer, QuantizedLine,
-    QuantizedMonochromeGraphic, QuantizedRichText, QuantizedShapeBox, QuantizedTableColumn,
-    RenderDiagnostic, RenderDiagnosticCode, RenderDiagnosticSeverity, StyledTextSpan,
+    QuantizedBarcode1d, QuantizedBarcode2d, QuantizedDynamicTable, QuantizedLabel, QuantizedLayer,
+    QuantizedLine, QuantizedMonochromeGraphic, QuantizedRichText, QuantizedShapeBox,
+    QuantizedTableColumn, RenderDiagnostic, RenderDiagnosticCode, RenderDiagnosticSeverity,
+    StyledTextSpan,
 };
 #[doc(inline)]
 pub use stencil::{
