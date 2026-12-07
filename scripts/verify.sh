@@ -2,6 +2,18 @@
 set -euo pipefail
 
 # Complete local mirror of the GitHub Actions CI pipeline.
+# Pass `--rust-only` to skip frontend pnpm checks in Rust-only worktrees.
+
+RUST_ONLY=false
+for arg in "$@"; do
+  case "$arg" in
+    --rust-only) RUST_ONLY=true ;;
+    *)
+      echo "ERROR: unknown argument: $arg (supported: --rust-only)" >&2
+      exit 2
+      ;;
+  esac
+done
 
 echo "==> 1/9 Rust formatting"
 cargo fmt --all -- --check
@@ -34,8 +46,14 @@ cargo build --target wasm32-unknown-unknown \
   -p zetik-wasm
 
 echo "==> 8/9 Frontend lint & typecheck (pnpm)"
-pnpm lint
-pnpm typecheck
+if [ "$RUST_ONLY" = true ]; then
+  echo "    Skipped (--rust-only)"
+elif [ "${CI:-}" != "true" ] && [ -f .git ] && [ ! -d node_modules ]; then
+  echo "    Skipped (secondary git worktree without node_modules; run from main checkout or install deps to check frontend)"
+else
+  pnpm lint
+  pnpm typecheck
+fi
 
 echo "==> 9/9 Workflow trigger guard (no pull_request_target)"
 if grep -rnE '^[[:space:]]*pull_request_target:' .github/workflows/; then
