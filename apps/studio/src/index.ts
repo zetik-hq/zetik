@@ -36,7 +36,72 @@ export {
   type StudioStoreProviderProps,
 } from "./store/StudioStoreProvider.js";
 export { useStudioWasm } from "./hooks/use-studio-wasm.js";
+export {
+  useStudioPersistence,
+  type StudioPersistenceController,
+} from "./hooks/use-studio-persistence.js";
 export { STUDIO_DICTIONARY } from "./i18n/studio-dictionary.js";
+export { PERSISTENCE_DICTIONARY } from "./i18n/persistence-dictionary.js";
+export {
+  StudioPersistenceActions,
+  type StudioPersistenceActionsProps,
+} from "./components/persistence/StudioPersistenceActions.js";
+export {
+  ExportDialog,
+  type ExportDialogProps,
+} from "./components/persistence/ExportDialog.js";
+export {
+  DraftsDialog,
+  type DraftsDialogProps,
+} from "./components/persistence/DraftsDialog.js";
+export {
+  StudioFileDropOverlay,
+  type StudioFileDropOverlayProps,
+} from "./components/persistence/StudioFileDropOverlay.js";
+export {
+  STUDIO_IDB_NAME,
+  STUDIO_IDB_STORES,
+  STUDIO_IDB_VERSION,
+  createInMemoryPersistence,
+  createIndexedDbPersistence,
+  createStudioPersistence,
+  type DatasetRecord,
+  type LabelDraftRecord,
+  type MasterFragmentRecord,
+  type StudioPersistenceAdapter,
+} from "./lib/indexeddb.js";
+export {
+  decodeIrHandoffHash,
+  encodeIrHandoffPayload,
+  extractIrHashParam,
+  type IrHandoffDecodeFailure,
+  type IrHandoffDecodeResult,
+  type IrHandoffDecodeSuccess,
+  type IrHandoffEnvelope,
+} from "./lib/ir-handoff.js";
+export {
+  buildZetikFilename,
+  parseZetikJsonPayload,
+  serializeCanonicalZetikJson,
+  validateLabelDocument,
+  type ParsedZetikPayload,
+  type ParsedZetikPayloadFailure,
+  type ParsedZetikPayloadSuccess,
+} from "./lib/zetik-file.js";
+export {
+  DEFAULT_A4_SHEET_LAYOUT,
+  PRINTER_TARGET_SPECS,
+  buildCompileOptions,
+  buildExportFilename,
+  compileAndDownload,
+  createDefaultExportForm,
+  getTargetSpec,
+  triggerBrowserDownload,
+  type BinaryDownloader,
+  type ExportFormValues,
+  type PdfLayoutMode,
+  type PrinterTargetSpec,
+} from "./lib/exporters.js";
 export {
   DEFAULT_DUPLICATE_OFFSET_UM,
   DEFAULT_SNAP_THRESHOLD_UM,

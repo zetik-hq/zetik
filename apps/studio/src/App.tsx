@@ -7,12 +7,16 @@ import {
 } from "@zetik/ui";
 import { createWorkerWasmClient, type WasmClient } from "@zetik/wasm-client";
 import { StudioWorkspace } from "./components/StudioWorkspace.js";
+import type { BinaryDownloader } from "./lib/exporters.js";
+import type { StudioPersistenceAdapter } from "./lib/indexeddb.js";
 import { StudioStoreProvider } from "./store/StudioStoreProvider.js";
 import type { StudioInitialState, StudioStore } from "./store/studio-store.js";
 
 export interface StudioAppProps {
   wasmClient?: WasmClient;
   store?: StudioStore;
+  persistence?: StudioPersistenceAdapter;
+  binaryDownloader?: BinaryDownloader;
   initialState?: StudioInitialState;
   initialLocale?: Locale;
   initialTheme?: ThemeMode;
@@ -25,6 +29,8 @@ export interface StudioAppProps {
 export function StudioApp({
   wasmClient,
   store,
+  persistence,
+  binaryDownloader,
   initialState,
   initialLocale,
   initialTheme,
@@ -54,6 +60,8 @@ export function StudioApp({
         >
           <StudioWorkspace
             client={activeClient}
+            {...(persistence !== undefined ? { persistence } : {})}
+            {...(binaryDownloader !== undefined ? { binaryDownloader } : {})}
             {...(topBarActions !== undefined ? { topBarActions } : {})}
             {...(leftPanel !== undefined ? { leftPanel } : {})}
             {...(rightPanel !== undefined ? { rightPanel } : {})}
