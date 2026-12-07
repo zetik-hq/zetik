@@ -22,6 +22,8 @@ mod dictionary;
 mod digital_link;
 mod element;
 mod error;
+mod optimizer;
+mod relations;
 
 #[doc(inline)]
 pub use charset::AiCharset;
@@ -44,6 +46,10 @@ pub use digital_link::{
 pub use element::Gs1Element;
 #[doc(inline)]
 pub use error::Gs1Error;
+#[doc(inline)]
+pub use optimizer::{EncodedGs1, FNC1_SEPARATOR, Gs1Builder, Gs1Token};
+#[doc(inline)]
+pub use relations::{RelationDiagnostic, RelationViolationKind, validate_relations};
 
 /// Validates a GS1 Application Identifier and value using the default `2000..=2099` date window.
 ///

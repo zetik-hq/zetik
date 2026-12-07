@@ -3,6 +3,7 @@
 // Rust guideline compliant 2026-10-09
 
 use crate::charset::AiCharset;
+use crate::relations::RelationDiagnostic;
 
 /// Errors returned by `zetik-gs1` dictionary, field, and normative validators.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -90,5 +91,23 @@ pub enum Gs1Error {
         ai: String,
         /// Human-readable description of the component violation.
         reason: String,
+    },
+
+    /// Element string builder or optimizer was invoked with zero GS1 elements.
+    #[error("GS1 element string must contain at least one Application Identifier")]
+    EmptyElementString,
+
+    /// Same Application Identifier appeared more than once in the same element string.
+    #[error("duplicate GS1 Application Identifier `{ai}` in element string")]
+    DuplicateAi {
+        /// Duplicated Application Identifier code.
+        ai: String,
+    },
+
+    /// Element combination violated a GS1 Section 4.14 inter-AI relational rule.
+    #[error("inter-AI relational violation: {diagnostic}")]
+    RelationViolation {
+        /// Structured diagnostic detailing the relational violation.
+        diagnostic: RelationDiagnostic,
     },
 }
