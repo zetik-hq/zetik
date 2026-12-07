@@ -1043,7 +1043,7 @@ fn build_element(
     }
 }
 
-fn validate_and_normalize_domain(domain: &str) -> Result<String, DigitalLinkError> {
+pub(crate) fn validate_and_normalize_domain(domain: &str) -> Result<String, DigitalLinkError> {
     if domain.is_empty() {
         return Err(DigitalLinkError::InvalidDomain {
             domain: domain.to_owned(),
@@ -1173,7 +1173,7 @@ const fn is_rfc3986_unreserved(byte: u8) -> bool {
 }
 
 /// Decodes an RFC 3986 percent-encoded path segment or query value.
-fn percent_decode(segment: &str) -> Result<String, DigitalLinkError> {
+pub(crate) fn percent_decode(segment: &str) -> Result<String, DigitalLinkError> {
     let bytes = segment.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;

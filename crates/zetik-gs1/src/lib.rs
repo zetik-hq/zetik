@@ -11,6 +11,7 @@
 #![deny(clippy::float_arithmetic)]
 #![deny(clippy::float_cmp)]
 
+mod auditor;
 mod auth_tag;
 mod charset;
 mod check_digit;
@@ -23,6 +24,12 @@ mod error;
 mod optimizer;
 mod relations;
 
+#[doc(inline)]
+pub use auditor::{
+    AimSymbologyId, AuditError, AuditErrorKind, AuditWarning, AuditWarningKind, AuthTagAuditStatus,
+    Gs1AuditOptions, Gs1AuditReport, Gs1InputFormat, ProfileAuditResult, RegulatoryProfile,
+    audit_gs1, audit_gs1_with_options, detect_gs1_format,
+};
 #[doc(inline)]
 pub use auth_tag::{
     AUTH_TAG_AI, DEFAULT_TAG_BIT_LENGTH, canonical_auth_tag_payload, compute_auth_tag,

@@ -1,8 +1,8 @@
 # Zetik — Execution Progress
 
-- **Current Epic:** EPIC 1.3 — Normative Engine (`zetik-gs1`: GS1-128, Sunrise 2027 & DPP)
-- **Last Validated Sub-task:** EPIC 1.2 — Geometric Model (`zetik-ir`) & Regulatory Expression Engine (`zetik-expr`) (all tests, `musl`, and `wasm32` green)
-- **Immediate Next Action:** Begin EPIC 1.3 (`zetik-gs1` AI dictionary, Modulo-10 check digits, FNC1 optimizer, GS1 Digital Link)
+- **Current Epic:** EPIC 1.4 — Thermal Quantification (`zetik-render`), Transpilers (`zetik-backends`) & `zetik-wasm`
+- **Last Validated Sub-task:** EPIC 1.3 — Normative Engine (`zetik-gs1`: GS1-128, Sunrise 2027, EU Battery Passport 2027, `KMAC256` AI `91`, and multi-format `Gs1AuditReport` auditor; all tests, `musl`, and `wasm32` green)
+- **Immediate Next Action:** Begin EPIC 1.4 (`zetik-render` nanometer Dot-Snapping engine, 1-bit rasterizer, native printer transpilers, and `zetik-wasm` browser bindings)
 
 ---
 
@@ -21,10 +21,10 @@
 - [x] Implement `zetik-expr`: sandboxed deterministic date arithmetic (best-before + N days/months, end-of-month, Sunday/holiday exclusions) and EU INCO 1169/2011 14-allergen formatter (FR, EN, DE, ES, IT, NL).
 
 ### EPIC 1.3 — Normative Engine (`zetik-gs1`: GS1-128, Sunrise 2027 & DPP)
-- [ ] Implement complete official GS1 Application Identifier (AI) dictionary (fixed vs variable length, allowed charsets, implicit decimal weights `310n`).
-- [ ] Implement Modulo-10 check digit calculator/validator (GTIN-8/12/13/14, SSCC-18) and `YYMMDD` date validator accepting `DD=00`.
-- [ ] Implement GS1 string optimizer (fixed-length AIs first, omit trailing `FNC1` `0x1D`).
-- [ ] Implement GS1 Digital Link URI builder/validator (Sunrise 2027 & EU Battery Passport 2027) with `KMAC256` anti-counterfeit tag in AI `91`.
+- [x] Implement complete official GS1 Application Identifier (AI) dictionary (fixed vs variable length, allowed charsets, implicit decimal weights `310n`).
+- [x] Implement Modulo-10 check digit calculator/validator (GTIN-8/12/13/14, SSCC-18) and `YYMMDD` date validator accepting `DD=00`.
+- [x] Implement GS1 string optimizer (fixed-length AIs first, omit trailing `FNC1` `0x1D`).
+- [x] Implement GS1 Digital Link URI builder/validator (Sunrise 2027 & EU Battery Passport 2027) with `KMAC256` anti-counterfeit tag in AI `91`.
 
 ### EPIC 1.4 — Thermal Quantification (`zetik-render`), Transpilers (`zetik-backends`) & `zetik-wasm`
 - [ ] Implement nanometer (`i64`) Dot-Snapping engine for 203, 300, and 600 dpi ensuring integer dots per bar and margin redistribution to Quiet Zones.
