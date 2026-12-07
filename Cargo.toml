@@ -64,3 +64,5 @@ unicode-normalization = { version = "0.1.26", default-features = false }
 x25519-dalek = { version = "3.0.0", default-features = false }
 zeroize = { version = "1.9.2", default-features = false }
 zetik-crypto = { path = "crates/zetik-crypto", version = "0.1.0" }
+zetik-expr = { path = "crates/zetik-expr", version = "0.1.0" }
+zetik-ir = { path = "crates/zetik-ir", version = "0.1.0" }

@@ -847,6 +847,13 @@ version = "0.1.0"
 [[package]]
 name = "zetik-render"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "zetik-expr",
+ "zetik-ir",
+]
 
 [[package]]
 name = "zetik-spool"

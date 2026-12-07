@@ -1,0 +1,345 @@
+//! Two-stage thermal quantification (`prepare_label`) and 1-bit rasterization (`rasterize`).
+
+// Rust guideline compliant 2026-10-09
+
+use std::collections::BTreeMap;
+
+use zetik_expr::{EvalContext, ExprError, Expression};
+use zetik_ir::{LabelDocument, Layer, LineLayer, Orientation, ShapeBoxLayer};
+
+use crate::asset::AssetResolver;
+use crate::bitmap::Bitmap1Bit;
+use crate::error::RenderError;
+use crate::geometry::{DotPoint, DotRect, oriented_dimensions, rotate_point, rotate_rect};
+use crate::overlay::{OverlayBox, OverlayKind};
+use crate::profile::ThermalHeadProfile;
+use crate::quantized::{QuantizedLabel, QuantizedLayer, QuantizedLine, QuantizedShapeBox};
+
+/// Evaluates `doc.computed` expressions on top of runtime `data` in deterministic dependency order.
+///
+/// Computed variables may reference runtime variables in `data` or other computed variables
+/// declared in `doc.computed`. Evaluation resolves dependencies iteratively and rejects
+/// cyclic references deterministically.
+///
+/// # Errors
+/// Returns [`RenderError::ExpressionEvaluation`] if any computed expression fails to parse or
+/// evaluate, or [`RenderError::ComputedCycle`] if computed variables form a cycle.
+pub fn evaluate_document_context(
+    doc: &LabelDocument,
+    data: &EvalContext,
+) -> Result<EvalContext, RenderError> {
+    let mut ctx = data.clone();
+    if doc.computed.is_empty() {
+        return Ok(ctx);
+    }
+
+    // Parse all computed expressions upfront so syntax errors fail deterministically.
+    let mut pending: BTreeMap<&str, Expression> = BTreeMap::new();
+    for (name, src) in &doc.computed {
+        let expr = Expression::parse(src).map_err(|err| RenderError::ExpressionEvaluation {
+            context: format!("computed.{name}"),
+            message: err.to_string(),
+        })?;
+        pending.insert(name.as_str(), expr);
+    }
+
+    while !pending.is_empty() {
+        let mut progressed = false;
+        let mut next_pending: BTreeMap<&str, Expression> = BTreeMap::new();
+        let mut deferred_errors: Vec<(&str, ExprError)> = Vec::new();
+
+        for (name, expr) in pending {
+            match expr.eval(&ctx) {
+                Ok(value) => {
+                    ctx.set_var(name, value);
+                    progressed = true;
+                }
+                Err(err @ ExprError::UnknownVariable { .. }) => {
+                    deferred_errors.push((name, err));
+                    next_pending.insert(name, expr);
+                }
+                Err(err) => {
+                    return Err(RenderError::ExpressionEvaluation {
+                        context: format!("computed.{name}"),
+                        message: err.to_string(),
+                    });
+                }
+            }
+        }
+
+        if !progressed {
+            // Check whether every unresolved variable name is another pending computed variable
+            // (a cycle) versus a genuinely missing runtime variable.
+            let pending_names: Vec<&str> = next_pending.keys().copied().collect();
+            for (name, err) in &deferred_errors {
+                if let ExprError::UnknownVariable { name: missing } = err
+                    && !next_pending.contains_key(missing.as_str())
+                {
+                    return Err(RenderError::ExpressionEvaluation {
+                        context: format!("computed.{name}"),
+                        message: err.to_string(),
+                    });
+                }
+            }
+            return Err(RenderError::ComputedCycle {
+                variables: pending_names.join(", "),
+            });
+        }
+
+        pending = next_pending;
+    }
+
+    Ok(ctx)
+}
+
+/// Evaluates and quantizes a [`LabelDocument`] into one or more dot-snapped [`QuantizedLabel`] pages.
+///
+/// Performs integer nanometer Dot-Snapping for the target `profile`, resolves `doc.computed`
+/// expressions against runtime `data`, applies `doc.canvas.orientation`, and builds
+/// structured [`OverlayBox`] metadata for preview and audit consumers.
+///
+/// # Errors
+/// Returns [`RenderError`] when canvas dimensions or layer geometry are invalid, expression
+/// evaluation fails, arithmetic overflows, or an unsupported layer type is encountered.
+pub fn prepare_label(
+    doc: &LabelDocument,
+    data: &EvalContext,
+    profile: ThermalHeadProfile,
+    _assets: &(impl AssetResolver + ?Sized),
+) -> Result<Vec<QuantizedLabel>, RenderError> {
+    if doc.canvas.width_um <= 0 || doc.canvas.height_um <= 0 {
+        return Err(RenderError::InvalidCanvasDimensions {
+            reason: format!(
+                "canvas width_um ({}) and height_um ({}) must be positive",
+                doc.canvas.width_um, doc.canvas.height_um
+            ),
+        });
+    }
+    if doc.canvas.gap_um < 0 {
+        return Err(RenderError::InvalidCanvasDimensions {
+            reason: format!("canvas gap_um ({}) must be non-negative", doc.canvas.gap_um),
+        });
+    }
+
+    let _resolved_ctx = evaluate_document_context(doc, data)?;
+
+    let raw_w = profile.um_to_dots_round(doc.canvas.width_um)?;
+    let raw_h = profile.um_to_dots_round(doc.canvas.height_um)?;
+    let gap_dots_i64 = profile.um_to_dots_round(doc.canvas.gap_um)?;
+    if raw_w <= 0 || raw_h <= 0 {
+        return Err(RenderError::InvalidCanvasDimensions {
+            reason: format!("snapped canvas dimensions ({raw_w}x{raw_h} dots) must be positive"),
+        });
+    }
+
+    let orientation = doc.canvas.orientation;
+    let (oriented_width, oriented_height) = oriented_dimensions(raw_w, raw_h, orientation);
+    let width_dots = u32::try_from(oriented_width).map_err(|_| RenderError::ArithmeticOverflow)?;
+    let height_dots =
+        u32::try_from(oriented_height).map_err(|_| RenderError::ArithmeticOverflow)?;
+    let gap_dots = u32::try_from(gap_dots_i64).map_err(|_| RenderError::ArithmeticOverflow)?;
+
+    let mut layers = Vec::with_capacity(doc.layers.len());
+    let mut overlays = Vec::with_capacity(doc.layers.len());
+
+    for layer in &doc.layers {
+        match layer {
+            Layer::ShapeBox(shape) => {
+                let quantized = quantize_shape_box(shape, profile, raw_w, raw_h, orientation)?;
+                overlays.push(OverlayBox {
+                    layer_id: quantized.layer_id.clone(),
+                    kind: OverlayKind::ShapeBox,
+                    bounds: quantized.bounds,
+                    label: None,
+                });
+                layers.push(QuantizedLayer::ShapeBox(quantized));
+            }
+            Layer::Line(line) => {
+                let quantized = quantize_line(line, profile, raw_w, raw_h, orientation)?;
+                let bounds =
+                    line_bounding_rect(quantized.start, quantized.end, quantized.stroke_dots);
+                overlays.push(OverlayBox {
+                    layer_id: quantized.layer_id.clone(),
+                    kind: OverlayKind::Line,
+                    bounds,
+                    label: None,
+                });
+                layers.push(QuantizedLayer::Line(quantized));
+            }
+            Layer::RichText(l) => {
+                return Err(RenderError::UnsupportedLayer {
+                    layer_id: l.layer_id.clone(),
+                    layer_type: "rich_text",
+                });
+            }
+            Layer::Barcode1d(l) => {
+                return Err(RenderError::UnsupportedLayer {
+                    layer_id: l.layer_id.clone(),
+                    layer_type: "barcode_1d",
+                });
+            }
+            Layer::Barcode2d(l) => {
+                return Err(RenderError::UnsupportedLayer {
+                    layer_id: l.layer_id.clone(),
+                    layer_type: "barcode_2d",
+                });
+            }
+            Layer::MonochromeGraphic(l) => {
+                return Err(RenderError::UnsupportedLayer {
+                    layer_id: l.layer_id.clone(),
+                    layer_type: "monochrome_graphic",
+                });
+            }
+            Layer::DynamicTable(l) => {
+                return Err(RenderError::UnsupportedLayer {
+                    layer_id: l.layer_id.clone(),
+                    layer_type: "dynamic_table",
+                });
+            }
+        }
+    }
+
+    Ok(vec![QuantizedLabel {
+        document_id: doc.id,
+        profile,
+        page_index: 0,
+        total_pages: 1,
+        width_dots,
+        height_dots,
+        canvas_orientation: orientation,
+        gap_dots,
+        layers,
+        overlays,
+        diagnostics: Vec::new(),
+    }])
+}
+
+/// Rasterizes a [`QuantizedLabel`] into a deterministic 1-bit monochrome [`Bitmap1Bit`].
+///
+/// # Errors
+/// Returns [`RenderError::InvalidBitmapDimensions`] if the quantized label dimensions are
+/// invalid or exceed [`MAX_BITMAP_DOTS`](crate::MAX_BITMAP_DOTS).
+pub fn rasterize(label: &QuantizedLabel) -> Result<Bitmap1Bit, RenderError> {
+    let mut bitmap = Bitmap1Bit::new(label.width_dots, label.height_dots)?;
+    for layer in &label.layers {
+        match layer {
+            QuantizedLayer::ShapeBox(shape) => {
+                bitmap.draw_shape_box(
+                    shape.bounds,
+                    shape.stroke_dots,
+                    shape.corner_radius_dots,
+                    shape.filled,
+                );
+            }
+            QuantizedLayer::Line(line) => {
+                bitmap.draw_line(line.start, line.end, line.stroke_dots);
+            }
+        }
+    }
+    Ok(bitmap)
+}
+
+fn quantize_shape_box(
+    shape: &ShapeBoxLayer,
+    profile: ThermalHeadProfile,
+    canvas_w: i64,
+    canvas_h: i64,
+    orientation: Orientation,
+) -> Result<QuantizedShapeBox, RenderError> {
+    if shape.width_um <= 0 || shape.height_um <= 0 {
+        return Err(RenderError::InvalidGeometry {
+            layer_id: shape.layer_id.clone(),
+            reason: format!(
+                "width_um ({}) and height_um ({}) must be positive",
+                shape.width_um, shape.height_um
+            ),
+        });
+    }
+    if shape.stroke_um < 0 {
+        return Err(RenderError::InvalidGeometry {
+            layer_id: shape.layer_id.clone(),
+            reason: format!("stroke_um ({}) must be non-negative", shape.stroke_um),
+        });
+    }
+    if shape.corner_radius_um < 0 {
+        return Err(RenderError::InvalidGeometry {
+            layer_id: shape.layer_id.clone(),
+            reason: format!(
+                "corner_radius_um ({}) must be non-negative",
+                shape.corner_radius_um
+            ),
+        });
+    }
+
+    let x = profile.um_to_dots_round(shape.x_um)?;
+    let y = profile.um_to_dots_round(shape.y_um)?;
+    let w = profile.um_to_dots_round(shape.width_um)?.max(1);
+    let h = profile.um_to_dots_round(shape.height_um)?.max(1);
+    let stroke_dots = profile.snap_stroke_dots(shape.stroke_um)?;
+    let corner_radius_dots = if shape.corner_radius_um == 0 {
+        0
+    } else {
+        profile.um_to_dots_round(shape.corner_radius_um)?
+    };
+
+    let raw_rect = DotRect::new(x, y, w, h);
+    let bounds = rotate_rect(raw_rect, canvas_w, canvas_h, orientation);
+
+    Ok(QuantizedShapeBox {
+        layer_id: shape.layer_id.clone(),
+        bounds,
+        stroke_dots,
+        corner_radius_dots,
+        filled: shape.filled,
+    })
+}
+
+fn quantize_line(
+    line: &LineLayer,
+    profile: ThermalHeadProfile,
+    canvas_w: i64,
+    canvas_h: i64,
+    orientation: Orientation,
+) -> Result<QuantizedLine, RenderError> {
+    if line.stroke_um < 0 {
+        return Err(RenderError::InvalidGeometry {
+            layer_id: line.layer_id.clone(),
+            reason: format!("stroke_um ({}) must be non-negative", line.stroke_um),
+        });
+    }
+
+    let raw_start = DotPoint::new(
+        profile.um_to_dots_round(line.x1_um)?,
+        profile.um_to_dots_round(line.y1_um)?,
+    );
+    let raw_end = DotPoint::new(
+        profile.um_to_dots_round(line.x2_um)?,
+        profile.um_to_dots_round(line.y2_um)?,
+    );
+    let stroke_dots = profile.snap_stroke_dots(line.stroke_um)?;
+
+    let start = rotate_point(raw_start, canvas_w, canvas_h, orientation);
+    let end = rotate_point(raw_end, canvas_w, canvas_h, orientation);
+
+    Ok(QuantizedLine {
+        layer_id: line.layer_id.clone(),
+        start,
+        end,
+        stroke_dots,
+    })
+}
+
+fn line_bounding_rect(start: DotPoint, end: DotPoint, stroke_dots: i64) -> DotRect {
+    let half = stroke_dots.max(1) / 2;
+    let expand = stroke_dots.max(1) - 1 - half;
+    let min_x = start.x.min(end.x).saturating_sub(half);
+    let min_y = start.y.min(end.y).saturating_sub(half);
+    let max_x = start.x.max(end.x).saturating_add(expand);
+    let max_y = start.y.max(end.y).saturating_add(expand);
+    DotRect::new(
+        min_x,
+        min_y,
+        max_x.saturating_sub(min_x).saturating_add(1),
+        max_y.saturating_sub(min_y).saturating_add(1),
+    )
+}
