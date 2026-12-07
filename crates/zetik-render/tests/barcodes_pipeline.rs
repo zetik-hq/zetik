@@ -413,3 +413,56 @@ fn barcode_1d_and_2d_rasterization_is_bit_exact_across_all_four_orientations() {
         );
     }
 }
+
+#[test]
+fn barcode_1d_hri_is_rasterized_inside_hri_bounds_for_all_orientations() {
+    let data = EvalContext::new().with_var("ean", "5901234123457");
+
+    for rotation in [
+        Orientation::Deg0,
+        Orientation::Deg90,
+        Orientation::Deg180,
+        Orientation::Deg270,
+    ] {
+        let (w_um, h_um) = match rotation {
+            Orientation::Deg0 | Orientation::Deg180 => (50_000, 20_000),
+            Orientation::Deg90 | Orientation::Deg270 => (20_000, 50_000),
+        };
+        let layer = Layer::Barcode1d(Barcode1dLayer {
+            layer_id: "ean_hri".to_owned(),
+            x_um: 5_000,
+            y_um: 5_000,
+            width_um: w_um,
+            height_um: h_um,
+            symbology: Barcode1dSymbology::Ean13,
+            target_module_um: 330,
+            quiet_zone_modules: 11,
+            show_human_readable: true,
+            data_expr: Some("ean".to_owned()),
+            gs1_elements: Vec::new(),
+            rotation,
+        });
+        let doc = doc_with_layers(60_000, 60_000, Orientation::Deg0, vec![layer]);
+        let pages = prepare_label(&doc, &data, ThermalHeadProfile::Dpi203, &EmptyAssetResolver)
+            .expect("prepare succeeds");
+        let label = &pages[0];
+        let hri_bounds = match &label.layers[0] {
+            QuantizedLayer::Barcode1d(b) => b.hri_bounds.expect("HRI bounds must be present"),
+            other => panic!("expected Barcode1d, got {other:?}"),
+        };
+
+        let bmp = rasterize(label).expect("rasterize succeeds");
+        let mut hri_ink = 0usize;
+        for y in hri_bounds.y..hri_bounds.bottom() {
+            for x in hri_bounds.x..hri_bounds.right() {
+                if bmp.get_dot(x, y) {
+                    hri_ink += 1;
+                }
+            }
+        }
+        assert!(
+            hri_ink > 20,
+            "expected OCR-B HRI pixels inside hri_bounds ({hri_bounds:?}) for rotation {rotation:?}, found {hri_ink}"
+        );
+    }
+}

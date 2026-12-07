@@ -544,3 +544,207 @@ fn dpl_is_deterministic_across_all_dpis_and_rotations() {
         }
     }
 }
+
+#[test]
+fn dpl_tiles_wide_600dpi_bitmap_and_applies_negative_offsets_and_rotated_anchors() {
+    use zetik_render::QuantizedLayer;
+
+    // 1. Wide 600 dpi bitmap (> 2,040 dots wide -> > 255 bytes/row) must tile into horizontal strips.
+    let mut wide_doc = empty_document(100_000, 20_000, Orientation::Deg0);
+    wide_doc.layers = vec![Layer::ShapeBox(ShapeBoxLayer {
+        layer_id: "wide_bar".to_owned(),
+        x_um: 1_000,
+        y_um: 1_000,
+        width_um: 98_000,
+        height_um: 18_000,
+        stroke_um: 500,
+        corner_radius_um: 0,
+        filled: false,
+    })];
+    let wide_labels = prepare_label(
+        &wide_doc,
+        &EvalContext::new(),
+        ThermalHeadProfile::Dpi600,
+        &EmptyAssetResolver,
+    )
+    .expect("prepare 600 dpi wide label");
+    assert!(
+        wide_labels[0].width_dots > 2_040,
+        "100 mm at 600 dpi must exceed 2040 dots"
+    );
+    let wide_dpl = String::from_utf8(
+        compile(
+            &wide_labels,
+            BackendTarget::Dpl,
+            &PrintJobConfig {
+                force_full_raster: true,
+                ..PrintJobConfig::default()
+            },
+        )
+        .expect("compile wide 600 dpi DPL"),
+    )
+    .expect("valid ASCII DPL");
+
+    // First strip is 255 bytes/row (0xFF) at col 0000, second strip is placed at col 2040 (255 * 8).
+    assert!(
+        wide_dpl.contains("\x02IADIMG000\r"),
+        "expected first strip IMG000"
+    );
+    assert!(
+        wide_dpl.contains("\x02IADIMG001\r"),
+        "expected second tiled strip IMG001"
+    );
+    assert!(
+        wide_dpl.contains("80FF"),
+        "expected 255-byte row length in strip 0"
+    );
+    assert!(
+        wide_dpl.contains("1Y1100000000000IMG000\r"),
+        "expected strip 0 recall at col 0000"
+    );
+    assert!(
+        wide_dpl.contains("1Y1100000002040IMG001\r"),
+        "expected strip 1 recall at col 2040"
+    );
+
+    // 2. Negative offsets shift coordinates cleanly and clamp at 0 without emitting R/C.
+    let mut neg_doc = empty_document(100_000, 50_000, Orientation::Deg0);
+    neg_doc.layers = vec![Layer::ShapeBox(ShapeBoxLayer {
+        layer_id: "box".to_owned(),
+        x_um: 10_000, // 80 dots @ 203 dpi
+        y_um: 10_000, // 80 dots @ 203 dpi
+        width_um: 20_000,
+        height_um: 10_000,
+        stroke_um: 500,
+        corner_radius_um: 0,
+        filled: true,
+    })];
+    let neg_labels = prepare_label(
+        &neg_doc,
+        &EvalContext::new(),
+        ThermalHeadProfile::Dpi203,
+        &EmptyAssetResolver,
+    )
+    .expect("prepare neg offset label");
+    let neg_config = PrintJobConfig {
+        offset_x_um: -2_500, // -20 dots -> col = 80 - 20 = 60
+        offset_y_um: -1_250, // -10 dots -> y = 80 - 10 = 70
+        ..PrintJobConfig::default()
+    };
+    let neg_dpl = String::from_utf8(
+        compile(&neg_labels, BackendTarget::Dpl, &neg_config).expect("compile neg offset DPL"),
+    )
+    .expect("valid ASCII DPL");
+    assert!(
+        !neg_dpl.contains("\rC0") && !neg_dpl.contains("\rR0"),
+        "negative offsets must not emit C/R commands: {neg_dpl}"
+    );
+    let label_h = i64::from(neg_labels[0].height_dots);
+    let box_layer = match &neg_labels[0].layers[0] {
+        QuantizedLayer::ShapeBox(b) => b,
+        other => panic!("expected ShapeBox, got {other:?}"),
+    };
+    let expected_col = (box_layer.bounds.x - 20).max(0);
+    let expected_row = label_h - ((box_layer.bounds.y - 10).max(0) + box_layer.bounds.height);
+    let expected_record = format!("1X11000{expected_row:04}{expected_col:04}l");
+    assert!(
+        neg_dpl.contains(&expected_record),
+        "expected shifted box `{expected_record}`, got:\n{neg_dpl}"
+    );
+
+    // 3. Rotated 1D and 2D barcode anchors stay inside symbol_bounds across all 4 rotations.
+    for rotation in [
+        Orientation::Deg0,
+        Orientation::Deg90,
+        Orientation::Deg180,
+        Orientation::Deg270,
+    ] {
+        let (w_1d, h_1d) = match rotation {
+            Orientation::Deg0 | Orientation::Deg180 => (60_000, 15_000),
+            Orientation::Deg90 | Orientation::Deg270 => (15_000, 60_000),
+        };
+        let mut rot_doc = empty_document(100_000, 100_000, Orientation::Deg0);
+        rot_doc.layers = vec![
+            Layer::Barcode1d(Barcode1dLayer {
+                layer_id: "b1d".to_owned(),
+                x_um: 10_000,
+                y_um: 10_000,
+                width_um: w_1d,
+                height_um: h_1d,
+                symbology: Barcode1dSymbology::Code128Raw,
+                target_module_um: 250,
+                quiet_zone_modules: 10,
+                show_human_readable: false,
+                data_expr: Some("\"DPLROT\"".to_owned()),
+                gs1_elements: Vec::new(),
+                rotation,
+            }),
+            Layer::Barcode2d(Barcode2dLayer {
+                layer_id: "qr".to_owned(),
+                x_um: 70_000,
+                y_um: 70_000,
+                width_um: 20_000,
+                height_um: 20_000,
+                symbology: Barcode2dSymbology::QrRaw,
+                target_module_um: 400,
+                quiet_zone_modules: 4,
+                digital_link_domain: None,
+                data_expr: Some("\"DPL2D\"".to_owned()),
+                gs1_elements: Vec::new(),
+                rotation,
+            }),
+        ];
+        let rot_labels = prepare_label(
+            &rot_doc,
+            &EvalContext::new(),
+            ThermalHeadProfile::Dpi203,
+            &EmptyAssetResolver,
+        )
+        .expect("prepare DPL rotated barcodes");
+        let rot_dpl = String::from_utf8(
+            compile(&rot_labels, BackendTarget::Dpl, &PrintJobConfig::default())
+                .expect("compile rotated DPL"),
+        )
+        .expect("valid ASCII DPL");
+
+        let lh = i64::from(rot_labels[0].height_dots);
+        let b1d = match &rot_labels[0].layers[0] {
+            QuantizedLayer::Barcode1d(b) => b,
+            other => panic!("expected Barcode1d, got {other:?}"),
+        };
+        let qr = match &rot_labels[0].layers[1] {
+            QuantizedLayer::Barcode2d(b) => b,
+            other => panic!("expected Barcode2d, got {other:?}"),
+        };
+
+        let expected_dpl_anchor = |r: zetik_render::DotRect| {
+            let row_bottom = lh - (r.y + r.height);
+            let row_top = lh - r.y;
+            match rotation {
+                Orientation::Deg0 => (row_bottom, r.x),
+                Orientation::Deg90 => (row_top, r.x),
+                Orientation::Deg180 => (row_top, r.right()),
+                Orientation::Deg270 => (row_bottom, r.right()),
+            }
+        };
+        let rot_ch = match rotation {
+            Orientation::Deg0 => '1',
+            Orientation::Deg90 => '4',
+            Orientation::Deg180 => '3',
+            Orientation::Deg270 => '2',
+        };
+
+        let (r1, c1) = expected_dpl_anchor(b1d.symbol_bounds);
+        assert!(
+            rot_dpl.contains(&format!("{r1:04}{c1:04}DPLROT\r")),
+            "expected rotated DPL 1D anchor ({r1:04},{c1:04}) for {rotation:?}, got:\n{rot_dpl}"
+        );
+
+        let (r2, c2) = expected_dpl_anchor(qr.symbol_bounds);
+        assert!(
+            rot_dpl.contains(&format!("{rot_ch}W1d"))
+                && rot_dpl.contains(&format!("000{r2:04}{c2:04}2M,DPL2D\r")),
+            "expected rotated DPL 2D anchor ({r2:04},{c2:04}) for {rotation:?}, got:\n{rot_dpl}"
+        );
+    }
+}

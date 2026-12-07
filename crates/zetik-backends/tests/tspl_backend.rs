@@ -84,7 +84,10 @@ fn tspl2_emits_media_and_job_headers_from_print_job_config() {
     );
     assert!(text.contains("SPEED 8\r\n"), "expected SPEED: {text}");
     assert!(text.contains("DENSITY 10\r\n"), "expected DENSITY: {text}");
-    assert!(text.contains("SHIFT 16,-8\r\n"), "expected SHIFT: {text}");
+    assert!(
+        text.contains("SHIFT -8,16\r\n"),
+        "expected SHIFT vert,horiz: {text}"
+    );
     assert!(text.contains("CLS\r\n"), "expected CLS: {text}");
     assert!(text.ends_with("PRINT 3,1\r\n"), "expected PRINT: {text}");
 }
@@ -657,4 +660,104 @@ fn tspl2_representative_gs1_inco_label_compiles_under_2ms_budget() {
         elapsed_us < 50_000,
         "debug-mode TSPL2 compile took {elapsed_us} us"
     );
+}
+
+#[test]
+fn tspl2_dmatrix_and_1d_barcodes_emit_exact_rotation_params_and_rotated_anchors() {
+    use zetik_render::QuantizedLayer;
+
+    for rotation in [
+        Orientation::Deg0,
+        Orientation::Deg90,
+        Orientation::Deg180,
+        Orientation::Deg270,
+    ] {
+        let (w_1d, h_1d) = match rotation {
+            Orientation::Deg0 | Orientation::Deg180 => (60_000, 15_000),
+            Orientation::Deg90 | Orientation::Deg270 => (15_000, 60_000),
+        };
+        let mut doc = empty_document(100_000, 100_000, Orientation::Deg0);
+        doc.layers = vec![
+            Layer::Barcode1d(Barcode1dLayer {
+                layer_id: "b1d".to_owned(),
+                x_um: 5_000,
+                y_um: 5_000,
+                width_um: w_1d,
+                height_um: h_1d,
+                symbology: Barcode1dSymbology::Code128Raw,
+                target_module_um: 250,
+                quiet_zone_modules: 10,
+                show_human_readable: false,
+                data_expr: Some("\"ROT128\"".to_owned()),
+                gs1_elements: Vec::new(),
+                rotation,
+            }),
+            Layer::Barcode2d(Barcode2dLayer {
+                layer_id: "dm2d".to_owned(),
+                x_um: 70_000,
+                y_um: 10_000,
+                width_um: 20_000,
+                height_um: 20_000,
+                symbology: Barcode2dSymbology::Gs1DataMatrix,
+                target_module_um: 400,
+                quiet_zone_modules: 2,
+                digital_link_domain: None,
+                data_expr: None,
+                gs1_elements: vec![Gs1Element {
+                    ai: "01".to_owned(),
+                    expr: "\"03760123456784\"".to_owned(),
+                }],
+                rotation,
+            }),
+        ];
+
+        let labels = prepare_label(
+            &doc,
+            &EvalContext::new(),
+            ThermalHeadProfile::Dpi203,
+            &EmptyAssetResolver,
+        )
+        .expect("prepare rotated barcodes");
+        let bytes = compile(&labels, BackendTarget::Tspl2, &PrintJobConfig::default())
+            .expect("compile TSPL2");
+        let text = lossy_ascii(&bytes);
+
+        let b1d = match &labels[0].layers[0] {
+            QuantizedLayer::Barcode1d(b) => b,
+            other => panic!("expected Barcode1d, got {other:?}"),
+        };
+        let dm = match &labels[0].layers[1] {
+            QuantizedLayer::Barcode2d(b) => b,
+            other => panic!("expected Barcode2d, got {other:?}"),
+        };
+
+        let expected_anchor = |r: zetik_render::DotRect| match rotation {
+            Orientation::Deg0 => (r.x, r.y),
+            Orientation::Deg90 => (r.right(), r.y),
+            Orientation::Deg180 => (r.right(), r.bottom()),
+            Orientation::Deg270 => (r.x, r.bottom()),
+        };
+
+        let (bx, by) = expected_anchor(b1d.symbol_bounds);
+        let expected_1d_prefix = format!("BARCODE {bx},{by},\"128\",");
+        assert!(
+            text.contains(&expected_1d_prefix),
+            "expected rotated 1D anchor `{expected_1d_prefix}` for {rotation:?}, got:\n{text}"
+        );
+
+        let (dx, dy) = expected_anchor(dm.symbol_bounds);
+        let rot_deg = rotation.degrees();
+        let expected_dm = format!(
+            "DMATRIX {dx},{dy},{},{},x{},r{rot_deg},row{},col{},\"~10103760123456784\"\r\n",
+            dm.symbol_bounds.width, dm.symbol_bounds.height, dm.module_dots, dm.rows, dm.cols
+        );
+        assert!(
+            text.contains(&expected_dm),
+            "expected exact DMATRIX `{expected_dm}` for {rotation:?}, got:\n{text}"
+        );
+        assert!(
+            !text.contains(&format!(",a{rot_deg},")),
+            "DMATRIX must not emit invalid a{{rot}} parameter: {text}"
+        );
+    }
 }

@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use pdf_writer::types::OutputIntentSubtype;
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, TextStr};
-use sha2::{Digest, Sha256};
+use zetik_crypto::compute_content_hash;
 use zetik_render::{NM_PER_INCH, NM_PER_UM, QuantizedLabel, rasterize};
 
 use crate::config::{PrintJobConfig, SheetLayout};
@@ -378,39 +378,43 @@ fn emit_image_masks(
     Ok(refs)
 }
 
-/// Computes a deterministic SHA-256 digest over the quantized batch and job configuration.
+/// Computes a deterministic 32-byte digest prefix from `zetik-crypto`'s SHA-512
+/// content hash over the quantized batch and job configuration.
 fn compute_job_digest(labels: &[QuantizedLabel], config: &PrintJobConfig) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(b"zetik-pdf-a2b-v1\0");
-    hasher.update(config.copies.to_le_bytes());
-    hasher.update(config.offset_x_um.to_le_bytes());
-    hasher.update(config.offset_y_um.to_le_bytes());
-    hasher.update([u8::from(config.force_full_raster)]);
+    let mut payload = Vec::new();
+    payload.extend_from_slice(b"zetik-pdf-a2b-v1\0");
+    payload.extend_from_slice(&config.copies.to_le_bytes());
+    payload.extend_from_slice(&config.offset_x_um.to_le_bytes());
+    payload.extend_from_slice(&config.offset_y_um.to_le_bytes());
+    payload.push(u8::from(config.force_full_raster));
     if let Some(layout) = &config.sheet_layout {
-        hasher.update([1u8]);
-        hasher.update(layout.page_width_um.to_le_bytes());
-        hasher.update(layout.page_height_um.to_le_bytes());
-        hasher.update(layout.columns.to_le_bytes());
-        hasher.update(layout.rows.to_le_bytes());
-        hasher.update(layout.margin_left_um.to_le_bytes());
-        hasher.update(layout.margin_top_um.to_le_bytes());
-        hasher.update(layout.pitch_x_um.to_le_bytes());
-        hasher.update(layout.pitch_y_um.to_le_bytes());
+        payload.push(1u8);
+        payload.extend_from_slice(&layout.page_width_um.to_le_bytes());
+        payload.extend_from_slice(&layout.page_height_um.to_le_bytes());
+        payload.extend_from_slice(&layout.columns.to_le_bytes());
+        payload.extend_from_slice(&layout.rows.to_le_bytes());
+        payload.extend_from_slice(&layout.margin_left_um.to_le_bytes());
+        payload.extend_from_slice(&layout.margin_top_um.to_le_bytes());
+        payload.extend_from_slice(&layout.pitch_x_um.to_le_bytes());
+        payload.extend_from_slice(&layout.pitch_y_um.to_le_bytes());
     } else {
-        hasher.update([0u8]);
+        payload.push(0u8);
     }
     for label in labels {
-        hasher.update(label.document_id.as_bytes());
-        hasher.update(label.page_index.to_le_bytes());
-        hasher.update(label.total_pages.to_le_bytes());
-        hasher.update(label.width_dots.to_le_bytes());
-        hasher.update(label.height_dots.to_le_bytes());
-        hasher.update(label.profile.dot_pitch_nm().to_le_bytes());
-        hasher.update(label.layers.len().to_le_bytes());
+        payload.extend_from_slice(label.document_id.as_bytes());
+        payload.extend_from_slice(&label.page_index.to_le_bytes());
+        payload.extend_from_slice(&label.total_pages.to_le_bytes());
+        payload.extend_from_slice(&label.width_dots.to_le_bytes());
+        payload.extend_from_slice(&label.height_dots.to_le_bytes());
+        payload.extend_from_slice(&label.profile.dot_pitch_nm().to_le_bytes());
+        payload.extend_from_slice(&label.layers.len().to_le_bytes());
         for layer in &label.layers {
-            hasher.update(layer.layer_id().as_bytes());
-            hasher.update([0u8]);
+            payload.extend_from_slice(layer.layer_id().as_bytes());
+            payload.push(0u8);
         }
     }
-    hasher.finalize().into()
+    let digest = compute_content_hash(&payload);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest.as_bytes()[..32]);
+    out
 }

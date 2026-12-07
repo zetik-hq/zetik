@@ -2,6 +2,7 @@
 
 // Rust guideline compliant 2026-10-09
 
+use datamatrix::DataMatrix;
 use zetik_gs1::{DigitalLinkUri, Gs1Builder};
 use zetik_render::{
     MatrixBarcodeSymbol, RenderError, encode_gs1_datamatrix, encode_gs1_digital_link_qr,
@@ -106,4 +107,18 @@ fn qr_raw_encodes_text_and_rejects_empty_payload() {
             ..
         })
     ));
+}
+
+#[test]
+fn gs1_datamatrix_round_trips_through_ecc200_decoder() {
+    let encoded = Gs1Builder::new()
+        .ai("01", "09506000134352")
+        .ai("10", "LOT42")
+        .ai("21", "SN001")
+        .build()
+        .expect("valid GS1");
+
+    let sym = encode_gs1_datamatrix("dm", &encoded).expect("encodes");
+    let decoded = DataMatrix::decode(&sym.modules, sym.cols as usize).expect("decodes");
+    assert_eq!(decoded, encoded.element_string().as_bytes());
 }

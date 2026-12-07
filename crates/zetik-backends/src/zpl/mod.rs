@@ -6,7 +6,6 @@ mod gfa;
 
 use std::fmt::Write as _;
 
-use zetik_gs1::{FNC1_SEPARATOR, Gs1Token};
 use zetik_ir::{Barcode1dSymbology, Barcode2dSymbology, Orientation};
 use zetik_render::{
     Bitmap1Bit, QuantizedBarcode1d, QuantizedBarcode2d, QuantizedLabel, QuantizedLayer,
@@ -15,6 +14,7 @@ use zetik_render::{
 
 pub use gfa::{decode_zpl_gfa, encode_zpl_gfa};
 
+use crate::common::write_gs1_payload;
 use crate::config::PrintJobConfig;
 use crate::error::BackendError;
 
@@ -294,45 +294,25 @@ fn emit_barcode_2d(out: &mut String, barcode: &QuantizedBarcode2d) {
 fn write_gs1_128_payload(out: &mut String, barcode: &QuantizedBarcode1d) {
     // Leading FNC1 (>8) identifies GS1-128 in ZPL II ^BC.
     out.push_str(">8");
-    if let Some(gs1) = &barcode.gs1 {
-        for token in gs1.tokens() {
-            match token {
-                Gs1Token::Fnc1 => out.push_str(">8"),
-                Gs1Token::Data(chunk) => write_zpl_escaped(out, chunk, true, false),
-            }
-        }
-    } else {
-        for ch in barcode.payload.chars() {
-            if ch == FNC1_SEPARATOR {
-                out.push_str(">8");
-            } else {
-                let mut buf = [0u8; 4];
-                write_zpl_escaped(out, ch.encode_utf8(&mut buf), true, false);
-            }
-        }
-    }
+    write_gs1_payload(
+        out,
+        barcode.gs1.as_ref(),
+        &barcode.payload,
+        ">8",
+        |dst, chunk| write_zpl_escaped(dst, chunk, true, false),
+    );
 }
 
 fn write_gs1_datamatrix_payload(out: &mut String, barcode: &QuantizedBarcode2d) {
     // Leading FNC1 (_1 with ^BX escape character '_') identifies GS1 DataMatrix.
     out.push_str("_1");
-    if let Some(gs1) = &barcode.gs1 {
-        for token in gs1.tokens() {
-            match token {
-                Gs1Token::Fnc1 => out.push_str("_1"),
-                Gs1Token::Data(chunk) => write_zpl_escaped(out, chunk, false, true),
-            }
-        }
-    } else {
-        for ch in barcode.payload.chars() {
-            if ch == FNC1_SEPARATOR {
-                out.push_str("_1");
-            } else {
-                let mut buf = [0u8; 4];
-                write_zpl_escaped(out, ch.encode_utf8(&mut buf), false, true);
-            }
-        }
-    }
+    write_gs1_payload(
+        out,
+        barcode.gs1.as_ref(),
+        &barcode.payload,
+        "_1",
+        |dst, chunk| write_zpl_escaped(dst, chunk, false, true),
+    );
 }
 
 /// Sanitizes untrusted payload bytes for ZPL II `^FH\^FD...^FS` to prevent command injection.

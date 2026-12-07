@@ -117,24 +117,3 @@ fn encode_qr_payload(
         payload: data.to_owned(),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use zetik_gs1::Gs1Builder;
-
-    use super::*;
-
-    #[test]
-    fn gs1_datamatrix_round_trips_through_ecc200_decoder() {
-        let encoded = Gs1Builder::new()
-            .ai("01", "09506000134352")
-            .ai("10", "LOT42")
-            .ai("21", "SN001")
-            .build()
-            .expect("valid GS1");
-
-        let sym = encode_gs1_datamatrix("dm", &encoded).expect("encodes");
-        let decoded = DataMatrix::decode(&sym.modules, sym.cols as usize).expect("decodes");
-        assert_eq!(decoded, encoded.element_string().as_bytes());
-    }
-}

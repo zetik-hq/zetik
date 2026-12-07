@@ -321,8 +321,8 @@ fn sbpl_emits_all_seven_barcode_symbologies() {
         compile(&labels, BackendTarget::Sbpl, &PrintJobConfig::default()).expect("compile SBPL");
     assert!(contains_bytes(&bytes, b"\x1BBG"), "expected Code128 ESC BG");
     assert!(
-        contains_bytes(&bytes, b">H>F"),
-        "expected GS1-128 Start C + FNC1"
+        contains_bytes(&bytes, b">G>F"),
+        "expected GS1-128 Start B + FNC1"
     );
     assert!(
         contains_bytes(&bytes, b"\x1BBD3"),
@@ -529,5 +529,118 @@ fn sbpl_is_deterministic_across_all_dpis_and_rotations() {
                 assert_eq!(first, second, "SBPL output must be deterministic");
             }
         }
+    }
+}
+
+#[test]
+fn sbpl_gs1_128_encodes_alphanumeric_lot_with_start_b_and_rotated_anchors() {
+    use zetik_render::QuantizedLayer;
+
+    for rotation in [
+        Orientation::Deg0,
+        Orientation::Deg90,
+        Orientation::Deg180,
+        Orientation::Deg270,
+    ] {
+        let (w_1d, h_1d) = match rotation {
+            Orientation::Deg0 | Orientation::Deg180 => (85_000, 18_000),
+            Orientation::Deg90 | Orientation::Deg270 => (18_000, 85_000),
+        };
+        let mut doc = empty_document(100_000, 100_000, Orientation::Deg0);
+        doc.layers = vec![
+            Layer::Barcode1d(Barcode1dLayer {
+                layer_id: "gs1_alnum".to_owned(),
+                x_um: 5_000,
+                y_um: 5_000,
+                width_um: w_1d,
+                height_um: h_1d,
+                symbology: Barcode1dSymbology::Gs1128,
+                target_module_um: 250,
+                quiet_zone_modules: 10,
+                show_human_readable: false,
+                data_expr: None,
+                gs1_elements: vec![
+                    Gs1Element {
+                        ai: "01".to_owned(),
+                        expr: "\"09506000134352\"".to_owned(),
+                    },
+                    Gs1Element {
+                        ai: "10".to_owned(),
+                        expr: "\"LOT-2026A\"".to_owned(),
+                    },
+                ],
+                rotation,
+            }),
+            Layer::Barcode2d(Barcode2dLayer {
+                layer_id: "qr_rot".to_owned(),
+                x_um: 70_000,
+                y_um: 70_000,
+                width_um: 25_000,
+                height_um: 25_000,
+                symbology: Barcode2dSymbology::QrRaw,
+                target_module_um: 400,
+                quiet_zone_modules: 4,
+                digital_link_domain: None,
+                data_expr: Some("\"SATO-ROT\"".to_owned()),
+                gs1_elements: Vec::new(),
+                rotation,
+            }),
+        ];
+
+        let labels = prepare_label(
+            &doc,
+            &EvalContext::new(),
+            ThermalHeadProfile::Dpi203,
+            &EmptyAssetResolver,
+        )
+        .expect("prepare SBPL rotated barcodes");
+        let bytes = compile(&labels, BackendTarget::Sbpl, &PrintJobConfig::default())
+            .expect("compile SBPL");
+
+        // GS1-128 must use Start B (>G) + FNC1 (>F), never forcing numeric-only Start C (>H).
+        assert!(
+            contains_bytes(&bytes, b">G>F010950600013435210LOT-2026A"),
+            "expected Start B + FNC1 with alphanumeric AI 10 lot"
+        );
+        assert!(
+            !contains_bytes(&bytes, b">H>F"),
+            "must not force Start C (>H) for alphanumeric GS1-128"
+        );
+
+        let b1d = match &labels[0].layers[0] {
+            QuantizedLayer::Barcode1d(b) => b,
+            other => panic!("expected Barcode1d, got {other:?}"),
+        };
+        let b2d = match &labels[0].layers[1] {
+            QuantizedLayer::Barcode2d(b) => b,
+            other => panic!("expected Barcode2d, got {other:?}"),
+        };
+
+        let expected_anchor = |r: zetik_render::DotRect| match rotation {
+            Orientation::Deg0 => (r.x, r.y),
+            Orientation::Deg90 => (r.right(), r.y),
+            Orientation::Deg180 => (r.right(), r.bottom()),
+            Orientation::Deg270 => (r.x, r.bottom()),
+        };
+        let rot_code = match rotation {
+            Orientation::Deg0 => '0',
+            Orientation::Deg90 => '3',
+            Orientation::Deg180 => '2',
+            Orientation::Deg270 => '1',
+        };
+
+        let (x1, y1) = expected_anchor(b1d.symbol_bounds);
+        let expected_1d_pos = format!("\x1BV{y1}\x1BH{x1}\x1B%{rot_code}");
+        assert!(
+            contains_bytes(&bytes, expected_1d_pos.as_bytes()),
+            "expected rotated SBPL 1D anchor for {rotation:?}"
+        );
+
+        let (x2, y2) = expected_anchor(b2d.symbol_bounds);
+        let expected_2d_pos = format!("\x1BV{y2}\x1BH{x2}\x1B%{rot_code}");
+        assert!(
+            contains_bytes(&bytes, expected_2d_pos.as_bytes()),
+            "expected rotated SBPL 2D anchor for {rotation:?}"
+        );
     }
 }

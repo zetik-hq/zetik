@@ -5,6 +5,7 @@
 
 // Rust guideline compliant 2026-10-09
 
+mod common;
 mod config;
 mod dpl;
 mod error;

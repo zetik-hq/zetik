@@ -6,7 +6,7 @@ use zetik_expr::{EvalContext, Expression};
 use zetik_gs1::{DigitalLinkUri, EncodedGs1, Gs1Builder};
 use zetik_ir::{
     Barcode1dLayer, Barcode1dSymbology, Barcode2dLayer, Barcode2dSymbology,
-    Gs1Element as IrGs1Element, Orientation,
+    Gs1Element as IrGs1Element, Orientation, TextAlign,
 };
 
 use crate::barcode::linear::{encode_code128_raw, encode_ean13, encode_gs1_128, encode_itf14};
@@ -14,6 +14,7 @@ use crate::barcode::matrix::{encode_gs1_datamatrix, encode_gs1_digital_link_qr, 
 use crate::barcode::{LinearBarcodeSymbol, MatrixBarcodeSymbol, ModuleSnapResult};
 use crate::bitmap::Bitmap1Bit;
 use crate::error::RenderError;
+use crate::font::{EmbeddedFontFamily, FontWeight, LoadedFace};
 use crate::geometry::{DotRect, compose_orientations, oriented_dimensions, rotate_rect};
 use crate::overlay::{OverlayBox, OverlayKind};
 use crate::profile::{NM_PER_UM, ThermalHeadProfile};
@@ -21,6 +22,7 @@ use crate::quantized::{
     QuantizedBarcode1d, QuantizedBarcode2d, RenderDiagnostic, RenderDiagnosticCode,
     RenderDiagnosticSeverity,
 };
+use crate::text::render_single_line_into;
 
 /// Default GS1 Digital Link resolver domain when `digital_link_domain` is omitted.
 const DEFAULT_DIGITAL_LINK_DOMAIN: &str = "https://id.gs1.org";
@@ -30,6 +32,9 @@ const NOMINAL_HRI_HEIGHT_UM: i64 = 2_500;
 
 /// Minimum HRI text band height in thermal dots when `show_human_readable` is enabled.
 const MIN_HRI_HEIGHT_DOTS: i64 = 8;
+
+/// Minimum OCR-B font height in micrometers when scaling long HRI strings to fit `hri_bounds`.
+const MIN_HRI_FONT_UM: i64 = 500;
 
 /// Computes smart `floor`-to-`ceil` Dot-Snapping for a barcode module width.
 ///
@@ -439,15 +444,20 @@ pub(crate) fn quantize_barcode_2d(
     })
 }
 
-/// Rasterizes a [`QuantizedBarcode1d`] into `bitmap` across all four orthogonal rotations.
-pub(crate) fn rasterize_barcode_1d(bitmap: &mut Bitmap1Bit, barcode: &QuantizedBarcode1d) {
+/// Rasterizes a [`QuantizedBarcode1d`] into `bitmap` across all four orthogonal rotations,
+/// including centered OCR-B Human Readable Interpretation when enabled.
+pub(crate) fn rasterize_barcode_1d(
+    bitmap: &mut Bitmap1Bit,
+    barcode: &QuantizedBarcode1d,
+    profile: ThermalHeadProfile,
+) -> Result<(), RenderError> {
     let (local_w, local_h) = oriented_dimensions(
         barcode.symbol_bounds.width,
         barcode.symbol_bounds.height,
         barcode.rotation,
     );
     if local_w <= 0 || local_h <= 0 || barcode.module_dots <= 0 {
-        return;
+        return Ok(());
     }
 
     let mut idx = 0usize;
@@ -485,6 +495,62 @@ pub(crate) fn rasterize_barcode_1d(bitmap: &mut Bitmap1Bit, barcode: &QuantizedB
             true,
         );
     }
+
+    if barcode.show_human_readable
+        && !barcode.hri.is_empty()
+        && let Some(hri_rect) = barcode.hri_bounds
+    {
+        rasterize_barcode_1d_hri(bitmap, barcode, hri_rect, profile)?;
+    }
+
+    Ok(())
+}
+
+fn rasterize_barcode_1d_hri(
+    bitmap: &mut Bitmap1Bit,
+    barcode: &QuantizedBarcode1d,
+    hri_rect: DotRect,
+    profile: ThermalHeadProfile,
+) -> Result<(), RenderError> {
+    let (hri_local_w, hri_local_h) =
+        oriented_dimensions(hri_rect.width, hri_rect.height, barcode.rotation);
+    if hri_local_w <= 0 || hri_local_h <= 0 {
+        return Ok(());
+    }
+
+    let bmp_w = u32::try_from(hri_local_w).map_err(|_| RenderError::ArithmeticOverflow)?;
+    let bmp_h = u32::try_from(hri_local_h).map_err(|_| RenderError::ArithmeticOverflow)?;
+    let mut hri_bmp = Bitmap1Bit::new(bmp_w, bmp_h)?;
+    let face = LoadedFace::load(EmbeddedFontFamily::OcrB, FontWeight::Regular)?;
+
+    let max_font_um = (profile.dots_to_nm(hri_local_h)? / NM_PER_UM)
+        .clamp(MIN_HRI_FONT_UM, NOMINAL_HRI_HEIGHT_UM);
+    let mut text_w = 0i64;
+    for ch in barcode.hri.chars() {
+        text_w = text_w.saturating_add(face.char_advance_dots(ch, max_font_um, profile));
+    }
+    let font_size_um = if text_w > hri_local_w && text_w > 0 {
+        max_font_um
+            .saturating_mul(hri_local_w)
+            .checked_div(text_w)
+            .unwrap_or(MIN_HRI_FONT_UM)
+            .max(MIN_HRI_FONT_UM)
+    } else {
+        max_font_um
+    };
+
+    render_single_line_into(
+        &mut hri_bmp,
+        &barcode.hri,
+        DotRect::new(0, 0, hri_local_w, hri_local_h),
+        TextAlign::Center,
+        font_size_um,
+        profile,
+        &face,
+    )?;
+    let rotated_hri = hri_bmp.rotated(barcode.rotation);
+    bitmap.blit(&rotated_hri, hri_rect.x, hri_rect.y);
+    Ok(())
 }
 
 /// Rasterizes a [`QuantizedBarcode2d`] into `bitmap` across all four orthogonal rotations.

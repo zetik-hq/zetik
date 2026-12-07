@@ -4,14 +4,14 @@
 
 use std::fmt::Write as _;
 
-use zetik_gs1::{FNC1_SEPARATOR, Gs1Token};
 use zetik_ir::{Barcode1dSymbology, Barcode2dSymbology, Orientation};
 use zetik_render::{
     Bitmap1Bit, QuantizedBarcode1d, QuantizedBarcode2d, QuantizedLabel, QuantizedLayer,
     QuantizedLine, QuantizedShapeBox, ThermalHeadProfile, rasterize,
 };
 
-use crate::config::{MAX_DARKNESS, MIN_DARKNESS, PrintJobConfig};
+use crate::common::{rotated_anchor_top_left, scale_darkness, write_gs1_payload};
+use crate::config::PrintJobConfig;
 use crate::error::BackendError;
 
 /// Maximum TSPL2 `DENSITY` burn level (`0..=15`).
@@ -64,11 +64,12 @@ fn emit_label_tspl(
         let _ = write!(header, "SPEED {speed}\r\n");
     }
     if let Some(darkness) = config.darkness {
-        let density = map_darkness_to_tspl_density(darkness);
+        let density = scale_darkness(darkness, 0, TSPL_MAX_DENSITY);
         let _ = write!(header, "DENSITY {density}\r\n");
     }
     if horiz_shift != 0 || vert_shift != 0 {
-        let _ = write!(header, "SHIFT {horiz_shift},{vert_shift}\r\n");
+        // TSPL2 SHIFT n[,m] takes vertical offset first (n) and horizontal offset second (m).
+        let _ = write!(header, "SHIFT {vert_shift},{horiz_shift}\r\n");
     }
     header.push_str("CLS\r\n");
     out.extend_from_slice(header.as_bytes());
@@ -229,8 +230,7 @@ fn emit_bitmap_block(out: &mut Vec<u8>, x: i64, y: i64, bitmap: &Bitmap1Bit, mod
 }
 
 fn emit_barcode_1d(out: &mut Vec<u8>, barcode: &QuantizedBarcode1d) {
-    let x = barcode.symbol_bounds.x.max(0);
-    let y = barcode.symbol_bounds.y.max(0);
+    let (x, y) = rotated_anchor_top_left(barcode.symbol_bounds, barcode.rotation);
     let height = match barcode.rotation {
         Orientation::Deg0 | Orientation::Deg180 => barcode.symbol_bounds.height.max(1),
         Orientation::Deg90 | Orientation::Deg270 => barcode.symbol_bounds.width.max(1),
@@ -251,7 +251,13 @@ fn emit_barcode_1d(out: &mut Vec<u8>, barcode: &QuantizedBarcode1d) {
         "BARCODE {x},{y},\"{code_type}\",{height},{hri},{rot},{narrow},{wide},\""
     );
     if barcode.symbology == Barcode1dSymbology::Gs1128 {
-        write_tspl_gs1_128_payload(&mut cmd, barcode);
+        write_gs1_payload(
+            &mut cmd,
+            barcode.gs1.as_ref(),
+            &barcode.payload,
+            "!102",
+            write_tspl_escaped,
+        );
     } else {
         write_tspl_escaped(&mut cmd, &barcode.payload);
     }
@@ -260,8 +266,7 @@ fn emit_barcode_1d(out: &mut Vec<u8>, barcode: &QuantizedBarcode1d) {
 }
 
 fn emit_barcode_2d(out: &mut Vec<u8>, barcode: &QuantizedBarcode2d) {
-    let x = barcode.symbol_bounds.x.max(0);
-    let y = barcode.symbol_bounds.y.max(0);
+    let (x, y) = rotated_anchor_top_left(barcode.symbol_bounds, barcode.rotation);
     let w = barcode.symbol_bounds.width.max(1);
     let h = barcode.symbol_bounds.height.max(1);
     let module = barcode.module_dots.max(1);
@@ -272,10 +277,16 @@ fn emit_barcode_2d(out: &mut Vec<u8>, barcode: &QuantizedBarcode2d) {
         Barcode2dSymbology::Gs1DataMatrix => {
             let _ = write!(
                 cmd,
-                "DMATRIX {x},{y},{w},{h},x{module},c{},r{},a{rot},\"~1",
-                barcode.cols, barcode.rows
+                "DMATRIX {x},{y},{w},{h},x{module},r{rot},row{},col{},\"~1",
+                barcode.rows, barcode.cols
             );
-            write_tspl_datamatrix_payload(&mut cmd, barcode);
+            write_gs1_payload(
+                &mut cmd,
+                barcode.gs1.as_ref(),
+                &barcode.payload,
+                "~1",
+                write_tspl_escaped,
+            );
             cmd.push_str("\"\r\n");
         }
         Barcode2dSymbology::Gs1DigitalLinkQr | Barcode2dSymbology::QrRaw => {
@@ -286,46 +297,6 @@ fn emit_barcode_2d(out: &mut Vec<u8>, barcode: &QuantizedBarcode2d) {
         }
     }
     out.extend_from_slice(cmd.as_bytes());
-}
-
-fn write_tspl_gs1_128_payload(out: &mut String, barcode: &QuantizedBarcode1d) {
-    if let Some(gs1) = &barcode.gs1 {
-        for token in gs1.tokens() {
-            match token {
-                Gs1Token::Fnc1 => out.push_str("!102"),
-                Gs1Token::Data(chunk) => write_tspl_escaped(out, chunk),
-            }
-        }
-    } else {
-        for ch in barcode.payload.chars() {
-            if ch == FNC1_SEPARATOR {
-                out.push_str("!102");
-            } else {
-                let mut buf = [0u8; 4];
-                write_tspl_escaped(out, ch.encode_utf8(&mut buf));
-            }
-        }
-    }
-}
-
-fn write_tspl_datamatrix_payload(out: &mut String, barcode: &QuantizedBarcode2d) {
-    if let Some(gs1) = &barcode.gs1 {
-        for token in gs1.tokens() {
-            match token {
-                Gs1Token::Fnc1 => out.push_str("~1"),
-                Gs1Token::Data(chunk) => write_tspl_escaped(out, chunk),
-            }
-        }
-    } else {
-        for ch in barcode.payload.chars() {
-            if ch == FNC1_SEPARATOR {
-                out.push_str("~1");
-            } else {
-                let mut buf = [0u8; 4];
-                write_tspl_escaped(out, ch.encode_utf8(&mut buf));
-            }
-        }
-    }
 }
 
 /// Sanitizes untrusted payload text inside TSPL2 double-quoted string arguments.
@@ -340,13 +311,6 @@ fn write_tspl_escaped(out: &mut String, input: &str) {
             _ => {}
         }
     }
-}
-
-/// Maps `PrintJobConfig.darkness` (`-30..=30`) linearly to TSPL2 `DENSITY` (`0..=15`).
-fn map_darkness_to_tspl_density(darkness: i8) -> i32 {
-    let span = i32::from(MAX_DARKNESS) - i32::from(MIN_DARKNESS);
-    let offset = i32::from(darkness) - i32::from(MIN_DARKNESS);
-    ((offset * TSPL_MAX_DENSITY + span / 2) / span).clamp(0, TSPL_MAX_DENSITY)
 }
 
 /// Formats thermal dots as integer or one-decimal millimeter text without floating point.

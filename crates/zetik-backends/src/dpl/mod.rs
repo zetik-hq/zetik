@@ -4,14 +4,14 @@
 
 use std::fmt::Write as _;
 
-use zetik_gs1::{FNC1_SEPARATOR, Gs1Token};
 use zetik_ir::{Barcode1dSymbology, Barcode2dSymbology, Orientation};
 use zetik_render::{
-    Bitmap1Bit, DotPoint, QuantizedBarcode1d, QuantizedBarcode2d, QuantizedLabel, QuantizedLayer,
-    QuantizedLine, QuantizedShapeBox, rasterize,
+    Bitmap1Bit, DotPoint, DotRect, QuantizedBarcode1d, QuantizedBarcode2d, QuantizedLabel,
+    QuantizedLayer, QuantizedLine, QuantizedShapeBox, rasterize,
 };
 
-use crate::config::{MAX_DARKNESS, MIN_DARKNESS, PrintJobConfig};
+use crate::common::{scale_darkness, write_gs1_payload};
+use crate::config::PrintJobConfig;
 use crate::error::BackendError;
 
 /// ASCII Start-of-Text (`0x02`) system command prefix in Datamax DPL.
@@ -25,6 +25,12 @@ const DPL_MAX_4DIGIT: i64 = 9_999;
 
 /// Maximum 3-digit barcode height in DPL 1D barcode records (`999`).
 const DPL_MAX_3DIGIT: i64 = 999;
+
+/// Maximum bytes per row in a single DPL `<STX>IAD` 8-bit ASCII-hex image record (`0xFF`).
+///
+/// Bitmaps wider than `255 * 8 = 2,040` dots (such as 100 mm labels at 600 dpi) are tiled
+/// horizontally into adjacent strips of at most 255 bytes per row.
+const DPL_MAX_IMAGE_ROW_BYTES: usize = 255;
 
 /// DPL print speed codes (`P<code`) indexed by `(ips - 1)` for `1..=14` ips.
 ///
@@ -48,6 +54,46 @@ pub(crate) fn compile_dpl(
     Ok(out.into_bytes())
 }
 
+#[derive(Clone, Copy)]
+struct DplCoords {
+    label_h: i64,
+    neg_dx: i64,
+    neg_dy: i64,
+}
+
+impl DplCoords {
+    fn col(self, x: i64) -> i64 {
+        x.saturating_add(self.neg_dx).clamp(0, DPL_MAX_4DIGIT)
+    }
+
+    fn row_for_box(self, y: i64, height: i64) -> i64 {
+        let shifted_y = y.saturating_add(self.neg_dy).max(0);
+        top_left_to_dpl_row(self.label_h, shifted_y, height)
+    }
+
+    fn rotated_barcode_anchor(self, bounds: DotRect, rotation: Orientation) -> (i64, i64) {
+        let bx = bounds.x.saturating_add(self.neg_dx).max(0);
+        let by = bounds.y.saturating_add(self.neg_dy).max(0);
+        let col_left = bx.clamp(0, DPL_MAX_4DIGIT);
+        let col_right = bx.saturating_add(bounds.width).clamp(0, DPL_MAX_4DIGIT);
+        let row_bottom = top_left_to_dpl_row(self.label_h, by, bounds.height);
+        let row_top = top_left_to_dpl_row(self.label_h, by, 0);
+        match rotation {
+            Orientation::Deg0 => (row_bottom, col_left),
+            Orientation::Deg90 => (row_top, col_left),
+            Orientation::Deg180 => (row_top, col_right),
+            Orientation::Deg270 => (row_bottom, col_right),
+        }
+    }
+}
+
+struct QueuedDplImage {
+    name: String,
+    bitmap: Bitmap1Bit,
+    byte_offset: usize,
+    row_bytes: usize,
+}
+
 fn emit_label_dpl(
     out: &mut String,
     label: &QuantizedLabel,
@@ -55,26 +101,27 @@ fn emit_label_dpl(
 ) -> Result<(), BackendError> {
     let offset_x = label.profile.um_to_dots_round(config.offset_x_um)?;
     let offset_y = label.profile.um_to_dots_round(config.offset_y_um)?;
-    let label_h = i64::from(label.height_dots);
+    let coords = DplCoords {
+        label_h: i64::from(label.height_dots),
+        neg_dx: offset_x.min(0),
+        neg_dy: offset_y.min(0),
+    };
 
     // Collect image downloads first so they precede <STX>L\r cleanly.
-    let mut images: Vec<(String, Bitmap1Bit)> = Vec::new();
+    let mut images: Vec<QueuedDplImage> = Vec::new();
     let mut body = String::with_capacity(1024);
 
     if config.force_full_raster {
         let full_bitmap = rasterize(label)?;
-        let img_name = format!("IMG{:03}", images.len());
-        let row = top_left_to_dpl_row(label_h, 0, i64::from(full_bitmap.height_dots()));
-        let _ = write!(body, "1Y11000{row:04}0000{img_name}\r");
-        images.push((img_name, full_bitmap));
+        queue_image_recall(&mut body, &mut images, coords, 0, 0, &full_bitmap);
     } else {
         for layer in &label.layers {
-            emit_layer(&mut body, &mut images, label_h, layer)?;
+            emit_layer(&mut body, &mut images, coords, layer)?;
         }
     }
 
-    for (name, bmp) in &images {
-        emit_dpl_image_download(out, name, bmp);
+    for img in &images {
+        emit_dpl_image_download(out, img);
     }
 
     let _ = write!(out, "{STX}L\r");
@@ -86,7 +133,7 @@ fn emit_label_dpl(
         let _ = write!(out, "P{code}\r");
     }
     if let Some(darkness) = config.darkness {
-        let heat = map_darkness_to_dpl_heat(darkness);
+        let heat = scale_darkness(darkness, 0, DPL_MAX_HEAT);
         let _ = write!(out, "H{heat:02}\r");
     }
     if offset_y > 0 {
@@ -106,21 +153,21 @@ fn emit_label_dpl(
 
 fn emit_layer(
     body: &mut String,
-    images: &mut Vec<(String, Bitmap1Bit)>,
-    label_h: i64,
+    images: &mut Vec<QueuedDplImage>,
+    coords: DplCoords,
     layer: &QuantizedLayer,
 ) -> Result<(), BackendError> {
     match layer {
         QuantizedLayer::ShapeBox(box_layer) => {
-            emit_shape_box(body, label_h, box_layer);
+            emit_shape_box(body, coords, box_layer);
             Ok(())
         }
-        QuantizedLayer::Line(line_layer) => emit_line(body, images, label_h, line_layer),
+        QuantizedLayer::Line(line_layer) => emit_line(body, images, coords, line_layer),
         QuantizedLayer::RichText(rich_text) => {
             queue_image_recall(
                 body,
                 images,
-                label_h,
+                coords,
                 rich_text.bounds.x,
                 rich_text.bounds.y,
                 &rich_text.raster,
@@ -131,7 +178,7 @@ fn emit_layer(
             queue_image_recall(
                 body,
                 images,
-                label_h,
+                coords,
                 table.bounds.x,
                 table.bounds.y,
                 &table.raster,
@@ -142,7 +189,7 @@ fn emit_layer(
             queue_image_recall(
                 body,
                 images,
-                label_h,
+                coords,
                 graphic.bounds.x,
                 graphic.bounds.y,
                 &graphic.bitmap,
@@ -150,11 +197,11 @@ fn emit_layer(
             Ok(())
         }
         QuantizedLayer::Barcode1d(barcode) => {
-            emit_barcode_1d(body, label_h, barcode);
+            emit_barcode_1d(body, coords, barcode);
             Ok(())
         }
         QuantizedLayer::Barcode2d(barcode) => {
-            emit_barcode_2d(body, label_h, barcode);
+            emit_barcode_2d(body, coords, barcode);
             Ok(())
         }
         other => Err(BackendError::UnsupportedLayer {
@@ -167,40 +214,52 @@ fn emit_layer(
 
 fn queue_image_recall(
     body: &mut String,
-    images: &mut Vec<(String, Bitmap1Bit)>,
-    label_h: i64,
+    images: &mut Vec<QueuedDplImage>,
+    coords: DplCoords,
     x: i64,
     y: i64,
     bitmap: &Bitmap1Bit,
 ) {
-    if bitmap.as_bytes().is_empty() || bitmap.row_stride_bytes() == 0 || bitmap.height_dots() == 0 {
+    let stride = bitmap.row_stride_bytes();
+    let height_dots = bitmap.height_dots();
+    if bitmap.as_bytes().is_empty() || stride == 0 || height_dots == 0 {
         return;
     }
-    let name = format!("IMG{:03}", images.len());
-    let row = top_left_to_dpl_row(label_h, y, i64::from(bitmap.height_dots()));
-    let col = x.clamp(0, DPL_MAX_4DIGIT);
-    let _ = write!(body, "1Y11000{row:04}{col:04}{name}\r");
-    images.push((name, bitmap.clone()));
+
+    let row = coords.row_for_box(y, i64::from(height_dots));
+    let mut byte_offset = 0usize;
+    while byte_offset < stride {
+        let row_bytes = (stride - byte_offset).min(DPL_MAX_IMAGE_ROW_BYTES);
+        let dot_offset = i64::try_from(byte_offset).unwrap_or(0).saturating_mul(8);
+        let col = coords.col(x.saturating_add(dot_offset));
+        let name = format!("IMG{:03}", images.len());
+        let _ = write!(body, "1Y11000{row:04}{col:04}{name}\r");
+        images.push(QueuedDplImage {
+            name,
+            bitmap: bitmap.clone(),
+            byte_offset,
+            row_bytes,
+        });
+        byte_offset += row_bytes;
+    }
 }
 
-fn emit_dpl_image_download(out: &mut String, name: &str, bitmap: &Bitmap1Bit) {
-    let stride = bitmap.row_stride_bytes();
-    let height = usize::try_from(bitmap.height_dots()).unwrap_or(0);
-    if stride == 0 || height == 0 {
+fn emit_dpl_image_download(out: &mut String, img: &QueuedDplImage) {
+    let stride = img.bitmap.row_stride_bytes();
+    let height = usize::try_from(img.bitmap.height_dots()).unwrap_or(0);
+    if stride == 0 || height == 0 || img.row_bytes == 0 {
         return;
     }
 
     // <STX>IAD<name>\r downloads an 8-bit ASCII-hex image into DRAM module A.
     // Rows are emitted bottom-to-top in DPL image format (80 <byte_count:02X> <hex_bytes>\r),
     // terminated by FFFF\r.
-    let _ = write!(out, "{STX}IAD{name}\r");
-    let raw = bitmap.as_bytes();
-    let chunk_max = 255usize;
-    let row_bytes = stride.min(chunk_max);
+    let _ = write!(out, "{STX}IAD{}\r", img.name);
+    let raw = img.bitmap.as_bytes();
     for row_idx in (0..height).rev() {
-        let start = row_idx * stride;
-        let slice = &raw[start..start + row_bytes];
-        let _ = write!(out, "80{row_bytes:02X}");
+        let start = row_idx * stride + img.byte_offset;
+        let slice = &raw[start..start + img.row_bytes];
+        let _ = write!(out, "80{:02X}", img.row_bytes);
         for &byte in slice {
             out.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));
             out.push(char::from(HEX_DIGITS[usize::from(byte & 0x0F)]));
@@ -210,7 +269,7 @@ fn emit_dpl_image_download(out: &mut String, name: &str, bitmap: &Bitmap1Bit) {
     out.push_str("FFFF\r");
 }
 
-fn emit_shape_box(body: &mut String, label_h: i64, box_layer: &QuantizedShapeBox) {
+fn emit_shape_box(body: &mut String, coords: DplCoords, box_layer: &QuantizedShapeBox) {
     if box_layer.bounds.width <= 0 || box_layer.bounds.height <= 0 {
         return;
     }
@@ -220,8 +279,8 @@ fn emit_shape_box(body: &mut String, label_h: i64, box_layer: &QuantizedShapeBox
 
     let w = box_layer.bounds.width.clamp(1, DPL_MAX_4DIGIT);
     let h = box_layer.bounds.height.clamp(1, DPL_MAX_4DIGIT);
-    let col = box_layer.bounds.x.clamp(0, DPL_MAX_4DIGIT);
-    let row = top_left_to_dpl_row(label_h, box_layer.bounds.y, h);
+    let col = coords.col(box_layer.bounds.x);
+    let row = coords.row_for_box(box_layer.bounds.y, h);
 
     if box_layer.filled {
         let _ = write!(body, "1X11000{row:04}{col:04}l{w:04}{h:04}\r");
@@ -233,8 +292,8 @@ fn emit_shape_box(body: &mut String, label_h: i64, box_layer: &QuantizedShapeBox
 
 fn emit_line(
     body: &mut String,
-    images: &mut Vec<(String, Bitmap1Bit)>,
-    label_h: i64,
+    images: &mut Vec<QueuedDplImage>,
+    coords: DplCoords,
     line: &QuantizedLine,
 ) -> Result<(), BackendError> {
     if line.stroke_dots <= 0 {
@@ -250,8 +309,8 @@ fn emit_line(
             .saturating_add(1)
             .clamp(1, DPL_MAX_4DIGIT);
         let y = line.start.y.saturating_sub(t / 2).max(0);
-        let row = top_left_to_dpl_row(label_h, y, t);
-        let col = x0.clamp(0, DPL_MAX_4DIGIT);
+        let row = coords.row_for_box(y, t);
+        let col = coords.col(x0);
         let _ = write!(body, "1X11000{row:04}{col:04}l{w:04}{t:04}\r");
         Ok(())
     } else if line.start.x == line.end.x {
@@ -262,8 +321,8 @@ fn emit_line(
             .saturating_add(1)
             .clamp(1, DPL_MAX_4DIGIT);
         let x = line.start.x.saturating_sub(t / 2).max(0);
-        let row = top_left_to_dpl_row(label_h, y0, h);
-        let col = x.clamp(0, DPL_MAX_4DIGIT);
+        let row = coords.row_for_box(y0, h);
+        let col = coords.col(x);
         let _ = write!(body, "1X11000{row:04}{col:04}l{t:04}{h:04}\r");
         Ok(())
     } else {
@@ -295,12 +354,12 @@ fn emit_line(
             ),
             line.stroke_dots,
         );
-        queue_image_recall(body, images, label_h, min_x, min_y, &bmp);
+        queue_image_recall(body, images, coords, min_x, min_y, &bmp);
         Ok(())
     }
 }
 
-fn emit_barcode_1d(body: &mut String, label_h: i64, barcode: &QuantizedBarcode1d) {
+fn emit_barcode_1d(body: &mut String, coords: DplCoords, barcode: &QuantizedBarcode1d) {
     let rot = orientation_to_dpl(barcode.rotation);
     let height = match barcode.rotation {
         Orientation::Deg0 | Orientation::Deg180 => barcode.symbol_bounds.height,
@@ -318,12 +377,7 @@ fn emit_barcode_1d(body: &mut String, label_h: i64, barcode: &QuantizedBarcode1d
 
     let narrow_ch = base36_digit(narrow);
     let wide_ch = base36_digit(wide);
-    let col = barcode.symbol_bounds.x.clamp(0, DPL_MAX_4DIGIT);
-    let row = top_left_to_dpl_row(
-        label_h,
-        barcode.symbol_bounds.y,
-        barcode.symbol_bounds.height,
-    );
+    let (row, col) = coords.rotated_barcode_anchor(barcode.symbol_bounds, barcode.rotation);
 
     let code_id = match (barcode.symbology, barcode.show_human_readable) {
         (Barcode1dSymbology::Gs1128 | Barcode1dSymbology::Code128Raw, true) => 'E',
@@ -342,7 +396,13 @@ fn emit_barcode_1d(body: &mut String, label_h: i64, barcode: &QuantizedBarcode1d
         Barcode1dSymbology::Gs1128 => {
             // DPL Code 128: &G emits FNC1.
             body.push_str("&G");
-            write_dpl_gs1_128_payload(body, barcode);
+            write_gs1_payload(
+                body,
+                barcode.gs1.as_ref(),
+                &barcode.payload,
+                "&G",
+                |dst, chunk| write_dpl_sanitized(dst, chunk, true),
+            );
         }
         Barcode1dSymbology::Code128Raw => {
             write_dpl_sanitized(body, &barcode.payload, true);
@@ -354,15 +414,10 @@ fn emit_barcode_1d(body: &mut String, label_h: i64, barcode: &QuantizedBarcode1d
     body.push('\r');
 }
 
-fn emit_barcode_2d(body: &mut String, label_h: i64, barcode: &QuantizedBarcode2d) {
+fn emit_barcode_2d(body: &mut String, coords: DplCoords, barcode: &QuantizedBarcode2d) {
     let rot = orientation_to_dpl(barcode.rotation);
     let mul = base36_digit(barcode.module_dots.clamp(1, 35));
-    let col = barcode.symbol_bounds.x.clamp(0, DPL_MAX_4DIGIT);
-    let row = top_left_to_dpl_row(
-        label_h,
-        barcode.symbol_bounds.y,
-        barcode.symbol_bounds.height,
-    );
+    let (row, col) = coords.rotated_barcode_anchor(barcode.symbol_bounds, barcode.rotation);
 
     match barcode.symbology {
         Barcode2dSymbology::Gs1DataMatrix => {
@@ -372,53 +427,19 @@ fn emit_barcode_2d(body: &mut String, label_h: i64, barcode: &QuantizedBarcode2d
                 barcode.cols.min(999),
                 barcode.rows.min(999),
             );
-            write_dpl_datamatrix_payload(body, barcode);
+            write_gs1_payload(
+                body,
+                barcode.gs1.as_ref(),
+                &barcode.payload,
+                "~1",
+                |dst, chunk| write_dpl_sanitized(dst, chunk, false),
+            );
             body.push('\r');
         }
         Barcode2dSymbology::Gs1DigitalLinkQr | Barcode2dSymbology::QrRaw => {
             let _ = write!(body, "{rot}W1d{mul}{mul}000{row:04}{col:04}2M,");
             write_dpl_sanitized(body, &barcode.payload, false);
             body.push('\r');
-        }
-    }
-}
-
-fn write_dpl_gs1_128_payload(out: &mut String, barcode: &QuantizedBarcode1d) {
-    if let Some(gs1) = &barcode.gs1 {
-        for token in gs1.tokens() {
-            match token {
-                Gs1Token::Fnc1 => out.push_str("&G"),
-                Gs1Token::Data(chunk) => write_dpl_sanitized(out, chunk, true),
-            }
-        }
-    } else {
-        for ch in barcode.payload.chars() {
-            if ch == FNC1_SEPARATOR {
-                out.push_str("&G");
-            } else {
-                let mut buf = [0u8; 4];
-                write_dpl_sanitized(out, ch.encode_utf8(&mut buf), true);
-            }
-        }
-    }
-}
-
-fn write_dpl_datamatrix_payload(out: &mut String, barcode: &QuantizedBarcode2d) {
-    if let Some(gs1) = &barcode.gs1 {
-        for token in gs1.tokens() {
-            match token {
-                Gs1Token::Fnc1 => out.push_str("~1"),
-                Gs1Token::Data(chunk) => write_dpl_sanitized(out, chunk, false),
-            }
-        }
-    } else {
-        for ch in barcode.payload.chars() {
-            if ch == FNC1_SEPARATOR {
-                out.push_str("~1");
-            } else {
-                let mut buf = [0u8; 4];
-                write_dpl_sanitized(out, ch.encode_utf8(&mut buf), false);
-            }
         }
     }
 }
@@ -445,13 +466,6 @@ fn top_left_to_dpl_row(label_h: i64, y: i64, height: i64) -> i64 {
     label_h
         .saturating_sub(y.saturating_add(height))
         .clamp(0, DPL_MAX_4DIGIT)
-}
-
-/// Maps `PrintJobConfig.darkness` (`-30..=30`) linearly to DPL heat (`00..=30`).
-fn map_darkness_to_dpl_heat(darkness: i8) -> i32 {
-    let span = i32::from(MAX_DARKNESS) - i32::from(MIN_DARKNESS);
-    let offset = i32::from(darkness) - i32::from(MIN_DARKNESS);
-    ((offset * DPL_MAX_HEAT + span / 2) / span).clamp(0, DPL_MAX_HEAT)
 }
 
 fn base36_digit(value: i64) -> char {

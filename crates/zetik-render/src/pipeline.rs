@@ -421,7 +421,7 @@ pub fn rasterize(label: &QuantizedLabel) -> Result<Bitmap1Bit, RenderError> {
                 bitmap.blit(&table.raster, table.bounds.x, table.bounds.y);
             }
             QuantizedLayer::Barcode1d(barcode) => {
-                rasterize_barcode_1d(&mut bitmap, barcode);
+                rasterize_barcode_1d(&mut bitmap, barcode, label.profile)?;
             }
             QuantizedLayer::Barcode2d(barcode) => {
                 rasterize_barcode_2d(&mut bitmap, barcode);

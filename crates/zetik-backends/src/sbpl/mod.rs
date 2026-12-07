@@ -4,14 +4,14 @@
 
 use std::fmt::Write as _;
 
-use zetik_gs1::{FNC1_SEPARATOR, Gs1Token};
 use zetik_ir::{Barcode1dSymbology, Barcode2dSymbology, Orientation};
 use zetik_render::{
     Bitmap1Bit, DotPoint, QuantizedBarcode1d, QuantizedBarcode2d, QuantizedLabel, QuantizedLayer,
     QuantizedLine, QuantizedShapeBox, rasterize,
 };
 
-use crate::config::{MAX_DARKNESS, MIN_DARKNESS, PrintJobConfig};
+use crate::common::{rotated_anchor_top_left, scale_darkness, write_gs1_payload};
+use crate::config::PrintJobConfig;
 use crate::error::BackendError;
 
 /// ASCII Escape (`0x1B`) command introducer in Sato SBPL.
@@ -75,7 +75,7 @@ fn emit_label_sbpl(
         let _ = write!(header, "\x1BCS{speed}");
     }
     if let Some(darkness) = config.darkness {
-        let level = map_darkness_to_sbpl(darkness);
+        let level = scale_darkness(darkness, SBPL_MIN_DARKNESS, SBPL_MAX_DARKNESS);
         let _ = write!(header, "\x1B#E{level}");
     }
     out.extend_from_slice(header.as_bytes());
@@ -277,8 +277,7 @@ fn emit_binary_graphic(
 }
 
 fn emit_barcode_1d(out: &mut Vec<u8>, barcode: &QuantizedBarcode1d) {
-    let x = barcode.symbol_bounds.x.max(0);
-    let y = barcode.symbol_bounds.y.max(0);
+    let (x, y) = rotated_anchor_top_left(barcode.symbol_bounds, barcode.rotation);
     let height = match barcode.rotation {
         Orientation::Deg0 | Orientation::Deg180 => barcode.symbol_bounds.height,
         Orientation::Deg90 | Orientation::Deg270 => barcode.symbol_bounds.width,
@@ -291,9 +290,15 @@ fn emit_barcode_1d(out: &mut Vec<u8>, barcode: &QuantizedBarcode1d) {
     let _ = write!(cmd, "\x1BV{y}\x1BH{x}\x1B%{rot}");
     match barcode.symbology {
         Barcode1dSymbology::Gs1128 => {
-            // Sato ESC BG: Code 128; >H selects Start C, >F emits FNC1.
-            let _ = write!(cmd, "\x1BBG{narrow:02}{height:03}>H>F");
-            write_sbpl_gs1_128_payload(&mut cmd, barcode);
+            // Sato ESC BG: Code 128; >G selects Start B (alphanumeric + numeric AIs), >F emits FNC1.
+            let _ = write!(cmd, "\x1BBG{narrow:02}{height:03}>G>F");
+            write_gs1_payload(
+                &mut cmd,
+                barcode.gs1.as_ref(),
+                &barcode.payload,
+                ">F",
+                |dst, chunk| write_sbpl_sanitized(dst, chunk, true),
+            );
         }
         Barcode1dSymbology::Code128Raw => {
             // >G selects Start B for general alphanumeric Code 128 payloads.
@@ -326,8 +331,7 @@ fn emit_barcode_1d(out: &mut Vec<u8>, barcode: &QuantizedBarcode1d) {
 }
 
 fn emit_barcode_2d(out: &mut Vec<u8>, barcode: &QuantizedBarcode2d) {
-    let x = barcode.symbol_bounds.x.max(0);
-    let y = barcode.symbol_bounds.y.max(0);
+    let (x, y) = rotated_anchor_top_left(barcode.symbol_bounds, barcode.rotation);
     let rot = orientation_to_sbpl(barcode.rotation);
     let cell = barcode.module_dots.clamp(1, 32);
 
@@ -341,7 +345,13 @@ fn emit_barcode_2d(out: &mut Vec<u8>, barcode: &QuantizedBarcode2d) {
                 barcode.cols.min(999),
                 barcode.rows.min(999),
             );
-            write_sbpl_datamatrix_payload(&mut cmd, barcode);
+            write_gs1_payload(
+                &mut cmd,
+                barcode.gs1.as_ref(),
+                &barcode.payload,
+                "~1",
+                |dst, chunk| write_sbpl_sanitized(dst, chunk, false),
+            );
         }
         Barcode2dSymbology::Gs1DigitalLinkQr | Barcode2dSymbology::QrRaw => {
             let mut clean = String::with_capacity(barcode.payload.len());
@@ -355,46 +365,6 @@ fn emit_barcode_2d(out: &mut Vec<u8>, barcode: &QuantizedBarcode2d) {
         cmd.push_str("\x1B%0");
     }
     out.extend_from_slice(cmd.as_bytes());
-}
-
-fn write_sbpl_gs1_128_payload(out: &mut String, barcode: &QuantizedBarcode1d) {
-    if let Some(gs1) = &barcode.gs1 {
-        for token in gs1.tokens() {
-            match token {
-                Gs1Token::Fnc1 => out.push_str(">F"),
-                Gs1Token::Data(chunk) => write_sbpl_sanitized(out, chunk, true),
-            }
-        }
-    } else {
-        for ch in barcode.payload.chars() {
-            if ch == FNC1_SEPARATOR {
-                out.push_str(">F");
-            } else {
-                let mut buf = [0u8; 4];
-                write_sbpl_sanitized(out, ch.encode_utf8(&mut buf), true);
-            }
-        }
-    }
-}
-
-fn write_sbpl_datamatrix_payload(out: &mut String, barcode: &QuantizedBarcode2d) {
-    if let Some(gs1) = &barcode.gs1 {
-        for token in gs1.tokens() {
-            match token {
-                Gs1Token::Fnc1 => out.push_str("~1"),
-                Gs1Token::Data(chunk) => write_sbpl_sanitized(out, chunk, false),
-            }
-        }
-    } else {
-        for ch in barcode.payload.chars() {
-            if ch == FNC1_SEPARATOR {
-                out.push_str("~1");
-            } else {
-                let mut buf = [0u8; 4];
-                write_sbpl_sanitized(out, ch.encode_utf8(&mut buf), false);
-            }
-        }
-    }
 }
 
 /// Sanitizes untrusted payload text for SBPL commands.
@@ -412,15 +382,6 @@ fn write_sbpl_sanitized(out: &mut String, input: &str, escape_code128_chevron: b
             out.push(char::from(byte));
         }
     }
-}
-
-/// Maps `PrintJobConfig.darkness` (`-30..=30`) linearly to Sato `ESC #E` (`1..=10`).
-fn map_darkness_to_sbpl(darkness: i8) -> i32 {
-    let span = i32::from(MAX_DARKNESS) - i32::from(MIN_DARKNESS);
-    let offset = i32::from(darkness) - i32::from(MIN_DARKNESS);
-    let range = SBPL_MAX_DARKNESS - SBPL_MIN_DARKNESS;
-    (SBPL_MIN_DARKNESS + (offset * range + span / 2) / span)
-        .clamp(SBPL_MIN_DARKNESS, SBPL_MAX_DARKNESS)
 }
 
 const fn orientation_to_sbpl(orientation: Orientation) -> char {
