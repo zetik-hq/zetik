@@ -45,14 +45,17 @@ cargo build --target wasm32-unknown-unknown \
   -p zetik-backends \
   -p zetik-wasm
 
-echo "==> 8/9 Frontend lint & typecheck (pnpm)"
+echo "==> 8/9 Frontend wasm build, lint, typecheck, tests & build (pnpm)"
 if [ "$RUST_ONLY" = true ]; then
   echo "    Skipped (--rust-only)"
 elif [ "${CI:-}" != "true" ] && [ -f .git ] && [ ! -d node_modules ]; then
   echo "    Skipped (secondary git worktree without node_modules; run from main checkout or install deps to check frontend)"
 else
+  pnpm build:wasm
   pnpm lint
   pnpm typecheck
+  pnpm test
+  pnpm build
 fi
 
 echo "==> 9/9 Workflow trigger guard (no pull_request_target)"

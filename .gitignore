@@ -9,6 +9,7 @@ dist/
 build/
 .turbo/
 *.tsbuildinfo
+packages/wasm-client/pkg/
 
 # Environment & secrets
 .env

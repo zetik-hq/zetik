@@ -1,0 +1,128 @@
+import type {
+  Gs1AuditReport,
+  LabelAuditReport,
+  OverlayBox,
+  WorkerRequest,
+  WorkerResponse,
+  ZetikWasmModule,
+} from "./types.js";
+
+export type WorkerPostMessage = (
+  message: WorkerResponse,
+  transfer?: Transferable[],
+) => void;
+
+function toOwnedArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  if (
+    bytes.buffer instanceof ArrayBuffer &&
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength
+  ) {
+    return bytes.buffer;
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+/**
+ * Executes a single WorkerRequest against the initialized zetik-wasm module
+ * and posts the response using zero-copy Transferable ArrayBuffers where applicable.
+ */
+export function handleWorkerRequest(
+  wasm: ZetikWasmModule,
+  request: WorkerRequest,
+  postMessage: WorkerPostMessage,
+): void {
+  try {
+    switch (request.method) {
+      case "renderPreview": {
+        const frame = wasm.render_preview_rgba(
+          request.docJson,
+          request.dataJson,
+          request.optionsJson,
+        );
+        try {
+          const widthDots = frame.width_dots;
+          const heightDots = frame.height_dots;
+          const pageCount = frame.page_count;
+          const overlays = JSON.parse(frame.overlays_json) as OverlayBox[];
+          const rgbaBuffer = toOwnedArrayBuffer(frame.rgba);
+
+          postMessage(
+            {
+              id: request.id,
+              ok: true,
+              method: "renderPreview",
+              result: {
+                widthDots,
+                heightDots,
+                pageCount,
+                rgbaBuffer,
+                overlays,
+              },
+            },
+            [rgbaBuffer],
+          );
+        } finally {
+          frame.free();
+        }
+        return;
+      }
+
+      case "auditLabel": {
+        const reportJson = wasm.audit_gs1_and_dpi(
+          request.docJson,
+          request.dataJson,
+          request.optionsJson,
+        );
+        const result = JSON.parse(reportJson) as LabelAuditReport;
+        postMessage({
+          id: request.id,
+          ok: true,
+          method: "auditLabel",
+          result,
+        });
+        return;
+      }
+
+      case "auditGs1String": {
+        const reportJson = wasm.audit_gs1_string(request.rawInput, request.optionsJson);
+        const result = JSON.parse(reportJson) as Gs1AuditReport;
+        postMessage({
+          id: request.id,
+          ok: true,
+          method: "auditGs1String",
+          result,
+        });
+        return;
+      }
+
+      case "compile": {
+        const bytes = wasm.compile_to_printer_lang(
+          request.docJson,
+          request.dataJson,
+          request.optionsJson,
+        );
+        const buffer = toOwnedArrayBuffer(bytes);
+        postMessage(
+          {
+            id: request.id,
+            ok: true,
+            method: "compile",
+            result: buffer,
+          },
+          [buffer],
+        );
+        return;
+      }
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    postMessage({
+      id: request.id,
+      ok: false,
+      error: message,
+    });
+  }
+}
