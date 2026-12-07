@@ -8,12 +8,17 @@ use zetik_expr::{EvalContext, ExprError, Expression};
 use zetik_ir::{LabelDocument, Layer, LineLayer, Orientation, ShapeBoxLayer};
 
 use crate::asset::AssetResolver;
+use crate::barcode::{
+    quantize_barcode_1d, quantize_barcode_2d, rasterize_barcode_1d, rasterize_barcode_2d,
+};
 use crate::bitmap::Bitmap1Bit;
 use crate::error::RenderError;
 use crate::geometry::{DotPoint, DotRect, oriented_dimensions, rotate_point, rotate_rect};
 use crate::overlay::{OverlayBox, OverlayKind};
 use crate::profile::ThermalHeadProfile;
-use crate::quantized::{QuantizedLabel, QuantizedLayer, QuantizedLine, QuantizedShapeBox};
+use crate::quantized::{
+    QuantizedLabel, QuantizedLayer, QuantizedLine, QuantizedShapeBox, RenderDiagnostic,
+};
 
 /// Evaluates `doc.computed` expressions on top of runtime `data` in deterministic dependency order.
 ///
@@ -121,7 +126,7 @@ pub fn prepare_label(
         });
     }
 
-    let _resolved_ctx = evaluate_document_context(doc, data)?;
+    let resolved_ctx = evaluate_document_context(doc, data)?;
 
     let raw_w = profile.um_to_dots_round(doc.canvas.width_um)?;
     let raw_h = profile.um_to_dots_round(doc.canvas.height_um)?;
@@ -141,62 +146,20 @@ pub fn prepare_label(
 
     let mut layers = Vec::with_capacity(doc.layers.len());
     let mut overlays = Vec::with_capacity(doc.layers.len());
+    let mut diagnostics = Vec::new();
 
     for layer in &doc.layers {
-        match layer {
-            Layer::ShapeBox(shape) => {
-                let quantized = quantize_shape_box(shape, profile, raw_w, raw_h, orientation)?;
-                overlays.push(OverlayBox {
-                    layer_id: quantized.layer_id.clone(),
-                    kind: OverlayKind::ShapeBox,
-                    bounds: quantized.bounds,
-                    label: None,
-                });
-                layers.push(QuantizedLayer::ShapeBox(quantized));
-            }
-            Layer::Line(line) => {
-                let quantized = quantize_line(line, profile, raw_w, raw_h, orientation)?;
-                let bounds =
-                    line_bounding_rect(quantized.start, quantized.end, quantized.stroke_dots);
-                overlays.push(OverlayBox {
-                    layer_id: quantized.layer_id.clone(),
-                    kind: OverlayKind::Line,
-                    bounds,
-                    label: None,
-                });
-                layers.push(QuantizedLayer::Line(quantized));
-            }
-            Layer::RichText(l) => {
-                return Err(RenderError::UnsupportedLayer {
-                    layer_id: l.layer_id.clone(),
-                    layer_type: "rich_text",
-                });
-            }
-            Layer::Barcode1d(l) => {
-                return Err(RenderError::UnsupportedLayer {
-                    layer_id: l.layer_id.clone(),
-                    layer_type: "barcode_1d",
-                });
-            }
-            Layer::Barcode2d(l) => {
-                return Err(RenderError::UnsupportedLayer {
-                    layer_id: l.layer_id.clone(),
-                    layer_type: "barcode_2d",
-                });
-            }
-            Layer::MonochromeGraphic(l) => {
-                return Err(RenderError::UnsupportedLayer {
-                    layer_id: l.layer_id.clone(),
-                    layer_type: "monochrome_graphic",
-                });
-            }
-            Layer::DynamicTable(l) => {
-                return Err(RenderError::UnsupportedLayer {
-                    layer_id: l.layer_id.clone(),
-                    layer_type: "dynamic_table",
-                });
-            }
-        }
+        let quantized = quantize_layer(
+            layer,
+            &resolved_ctx,
+            profile,
+            raw_w,
+            raw_h,
+            orientation,
+            &mut overlays,
+            &mut diagnostics,
+        )?;
+        layers.push(quantized);
     }
 
     Ok(vec![QuantizedLabel {
@@ -210,8 +173,85 @@ pub fn prepare_label(
         gap_dots,
         layers,
         overlays,
-        diagnostics: Vec::new(),
+        diagnostics,
     }])
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal layer dispatch forwards canvas geometry, context, and accumulators"
+)]
+fn quantize_layer(
+    layer: &Layer,
+    resolved_ctx: &EvalContext,
+    profile: ThermalHeadProfile,
+    raw_w: i64,
+    raw_h: i64,
+    orientation: Orientation,
+    overlays: &mut Vec<OverlayBox>,
+    diagnostics: &mut Vec<RenderDiagnostic>,
+) -> Result<QuantizedLayer, RenderError> {
+    match layer {
+        Layer::ShapeBox(shape) => {
+            let quantized = quantize_shape_box(shape, profile, raw_w, raw_h, orientation)?;
+            overlays.push(OverlayBox {
+                layer_id: quantized.layer_id.clone(),
+                kind: OverlayKind::ShapeBox,
+                bounds: quantized.bounds,
+                label: None,
+            });
+            Ok(QuantizedLayer::ShapeBox(quantized))
+        }
+        Layer::Line(line) => {
+            let quantized = quantize_line(line, profile, raw_w, raw_h, orientation)?;
+            let bounds = line_bounding_rect(quantized.start, quantized.end, quantized.stroke_dots);
+            overlays.push(OverlayBox {
+                layer_id: quantized.layer_id.clone(),
+                kind: OverlayKind::Line,
+                bounds,
+                label: None,
+            });
+            Ok(QuantizedLayer::Line(quantized))
+        }
+        Layer::Barcode1d(barcode) => {
+            let quantized = quantize_barcode_1d(
+                barcode,
+                resolved_ctx,
+                profile,
+                raw_w,
+                raw_h,
+                orientation,
+                overlays,
+                diagnostics,
+            )?;
+            Ok(QuantizedLayer::Barcode1d(quantized))
+        }
+        Layer::Barcode2d(barcode) => {
+            let quantized = quantize_barcode_2d(
+                barcode,
+                resolved_ctx,
+                profile,
+                raw_w,
+                raw_h,
+                orientation,
+                overlays,
+                diagnostics,
+            )?;
+            Ok(QuantizedLayer::Barcode2d(quantized))
+        }
+        Layer::RichText(l) => Err(RenderError::UnsupportedLayer {
+            layer_id: l.layer_id.clone(),
+            layer_type: "rich_text",
+        }),
+        Layer::MonochromeGraphic(l) => Err(RenderError::UnsupportedLayer {
+            layer_id: l.layer_id.clone(),
+            layer_type: "monochrome_graphic",
+        }),
+        Layer::DynamicTable(l) => Err(RenderError::UnsupportedLayer {
+            layer_id: l.layer_id.clone(),
+            layer_type: "dynamic_table",
+        }),
+    }
 }
 
 /// Rasterizes a [`QuantizedLabel`] into a deterministic 1-bit monochrome [`Bitmap1Bit`].
@@ -233,6 +273,12 @@ pub fn rasterize(label: &QuantizedLabel) -> Result<Bitmap1Bit, RenderError> {
             }
             QuantizedLayer::Line(line) => {
                 bitmap.draw_line(line.start, line.end, line.stroke_dots);
+            }
+            QuantizedLayer::Barcode1d(barcode) => {
+                rasterize_barcode_1d(&mut bitmap, barcode);
+            }
+            QuantizedLayer::Barcode2d(barcode) => {
+                rasterize_barcode_2d(&mut bitmap, barcode);
             }
         }
     }

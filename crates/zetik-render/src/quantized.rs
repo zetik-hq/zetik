@@ -3,7 +3,8 @@
 // Rust guideline compliant 2026-10-09
 
 use serde::{Deserialize, Serialize};
-use zetik_ir::{DocumentId, Orientation};
+use zetik_gs1::EncodedGs1;
+use zetik_ir::{Barcode1dSymbology, Barcode2dSymbology, DocumentId, Orientation};
 
 use crate::geometry::{DotPoint, DotRect};
 use crate::overlay::OverlayBox;
@@ -73,6 +74,84 @@ pub struct QuantizedLine {
     pub stroke_dots: i64,
 }
 
+/// Quantized 1D linear barcode layer in final post-orientation thermal dot coordinates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuantizedBarcode1d {
+    /// Source IR `layer_id`.
+    pub layer_id: String,
+    /// 1D barcode symbology.
+    pub symbology: Barcode1dSymbology,
+    /// Outer layer bounding box including redistributed Quiet Zones in thermal dots.
+    pub bounds: DotRect,
+    /// Active encoded bar area excluding Quiet Zones and HRI in thermal dots.
+    pub symbol_bounds: DotRect,
+    /// Reserved Human Readable Interpretation bounding box when `show_human_readable` is enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hri_bounds: Option<DotRect>,
+    /// Effective composed rotation (layer rotation composed with canvas orientation).
+    pub rotation: Orientation,
+    /// Snapped narrow bar (X-dimension) width in integer thermal dots.
+    pub module_dots: i64,
+    /// Whether smart Dot-Snapping promoted the module width from `floor` to `ceil`.
+    pub promoted_to_ceil: bool,
+    /// Redistributed left Quiet Zone width in local barcode thermal dots.
+    pub quiet_zone_left_dots: i64,
+    /// Redistributed right Quiet Zone width in local barcode thermal dots.
+    pub quiet_zone_right_dots: i64,
+    /// Whether the Human Readable Interpretation should be rendered below the bars.
+    pub show_human_readable: bool,
+    /// Human Readable Interpretation string for the encoded barcode.
+    pub hri: String,
+    /// Canonical encoded payload string (raw `0x1D` element string for GS1-128).
+    pub payload: String,
+    /// Validated GS1 payload contract when the symbology is GS1-128.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gs1: Option<EncodedGs1>,
+    /// Encoded 1D bar pattern (`true` = heated black bar, `false` = white space).
+    pub modules: Vec<bool>,
+}
+
+/// Quantized 2D matrix barcode layer in final post-orientation thermal dot coordinates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuantizedBarcode2d {
+    /// Source IR `layer_id`.
+    pub layer_id: String,
+    /// 2D barcode symbology.
+    pub symbology: Barcode2dSymbology,
+    /// Outer layer bounding box including redistributed Quiet Zones in thermal dots.
+    pub bounds: DotRect,
+    /// Active encoded matrix area excluding Quiet Zones in thermal dots.
+    pub symbol_bounds: DotRect,
+    /// Effective composed rotation (layer rotation composed with canvas orientation).
+    pub rotation: Orientation,
+    /// Snapped cell (module) size in integer thermal dots.
+    pub module_dots: i64,
+    /// Whether smart Dot-Snapping promoted the module size from `floor` to `ceil`.
+    pub promoted_to_ceil: bool,
+    /// Redistributed left Quiet Zone margin in local barcode thermal dots.
+    pub quiet_zone_left_dots: i64,
+    /// Redistributed right Quiet Zone margin in local barcode thermal dots.
+    pub quiet_zone_right_dots: i64,
+    /// Redistributed top Quiet Zone margin in local barcode thermal dots.
+    pub quiet_zone_top_dots: i64,
+    /// Redistributed bottom Quiet Zone margin in local barcode thermal dots.
+    pub quiet_zone_bottom_dots: i64,
+    /// Canonical encoded payload string (GS1 element string, Digital Link URI, or raw text).
+    pub payload: String,
+    /// Optional Human Readable Interpretation when the symbology carries GS1 elements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hri: Option<String>,
+    /// Validated GS1 payload contract when the symbology is GS1 `DataMatrix`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gs1: Option<EncodedGs1>,
+    /// Matrix width in logical modules (columns).
+    pub cols: u32,
+    /// Matrix height in logical modules (rows).
+    pub rows: u32,
+    /// Row-major encoded matrix modules (`true` = heated black cell, `false` = white cell).
+    pub modules: Vec<bool>,
+}
+
 /// Resolved, dot-snapped layer ready for 1-bit rasterization or native printer transpilation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -82,6 +161,10 @@ pub enum QuantizedLayer {
     ShapeBox(QuantizedShapeBox),
     /// Straight line segment primitive.
     Line(QuantizedLine),
+    /// Linear 1D barcode primitive.
+    Barcode1d(QuantizedBarcode1d),
+    /// Matrix 2D barcode primitive.
+    Barcode2d(QuantizedBarcode2d),
 }
 
 impl QuantizedLayer {
@@ -91,6 +174,8 @@ impl QuantizedLayer {
         match self {
             Self::ShapeBox(b) => &b.layer_id,
             Self::Line(l) => &l.layer_id,
+            Self::Barcode1d(b) => &b.layer_id,
+            Self::Barcode2d(b) => &b.layer_id,
         }
     }
 }
