@@ -1,3 +1,19 @@
-/** Entry exports for Zetik Web Portal. */
-export const WEB_PORTAL_APP_NAME = "Zetik Web Portal";
 export { WebPortalApp, type WebPortalAppProps } from "./App.js";
+export {
+  runReadinessAudit,
+  type BatteryPassportPreCheck,
+  type DpiAuditSnapshot,
+  type Inco1169PreCheck,
+  type ReadinessAuditResult,
+  type RegulatoryPreChecks,
+  type Sunrise2027Conversion,
+} from "./checker/audit-engine.js";
+export {
+  parseCheckerInput,
+  synthesizeStarterDocument,
+  synthesizeSunrise2027PreviewDoc,
+  type CheckerInputKind,
+  type ExtractedBarcode,
+  type ParsedCheckerInput,
+} from "./checker/input-parser.js";
+export { generateAuditReportPdf } from "./checker/pdf-report.js";

@@ -4,6 +4,12 @@ import { Button, useI18n } from "@zetik/ui";
 import type { LabelLayer, OverlayBox } from "@zetik/wasm-client";
 import { STUDIO_DICTIONARY } from "../i18n/studio-dictionary.js";
 import {
+  DOMAIN_COMPONENTS,
+  ZETIK_COMPONENT_MIME,
+  buildDomainComponentInsertion,
+  type DomainComponentId,
+} from "../lib/domain-components.js";
+import {
   UM_PER_MM,
   computeSnapGuides,
   formatUmAsMm,
@@ -424,6 +430,41 @@ export function ThermalCanvasViewport() {
               if (event.target === event.currentTarget) {
                 clearSelection();
               }
+            }}
+            onDragOver={(event) => {
+              event.preventDefault();
+            }}
+            onDrop={(event) => {
+              event.preventDefault();
+              const rawId =
+                event.dataTransfer.getData(ZETIK_COMPONENT_MIME) ||
+                event.dataTransfer.getData("text/plain");
+              const match = DOMAIN_COMPONENTS.find((c) => c.id === rawId);
+              if (!match) {
+                return;
+              }
+              const rect = event.currentTarget.getBoundingClientRect();
+              const hasCoords =
+                Number.isFinite(event.clientX) &&
+                Number.isFinite(event.clientY) &&
+                rect.width > 0 &&
+                rect.height > 0;
+              const positionUm = hasCoords
+                ? {
+                    x_um: (event.clientX - rect.left) / pxPerUm,
+                    y_um: (event.clientY - rect.top) / pxPerUm,
+                  }
+                : undefined;
+              const state = storeApi.getState();
+              const result = buildDomainComponentInsertion(
+                match.id as DomainComponentId,
+                state.document,
+                state.sampleData,
+                positionUm,
+              );
+              state.setSampleData(result.nextSampleData);
+              state.setDocument(result.nextDocument);
+              state.selectLayer(result.layer.layer_id);
             }}
           >
             {/* 1-bit monochrome thermal bitmap rendered by zetik-wasm */}
