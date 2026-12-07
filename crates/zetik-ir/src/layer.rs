@@ -281,6 +281,9 @@ pub struct Barcode2dLayer {
     pub target_module_um: i64,
     /// Quiet zone margin expressed in integer modules.
     pub quiet_zone_modules: u32,
+    /// Optional GS1 Digital Link resolver domain (for example `"https://id.gs1.org"` or `"id.gs1.org"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digital_link_domain: Option<String>,
     /// Optional raw data expression for `qr_raw` or direct URI payloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_expr: Option<String>,

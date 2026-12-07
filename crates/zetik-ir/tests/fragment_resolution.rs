@@ -262,6 +262,7 @@ fn all_seven_layers() -> Vec<Layer> {
             symbology: Barcode2dSymbology::Gs1DataMatrix,
             target_module_um: 500,
             quiet_zone_modules: 2,
+            digital_link_domain: None,
             data_expr: None,
             gs1_elements: Vec::new(),
             rotation: Orientation::Deg0,
@@ -843,6 +844,7 @@ fn bound_badge_fragment() -> FragmentDocument {
             symbology: Barcode2dSymbology::Gs1DataMatrix,
             target_module_um: 500,
             quiet_zone_modules: 2,
+            digital_link_domain: None,
             data_expr: Some("title".to_owned()),
             gs1_elements: vec![zetik_ir::Gs1Element {
                 ai: "21".to_owned(),

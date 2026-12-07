@@ -673,6 +673,7 @@ fn multi_variant_layers() -> Vec<Layer> {
             symbology: Barcode2dSymbology::Gs1DataMatrix,
             target_module_um: 400,
             quiet_zone_modules: 2,
+            digital_link_domain: None,
             data_expr: Some("uri".to_owned()),
             gs1_elements: Vec::new(),
             rotation: Orientation::Deg0,
