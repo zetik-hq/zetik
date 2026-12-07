@@ -1151,6 +1151,17 @@ version = "0.1.0"
 [[package]]
 name = "zetik-wasm"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "wasm-bindgen",
+ "zetik-backends",
+ "zetik-expr",
+ "zetik-gs1",
+ "zetik-ir",
+ "zetik-render",
+]
 
 [[package]]
 name = "zlib-rs"

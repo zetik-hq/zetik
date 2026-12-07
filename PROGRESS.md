@@ -1,8 +1,8 @@
 # Zetik — Execution Progress
 
-- **Current Epic:** EPIC 1.4 — Thermal Quantification (`zetik-render`), Transpilers (`zetik-backends`) & `zetik-wasm`
-- **Last Validated Sub-task:** EPIC 1.3 — Normative Engine (`zetik-gs1`: GS1-128, Sunrise 2027, EU Battery Passport 2027, `KMAC256` AI `91`, and multi-format `Gs1AuditReport` auditor; all tests, `musl`, and `wasm32` green)
-- **Immediate Next Action:** Begin EPIC 1.4 (`zetik-render` nanometer Dot-Snapping engine, 1-bit rasterizer, native printer transpilers, and `zetik-wasm` browser bindings)
+- **Current Epic:** EPIC 1.5 — Zetik Studio Web v1, 25 Pre-Certified Templates & GS1 Sunrise 2027 Checker
+- **Last Validated Sub-task:** EPIC 1.4 — Thermal Quantification (`zetik-render`), Native Transpilers (`zetik-backends`: ZPL II, TSPL2, SBPL, DPL, vector PDF/A-2b with A4 multi-up `SheetLayout`) & `zetik-wasm` browser bindings (`render_preview_rgba`, `compile_to_printer_lang`, `audit_gs1_and_dpi`, `audit_gs1_string`; `< 2 ms` native compilation, `< 5 ms/frame` preview, all tests, `musl`, and `wasm32` green)
+- **Immediate Next Action:** Begin EPIC 1.5 (`apps/studio` 2D canvas & inspector, 25 pre-certified templates in `templates-catalog/`, and client-side Wasm GS1 & Sunrise 2027 Readiness Checker in `apps/web-portal`)
 
 ---
 
@@ -27,10 +27,10 @@
 - [x] Implement GS1 Digital Link URI builder/validator (Sunrise 2027 & EU Battery Passport 2027) with `KMAC256` anti-counterfeit tag in AI `91`.
 
 ### EPIC 1.4 — Thermal Quantification (`zetik-render`), Transpilers (`zetik-backends`) & `zetik-wasm`
-- [ ] Implement nanometer (`i64`) Dot-Snapping engine for 203, 300, and 600 dpi ensuring integer dots per bar and margin redistribution to Quiet Zones.
-- [ ] Implement local 1-bit monochrome rasterizer (embedded TTF/OTF fonts, INCO rich text, `auto_shrink`, 1D/2D barcodes, Atkinson dithering).
-- [ ] Implement native transpilers in `zetik-backends`: ZPL II (with compressed `^GFA`), TSPL2, SBPL, DPL, and vector PDF/A.
-- [ ] Expose browser bindings in `zetik-wasm`: `render_preview_rgba()`, `compile_to_printer_lang()`, `audit_gs1_and_dpi()`.
+- [x] Implement nanometer (`i64`) Dot-Snapping engine for 203, 300, and 600 dpi ensuring integer dots per bar and margin redistribution to Quiet Zones.
+- [x] Implement local 1-bit monochrome rasterizer (embedded TTF/OTF fonts, INCO rich text, `auto_shrink`, 1D/2D barcodes, Atkinson dithering).
+- [x] Implement native transpilers in `zetik-backends`: ZPL II (with compressed `^GFA`), TSPL2, SBPL, DPL, and vector PDF/A.
+- [x] Expose browser bindings in `zetik-wasm`: `render_preview_rgba()`, `compile_to_printer_lang()`, `audit_gs1_and_dpi()`.
 
 ### EPIC 1.5 — Zetik Studio Web v1, 25 Pre-Certified Templates & GS1 Sunrise 2027 Checker
 - [ ] Build `apps/studio`: precision 2D canvas, mm rulers, snap-to-grid, hatched Quiet Zones, instant 203/300/600 dpi Wasm preview, real-time GS1 Grade A badge.
