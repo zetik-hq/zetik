@@ -3,8 +3,9 @@
 // Rust guideline compliant 2026-10-09
 
 use serde::{Deserialize, Serialize};
-use zetik_ir::{DocumentId, Orientation};
+use zetik_ir::{DitherMode, DocumentId, Orientation};
 
+use crate::bitmap::Bitmap1Bit;
 use crate::geometry::{DotPoint, DotRect};
 use crate::overlay::OverlayBox;
 use crate::profile::ThermalHeadProfile;
@@ -73,6 +74,23 @@ pub struct QuantizedLine {
     pub stroke_dots: i64,
 }
 
+/// Quantized 1-bit monochrome graphic layer in final post-orientation thermal dot coordinates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuantizedMonochromeGraphic {
+    /// Source IR `layer_id`.
+    pub layer_id: String,
+    /// Asset identifier from `MonochromeGraphicLayer.asset_ref`.
+    pub asset_ref: String,
+    /// Final bounding box in thermal dots.
+    pub bounds: DotRect,
+    /// Dithering algorithm applied during quantification.
+    pub dither_mode: DitherMode,
+    /// Final composed clockwise orientation (layer rotation plus canvas orientation).
+    pub orientation: Orientation,
+    /// Pre-dithered, post-orientation 1-bit monochrome bitmap matching `bounds`.
+    pub bitmap: Bitmap1Bit,
+}
+
 /// Resolved, dot-snapped layer ready for 1-bit rasterization or native printer transpilation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -82,6 +100,8 @@ pub enum QuantizedLayer {
     ShapeBox(QuantizedShapeBox),
     /// Straight line segment primitive.
     Line(QuantizedLine),
+    /// Pre-dithered 1-bit monochrome graphic block.
+    MonochromeGraphic(QuantizedMonochromeGraphic),
 }
 
 impl QuantizedLayer {
@@ -91,6 +111,7 @@ impl QuantizedLayer {
         match self {
             Self::ShapeBox(b) => &b.layer_id,
             Self::Line(l) => &l.layer_id,
+            Self::MonochromeGraphic(g) => &g.layer_id,
         }
     }
 }

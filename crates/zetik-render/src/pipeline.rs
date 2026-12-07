@@ -5,15 +5,23 @@
 use std::collections::BTreeMap;
 
 use zetik_expr::{EvalContext, ExprError, Expression};
-use zetik_ir::{LabelDocument, Layer, LineLayer, Orientation, ShapeBoxLayer};
+use zetik_ir::{
+    LabelDocument, Layer, LineLayer, MonochromeGraphicLayer, Orientation, ShapeBoxLayer,
+};
 
-use crate::asset::AssetResolver;
+use crate::asset::{AssetResolver, ResolvedAsset};
 use crate::bitmap::Bitmap1Bit;
+use crate::dither::quantize_asset_to_bitmap;
 use crate::error::RenderError;
-use crate::geometry::{DotPoint, DotRect, oriented_dimensions, rotate_point, rotate_rect};
+use crate::geometry::{
+    DotPoint, DotRect, compose_orientations, oriented_dimensions, rotate_point, rotate_rect,
+};
 use crate::overlay::{OverlayBox, OverlayKind};
 use crate::profile::ThermalHeadProfile;
-use crate::quantized::{QuantizedLabel, QuantizedLayer, QuantizedLine, QuantizedShapeBox};
+use crate::quantized::{
+    QuantizedLabel, QuantizedLayer, QuantizedLine, QuantizedMonochromeGraphic, QuantizedShapeBox,
+};
+use crate::stencil::{BUILTIN_B3_STENCIL_URI, render_b3_stencil};
 
 /// Evaluates `doc.computed` expressions on top of runtime `data` in deterministic dependency order.
 ///
@@ -105,7 +113,7 @@ pub fn prepare_label(
     doc: &LabelDocument,
     data: &EvalContext,
     profile: ThermalHeadProfile,
-    _assets: &(impl AssetResolver + ?Sized),
+    assets: &(impl AssetResolver + ?Sized),
 ) -> Result<Vec<QuantizedLabel>, RenderError> {
     if doc.canvas.width_um <= 0 || doc.canvas.height_um <= 0 {
         return Err(RenderError::InvalidCanvasDimensions {
@@ -143,60 +151,10 @@ pub fn prepare_label(
     let mut overlays = Vec::with_capacity(doc.layers.len());
 
     for layer in &doc.layers {
-        match layer {
-            Layer::ShapeBox(shape) => {
-                let quantized = quantize_shape_box(shape, profile, raw_w, raw_h, orientation)?;
-                overlays.push(OverlayBox {
-                    layer_id: quantized.layer_id.clone(),
-                    kind: OverlayKind::ShapeBox,
-                    bounds: quantized.bounds,
-                    label: None,
-                });
-                layers.push(QuantizedLayer::ShapeBox(quantized));
-            }
-            Layer::Line(line) => {
-                let quantized = quantize_line(line, profile, raw_w, raw_h, orientation)?;
-                let bounds =
-                    line_bounding_rect(quantized.start, quantized.end, quantized.stroke_dots);
-                overlays.push(OverlayBox {
-                    layer_id: quantized.layer_id.clone(),
-                    kind: OverlayKind::Line,
-                    bounds,
-                    label: None,
-                });
-                layers.push(QuantizedLayer::Line(quantized));
-            }
-            Layer::RichText(l) => {
-                return Err(RenderError::UnsupportedLayer {
-                    layer_id: l.layer_id.clone(),
-                    layer_type: "rich_text",
-                });
-            }
-            Layer::Barcode1d(l) => {
-                return Err(RenderError::UnsupportedLayer {
-                    layer_id: l.layer_id.clone(),
-                    layer_type: "barcode_1d",
-                });
-            }
-            Layer::Barcode2d(l) => {
-                return Err(RenderError::UnsupportedLayer {
-                    layer_id: l.layer_id.clone(),
-                    layer_type: "barcode_2d",
-                });
-            }
-            Layer::MonochromeGraphic(l) => {
-                return Err(RenderError::UnsupportedLayer {
-                    layer_id: l.layer_id.clone(),
-                    layer_type: "monochrome_graphic",
-                });
-            }
-            Layer::DynamicTable(l) => {
-                return Err(RenderError::UnsupportedLayer {
-                    layer_id: l.layer_id.clone(),
-                    layer_type: "dynamic_table",
-                });
-            }
-        }
+        let (quantized_layer, overlay) =
+            quantize_layer(layer, profile, raw_w, raw_h, orientation, assets)?;
+        layers.push(quantized_layer);
+        overlays.push(overlay);
     }
 
     Ok(vec![QuantizedLabel {
@@ -212,6 +170,66 @@ pub fn prepare_label(
         overlays,
         diagnostics: Vec::new(),
     }])
+}
+
+fn quantize_layer(
+    layer: &Layer,
+    profile: ThermalHeadProfile,
+    raw_w: i64,
+    raw_h: i64,
+    orientation: Orientation,
+    assets: &(impl AssetResolver + ?Sized),
+) -> Result<(QuantizedLayer, OverlayBox), RenderError> {
+    match layer {
+        Layer::ShapeBox(shape) => {
+            let quantized = quantize_shape_box(shape, profile, raw_w, raw_h, orientation)?;
+            let overlay = OverlayBox {
+                layer_id: quantized.layer_id.clone(),
+                kind: OverlayKind::ShapeBox,
+                bounds: quantized.bounds,
+                label: None,
+            };
+            Ok((QuantizedLayer::ShapeBox(quantized), overlay))
+        }
+        Layer::Line(line) => {
+            let quantized = quantize_line(line, profile, raw_w, raw_h, orientation)?;
+            let bounds = line_bounding_rect(quantized.start, quantized.end, quantized.stroke_dots);
+            let overlay = OverlayBox {
+                layer_id: quantized.layer_id.clone(),
+                kind: OverlayKind::Line,
+                bounds,
+                label: None,
+            };
+            Ok((QuantizedLayer::Line(quantized), overlay))
+        }
+        Layer::MonochromeGraphic(graphic) => {
+            let quantized =
+                quantize_monochrome_graphic(graphic, profile, raw_w, raw_h, orientation, assets)?;
+            let overlay = OverlayBox {
+                layer_id: quantized.layer_id.clone(),
+                kind: OverlayKind::Graphic,
+                bounds: quantized.bounds,
+                label: Some(quantized.asset_ref.clone()),
+            };
+            Ok((QuantizedLayer::MonochromeGraphic(quantized), overlay))
+        }
+        Layer::RichText(l) => Err(RenderError::UnsupportedLayer {
+            layer_id: l.layer_id.clone(),
+            layer_type: "rich_text",
+        }),
+        Layer::Barcode1d(l) => Err(RenderError::UnsupportedLayer {
+            layer_id: l.layer_id.clone(),
+            layer_type: "barcode_1d",
+        }),
+        Layer::Barcode2d(l) => Err(RenderError::UnsupportedLayer {
+            layer_id: l.layer_id.clone(),
+            layer_type: "barcode_2d",
+        }),
+        Layer::DynamicTable(l) => Err(RenderError::UnsupportedLayer {
+            layer_id: l.layer_id.clone(),
+            layer_type: "dynamic_table",
+        }),
+    }
 }
 
 /// Rasterizes a [`QuantizedLabel`] into a deterministic 1-bit monochrome [`Bitmap1Bit`].
@@ -233,6 +251,9 @@ pub fn rasterize(label: &QuantizedLabel) -> Result<Bitmap1Bit, RenderError> {
             }
             QuantizedLayer::Line(line) => {
                 bitmap.draw_line(line.start, line.end, line.stroke_dots);
+            }
+            QuantizedLayer::MonochromeGraphic(graphic) => {
+                bitmap.blit(&graphic.bitmap, graphic.bounds.x, graphic.bounds.y);
             }
         }
     }
@@ -326,6 +347,70 @@ fn quantize_line(
         start,
         end,
         stroke_dots,
+    })
+}
+
+fn quantize_monochrome_graphic(
+    graphic: &MonochromeGraphicLayer,
+    profile: ThermalHeadProfile,
+    canvas_w: i64,
+    canvas_h: i64,
+    canvas_orientation: Orientation,
+    assets: &(impl AssetResolver + ?Sized),
+) -> Result<QuantizedMonochromeGraphic, RenderError> {
+    if graphic.width_um <= 0 || graphic.height_um <= 0 {
+        return Err(RenderError::InvalidGeometry {
+            layer_id: graphic.layer_id.clone(),
+            reason: format!(
+                "width_um ({}) and height_um ({}) must be positive",
+                graphic.width_um, graphic.height_um
+            ),
+        });
+    }
+
+    let x = profile.um_to_dots_round(graphic.x_um)?;
+    let y = profile.um_to_dots_round(graphic.y_um)?;
+    let w = profile.um_to_dots_round(graphic.width_um)?.max(1);
+    let h = profile.um_to_dots_round(graphic.height_um)?.max(1);
+
+    let raw_rect = DotRect::new(x, y, w, h);
+    let bounds = rotate_rect(raw_rect, canvas_w, canvas_h, canvas_orientation);
+
+    // Pre-rotation raster dimensions in the graphic's natural orientation.
+    let (nat_width, nat_height) = oriented_dimensions(w, h, graphic.rotation);
+    let nat_w = u32::try_from(nat_width).map_err(|_| RenderError::ArithmeticOverflow)?;
+    let nat_h = u32::try_from(nat_height).map_err(|_| RenderError::ArithmeticOverflow)?;
+    let total_orientation = compose_orientations(graphic.rotation, canvas_orientation);
+
+    let resolved = match assets.resolve(&graphic.asset_ref)? {
+        Some(asset) => asset,
+        None if graphic.asset_ref == BUILTIN_B3_STENCIL_URI => {
+            ResolvedAsset::Bitmap1Bit(render_b3_stencil(nat_w, nat_h)?)
+        }
+        None => {
+            return Err(RenderError::AssetResolution {
+                asset_ref: graphic.asset_ref.clone(),
+                reason: "asset not found".to_owned(),
+            });
+        }
+    };
+
+    let bitmap = quantize_asset_to_bitmap(
+        &graphic.asset_ref,
+        &resolved,
+        nat_w,
+        nat_h,
+        graphic.dither_mode,
+        total_orientation,
+    )?;
+
+    Ok(QuantizedMonochromeGraphic {
+        layer_id: graphic.layer_id.clone(),
+        asset_ref: graphic.asset_ref.clone(),
+        bounds,
+        dither_mode: graphic.dither_mode,
+        orientation: total_orientation,
+        bitmap,
     })
 }
 

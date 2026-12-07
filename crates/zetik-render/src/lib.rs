@@ -12,17 +12,21 @@
 
 mod asset;
 mod bitmap;
+mod dither;
 mod error;
 mod geometry;
 mod overlay;
 mod pipeline;
 mod profile;
 mod quantized;
+mod stencil;
 
 #[doc(inline)]
-pub use asset::{AssetResolver, EmptyAssetResolver, ResolvedAsset};
+pub use asset::{AssetResolver, EmptyAssetResolver, GrayImage, ResolvedAsset};
 #[doc(inline)]
 pub use bitmap::{Bitmap1Bit, DEFAULT_INK_RGBA, DEFAULT_MEDIA_RGBA, MAX_BITMAP_DOTS};
+#[doc(inline)]
+pub use dither::{dither_grayscale, quantize_asset_to_bitmap, resize_grayscale};
 #[doc(inline)]
 pub use error::RenderError;
 #[doc(inline)]
@@ -40,6 +44,11 @@ pub use profile::{
 };
 #[doc(inline)]
 pub use quantized::{
-    QuantizedLabel, QuantizedLayer, QuantizedLine, QuantizedShapeBox, RenderDiagnostic,
-    RenderDiagnosticCode, RenderDiagnosticSeverity,
+    QuantizedLabel, QuantizedLayer, QuantizedLine, QuantizedMonochromeGraphic, QuantizedShapeBox,
+    RenderDiagnostic, RenderDiagnosticCode, RenderDiagnosticSeverity,
+};
+#[doc(inline)]
+pub use stencil::{
+    B3_STENCIL_DEFAULT_SIZE_UM, BUILTIN_B3_STENCIL_URI, BuiltinAssetResolver, render_b3_stencil,
+    render_b3_stencil_for_profile,
 };
