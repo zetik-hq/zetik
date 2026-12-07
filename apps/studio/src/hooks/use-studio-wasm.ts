@@ -16,6 +16,7 @@ export function useStudioWasm(client: WasmClient): void {
   const document = useStudioStore((s) => s.document);
   const sampleData = useStudioStore((s) => s.sampleData);
   const dpi = useStudioStore((s) => s.dpi);
+  const validationProfile = useStudioStore((s) => s.validationProfile);
   const isGestureActive = useStudioStore((s) => s.gestureBaseDocument !== null);
 
   const docJson = useMemo(() => JSON.stringify(document), [document]);
@@ -42,7 +43,7 @@ export function useStudioWasm(client: WasmClient): void {
 
       void Promise.all([
         client.renderPreview(docJson, dataJson, { dpi }),
-        client.auditLabel(docJson, dataJson, { dpi }),
+        client.auditLabel(docJson, dataJson, { dpi, validation_profile: validationProfile }),
       ])
         .then(([frame, audit]) => {
           if (cancelled || seq !== requestSeqRef.current) {
@@ -77,5 +78,5 @@ export function useStudioWasm(client: WasmClient): void {
         rafIdRef.current = null;
       }
     };
-  }, [client, docJson, dataJson, dpi, isGestureActive, storeApi]);
+  }, [client, docJson, dataJson, dpi, validationProfile, isGestureActive, storeApi]);
 }

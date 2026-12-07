@@ -128,7 +128,7 @@ export function StudioWorkspace({
       <main className="flex min-h-0 flex-1 overflow-hidden">
         {leftPanel ?? <LeftPanelSlot />}
         <ThermalCanvasViewport />
-        {rightPanel ?? <RightInspectorSlot />}
+        {rightPanel ?? <RightInspectorSlot client={client} />}
       </main>
       <DiagnosticsDrawer />
     </div>

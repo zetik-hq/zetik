@@ -8,6 +8,7 @@ import {
   type LabelLayer,
   type PreviewFrameResult,
   type SupportedDpi,
+  type ValidationProfile,
 } from "@zetik/wasm-client";
 import {
   duplicateLayer,
@@ -43,6 +44,7 @@ export interface StudioState {
 
   // Thermal preview & viewport controls
   dpi: SupportedDpi;
+  validationProfile: ValidationProfile;
   zoom: number;
   panX: number;
   panY: number;
@@ -99,6 +101,8 @@ export interface StudioState {
 
   // Viewport, DPI & data actions
   setDpi: (dpi: SupportedDpi) => void;
+  setValidationProfile: (profile: ValidationProfile) => void;
+  setComputedExpression: (name: string, expression: string) => void;
   setZoom: (zoom: number) => void;
   zoomIn: () => void;
   zoomOut: () => void;
@@ -156,6 +160,7 @@ export function createStudioStore(initial: StudioInitialState = {}): StudioStore
     selectedLayerIds: [],
 
     dpi: initial.dpi ?? 300,
+    validationProfile: "standard",
     zoom: 1,
     panX: 0,
     panY: 0,
@@ -460,6 +465,31 @@ export function createStudioStore(initial: StudioInitialState = {}): StudioStore
     },
 
     setDpi: (dpi) => set({ dpi }),
+    setValidationProfile: (validationProfile) => set({ validationProfile }),
+    setComputedExpression: (name, expression) =>
+      set((state) => {
+        const key = name.trim();
+        if (key === "") {
+          return state;
+        }
+        const nextComputed = {
+          ...(state.document.computed ?? {}),
+          [key]: expression,
+        };
+        const nextDoc: LabelDocument = {
+          ...state.document,
+          computed: nextComputed,
+        };
+        if (documentsEqual(state.document, nextDoc)) {
+          return state;
+        }
+        return {
+          document: nextDoc,
+          past: pushBounded(state.past, state.document),
+          future: [],
+          isDirty: true,
+        };
+      }),
     setZoom: (zoom) => set({ zoom: clampZoom(zoom) }),
     zoomIn: () => set((state) => ({ zoom: clampZoom(state.zoom + ZOOM_STEP) })),
     zoomOut: () => set((state) => ({ zoom: clampZoom(state.zoom - ZOOM_STEP) })),
