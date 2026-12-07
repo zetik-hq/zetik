@@ -137,7 +137,9 @@ export async function generateAuditReportPdf(
     const firstBarcode = snap.audit.barcodes[0];
     const detail = firstBarcode
       ? `module=${firstBarcode.module_dots} dots (${(firstBarcode.actual_module_nm / 1000).toFixed(1)} um), jitter=${(firstBarcode.jitter_nm / 1000).toFixed(1)} um, QZ=${firstBarcode.quiet_zone_valid ? "OK" : "FAIL"}`
-      : `${snap.preview.widthDots}x${snap.preview.heightDots} dots`;
+      : snap.preview
+        ? `${snap.preview.widthDots}x${snap.preview.heightDots} dots`
+        : "render overflow";
     drawText(
       `  ${snap.dpi} DPI | Grade ${snap.audit.iso_grade} | pitch ${(snap.audit.dot_pitch_nm / 1000).toFixed(1)} um | ${detail}`,
       {

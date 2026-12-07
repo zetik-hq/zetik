@@ -1,11 +1,12 @@
-import type {
-  Gs1AuditReport,
-  Gs1ElementReport,
-  LabelAuditReport,
-  LabelDocument,
-  PreviewFrameResult,
-  SupportedDpi,
-  WasmClient,
+import {
+  isWasmCancelledError,
+  type Gs1AuditReport,
+  type Gs1ElementReport,
+  type LabelAuditReport,
+  type LabelDocument,
+  type PreviewFrameResult,
+  type SupportedDpi,
+  type WasmClient,
 } from "@zetik/wasm-client";
 import {
   synthesizeStarterDocument,
@@ -16,7 +17,7 @@ import {
 export interface DpiAuditSnapshot {
   dpi: SupportedDpi;
   audit: LabelAuditReport;
-  preview: PreviewFrameResult;
+  preview: PreviewFrameResult | null;
 }
 
 export interface Sunrise2027Conversion {
@@ -165,23 +166,24 @@ export async function runReadinessAudit(
   wasmClient: WasmClient,
   parsed: ParsedCheckerInput,
 ): Promise<ReadinessAuditResult> {
+  const referenceDate = new Date().toISOString().slice(0, 10);
+
   // 1. GS1 syntax + Sunrise 2027 & EU Battery Passport string audits
+  // Executed sequentially on the same channel so latest-wins cancellation does not abort the first call.
   let gs1Report: Gs1AuditReport | null = null;
   let batteryReport: Gs1AuditReport | null = null;
 
   if (parsed.gs1Payload !== null && parsed.gs1Payload.trim().length > 0) {
     const baseOpts =
       parsed.gs1FormatHint !== undefined ? { format: parsed.gs1FormatHint } : {};
-    [gs1Report, batteryReport] = await Promise.all([
-      wasmClient.auditGs1String(parsed.gs1Payload, {
-        ...baseOpts,
-        regulatory_profile: "sunrise_2027",
-      }),
-      wasmClient.auditGs1String(parsed.gs1Payload, {
-        ...baseOpts,
-        regulatory_profile: "eu_battery_passport_2027",
-      }),
-    ]);
+    gs1Report = await wasmClient.auditGs1String(parsed.gs1Payload, {
+      ...baseOpts,
+      regulatory_profile: "sunrise_2027",
+    });
+    batteryReport = await wasmClient.auditGs1String(parsed.gs1Payload, {
+      ...baseOpts,
+      regulatory_profile: "eu_battery_passport_2027",
+    });
   }
 
   // Refine starter IR document with Wasm-verified GS1 elements for non-IR inputs.
@@ -209,19 +211,32 @@ export async function runReadinessAudit(
   const dataJson = JSON.stringify(data);
 
   // 2. Multi-DPI (203 / 300 / 600 dpi) thermal audit + preview
-  const multiDpi = await Promise.all(
-    AUDIT_DPIS.map(async (dpi): Promise<DpiAuditSnapshot> => {
-      const [audit, preview] = await Promise.all([
-        wasmClient.auditLabel(docJson, dataJson, {
+  // Run each DPI sequentially so same-channel renderPreview / auditLabel calls are not superseded.
+  const multiDpi: DpiAuditSnapshot[] = [];
+  for (const dpi of AUDIT_DPIS) {
+    const [audit, preview] = await Promise.all([
+      wasmClient.auditLabel(docJson, dataJson, {
+        dpi,
+        regulatory_profile: "sunrise_2027",
+        validation_profile: "standard",
+        reference_date: referenceDate,
+        holiday_country: "FR",
+      }),
+      wasmClient
+        .renderPreview(docJson, dataJson, {
           dpi,
-          regulatory_profile: "sunrise_2027",
-          validation_profile: "standard",
+          reference_date: referenceDate,
+          holiday_country: "FR",
+        })
+        .catch((err: unknown) => {
+          if (isWasmCancelledError(err)) {
+            throw err;
+          }
+          return null;
         }),
-        wasmClient.renderPreview(docJson, dataJson, { dpi }),
-      ]);
-      return { dpi, audit, preview };
-    }),
-  );
+    ]);
+    multiDpi.push({ dpi, audit, preview });
+  }
 
   // 3. Automatic GS1 Sunrise 2027 conversion previews (DataMatrix + Digital Link QR)
   const elements = gs1Report?.elements ?? [];
@@ -233,18 +248,16 @@ export async function runReadinessAudit(
     const dmSpec = synthesizeSunrise2027PreviewDoc("gs1_datamatrix", elements);
     const qrSpec = synthesizeSunrise2027PreviewDoc("gs1_digital_link_qr", elements);
     try {
-      [dataMatrixPreview, digitalLinkQrPreview] = await Promise.all([
-        wasmClient.renderPreview(
-          JSON.stringify(dmSpec.document),
-          JSON.stringify(dmSpec.data),
-          { dpi: 300 },
-        ),
-        wasmClient.renderPreview(
-          JSON.stringify(qrSpec.document),
-          JSON.stringify(qrSpec.data),
-          { dpi: 300 },
-        ),
-      ]);
+      dataMatrixPreview = await wasmClient.renderPreview(
+        JSON.stringify(dmSpec.document),
+        JSON.stringify(dmSpec.data),
+        { dpi: 300, reference_date: referenceDate, holiday_country: "FR" },
+      );
+      digitalLinkQrPreview = await wasmClient.renderPreview(
+        JSON.stringify(qrSpec.document),
+        JSON.stringify(qrSpec.data),
+        { dpi: 300, reference_date: referenceDate, holiday_country: "FR" },
+      );
     } catch {
       // Keep previews null if Wasm rejects a partial element set for 2D encoding.
     }
