@@ -7,6 +7,7 @@
 
 mod config;
 mod error;
+mod pdf;
 mod zpl;
 
 use zetik_render::QuantizedLabel;
@@ -44,7 +45,8 @@ pub fn compile(
 
     match target {
         BackendTarget::Zpl2 => zpl::compile_zpl2(labels, config),
-        BackendTarget::Tspl2 | BackendTarget::Sbpl | BackendTarget::Dpl | BackendTarget::PdfA2b => {
+        BackendTarget::PdfA2b => pdf::compile_pdf_a2b(labels, config),
+        BackendTarget::Tspl2 | BackendTarget::Sbpl | BackendTarget::Dpl => {
             Err(BackendError::UnsupportedBackend { target })
         }
     }

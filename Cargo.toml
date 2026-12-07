@@ -53,6 +53,8 @@ ed25519-dalek = { version = "3.0.0", default-features = false }
 getrandom = { version = "0.4.3", default-features = false }
 ml-dsa = { version = "0.1.2", default-features = false }
 ml-kem = { version = "0.3.4", default-features = false }
+miniz_oxide = { version = "0.9.1", default-features = false }
+pdf-writer = { version = "0.15.0", default-features = false }
 png = { version = "0.18.1", default-features = false }
 qrcodegen = { version = "1.8.0", default-features = false }
 serde = { version = "1.0.219", default-features = false }

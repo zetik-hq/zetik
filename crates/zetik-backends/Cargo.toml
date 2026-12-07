@@ -9,7 +9,11 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+miniz_oxide = { workspace = true, features = ["with-alloc"] }
+pdf-writer = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
+sha2 = { workspace = true }
+skrifa = { workspace = true, features = ["libm"] }
 thiserror = { workspace = true, features = ["std"] }
 zetik-gs1 = { workspace = true }
 zetik-ir = { workspace = true }
