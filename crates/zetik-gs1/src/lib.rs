@@ -17,6 +17,7 @@ mod check_digit;
 mod date;
 mod decimal;
 mod dictionary;
+mod digital_link;
 mod element;
 mod error;
 mod optimizer;
@@ -40,6 +41,11 @@ pub use date::Gs1Date;
 pub use decimal::{ImplicitDecimal, MAX_IMPLICIT_DECIMALS};
 #[doc(inline)]
 pub use dictionary::{AiSpec, CheckDigitSpec, DateFormat, lookup_ai, match_ai_prefix};
+#[doc(inline)]
+pub use digital_link::{
+    DigitalLinkBuilder, DigitalLinkError, DigitalLinkPrimaryKey, DigitalLinkScheme, DigitalLinkUri,
+    parse_digital_link, validate_eu_battery_passport_2027, validate_sunrise_2027,
+};
 #[doc(inline)]
 pub use element::Gs1Element;
 #[doc(inline)]
