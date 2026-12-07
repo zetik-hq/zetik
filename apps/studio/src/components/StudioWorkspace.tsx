@@ -1,16 +1,26 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type DragEvent, type ReactNode } from "react";
 import type { WasmClient } from "@zetik/wasm-client";
+import { useStudioPersistence } from "../hooks/use-studio-persistence.js";
 import { useStudioWasm } from "../hooks/use-studio-wasm.js";
+import type { BinaryDownloader } from "../lib/exporters.js";
+import type { StudioPersistenceAdapter } from "../lib/indexeddb.js";
+import { readFileAsText } from "../lib/zetik-file.js";
 import { useStudioStoreApi } from "../store/StudioStoreProvider.js";
 import { DiagnosticsDrawer } from "./DiagnosticsDrawer.js";
 import { LeftPanelSlot } from "./LeftPanelSlot.js";
 import { RightInspectorSlot } from "./RightInspectorSlot.js";
 import { StudioTopBar } from "./StudioTopBar.js";
 import { ThermalCanvasViewport } from "./ThermalCanvasViewport.js";
+import { StudioFileDropOverlay } from "./persistence/StudioFileDropOverlay.js";
+import { StudioPersistenceActions } from "./persistence/StudioPersistenceActions.js";
 
 export interface StudioWorkspaceProps {
   client: WasmClient;
-  /** Optional top-bar action slot for #41 (Save, Import/Export, Printer downloads). */
+  /** Optional IndexedDB persistence adapter override for testing. */
+  persistence?: StudioPersistenceAdapter;
+  /** Optional binary download hook override for testing. */
+  binaryDownloader?: BinaryDownloader;
+  /** Optional top-bar action slot override (defaults to #41 persistence & export controls). */
   topBarActions?: ReactNode;
   /** Optional left panel replacement for #39 (Component library & 25-template gallery). */
   leftPanel?: ReactNode;
@@ -34,11 +44,15 @@ function isEditableTarget(target: EventTarget | null): boolean {
 /** Main 3-column Zetik Studio workspace with keyboard shortcuts and extensible panel slots. */
 export function StudioWorkspace({
   client,
+  persistence,
+  binaryDownloader,
   topBarActions,
   leftPanel,
   rightPanel,
 }: StudioWorkspaceProps) {
   useStudioWasm(client);
+  const persistenceController = useStudioPersistence(persistence, binaryDownloader);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const storeApi = useStudioStoreApi();
 
   useEffect(() => {
@@ -122,9 +136,54 @@ export function StudioWorkspace({
     };
   }, [storeApi]);
 
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (event.dataTransfer.types.includes("Files")) {
+      event.preventDefault();
+      setIsDraggingFile(true);
+    }
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (event.currentTarget === event.target) {
+      setIsDraggingFile(false);
+    }
+  };
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDraggingFile(false);
+    const file = event.dataTransfer.files?.[0];
+    if (!file) {
+      return;
+    }
+    void readFileAsText(file).then((text) =>
+      persistenceController.importZetikJsonText(text, file.name),
+    );
+  };
+
+  const resolvedTopBarActions = topBarActions ?? (
+    <StudioPersistenceActions
+      client={client}
+      controller={persistenceController}
+      {...(binaryDownloader !== undefined ? { binaryDownloader } : {})}
+    />
+  );
+
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[var(--surface-0)] text-[var(--text-primary)]">
-      <StudioTopBar extraActions={topBarActions} />
+    <div
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className="flex h-screen flex-col overflow-hidden bg-[var(--surface-0)] text-[var(--text-primary)]"
+    >
+      <StudioTopBar extraActions={resolvedTopBarActions} />
+      <StudioFileDropOverlay
+        isDraggingFile={isDraggingFile}
+        notice={persistenceController.notice}
+        error={persistenceController.error}
+        onDismissNotice={persistenceController.dismissNotice}
+        onDismissError={persistenceController.dismissError}
+      />
       <main className="flex min-h-0 flex-1 overflow-hidden">
         {leftPanel ?? <LeftPanelSlot />}
         <ThermalCanvasViewport />
