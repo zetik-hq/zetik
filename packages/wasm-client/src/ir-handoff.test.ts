@@ -1,0 +1,52 @@
+import { describe, expect, it } from "vitest";
+import {
+  IR_HANDOFF_PREFIX,
+  MAX_HANDOFF_FRAGMENT_LENGTH,
+  buildStudioHandoffUrl,
+  decodeIrHandoffFragment,
+  encodeIrHandoffFragment,
+} from "./ir-handoff.js";
+import { SAMPLE_LABEL_DOCUMENT } from "./sample.js";
+import type { LabelDocument } from "./types.js";
+
+describe("IR #ir= URL fragment handoff codec", () => {
+  it("round-trips a LabelDocument through deflate-raw + base64url", async () => {
+    const encoded = await encodeIrHandoffFragment(SAMPLE_LABEL_DOCUMENT);
+
+    expect(encoded.fragment.startsWith(IR_HANDOFF_PREFIX)).toBe(true);
+    expect(encoded.exceedsLimit).toBe(false);
+    expect(encoded.length).toBe(encoded.fragment.length);
+
+    const payload = encoded.fragment.slice(IR_HANDOFF_PREFIX.length);
+    // Base64url must not contain standard base64 +, /, or = padding characters.
+    expect(payload).toMatch(/^[A-Za-z0-9_-]+$/);
+
+    const decoded = await decodeIrHandoffFragment(encoded.fragment);
+    expect(decoded).toEqual(SAMPLE_LABEL_DOCUMENT);
+  });
+
+  it("flags fragments exceeding the configured URL length threshold", async () => {
+    const encoded = await encodeIrHandoffFragment(SAMPLE_LABEL_DOCUMENT, {
+      maxFragmentLength: 40,
+    });
+
+    expect(encoded.exceedsLimit).toBe(true);
+    expect(encoded.length).toBeGreaterThan(40);
+    expect(MAX_HANDOFF_FRAGMENT_LENGTH).toBe(32_768);
+  });
+
+  it("builds a clean Studio URL without duplicating an existing fragment", async () => {
+    const encoded = await encodeIrHandoffFragment(SAMPLE_LABEL_DOCUMENT);
+    const url = buildStudioHandoffUrl("https://studio.zetik.local/#old", encoded.fragment);
+
+    expect(url).toBe(`https://studio.zetik.local/${encoded.fragment}`);
+  });
+
+  it("rejects malformed or non-IR fragments cleanly", async () => {
+    await expect(decodeIrHandoffFragment("#other=123")).rejects.toThrow(/#ir=/i);
+
+    const invalidDocJson = JSON.stringify({ not_a_label: true });
+    const badFragment = await encodeIrHandoffFragment(invalidDocJson as unknown as LabelDocument);
+    await expect(decodeIrHandoffFragment(badFragment.fragment)).rejects.toThrow(/LabelDocument/i);
+  });
+});
