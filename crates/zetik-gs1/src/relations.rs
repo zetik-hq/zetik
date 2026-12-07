@@ -134,13 +134,25 @@ const MUTUALLY_EXCLUSIVE_PAIRS: &[(&str, &str)] = &[
 /// ```
 #[must_use]
 pub fn validate_relations(elements: &[Gs1Element]) -> Vec<RelationDiagnostic> {
+    let pairs: Vec<(&str, &str)> = elements
+        .iter()
+        .map(|elem| (elem.ai(), elem.value()))
+        .collect();
+    validate_relations_raw(&pairs)
+}
+
+/// Validates GS1 Section 4.14 inter-AI relational rules over raw `(ai, value)` pairs.
+///
+/// Used by the single-pass auditor so relational diagnostics run even when individual
+/// elements fail check-digit or date validation, preventing false-positive missing-companion
+/// errors.
+#[must_use]
+pub(crate) fn validate_relations_raw(items: &[(&str, &str)]) -> Vec<RelationDiagnostic> {
     let mut diagnostics = Vec::new();
     let mut seen_values: BTreeMap<&str, &str> = BTreeMap::new();
     let mut reported_duplicates: BTreeSet<&str> = BTreeSet::new();
 
-    for elem in elements {
-        let ai = elem.ai();
-        let value = elem.value();
+    for &(ai, value) in items {
         if let Some(&first_value) = seen_values.get(ai) {
             if reported_duplicates.insert(ai) {
                 let message = if first_value == value {
