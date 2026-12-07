@@ -246,7 +246,7 @@ pub enum DigitalLinkError {
         second: String,
     },
 
-    /// A path qualifier for the primary key appeared in the query string instead of the path.
+    /// Path qualifier appeared in the query string instead of the URI path.
     #[error(
         "path qualifier `{ai}` for primary key `{primary_key}` must appear in the URI path, not the query string"
     )]
@@ -327,7 +327,7 @@ impl DigitalLinkUri {
     #[must_use]
     pub fn builder(domain: impl Into<String>) -> DigitalLinkBuilder {
         DigitalLinkBuilder {
-            scheme: DigitalLinkScheme::Https,
+            scheme: None,
             domain: domain.into(),
             primary_key_override: None,
             reference_year: None,
@@ -479,7 +479,7 @@ enum BuilderEntry {
 /// [`DigitalLinkBuilder::build`].
 #[derive(Debug, Clone)]
 pub struct DigitalLinkBuilder {
-    scheme: DigitalLinkScheme,
+    scheme: Option<DigitalLinkScheme>,
     domain: String,
     primary_key_override: Option<DigitalLinkPrimaryKey>,
     reference_year: Option<i32>,
@@ -490,7 +490,7 @@ impl DigitalLinkBuilder {
     /// Sets the URI transport scheme (defaults to [`DigitalLinkScheme::Https`]).
     #[must_use]
     pub const fn scheme(mut self, scheme: DigitalLinkScheme) -> Self {
-        self.scheme = scheme;
+        self.scheme = Some(scheme);
         self
     }
 
@@ -554,7 +554,11 @@ impl DigitalLinkBuilder {
     /// multiple primary keys are supplied without `.primary_key(...)`, or
     /// mutually exclusive qualifiers (`235` with `22`/`10`/`21`) are combined.
     pub fn build(self) -> Result<DigitalLinkUri, DigitalLinkError> {
-        let domain = validate_and_normalize_domain(&self.domain)?;
+        let (inferred_scheme, domain) = parse_builder_domain(&self.domain)?;
+        let scheme = self
+            .scheme
+            .or(inferred_scheme)
+            .unwrap_or(DigitalLinkScheme::Https);
         let validated = resolve_builder_entries(self.entries, self.reference_year)?;
 
         let (primary_key, primary_index) =
@@ -578,16 +582,11 @@ impl DigitalLinkBuilder {
         let qualifiers = order_qualifiers(primary_key, raw_qualifiers)?;
         attributes.sort_by(|left, right| left.ai().cmp(right.ai()));
 
-        let canonical_uri = format_canonical_uri(
-            self.scheme,
-            &domain,
-            &primary_element,
-            &qualifiers,
-            &attributes,
-        );
+        let canonical_uri =
+            format_canonical_uri(scheme, &domain, &primary_element, &qualifiers, &attributes);
 
         Ok(DigitalLinkUri {
-            scheme: self.scheme,
+            scheme,
             domain,
             primary_key,
             primary_element,
@@ -1043,6 +1042,27 @@ fn build_element(
     }
 }
 
+fn parse_builder_domain(
+    raw: &str,
+) -> Result<(Option<DigitalLinkScheme>, String), DigitalLinkError> {
+    if let Some((scheme_raw, rest)) = raw.split_once("://") {
+        let inferred_scheme = if scheme_raw.eq_ignore_ascii_case("https") {
+            DigitalLinkScheme::Https
+        } else if scheme_raw.eq_ignore_ascii_case("http") {
+            DigitalLinkScheme::Http
+        } else {
+            return Err(DigitalLinkError::InvalidScheme {
+                scheme: scheme_raw.to_owned(),
+            });
+        };
+        let domain = validate_and_normalize_domain(rest)?;
+        Ok((Some(inferred_scheme), domain))
+    } else {
+        let domain = validate_and_normalize_domain(raw)?;
+        Ok((None, domain))
+    }
+}
+
 pub(crate) fn validate_and_normalize_domain(domain: &str) -> Result<String, DigitalLinkError> {
     if domain.is_empty() {
         return Err(DigitalLinkError::InvalidDomain {
@@ -1063,7 +1083,11 @@ pub(crate) fn validate_and_normalize_domain(domain: &str) -> Result<String, Digi
 
     let (host, port_opt) = match domain.split_once(':') {
         Some((host, port)) => {
-            if port.is_empty() || port.len() > 5 || !port.bytes().all(|b| b.is_ascii_digit()) {
+            if port.is_empty()
+                || port.len() > 5
+                || port.starts_with('0')
+                || !port.bytes().all(|b| b.is_ascii_digit())
+            {
                 return Err(DigitalLinkError::InvalidDomain {
                     domain: domain.to_owned(),
                     reason: format!("invalid port `{port}`"),
@@ -1073,12 +1097,6 @@ pub(crate) fn validate_and_normalize_domain(domain: &str) -> Result<String, Digi
                 domain: domain.to_owned(),
                 reason: format!("port `{port}` is out of range"),
             })?;
-            if port_num == 0 {
-                return Err(DigitalLinkError::InvalidDomain {
-                    domain: domain.to_owned(),
-                    reason: "port must be between 1 and 65535".to_owned(),
-                });
-            }
             (host, Some(port_num))
         }
         None => (domain, None),

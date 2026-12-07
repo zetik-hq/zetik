@@ -230,3 +230,42 @@ fn rejects_duplicate_ais_in_builder_and_reports_diagnostic() {
         Err(Gs1Error::DuplicateAi { ref ai }) if ai == "10"
     ));
 }
+
+#[test]
+fn trade_item_and_logistics_measures_enforce_section_4_14_2_associations() {
+    // AI 337n (KG PER m2) is a trade-item measure requiring 01/02, not 00.
+    let valid_337 = vec![elem("01", "09506000134352"), elem("3370", "000120")];
+    assert!(
+        validate_relations(&valid_337).is_empty(),
+        "3370 with 01 must be valid"
+    );
+    let invalid_337_with_sscc = vec![elem("00", "006141411234567890"), elem("3370", "000120")];
+    assert!(
+        validate_relations(&invalid_337_with_sscc).iter().any(|d| {
+            d.kind() == RelationViolationKind::MissingMandatoryAssociation && d.ai() == "3370"
+        }),
+        "3370 with 00 must report missing trade-item association"
+    );
+
+    // AI 353n-355n, 362n-363n, 367n-369n are logistics measures requiring 00 (SSCC), not 01.
+    for logistics_ai in [
+        "3530", "3540", "3550", "3620", "3630", "3670", "3680", "3690",
+    ] {
+        let valid_with_sscc = vec![
+            elem("00", "006141411234567890"),
+            elem(logistics_ai, "000100"),
+        ];
+        assert!(
+            validate_relations(&valid_with_sscc).is_empty(),
+            "{logistics_ai} with 00 must be valid"
+        );
+        let invalid_with_gtin = vec![elem("01", "09506000134352"), elem(logistics_ai, "000100")];
+        assert!(
+            validate_relations(&invalid_with_gtin).iter().any(|d| {
+                d.kind() == RelationViolationKind::MissingMandatoryAssociation
+                    && d.ai() == logistics_ai
+            }),
+            "{logistics_ai} with 01 must report missing logistics association"
+        );
+    }
+}

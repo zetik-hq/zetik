@@ -461,3 +461,52 @@ fn handles_empty_inputs_explicit_format_overrides_dd00_and_reference_years() {
     assert_eq!(bad_aim.elements().len(), 1);
     assert_eq!(bad_aim.elements()[0].ai(), "01");
 }
+
+#[test]
+fn detects_missing_fnc1_after_non_predefined_fixed_ai_when_later_fnc1_exists() {
+    // AI 7001 is fixed-length (13 digits) but non-predefined, so FNC1 is required before AI 10.
+    // A later 0x1D between AI 10 and AI 21 must not mask the missing FNC1 after AI 7001.
+    let raw = "7001123456789012310LOT1\x1D21SER1";
+    let report = audit_gs1(raw);
+
+    assert!(!report.is_valid());
+    assert!(
+        report
+            .syntax_errors()
+            .iter()
+            .any(|e| e.kind() == AuditErrorKind::MissingFnc1 && e.ai() == Some("7001")),
+        "expected MissingFnc1 for AI 7001, got: {:?}",
+        report.syntax_errors()
+    );
+    let parsed: Vec<(&str, &str)> = report
+        .elements()
+        .iter()
+        .map(|e| (e.ai(), e.value()))
+        .collect();
+    assert_eq!(
+        parsed,
+        vec![("7001", "1234567890123"), ("10", "LOT1"), ("21", "SER1"),]
+    );
+}
+
+#[test]
+fn hri_parser_preserves_literal_parentheses_inside_cset82_values() {
+    let hri = "(01)09506000134352(10)LOT(1)(21)SER(A)";
+    let report = audit_gs1(hri);
+
+    assert!(
+        report.is_valid(),
+        "expected valid HRI with CSET 82 parentheses, got syntax={:?} rel={:?}",
+        report.syntax_errors(),
+        report.relation_diagnostics()
+    );
+    let parsed: Vec<(&str, &str)> = report
+        .elements()
+        .iter()
+        .map(|e| (e.ai(), e.value()))
+        .collect();
+    assert_eq!(
+        parsed,
+        vec![("01", "09506000134352"), ("10", "LOT(1)"), ("21", "SER(A)"),]
+    );
+}

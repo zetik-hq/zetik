@@ -572,3 +572,72 @@ fn parser_canonicalizes_unsorted_query_and_supports_from_str_and_reference_year(
         "https://id.gs1.org/01/09506000134352/10/LOT1/21/SER1"
     );
 }
+
+#[test]
+fn builder_accepts_scheme_prefixed_domains_and_rejects_leading_zero_ports() {
+    // Scheme-prefixed domains accepted by zetik-ir must build cleanly.
+    let tls_uri = DigitalLinkUri::builder("https://id.gs1.org")
+        .element("01", VALID_GTIN)
+        .build()
+        .expect("https://-prefixed domain must build");
+    assert_eq!(tls_uri.scheme(), DigitalLinkScheme::Https);
+    assert_eq!(tls_uri.domain(), "id.gs1.org");
+    assert_eq!(tls_uri.as_str(), "https://id.gs1.org/01/09506000134352");
+
+    let plain_uri = DigitalLinkUri::builder("HTTP://Example.ORG:8080")
+        .element("01", VALID_GTIN)
+        .build()
+        .expect("http://-prefixed domain with port must build");
+    assert_eq!(plain_uri.scheme(), DigitalLinkScheme::Http);
+    assert_eq!(plain_uri.domain(), "example.org:8080");
+    assert_eq!(
+        plain_uri.as_str(),
+        "http://example.org:8080/01/09506000134352"
+    );
+
+    // Explicit .scheme(...) overrides the scheme inferred from the domain prefix.
+    let overridden = DigitalLinkUri::builder("http://id.gs1.org")
+        .scheme(DigitalLinkScheme::Https)
+        .element("01", VALID_GTIN)
+        .build()
+        .expect("explicit scheme override must take precedence");
+    assert_eq!(overridden.scheme(), DigitalLinkScheme::Https);
+    assert_eq!(overridden.as_str(), "https://id.gs1.org/01/09506000134352");
+
+    // Non-http(s) schemes and embedded paths/userinfo/queries/fragments remain rejected.
+    assert!(
+        DigitalLinkUri::builder("ftp://id.gs1.org")
+            .element("01", VALID_GTIN)
+            .build()
+            .is_err()
+    );
+    assert!(matches!(
+        DigitalLinkUri::builder("https://id.gs1.org/extra")
+            .element("01", VALID_GTIN)
+            .build(),
+        Err(DigitalLinkError::InvalidDomain { .. })
+    ));
+    assert!(matches!(
+        DigitalLinkUri::builder("https://user@id.gs1.org")
+            .element("01", VALID_GTIN)
+            .build(),
+        Err(DigitalLinkError::InvalidDomain { .. })
+    ));
+
+    // Leading-zero ports must be rejected consistently with zetik-ir.
+    for bad_domain in ["id.gs1.org:080", "https://id.gs1.org:080", "id.gs1.org:0"] {
+        assert!(
+            matches!(
+                DigitalLinkUri::builder(bad_domain)
+                    .element("01", VALID_GTIN)
+                    .build(),
+                Err(DigitalLinkError::InvalidDomain { .. })
+            ),
+            "expected InvalidDomain for `{bad_domain}`"
+        );
+    }
+    assert!(matches!(
+        parse_digital_link("https://id.gs1.org:080/01/09506000134352"),
+        Err(DigitalLinkError::InvalidDomain { .. })
+    ));
+}

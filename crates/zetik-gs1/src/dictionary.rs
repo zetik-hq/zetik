@@ -120,7 +120,9 @@ impl AiSpec {
         self.implicit_decimals
     }
 
-    /// Returns `true` if the value begins with a 3-digit ISO 4217 numeric currency code (`391n`, `393n`).
+    /// Returns `true` if the value starts with an ISO 4217 numeric currency code.
+    ///
+    /// Applies to currency-prefixed price AIs (`391n`, `393n`).
     #[must_use]
     pub const fn has_iso_currency_prefix(&self) -> bool {
         self.has_iso_currency_prefix
@@ -204,17 +206,6 @@ static FIXED_AI_SPECS: &[AiSpec] = &[
     ),
     spec(
         "03",
-        "MTO GTIN",
-        14,
-        14,
-        true,
-        AiCharset::Numeric,
-        CheckDigitSpec::FullMod10,
-        DateFormat::None,
-        14,
-    ),
-    spec(
-        "04",
         "MTO GTIN",
         14,
         14,

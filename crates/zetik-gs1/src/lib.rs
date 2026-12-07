@@ -76,10 +76,10 @@ pub fn validate_element(ai: impl AsRef<str>, value: impl AsRef<str>) -> Result<A
     validate_element_internal(ai.as_ref(), value.as_ref(), None)
 }
 
-/// Validates a GS1 Application Identifier and value with an explicit GS1 Section 7.12 reference year.
+/// Validates a GS1 AI and value with an explicit reference year.
 ///
-/// Date and date-time AIs resolve two-digit years using the 51-year sliding window
-/// around `reference_year` without consulting any OS clock.
+/// Date and date-time AIs resolve two-digit years using the GS1 Section 7.12
+/// 51-year sliding window around `reference_year` without consulting any OS clock.
 ///
 /// # Errors
 ///

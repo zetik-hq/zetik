@@ -157,7 +157,7 @@ impl AuditError {
         self.ai.as_deref()
     }
 
-    /// Returns the zero-based byte offset in the input string where the error occurred, if known.
+    /// Returns the zero-based byte offset of the error, if known.
     #[must_use]
     pub const fn offset(&self) -> Option<usize> {
         self.offset
@@ -234,7 +234,7 @@ impl AuditWarning {
         self.ai.as_deref()
     }
 
-    /// Returns the zero-based byte offset in the input string where the warning occurred, if known.
+    /// Returns the zero-based byte offset of the warning, if known.
     #[must_use]
     pub const fn offset(&self) -> Option<usize> {
         self.offset
@@ -533,10 +533,11 @@ pub fn detect_gs1_format(input: impl AsRef<str>) -> Gs1InputFormat {
     }
 }
 
-/// Audits a GS1 raw `0x1D` element string, HRI string, or Digital Link URI with default options.
+/// Audits a GS1 element string, HRI string, or Digital Link URI.
 ///
-/// Auto-detects the input format and collects every blocking error, relational
-/// diagnostic, and non-blocking warning in a single pass.
+/// Uses default [`Gs1AuditOptions`], auto-detects the input format, and collects
+/// every blocking error, relational diagnostic, and non-blocking warning in a
+/// single pass.
 ///
 /// # Examples
 ///
@@ -895,6 +896,29 @@ fn consume_delimited_raw_value(
     pos: usize,
     ctx: &mut AuditContext,
 ) -> usize {
+    // Check non-predefined fixed-length AIs (e.g., 7001, 8001, 8018) BEFORE scanning
+    // for a later FNC1 so a separator after a subsequent variable-length AI does not
+    // mask a missing FNC1 right at the fixed-length boundary.
+    if spec.is_fixed_length()
+        && let Some(split_byte) = nth_char_byte_offset(val_remaining, spec.max_len())
+        && split_byte < val_remaining.len()
+        && !val_remaining[..split_byte].contains(FNC1_SEPARATOR)
+        && !val_remaining[split_byte..].starts_with(FNC1_SEPARATOR)
+        && let Some((next_ai, _)) = match_ai_prefix(&val_remaining[split_byte..])
+    {
+        let value = &val_remaining[..split_byte];
+        ctx.record_element(ai, value, ai_offset, false);
+        ctx.syntax_errors.push(AuditError::new(
+            AuditErrorKind::MissingFnc1,
+            Some(ai.to_owned()),
+            Some(pos + split_byte),
+            format!(
+                "missing FNC1 (0x1D) separator between non-predefined-length AI `{ai}` and AI `{next_ai}` per GS1 Section 7.8.4"
+            ),
+        ));
+        return pos + split_byte;
+    }
+
     if let Some(sep_byte) = val_remaining.find(FNC1_SEPARATOR) {
         let value = &val_remaining[..sep_byte];
         ctx.record_element(ai, value, ai_offset, false);
@@ -910,27 +934,6 @@ fn consume_delimited_raw_value(
             ));
         }
         return after_sep;
-    }
-
-    // No FNC1 found: if this is a non-predefined fixed-length AI (e.g., 7001, 8001, 8018)
-    // and more characters follow that begin with a valid AI prefix, report MissingFnc1
-    // and split cleanly so subsequent AIs are audited in the same pass.
-    if spec.is_fixed_length()
-        && let Some(split_byte) = nth_char_byte_offset(val_remaining, spec.max_len())
-        && split_byte < val_remaining.len()
-        && let Some((next_ai, _)) = match_ai_prefix(&val_remaining[split_byte..])
-    {
-        let value = &val_remaining[..split_byte];
-        ctx.record_element(ai, value, ai_offset, false);
-        ctx.syntax_errors.push(AuditError::new(
-            AuditErrorKind::MissingFnc1,
-            Some(ai.to_owned()),
-            Some(pos + split_byte),
-            format!(
-                "missing FNC1 (0x1D) separator between non-predefined-length AI `{ai}` and AI `{next_ai}` per GS1 Section 7.8.4"
-            ),
-        ));
-        return pos + split_byte;
     }
 
     ctx.record_element(ai, val_remaining, ai_offset, false);
@@ -1001,7 +1004,7 @@ fn parse_hri_string(raw: &str, ctx: &mut AuditContext) {
         let ai = &after_open[..close_rel];
         let val_start = pos + 1 + close_rel + 1;
         let val_remaining = &raw[val_start..];
-        let val_len = val_remaining.find('(').unwrap_or(val_remaining.len());
+        let val_len = find_next_hri_ai_start(val_remaining).unwrap_or(val_remaining.len());
         let value = &val_remaining[..val_len];
 
         if ai.is_empty() {
@@ -1017,6 +1020,30 @@ fn parse_hri_string(raw: &str, ctx: &mut AuditContext) {
 
         pos = val_start + val_len;
     }
+}
+
+/// Finds the byte offset of the next parenthesized 2-to-4-digit AI delimiter in HRI text.
+///
+/// Preserves legal CSET 82 parentheses inside values (such as `LOT(1)` or `SER(A)`) while
+/// still delimiting both known and unknown numeric AIs (such as `(21)` or `(9999)`).
+fn find_next_hri_ai_start(val_remaining: &str) -> Option<usize> {
+    let bytes = val_remaining.as_bytes();
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'(' {
+            let after_open = &bytes[idx + 1..];
+            let digit_count = after_open
+                .iter()
+                .take(4)
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            if (2..=4).contains(&digit_count) && after_open.get(digit_count) == Some(&b')') {
+                return Some(idx);
+            }
+        }
+        idx += 1;
+    }
+    None
 }
 
 fn parse_digital_link_audit(raw: &str, ctx: &mut AuditContext) {
@@ -1441,7 +1468,7 @@ fn evaluate_auth_tag(
     }
 }
 
-/// Returns the byte offset of the `n`-th Unicode scalar value in `s`, or `None` if fewer than `n` chars exist.
+/// Returns the byte offset after the `n`-th Unicode scalar value in `s`.
 fn nth_char_byte_offset(s: &str, n: usize) -> Option<usize> {
     if n == 0 {
         return Some(0);
