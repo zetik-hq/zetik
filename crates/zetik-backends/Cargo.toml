@@ -8,5 +8,16 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[dependencies]
+serde = { workspace = true, features = ["derive", "std"] }
+thiserror = { workspace = true, features = ["std"] }
+zetik-gs1 = { workspace = true }
+zetik-ir = { workspace = true }
+zetik-render = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["std"] }
+zetik-expr = { workspace = true }
+
 [lints]
 workspace = true

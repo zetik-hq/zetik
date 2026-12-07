@@ -1022,6 +1022,15 @@ version = "0.1.0"
 [[package]]
 name = "zetik-backends"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "zetik-expr",
+ "zetik-gs1",
+ "zetik-ir",
+ "zetik-render",
+]
 
 [[package]]
 name = "zetik-compliance"
