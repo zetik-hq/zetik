@@ -6,7 +6,10 @@
 // Rust guideline compliant 2026-10-09
 
 mod config;
+mod dpl;
 mod error;
+mod sbpl;
+mod tspl;
 mod zpl;
 
 use zetik_render::QuantizedLabel;
@@ -44,8 +47,9 @@ pub fn compile(
 
     match target {
         BackendTarget::Zpl2 => zpl::compile_zpl2(labels, config),
-        BackendTarget::Tspl2 | BackendTarget::Sbpl | BackendTarget::Dpl | BackendTarget::PdfA2b => {
-            Err(BackendError::UnsupportedBackend { target })
-        }
+        BackendTarget::Tspl2 => tspl::compile_tspl2(labels, config),
+        BackendTarget::Sbpl => sbpl::compile_sbpl(labels, config),
+        BackendTarget::Dpl => dpl::compile_dpl(labels, config),
+        BackendTarget::PdfA2b => Err(BackendError::UnsupportedBackend { target }),
     }
 }
