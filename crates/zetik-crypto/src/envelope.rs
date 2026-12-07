@@ -522,7 +522,9 @@ impl HybridEnvelope {
         self.suite
     }
 
-    /// Serializes the envelope as `[suite: 1B] || [x25519_eph_pk: 32B] || [ml_kem_ct] || [nonce: 12B] || [aead_ct]`.
+    /// Serializes the hybrid envelope into its canonical binary wire format.
+    ///
+    /// Format: `[suite: 1B] || [x25519_eph_pk: 32B] || [ml_kem_ct] || [nonce: 12B] || [aead_ct]`.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(
