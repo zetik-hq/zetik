@@ -122,7 +122,12 @@ function WebPortalShell({
 
       try {
         const parsed = parseCheckerInput(rawText, fileName);
-        const result = await runReadinessAudit(client, parsed);
+        const result = await runReadinessAudit(
+          client,
+          parsed,
+          undefined,
+          () => runCounterRef.current !== runId,
+        );
         if (runCounterRef.current !== runId) {
           return;
         }

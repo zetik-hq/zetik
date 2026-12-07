@@ -175,263 +175,336 @@ function buildFakeDigitalLink(elements: Gs1ElementReport[]): string | null {
   return uri;
 }
 
+type FakeCancellableChannel = "renderPreview" | "auditLabel" | "auditGs1String";
+
+interface FakePendingEntry {
+  channel?: FakeCancellableChannel;
+  settled: boolean;
+  reject: (reason: unknown) => void;
+}
+
 /**
  * Deterministic in-process WasmClient test double for Vitest behavioral tests.
- * Never touches real Web Workers, network, or wall-clock state.
+ * Mirrors the real Worker's per-channel latest-wins cancellation semantics while
+ * never touching real Web Workers, network, or wall-clock state.
  */
 export function createFakeWasmClient(options: FakeWasmClientOptions = {}): WasmClient {
   let disposed = false;
+  let nextId = 1;
+  const pending = new Map<number, FakePendingEntry>();
+  const latestByChannel = new Map<FakeCancellableChannel, number>();
 
-  function assertActive(): void {
+  function runChannel<T>(
+    compute: () => T,
+    channel?: FakeCancellableChannel,
+  ): Promise<T> {
     if (disposed) {
-      throw new WasmCancelledError("FakeWasmClient has been disposed");
+      return Promise.reject(new WasmCancelledError("FakeWasmClient has been disposed"));
     }
+
+    const id = nextId++;
+
+    if (channel) {
+      const previousId = latestByChannel.get(channel);
+      if (previousId !== undefined) {
+        const previousEntry = pending.get(previousId);
+        if (previousEntry && !previousEntry.settled) {
+          previousEntry.settled = true;
+          pending.delete(previousId);
+          previousEntry.reject(
+            new WasmCancelledError(`Superseded by newer ${channel} request`),
+          );
+        }
+      }
+      latestByChannel.set(channel, id);
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      const entry: FakePendingEntry = {
+        ...(channel ? { channel } : {}),
+        settled: false,
+        reject,
+      };
+      pending.set(id, entry);
+
+      queueMicrotask(() => {
+        if (entry.settled) {
+          return;
+        }
+        entry.settled = true;
+        pending.delete(id);
+        if (channel && latestByChannel.get(channel) === id) {
+          latestByChannel.delete(channel);
+        }
+        if (disposed) {
+          reject(new WasmCancelledError("FakeWasmClient has been disposed"));
+          return;
+        }
+        try {
+          resolve(compute());
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
   }
 
   return {
-    async renderPreview(
+    renderPreview(
       docJson: string,
       dataJson = "{}",
       previewOptions: PreviewOptions = {},
     ): Promise<PreviewFrameResult> {
-      assertActive();
-      const doc = parseLabelDoc(docJson);
-      parseDataJson(dataJson);
-      const dpi: SupportedDpi = previewOptions.dpi ?? 300;
-      const widthDots = umToDots(doc.canvas.width_um, dpi);
-      const heightDots = umToDots(doc.canvas.height_um, dpi);
+      return runChannel(() => {
+        const doc = parseLabelDoc(docJson);
+        parseDataJson(dataJson);
+        const dpi: SupportedDpi = previewOptions.dpi ?? 300;
+        const widthDots = umToDots(doc.canvas.width_um, dpi);
+        const heightDots = umToDots(doc.canvas.height_um, dpi);
 
-      const media = previewOptions.media_rgba ?? [255, 255, 255, 255];
-      const ink = previewOptions.ink_rgba ?? [0, 0, 0, 255];
-      const rgba = new Uint8ClampedArray(widthDots * heightDots * 4);
+        const media = previewOptions.media_rgba ?? [255, 255, 255, 255];
+        const ink = previewOptions.ink_rgba ?? [0, 0, 0, 255];
+        const rgba = new Uint8ClampedArray(widthDots * heightDots * 4);
 
-      for (let i = 0; i < rgba.length; i += 4) {
-        rgba[i] = media[0];
-        rgba[i + 1] = media[1];
-        rgba[i + 2] = media[2];
-        rgba[i + 3] = media[3];
-      }
+        for (let i = 0; i < rgba.length; i += 4) {
+          rgba[i] = media[0];
+          rgba[i + 1] = media[1];
+          rgba[i + 2] = media[2];
+          rgba[i + 3] = media[3];
+        }
 
-      // Draw a deterministic 1-dot thermal border so canvas snapshots have visible ink.
-      for (let x = 0; x < widthDots; x++) {
-        const top = x * 4;
-        const bottom = ((heightDots - 1) * widthDots + x) * 4;
-        rgba[top] = ink[0];
-        rgba[top + 1] = ink[1];
-        rgba[top + 2] = ink[2];
-        rgba[top + 3] = ink[3];
-        rgba[bottom] = ink[0];
-        rgba[bottom + 1] = ink[1];
-        rgba[bottom + 2] = ink[2];
-        rgba[bottom + 3] = ink[3];
-      }
+        // Draw a deterministic 1-dot thermal border so canvas snapshots have visible ink.
+        for (let x = 0; x < widthDots; x++) {
+          const top = x * 4;
+          const bottom = ((heightDots - 1) * widthDots + x) * 4;
+          rgba[top] = ink[0];
+          rgba[top + 1] = ink[1];
+          rgba[top + 2] = ink[2];
+          rgba[top + 3] = ink[3];
+          rgba[bottom] = ink[0];
+          rgba[bottom + 1] = ink[1];
+          rgba[bottom + 2] = ink[2];
+          rgba[bottom + 3] = ink[3];
+        }
 
-      const overlays: OverlayBox[] = doc.layers.map((layer) => {
-        if (layer.type === "line") {
-          const x = umToDots(Math.min(layer.x1_um, layer.x2_um), dpi);
-          const y = umToDots(Math.min(layer.y1_um, layer.y2_um), dpi);
-          const w = Math.max(1, umToDots(Math.abs(layer.x2_um - layer.x1_um), dpi));
-          const h = Math.max(1, umToDots(Math.abs(layer.y2_um - layer.y1_um), dpi));
+        const overlays: OverlayBox[] = doc.layers.map((layer) => {
+          if (layer.type === "line") {
+            const x = umToDots(Math.min(layer.x1_um, layer.x2_um), dpi);
+            const y = umToDots(Math.min(layer.y1_um, layer.y2_um), dpi);
+            const w = Math.max(1, umToDots(Math.abs(layer.x2_um - layer.x1_um), dpi));
+            const h = Math.max(1, umToDots(Math.abs(layer.y2_um - layer.y1_um), dpi));
+            return {
+              layer_id: layer.layer_id,
+              kind: "line",
+              bounds: { x, y, width: w, height: h },
+            };
+          }
           return {
             layer_id: layer.layer_id,
-            kind: "line",
-            bounds: { x, y, width: w, height: h },
+            kind:
+              layer.type === "barcode_1d" || layer.type === "barcode_2d"
+                ? "quiet_zone"
+                : layer.type === "rich_text"
+                  ? "text_box"
+                  : "layer_bounds",
+            bounds: {
+              x: umToDots(layer.x_um, dpi),
+              y: umToDots(layer.y_um, dpi),
+              width: umToDots(layer.width_um, dpi),
+              height: umToDots(layer.height_um, dpi),
+            },
           };
-        }
-        return {
-          layer_id: layer.layer_id,
-          kind:
-            layer.type === "barcode_1d" || layer.type === "barcode_2d"
-              ? "quiet_zone"
-              : layer.type === "rich_text"
-                ? "text_box"
-                : "layer_bounds",
-          bounds: {
-            x: umToDots(layer.x_um, dpi),
-            y: umToDots(layer.y_um, dpi),
-            width: umToDots(layer.width_um, dpi),
-            height: umToDots(layer.height_um, dpi),
-          },
-        };
-      });
+        });
 
-      return {
-        widthDots,
-        heightDots,
-        pageCount: 1,
-        rgba,
-        overlays,
-      };
+        return {
+          widthDots,
+          heightDots,
+          pageCount: 1,
+          rgba,
+          overlays,
+        };
+      }, "renderPreview");
     },
 
-    async auditLabel(
+    auditLabel(
       docJson: string,
       dataJson = "{}",
       auditOptions: AuditLabelOptions = {},
     ): Promise<LabelAuditReport> {
-      assertActive();
-      const doc = parseLabelDoc(docJson);
-      parseDataJson(dataJson);
-      if (options.overrideAuditLabel) {
-        return options.overrideAuditLabel(doc, auditOptions);
-      }
+      return runChannel(() => {
+        const doc = parseLabelDoc(docJson);
+        parseDataJson(dataJson);
+        if (options.overrideAuditLabel) {
+          return options.overrideAuditLabel(doc, auditOptions);
+        }
 
-      const dpi: SupportedDpi = auditOptions.dpi ?? 300;
-      const profile = auditOptions.validation_profile ?? "standard";
-      const minIncoUm = profile === "small_package_inco_900um" ? 900 : 1_200;
-      const diagnostics: IrDiagnostic[] = [];
-      const barcodes: BarcodeAuditReport[] = [];
+        const dpi: SupportedDpi = auditOptions.dpi ?? 300;
+        const profile = auditOptions.validation_profile ?? "standard";
+        const minIncoUm = profile === "small_package_inco_900um" ? 900 : 1_200;
+        const diagnostics: IrDiagnostic[] = [];
+        const barcodes: BarcodeAuditReport[] = [];
 
-      for (const layer of doc.layers) {
-        if (layer.type === "rich_text" && layer.inco_formatter) {
-          if (layer.font_size_um < minIncoUm) {
-            diagnostics.push({
-              severity: "error",
-              code: "inco_font_size_below_legal_floor",
+        for (const layer of doc.layers) {
+          if (layer.type === "rich_text" && layer.inco_formatter) {
+            if (layer.font_size_um < minIncoUm) {
+              diagnostics.push({
+                severity: "error",
+                code: "inco_font_size_below_legal_floor",
+                layer_id: layer.layer_id,
+                path: `layers.${layer.layer_id}.font_size_um`,
+                message: `EU INCO 1169/2011 requires >= ${minIncoUm} um, got ${layer.font_size_um} um`,
+              });
+            }
+          }
+          if (layer.type === "barcode_1d" || layer.type === "barcode_2d") {
+            const pitchNm = DOT_PITCH_NM[dpi];
+            const moduleDots = Math.max(1, Math.floor((layer.target_module_um * 1_000) / pitchNm));
+            barcodes.push({
               layer_id: layer.layer_id,
-              path: `layers.${layer.layer_id}.font_size_um`,
-              message: `EU INCO 1169/2011 requires >= ${minIncoUm} um, got ${layer.font_size_um} um`,
+              symbology: layer.symbology,
+              module_dots: moduleDots,
+              actual_module_nm: moduleDots * pitchNm,
+              target_module_um: layer.target_module_um,
+              jitter_nm: Math.abs(layer.target_module_um * 1_000 - moduleDots * pitchNm),
+              promoted_to_ceil: false,
+              quiet_zone_valid: layer.quiet_zone_modules >= 1,
+              iso_grade: "A",
             });
           }
         }
-        if (layer.type === "barcode_1d" || layer.type === "barcode_2d") {
-          const pitchNm = DOT_PITCH_NM[dpi];
-          const moduleDots = Math.max(1, Math.floor((layer.target_module_um * 1_000) / pitchNm));
-          barcodes.push({
-            layer_id: layer.layer_id,
-            symbology: layer.symbology,
-            module_dots: moduleDots,
-            actual_module_nm: moduleDots * pitchNm,
-            target_module_um: layer.target_module_um,
-            jitter_nm: Math.abs(layer.target_module_um * 1_000 - moduleDots * pitchNm),
-            promoted_to_ceil: false,
-            quiet_zone_valid: layer.quiet_zone_modules >= 1,
-            iso_grade: "A",
-          });
-        }
-      }
 
-      const hasError = diagnostics.some((d) => d.severity === "error");
-      const isoGrade: IsoOpticalGrade = hasError ? "F" : "A";
+        const hasError = diagnostics.some((d) => d.severity === "error");
+        const isoGrade: IsoOpticalGrade = hasError ? "F" : "A";
 
-      return {
-        dpi,
-        dot_pitch_nm: DOT_PITCH_NM[dpi],
-        page_count: 1,
-        is_valid: !hasError,
-        iso_grade: isoGrade,
-        ir_validation: {
-          profile,
-          diagnostics,
-        },
-        render_diagnostics: [],
-        barcodes,
-      };
+        return {
+          dpi,
+          dot_pitch_nm: DOT_PITCH_NM[dpi],
+          page_count: 1,
+          is_valid: !hasError,
+          iso_grade: isoGrade,
+          ir_validation: {
+            profile,
+            diagnostics,
+          },
+          render_diagnostics: [],
+          barcodes,
+        };
+      }, "auditLabel");
     },
 
-    async auditGs1String(
+    auditGs1String(
       rawInput: string,
       auditOptions: AuditStringOptions = {},
     ): Promise<Gs1AuditReport> {
-      assertActive();
-      const trimmed = rawInput.trim();
-      const isDigitalLink =
-        auditOptions.format === "digital_link" ||
-        trimmed.startsWith("https://") ||
-        trimmed.startsWith("http://");
-      const isHri =
-        auditOptions.format === "hri" || (!isDigitalLink && /^\(\d{2,4}\)/.test(trimmed));
+      return runChannel(() => {
+        const trimmed = rawInput.trim();
+        const isDigitalLink =
+          auditOptions.format === "digital_link" ||
+          trimmed.startsWith("https://") ||
+          trimmed.startsWith("http://");
+        const isHri =
+          auditOptions.format === "hri" || (!isDigitalLink && /^\(\d{2,4}\)/.test(trimmed));
 
-      const elements = isDigitalLink
-        ? parseDigitalLinkElements(trimmed)
-        : isHri
-          ? parseHriElements(trimmed)
-          : parseRawElementString(trimmed);
+        const elements = isDigitalLink
+          ? parseDigitalLinkElements(trimmed)
+          : isHri
+            ? parseHriElements(trimmed)
+            : parseRawElementString(trimmed);
 
-      const syntaxErrors: Gs1AuditReport["syntax_errors"] = [];
-      if (elements.length === 0) {
-        syntaxErrors.push({
-          kind: "EmptyOrUnrecognizedGs1",
-          ai: null,
-          offset: 0,
-          message: "No valid GS1 Application Identifiers detected",
-        });
-      }
-
-      for (const el of elements) {
-        if ((el.ai === "01" || el.ai === "02") && (el.value.length !== 14 || !isValidGs1Mod10(el.value))) {
+        const syntaxErrors: Gs1AuditReport["syntax_errors"] = [];
+        if (elements.length === 0) {
           syntaxErrors.push({
-            kind: "InvalidCheckDigit",
-            ai: el.ai,
-            offset: null,
-            message: `AI (${el.ai}) GTIN-14 "${el.value}" failed GS1 Modulo-10 check digit validation`,
+            kind: "EmptyOrUnrecognizedGs1",
+            ai: null,
+            offset: 0,
+            message: "No valid GS1 Application Identifiers detected",
           });
         }
-        if (el.ai === "00" && (el.value.length !== 18 || !isValidGs1Mod10(el.value))) {
-          syntaxErrors.push({
-            kind: "InvalidCheckDigit",
-            ai: el.ai,
-            offset: null,
-            message: `AI (00) SSCC-18 "${el.value}" failed GS1 Modulo-10 check digit validation`,
-          });
-        }
-      }
 
-      const profile = auditOptions.regulatory_profile ?? "sunrise_2027";
-      const violations: string[] = syntaxErrors.map((e) => e.message);
-
-      if (profile === "eu_battery_passport_2027" || profile === "eu_battery_passport_2027_auth_tag") {
-        if (!elements.some((e) => e.ai === "01")) {
-          violations.push("EU Battery Passport requires AI (01) GTIN-14 identifier");
+        for (const el of elements) {
+          if ((el.ai === "01" || el.ai === "02") && (el.value.length !== 14 || !isValidGs1Mod10(el.value))) {
+            syntaxErrors.push({
+              kind: "InvalidCheckDigit",
+              ai: el.ai,
+              offset: null,
+              message: `AI (${el.ai}) GTIN-14 "${el.value}" failed GS1 Modulo-10 check digit validation`,
+            });
+          }
+          if (el.ai === "00" && (el.value.length !== 18 || !isValidGs1Mod10(el.value))) {
+            syntaxErrors.push({
+              kind: "InvalidCheckDigit",
+              ai: el.ai,
+              offset: null,
+              message: `AI (00) SSCC-18 "${el.value}" failed GS1 Modulo-10 check digit validation`,
+            });
+          }
         }
-        if (!elements.some((e) => e.ai === "21")) {
-          violations.push("EU Battery Passport requires AI (21) unique serial number");
-        }
-      }
 
-      return {
-        format: isDigitalLink ? "DigitalLink" : isHri ? "Hri" : "RawElementString",
-        symbology: isDigitalLink ? "Gs1QrCode" : "Gs1128",
-        elements,
-        syntax_errors: syntaxErrors,
-        relation_diagnostics: [],
-        warnings: [],
-        profile_result: {
-          profile,
-          compliant: violations.length === 0,
-          violations,
-        },
-        auth_tag_status: null,
-        optimized: null,
-        digital_link: buildFakeDigitalLink(elements),
-      };
+        const profile = auditOptions.regulatory_profile ?? "sunrise_2027";
+        const violations: string[] = syntaxErrors.map((e) => e.message);
+
+        if (profile === "eu_battery_passport_2027" || profile === "eu_battery_passport_2027_auth_tag") {
+          if (!elements.some((e) => e.ai === "01")) {
+            violations.push("EU Battery Passport requires AI (01) GTIN-14 identifier");
+          }
+          if (!elements.some((e) => e.ai === "21")) {
+            violations.push("EU Battery Passport requires AI (21) unique serial number");
+          }
+        }
+
+        return {
+          format: isDigitalLink ? "DigitalLink" : isHri ? "Hri" : "RawElementString",
+          symbology: isDigitalLink ? "Gs1QrCode" : "Gs1128",
+          elements,
+          syntax_errors: syntaxErrors,
+          relation_diagnostics: [],
+          warnings: [],
+          profile_result: {
+            profile,
+            compliant: violations.length === 0,
+            violations,
+          },
+          auth_tag_status: null,
+          optimized: null,
+          digital_link: buildFakeDigitalLink(elements),
+        };
+      }, "auditGs1String");
     },
 
-    async compile(
+    compile(
       docJson: string,
       dataJson: string,
       compileOptions: CompileOptions,
     ): Promise<Uint8Array> {
-      assertActive();
-      parseLabelDoc(docJson);
-      parseDataJson(dataJson);
-      const encoder = new TextEncoder();
-      switch (compileOptions.target) {
-        case "zpl2":
-          return encoder.encode("^XA^FO40,40^FDZETIK^FS^XZ\n");
-        case "tspl2":
-          return encoder.encode("SIZE 100 mm,60 mm\r\nCLS\r\nPRINT 1\r\n");
-        case "sbpl":
-          return encoder.encode("\x1bA\x1bZ");
-        case "dpl":
-          return encoder.encode("\x02L\r\nE\r\n");
-        case "pdf_a2b":
-          return encoder.encode("%PDF-1.7\n%%EOF\n");
-      }
+      return runChannel(() => {
+        parseLabelDoc(docJson);
+        parseDataJson(dataJson);
+        const encoder = new TextEncoder();
+        switch (compileOptions.target) {
+          case "zpl2":
+            return encoder.encode("^XA^FO40,40^FDZETIK^FS^XZ\n");
+          case "tspl2":
+            return encoder.encode("SIZE 100 mm,60 mm\r\nCLS\r\nPRINT 1\r\n");
+          case "sbpl":
+            return encoder.encode("\x1bA\x1bZ");
+          case "dpl":
+            return encoder.encode("\x02L\r\nE\r\n");
+          case "pdf_a2b":
+            return encoder.encode("%PDF-1.7\n%%EOF\n");
+        }
+      });
     },
 
     dispose(): void {
       disposed = true;
+      for (const entry of pending.values()) {
+        if (!entry.settled) {
+          entry.settled = true;
+          entry.reject(new WasmCancelledError("FakeWasmClient has been disposed"));
+        }
+      }
+      pending.clear();
+      latestByChannel.clear();
     },
   };
 }

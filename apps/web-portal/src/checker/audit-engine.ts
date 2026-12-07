@@ -1,4 +1,5 @@
 import {
+  WasmCancelledError,
   isWasmCancelledError,
   type Gs1AuditReport,
   type Gs1ElementReport,
@@ -166,7 +167,13 @@ export async function runReadinessAudit(
   wasmClient: WasmClient,
   parsed: ParsedCheckerInput,
   referenceDate: string = new Date().toISOString().slice(0, 10),
+  isCancelled?: () => boolean,
 ): Promise<ReadinessAuditResult> {
+  const assertNotCancelled = (): void => {
+    if (isCancelled?.()) {
+      throw new WasmCancelledError("Readiness audit superseded by newer run");
+    }
+  };
 
   // 1. GS1 syntax + Sunrise 2027 & EU Battery Passport string audits
   // Executed sequentially on the same channel so latest-wins cancellation does not abort the first call.
@@ -176,10 +183,12 @@ export async function runReadinessAudit(
   if (parsed.gs1Payload !== null && parsed.gs1Payload.trim().length > 0) {
     const baseOpts =
       parsed.gs1FormatHint !== undefined ? { format: parsed.gs1FormatHint } : {};
+    assertNotCancelled();
     gs1Report = await wasmClient.auditGs1String(parsed.gs1Payload, {
       ...baseOpts,
       regulatory_profile: "sunrise_2027",
     });
+    assertNotCancelled();
     batteryReport = await wasmClient.auditGs1String(parsed.gs1Payload, {
       ...baseOpts,
       regulatory_profile: "eu_battery_passport_2027",
@@ -214,6 +223,7 @@ export async function runReadinessAudit(
   // Run each DPI sequentially so same-channel renderPreview / auditLabel calls are not superseded.
   const multiDpi: DpiAuditSnapshot[] = [];
   for (const dpi of AUDIT_DPIS) {
+    assertNotCancelled();
     const [audit, preview] = await Promise.all([
       wasmClient.auditLabel(docJson, dataJson, {
         dpi,
@@ -235,6 +245,7 @@ export async function runReadinessAudit(
           return null;
         }),
     ]);
+    assertNotCancelled();
     multiDpi.push({ dpi, audit, preview });
   }
 
@@ -248,17 +259,22 @@ export async function runReadinessAudit(
     const dmSpec = synthesizeSunrise2027PreviewDoc("gs1_datamatrix", elements);
     const qrSpec = synthesizeSunrise2027PreviewDoc("gs1_digital_link_qr", elements);
     try {
+      assertNotCancelled();
       dataMatrixPreview = await wasmClient.renderPreview(
         JSON.stringify(dmSpec.document),
         JSON.stringify(dmSpec.data),
         { dpi: 300, reference_date: referenceDate, holiday_country: "FR" },
       );
+      assertNotCancelled();
       digitalLinkQrPreview = await wasmClient.renderPreview(
         JSON.stringify(qrSpec.document),
         JSON.stringify(qrSpec.data),
         { dpi: 300, reference_date: referenceDate, holiday_country: "FR" },
       );
-    } catch {
+    } catch (err: unknown) {
+      if (isWasmCancelledError(err)) {
+        throw err;
+      }
       // Keep previews null if Wasm rejects a partial element set for 2D encoding.
     }
   }
