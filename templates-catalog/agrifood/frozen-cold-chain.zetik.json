@@ -1,0 +1,175 @@
+{
+  "ir_version": "1.0",
+  "id": "0195f2c0-7a1b-7000-8000-000000000112",
+  "canvas": {
+    "width_um": 100000,
+    "height_um": 70000,
+    "corner_radius_um": 2000,
+    "gap_um": 3000,
+    "media_type": "thermal_transfer",
+    "orientation": 0
+  },
+  "variables": {
+    "product": {
+      "type": "string",
+      "max_length": 48
+    },
+    "storage_temp": {
+      "type": "string",
+      "max_length": 24
+    },
+    "ingredients": {
+      "type": "string",
+      "max_length": 250
+    },
+    "gtin": {
+      "type": "gs1_gtin14"
+    },
+    "prod_date_gs1": {
+      "type": "string",
+      "max_length": 6
+    },
+    "exp_date_gs1": {
+      "type": "string",
+      "max_length": 6
+    },
+    "lot": {
+      "type": "string",
+      "max_length": 16
+    }
+  },
+  "computed": {},
+  "fragments": [],
+  "translations": {},
+  "layers": [
+    {
+      "type": "shape_box",
+      "layer_id": "frame",
+      "x_um": 2000,
+      "y_um": 2000,
+      "width_um": 96000,
+      "height_um": 66000,
+      "stroke_um": 350,
+      "corner_radius_um": 0,
+      "filled": false
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hdr_prod",
+      "x_um": 4000,
+      "y_um": 4000,
+      "width_um": 64000,
+      "height_um": 8000,
+      "font_family": "Inter",
+      "font_size_um": 2600,
+      "text_expr": "product",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hdr_temp",
+      "x_um": 70000,
+      "y_um": 4000,
+      "width_um": 26000,
+      "height_um": 8000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 2400,
+      "text_expr": "storage_temp",
+      "align": "right",
+      "rotation": 0
+    },
+    {
+      "type": "line",
+      "layer_id": "div_1",
+      "x1_um": 2000,
+      "y1_um": 14000,
+      "x2_um": 98000,
+      "y2_um": 14000,
+      "stroke_um": 250
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "inco_ing",
+      "x_um": 4000,
+      "y_um": 16000,
+      "width_um": 64000,
+      "height_um": 24000,
+      "font_family": "Inter",
+      "font_size_um": 1600,
+      "text_expr": "ingredients",
+      "align": "left",
+      "rotation": 0,
+      "auto_shrink_min_um": 1200,
+      "inco_formatter": {
+        "language": "fr",
+        "emphasis": "bold"
+      }
+    },
+    {
+      "type": "line",
+      "layer_id": "div_2",
+      "x1_um": 2000,
+      "y1_um": 43000,
+      "x2_um": 70000,
+      "y2_um": 43000,
+      "stroke_um": 250
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_dates",
+      "x_um": 4000,
+      "y_um": 46000,
+      "width_um": 64000,
+      "height_um": 8000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 1800,
+      "text_expr": "concat(\"PROD: \", prod_date_gs1, \"  EXP: \", exp_date_gs1)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_lot",
+      "x_um": 4000,
+      "y_um": 56000,
+      "width_um": 64000,
+      "height_um": 8000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 1600,
+      "text_expr": "concat(\"LOT: \", lot, \"  GTIN: \", gtin)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "barcode_2d",
+      "layer_id": "dm_frozen",
+      "x_um": 72000,
+      "y_um": 24000,
+      "width_um": 24000,
+      "height_um": 24000,
+      "symbology": "gs1_datamatrix",
+      "target_module_um": 340,
+      "quiet_zone_modules": 2,
+      "rotation": 0,
+      "gs1_elements": [
+        {
+          "ai": "01",
+          "expr": "gtin"
+        },
+        {
+          "ai": "11",
+          "expr": "prod_date_gs1"
+        },
+        {
+          "ai": "17",
+          "expr": "exp_date_gs1"
+        },
+        {
+          "ai": "10",
+          "expr": "lot"
+        }
+      ]
+    }
+  ]
+}

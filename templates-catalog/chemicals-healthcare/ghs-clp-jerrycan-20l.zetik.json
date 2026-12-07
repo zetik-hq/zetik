@@ -1,0 +1,212 @@
+{
+  "ir_version": "1.0",
+  "id": "0195f2c0-7a1b-7000-8000-000000000121",
+  "canvas": {
+    "width_um": 105000,
+    "height_um": 148000,
+    "corner_radius_um": 2000,
+    "gap_um": 3000,
+    "media_type": "die_cut_bicolor_ghs",
+    "orientation": 0
+  },
+  "variables": {
+    "product": {
+      "type": "string",
+      "max_length": 48
+    },
+    "un_ufi": {
+      "type": "string",
+      "max_length": 54
+    },
+    "signal_word": {
+      "type": "string",
+      "max_length": 16
+    },
+    "hazard_text": {
+      "type": "string",
+      "max_length": 280
+    },
+    "gtin": {
+      "type": "gs1_gtin14"
+    },
+    "lot": {
+      "type": "string",
+      "max_length": 16
+    },
+    "exp_gs1": {
+      "type": "string",
+      "max_length": 6
+    }
+  },
+  "computed": {},
+  "fragments": [],
+  "translations": {},
+  "layers": [
+    {
+      "type": "shape_box",
+      "layer_id": "frame",
+      "x_um": 3000,
+      "y_um": 3000,
+      "width_um": 99000,
+      "height_um": 142000,
+      "stroke_um": 400,
+      "corner_radius_um": 0,
+      "filled": false
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hdr_prod",
+      "x_um": 6000,
+      "y_um": 6000,
+      "width_um": 93000,
+      "height_um": 10000,
+      "font_family": "Inter",
+      "font_size_um": 3000,
+      "text_expr": "product",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hdr_ufi",
+      "x_um": 6000,
+      "y_um": 17000,
+      "width_um": 93000,
+      "height_um": 6000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 1800,
+      "text_expr": "un_ufi",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "line",
+      "layer_id": "div_1",
+      "x1_um": 3000,
+      "y1_um": 25000,
+      "x2_um": 102000,
+      "y2_um": 25000,
+      "stroke_um": 350
+    },
+    {
+      "type": "shape_box",
+      "layer_id": "ghs_slot",
+      "x_um": 8000,
+      "y_um": 30000,
+      "width_um": 28000,
+      "height_um": 28000,
+      "stroke_um": 500,
+      "corner_radius_um": 0,
+      "filled": false
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "ghs_code",
+      "x_um": 10000,
+      "y_um": 41000,
+      "width_um": 24000,
+      "height_um": 7000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 2200,
+      "text_expr": "\"GHS05\"",
+      "align": "center",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_sig",
+      "x_um": 42000,
+      "y_um": 38000,
+      "width_um": 56000,
+      "height_um": 12000,
+      "font_family": "Inter",
+      "font_size_um": 3800,
+      "text_expr": "signal_word",
+      "align": "center",
+      "rotation": 0
+    },
+    {
+      "type": "line",
+      "layer_id": "div_2",
+      "x1_um": 3000,
+      "y1_um": 63000,
+      "x2_um": 102000,
+      "y2_um": 63000,
+      "stroke_um": 350
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_haz",
+      "x_um": 6000,
+      "y_um": 67000,
+      "width_um": 93000,
+      "height_um": 38000,
+      "font_family": "Inter",
+      "font_size_um": 1900,
+      "text_expr": "hazard_text",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "line",
+      "layer_id": "div_3",
+      "x1_um": 3000,
+      "y1_um": 108000,
+      "x2_um": 102000,
+      "y2_um": 108000,
+      "stroke_um": 350
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_lot",
+      "x_um": 6000,
+      "y_um": 113000,
+      "width_um": 62000,
+      "height_um": 8000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 2000,
+      "text_expr": "concat(\"LOT: \", lot)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_exp",
+      "x_um": 6000,
+      "y_um": 123000,
+      "width_um": 62000,
+      "height_um": 8000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 2000,
+      "text_expr": "concat(\"EXP: \", exp_gs1)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "barcode_2d",
+      "layer_id": "dm_can",
+      "x_um": 72000,
+      "y_um": 112000,
+      "width_um": 26000,
+      "height_um": 26000,
+      "symbology": "gs1_datamatrix",
+      "target_module_um": 340,
+      "quiet_zone_modules": 2,
+      "rotation": 0,
+      "gs1_elements": [
+        {
+          "ai": "01",
+          "expr": "gtin"
+        },
+        {
+          "ai": "17",
+          "expr": "exp_gs1"
+        },
+        {
+          "ai": "10",
+          "expr": "lot"
+        }
+      ]
+    }
+  ]
+}

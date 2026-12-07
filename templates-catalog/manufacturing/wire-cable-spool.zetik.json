@@ -1,0 +1,159 @@
+{
+  "ir_version": "1.0",
+  "id": "0195f2c0-7a1b-7000-8000-000000000118",
+  "canvas": {
+    "width_um": 100000,
+    "height_um": 70000,
+    "corner_radius_um": 2000,
+    "gap_um": 3000,
+    "media_type": "thermal_transfer",
+    "orientation": 0
+  },
+  "variables": {
+    "cable_spec": {
+      "type": "string",
+      "max_length": 48
+    },
+    "length_m_display": {
+      "type": "string",
+      "max_length": 16
+    },
+    "length_gs1": {
+      "type": "string",
+      "max_length": 6
+    },
+    "gtin": {
+      "type": "gs1_gtin14"
+    },
+    "lot": {
+      "type": "string",
+      "max_length": 16
+    }
+  },
+  "computed": {},
+  "fragments": [],
+  "translations": {},
+  "layers": [
+    {
+      "type": "shape_box",
+      "layer_id": "frame",
+      "x_um": 2000,
+      "y_um": 2000,
+      "width_um": 96000,
+      "height_um": 66000,
+      "stroke_um": 400,
+      "corner_radius_um": 0,
+      "filled": false
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hdr_spec",
+      "x_um": 4000,
+      "y_um": 5000,
+      "width_um": 92000,
+      "height_um": 8000,
+      "font_family": "Inter",
+      "font_size_um": 2600,
+      "text_expr": "cable_spec",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "line",
+      "layer_id": "div_1",
+      "x1_um": 2000,
+      "y1_um": 15000,
+      "x2_um": 98000,
+      "y2_um": 15000,
+      "stroke_um": 300
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_len",
+      "x_um": 4000,
+      "y_um": 18000,
+      "width_um": 62000,
+      "height_um": 8000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 2200,
+      "text_expr": "concat(\"LENGTH: \", length_m_display)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_lot",
+      "x_um": 4000,
+      "y_um": 28000,
+      "width_um": 62000,
+      "height_um": 8000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 2200,
+      "text_expr": "concat(\"BATCH: \", lot)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "barcode_2d",
+      "layer_id": "dm_reel",
+      "x_um": 72000,
+      "y_um": 17000,
+      "width_um": 22000,
+      "height_um": 22000,
+      "symbology": "gs1_datamatrix",
+      "target_module_um": 340,
+      "quiet_zone_modules": 2,
+      "rotation": 0,
+      "gs1_elements": [
+        {
+          "ai": "01",
+          "expr": "gtin"
+        },
+        {
+          "ai": "3110",
+          "expr": "length_gs1"
+        },
+        {
+          "ai": "10",
+          "expr": "lot"
+        }
+      ]
+    },
+    {
+      "type": "line",
+      "layer_id": "div_2",
+      "x1_um": 2000,
+      "y1_um": 41000,
+      "x2_um": 98000,
+      "y2_um": 41000,
+      "stroke_um": 300
+    },
+    {
+      "type": "barcode_1d",
+      "layer_id": "bc_reel",
+      "x_um": 4000,
+      "y_um": 44000,
+      "width_um": 92000,
+      "height_um": 22000,
+      "symbology": "gs1_128",
+      "target_module_um": 255,
+      "quiet_zone_modules": 10,
+      "show_human_readable": true,
+      "rotation": 0,
+      "gs1_elements": [
+        {
+          "ai": "01",
+          "expr": "gtin"
+        },
+        {
+          "ai": "3110",
+          "expr": "length_gs1"
+        },
+        {
+          "ai": "10",
+          "expr": "lot"
+        }
+      ]
+    }
+  ]
+}

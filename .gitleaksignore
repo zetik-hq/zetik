@@ -1,0 +1,6 @@
+# Verified false positives:
+# - i18n translation key identifier ("compPalletGs1128")
+# - synthetic sample GS1 AI (91) hex placeholder values in templates-catalog/manifest.json
+eca296b892e6ad19be0fac00ecbb7b55484feeed:apps/studio/src/lib/domain-components.ts:generic-api-key:53
+959cc63fdfb392da45cae30e2e75d67c00c3c06a:templates-catalog/manifest.json:generic-api-key:623
+959cc63fdfb392da45cae30e2e75d67c00c3c06a:templates-catalog/manifest.json:generic-api-key:761
