@@ -5,9 +5,11 @@ set -euo pipefail
 # 1. All community crates (crates/zetik-* and relay/zetik-relay) declare AGPL-3.0-only.
 # 2. All enterprise crates (crates/enterprise/*) are publish = false and non-AGPL.
 # 3. Zero community crates reach any enterprise crate anywhere in the transitive dependency graph.
-# 4. zetik-ir, zetik-expr, zetik-gs1, and zetik-render enforce #![deny(clippy::float_arithmetic)] (and float_cmp on zetik-gs1).
-# 5. zetik-ir/src uses BTreeMap exclusively (no HashMap), no workspace crate uses glob re-exports (`pub use ...::*`),
-#    every crate src/*.rs carries the Rust guideline compliance header, and public rustdoc summaries stay under 15 words.
+# 4. Business crates isolate cryptography behind zetik-crypto (no direct crypto crate dependencies).
+# 5. zetik-ir, zetik-expr, zetik-gs1, and zetik-render enforce #![deny(clippy::float_arithmetic)] and #![deny(clippy::float_cmp)].
+# 6. zetik-ir/src uses BTreeMap exclusively (no HashMap), no workspace crate uses glob re-exports (`pub use ...::*`),
+#    every crate src/*.rs carries the Rust guideline compliance header, public rustdoc summaries stay under 15 words,
+#    and every crate with integration tests under tests/ asserts Send + Sync bounds.
 
 python3 - <<'PY'
 import json
@@ -87,6 +89,30 @@ for cid in sorted(community_ids):
             if dep_id not in visited:
                 queue.append(dep_id)
 
+crypto_crates = {
+    "aes-gcm",
+    "ed25519-dalek",
+    "ml-dsa",
+    "ml-kem",
+    "sha2",
+    "slh-dsa",
+    "tiny-keccak",
+    "x25519-dalek",
+}
+
+for pkg_id in sorted(workspace_members):
+    pkg = packages[pkg_id]
+    if pkg["name"] == "zetik-crypto":
+        continue
+    for dep in pkg.get("dependencies", []):
+        if dep.get("kind") == "dev":
+            continue
+        if dep["name"] in crypto_crates:
+            errors.append(
+                f"Crypto isolation violation: `{pkg['name']}` declares a direct dependency on `{dep['name']}`; "
+                "route cryptographic primitives through `zetik-crypto`"
+            )
+
 for no_float_crate in (
     "crates/zetik-ir/src/lib.rs",
     "crates/zetik-expr/src/lib.rs",
@@ -102,7 +128,7 @@ for no_float_crate in (
         errors.append(
             f"{no_float_crate} must contain `#![deny(clippy::float_arithmetic)]`"
         )
-    if no_float_crate == "crates/zetik-gs1/src/lib.rs" and "#![deny(clippy::float_cmp)]" not in content:
+    if "#![deny(clippy::float_cmp)]" not in content:
         errors.append(
             f"{no_float_crate} must contain `#![deny(clippy::float_cmp)]`"
         )
@@ -167,6 +193,21 @@ for pkg_id in sorted(workspace_members):
                 else:
                     idx += 1
 
+    tests_dir = os.path.join(crate_dir, "tests")
+    if os.path.isdir(tests_dir):
+        test_rs_files = [
+            os.path.join(r, fn)
+            for r, _, fns in os.walk(tests_dir)
+            for fn in sorted(fns)
+            if fn.endswith(".rs")
+        ]
+        if test_rs_files and not any(
+            "Send + Sync" in open(tf, encoding="utf-8").read() for tf in test_rs_files
+        ):
+            errors.append(
+                f"{pkg['name']} has integration tests under tests/ but no compile-time `Send + Sync` assertion (M-TYPES-SEND)"
+            )
+
 if errors:
     print("OPEN CORE / INVARIANT CHECK FAILED:", file=sys.stderr)
     for err in errors:
@@ -176,7 +217,8 @@ if errors:
 print(
     f"OK: verified {len(community_ids)} AGPL-3.0-only community crates, "
     f"{len(enterprise_ids)} isolated enterprise crates, zero boundary crossings, "
-    f"no-float guards in zetik-ir/zetik-expr/zetik-gs1/zetik-render, no HashMap in zetik-ir, "
-    f"compliance headers, <15-word public rustdoc summaries, and zero wildcard re-exports."
+    f"crypto isolation behind zetik-crypto, no-float guards in zetik-ir/zetik-expr/zetik-gs1/zetik-render, "
+    f"no HashMap in zetik-ir, compliance headers, <15-word public rustdoc summaries, "
+    f"Send + Sync integration checks, and zero wildcard re-exports."
 )
 PY
