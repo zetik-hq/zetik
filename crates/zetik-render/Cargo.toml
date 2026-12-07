@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 datamatrix = { workspace = true }
+png = { workspace = true }
 qrcodegen = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
@@ -17,6 +18,9 @@ thiserror = { workspace = true, features = ["std"] }
 zetik-expr = { workspace = true }
 zetik-gs1 = { workspace = true }
 zetik-ir = { workspace = true }
+
+[dev-dependencies]
+png = { workspace = true }
 
 [lints]
 workspace = true

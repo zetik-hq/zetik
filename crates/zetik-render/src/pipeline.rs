@@ -5,20 +5,27 @@
 use std::collections::BTreeMap;
 
 use zetik_expr::{EvalContext, ExprError, Expression};
-use zetik_ir::{LabelDocument, Layer, LineLayer, Orientation, ShapeBoxLayer};
+use zetik_ir::{
+    LabelDocument, Layer, LineLayer, MonochromeGraphicLayer, Orientation, ShapeBoxLayer,
+};
 
-use crate::asset::AssetResolver;
+use crate::asset::{AssetResolver, ResolvedAsset};
 use crate::barcode::{
     quantize_barcode_1d, quantize_barcode_2d, rasterize_barcode_1d, rasterize_barcode_2d,
 };
 use crate::bitmap::Bitmap1Bit;
+use crate::dither::quantize_asset_to_bitmap;
 use crate::error::RenderError;
-use crate::geometry::{DotPoint, DotRect, oriented_dimensions, rotate_point, rotate_rect};
+use crate::geometry::{
+    DotPoint, DotRect, compose_orientations, oriented_dimensions, rotate_point, rotate_rect,
+};
 use crate::overlay::{OverlayBox, OverlayKind};
 use crate::profile::ThermalHeadProfile;
 use crate::quantized::{
-    QuantizedLabel, QuantizedLayer, QuantizedLine, QuantizedShapeBox, RenderDiagnostic,
+    QuantizedLabel, QuantizedLayer, QuantizedLine, QuantizedMonochromeGraphic, QuantizedShapeBox,
+    RenderDiagnostic,
 };
+use crate::stencil::{BUILTIN_B3_STENCIL_URI, render_b3_stencil};
 
 /// Evaluates `doc.computed` expressions on top of runtime `data` in deterministic dependency order.
 ///
@@ -110,7 +117,7 @@ pub fn prepare_label(
     doc: &LabelDocument,
     data: &EvalContext,
     profile: ThermalHeadProfile,
-    _assets: &(impl AssetResolver + ?Sized),
+    assets: &(impl AssetResolver + ?Sized),
 ) -> Result<Vec<QuantizedLabel>, RenderError> {
     if doc.canvas.width_um <= 0 || doc.canvas.height_um <= 0 {
         return Err(RenderError::InvalidCanvasDimensions {
@@ -156,6 +163,7 @@ pub fn prepare_label(
             raw_w,
             raw_h,
             orientation,
+            assets,
             &mut overlays,
             &mut diagnostics,
         )?;
@@ -179,7 +187,7 @@ pub fn prepare_label(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "internal layer dispatch forwards canvas geometry, context, and accumulators"
+    reason = "internal layer dispatch forwards canvas geometry, context, assets, and accumulators"
 )]
 fn quantize_layer(
     layer: &Layer,
@@ -188,6 +196,7 @@ fn quantize_layer(
     raw_w: i64,
     raw_h: i64,
     orientation: Orientation,
+    assets: &(impl AssetResolver + ?Sized),
     overlays: &mut Vec<OverlayBox>,
     diagnostics: &mut Vec<RenderDiagnostic>,
 ) -> Result<QuantizedLayer, RenderError> {
@@ -239,13 +248,20 @@ fn quantize_layer(
             )?;
             Ok(QuantizedLayer::Barcode2d(quantized))
         }
+        Layer::MonochromeGraphic(graphic) => {
+            let quantized =
+                quantize_monochrome_graphic(graphic, profile, raw_w, raw_h, orientation, assets)?;
+            overlays.push(OverlayBox {
+                layer_id: quantized.layer_id.clone(),
+                kind: OverlayKind::Graphic,
+                bounds: quantized.bounds,
+                label: Some(quantized.asset_ref.clone()),
+            });
+            Ok(QuantizedLayer::MonochromeGraphic(quantized))
+        }
         Layer::RichText(l) => Err(RenderError::UnsupportedLayer {
             layer_id: l.layer_id.clone(),
             layer_type: "rich_text",
-        }),
-        Layer::MonochromeGraphic(l) => Err(RenderError::UnsupportedLayer {
-            layer_id: l.layer_id.clone(),
-            layer_type: "monochrome_graphic",
         }),
         Layer::DynamicTable(l) => Err(RenderError::UnsupportedLayer {
             layer_id: l.layer_id.clone(),
@@ -279,6 +295,9 @@ pub fn rasterize(label: &QuantizedLabel) -> Result<Bitmap1Bit, RenderError> {
             }
             QuantizedLayer::Barcode2d(barcode) => {
                 rasterize_barcode_2d(&mut bitmap, barcode);
+            }
+            QuantizedLayer::MonochromeGraphic(graphic) => {
+                bitmap.blit(&graphic.bitmap, graphic.bounds.x, graphic.bounds.y);
             }
         }
     }
@@ -372,6 +391,70 @@ fn quantize_line(
         start,
         end,
         stroke_dots,
+    })
+}
+
+fn quantize_monochrome_graphic(
+    graphic: &MonochromeGraphicLayer,
+    profile: ThermalHeadProfile,
+    canvas_w: i64,
+    canvas_h: i64,
+    canvas_orientation: Orientation,
+    assets: &(impl AssetResolver + ?Sized),
+) -> Result<QuantizedMonochromeGraphic, RenderError> {
+    if graphic.width_um <= 0 || graphic.height_um <= 0 {
+        return Err(RenderError::InvalidGeometry {
+            layer_id: graphic.layer_id.clone(),
+            reason: format!(
+                "width_um ({}) and height_um ({}) must be positive",
+                graphic.width_um, graphic.height_um
+            ),
+        });
+    }
+
+    let x = profile.um_to_dots_round(graphic.x_um)?;
+    let y = profile.um_to_dots_round(graphic.y_um)?;
+    let w = profile.um_to_dots_round(graphic.width_um)?.max(1);
+    let h = profile.um_to_dots_round(graphic.height_um)?.max(1);
+
+    let raw_rect = DotRect::new(x, y, w, h);
+    let bounds = rotate_rect(raw_rect, canvas_w, canvas_h, canvas_orientation);
+
+    // Pre-rotation raster dimensions in the graphic's natural orientation.
+    let (nat_width, nat_height) = oriented_dimensions(w, h, graphic.rotation);
+    let nat_w = u32::try_from(nat_width).map_err(|_| RenderError::ArithmeticOverflow)?;
+    let nat_h = u32::try_from(nat_height).map_err(|_| RenderError::ArithmeticOverflow)?;
+    let total_orientation = compose_orientations(graphic.rotation, canvas_orientation);
+
+    let resolved = match assets.resolve(&graphic.asset_ref)? {
+        Some(asset) => asset,
+        None if graphic.asset_ref == BUILTIN_B3_STENCIL_URI => {
+            ResolvedAsset::Bitmap1Bit(render_b3_stencil(nat_w, nat_h)?)
+        }
+        None => {
+            return Err(RenderError::AssetResolution {
+                asset_ref: graphic.asset_ref.clone(),
+                reason: "asset not found".to_owned(),
+            });
+        }
+    };
+
+    let bitmap = quantize_asset_to_bitmap(
+        &graphic.asset_ref,
+        &resolved,
+        nat_w,
+        nat_h,
+        graphic.dither_mode,
+        total_orientation,
+    )?;
+
+    Ok(QuantizedMonochromeGraphic {
+        layer_id: graphic.layer_id.clone(),
+        asset_ref: graphic.asset_ref.clone(),
+        bounds,
+        dither_mode: graphic.dither_mode,
+        orientation: total_orientation,
+        bitmap,
     })
 }
 
