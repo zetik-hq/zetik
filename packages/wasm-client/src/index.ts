@@ -1,6 +1,15 @@
 export { createWorkerWasmClient } from "./client.js";
 export { WasmCancelledError, isWasmCancelledError } from "./errors.js";
 export { createFakeWasmClient, type FakeWasmClientOptions } from "./fake.js";
+export {
+  IR_HANDOFF_PREFIX,
+  MAX_HANDOFF_FRAGMENT_LENGTH,
+  buildStudioHandoffUrl,
+  decodeIrHandoffFragment,
+  encodeIrHandoffFragment,
+  type EncodeIrHandoffOptions,
+  type EncodedIrHandoff,
+} from "./ir-handoff.js";
 export { SAMPLE_LABEL_DATA, SAMPLE_LABEL_DOCUMENT } from "./sample.js";
 export { handleWorkerRequest, type WorkerPostMessage } from "./worker-handler.js";
 export type {
