@@ -48,7 +48,7 @@ pub enum DateUnit {
     Years,
 }
 
-/// Day of the week in the ISO 8601 calendar (`Monday = 1` through `Sunday = 7`).
+/// ISO 8601 weekday (`Monday = 1` through `Sunday = 7`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Weekday {
     /// Monday (ISO day 1).
@@ -116,7 +116,7 @@ pub const fn is_leap_year(year: i32) -> bool {
     (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
 }
 
-/// Returns the number of calendar days in `month` (`1..=12`) of `year`, or `0` if invalid.
+/// Returns calendar days in `month` (`1..=12`) of `year`, or `0` if invalid.
 #[must_use]
 pub const fn days_in_month(year: i32, month: u8) -> u8 {
     match month {
@@ -307,7 +307,7 @@ impl CivilDate {
         Self::new(target_year, target_month, clamped_day)
     }
 
-    /// Adds signed `years` to this date, clamping Feb 29 to Feb 28 in non-leap years.
+    /// Adds signed `years` to this date, clamping Feb 29 on non-leap years.
     ///
     /// # Errors
     /// Returns [`ExprError::ArithmeticOverflow`] on integer overflow or

@@ -24,7 +24,7 @@ pub const INCO_STANDARD_MIN_FONT_UM: i64 = 1_200;
 /// and the physical label canvas surface area is strictly below [`INCO_SMALL_PACKAGE_MAX_AREA_UM2`].
 pub const INCO_SMALL_PACKAGE_MIN_FONT_UM: i64 = 900;
 
-/// Maximum canvas surface area (`80 cm² = 8_000_000_000 µm²`) for the reduced `900 µm` INCO floor.
+/// Maximum canvas surface area (`80 cm²`) for the reduced `900 µm` INCO floor.
 ///
 /// Per EU Regulation 1169/2011 Art. 13(3), the largest surface must be strictly less than `80 cm²`.
 pub const INCO_SMALL_PACKAGE_MAX_AREA_UM2: i64 = 8_000_000_000;

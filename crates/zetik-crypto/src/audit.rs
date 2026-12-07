@@ -20,7 +20,7 @@ pub const AUDIT_HASH_LEN: usize = 64;
 pub struct AuditHash([u8; AUDIT_HASH_LEN]);
 
 impl AuditHash {
-    /// Genesis parent hash (64 zero bytes) used for the first entry in a ledger chain.
+    /// Genesis parent hash (64 zero bytes) for the first ledger entry.
     pub const GENESIS: Self = Self([0_u8; AUDIT_HASH_LEN]);
 
     /// Constructs an [`AuditHash`] from raw 64-byte digest material.

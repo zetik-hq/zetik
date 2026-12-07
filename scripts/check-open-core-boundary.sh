@@ -5,8 +5,9 @@ set -euo pipefail
 # 1. All community crates (crates/zetik-* and relay/zetik-relay) declare AGPL-3.0-only.
 # 2. All enterprise crates (crates/enterprise/*) are publish = false and non-AGPL.
 # 3. Zero community crates reach any enterprise crate anywhere in the transitive dependency graph.
-# 4. zetik-ir, zetik-expr, and zetik-render enforce #![deny(clippy::float_arithmetic)].
-# 5. zetik-ir/src uses BTreeMap exclusively (no HashMap) and no workspace crate uses glob re-exports (`pub use ...::*`).
+# 4. zetik-ir, zetik-expr, zetik-gs1, and zetik-render enforce #![deny(clippy::float_arithmetic)] (and float_cmp on zetik-gs1).
+# 5. zetik-ir/src uses BTreeMap exclusively (no HashMap), no workspace crate uses glob re-exports (`pub use ...::*`),
+#    every crate src/*.rs carries the Rust guideline compliance header, and public rustdoc summaries stay under 15 words.
 
 python3 - <<'PY'
 import json
@@ -89,6 +90,7 @@ for cid in sorted(community_ids):
 for no_float_crate in (
     "crates/zetik-ir/src/lib.rs",
     "crates/zetik-expr/src/lib.rs",
+    "crates/zetik-gs1/src/lib.rs",
     "crates/zetik-render/src/lib.rs",
 ):
     path = os.path.join(workspace_root, no_float_crate)
@@ -100,9 +102,15 @@ for no_float_crate in (
         errors.append(
             f"{no_float_crate} must contain `#![deny(clippy::float_arithmetic)]`"
         )
+    if no_float_crate == "crates/zetik-gs1/src/lib.rs" and "#![deny(clippy::float_cmp)]" not in content:
+        errors.append(
+            f"{no_float_crate} must contain `#![deny(clippy::float_cmp)]`"
+        )
 
 hashmap_re = re.compile(r"\bHashMap\b")
 glob_reexport_re = re.compile(r"^\s*pub\s+use\s+[^;]*::\*\s*;", re.MULTILINE)
+compliance_header_re = re.compile(r"^// Rust guideline compliant \d{4}-\d{2}-\d{2}$", re.MULTILINE)
+pub_item_re = re.compile(r"^\s*pub\s+(?:const\s+|async\s+|unsafe\s+|extern\s+)*(?:fn|struct|enum|trait|type|const|static|mod)\b")
 
 for pkg_id in sorted(workspace_members):
     pkg = packages[pkg_id]
@@ -125,6 +133,39 @@ for pkg_id in sorted(workspace_members):
                 errors.append(
                     f"{rel_f} references `HashMap`; zetik-ir must use `BTreeMap` exclusively for canonical hashing"
                 )
+            if not compliance_header_re.search(text):
+                errors.append(
+                    f"{rel_f} is missing `// Rust guideline compliant YYYY-MM-DD` header"
+                )
+            lines = text.splitlines()
+            idx = 0
+            while idx < len(lines):
+                stripped = lines[idx].lstrip()
+                if stripped.startswith("///"):
+                    doc_start = idx
+                    summary_lines = []
+                    while idx < len(lines) and lines[idx].lstrip().startswith("///"):
+                        doc_text = lines[idx].lstrip()[3:].strip()
+                        if not doc_text:
+                            break
+                        summary_lines.append(doc_text)
+                        idx += 1
+                    while idx < len(lines) and (
+                        lines[idx].lstrip().startswith("///")
+                        or lines[idx].lstrip().startswith("#[")
+                        or not lines[idx].strip()
+                    ):
+                        idx += 1
+                    if idx < len(lines) and pub_item_re.match(lines[idx]) and summary_lines:
+                        first_para = " ".join(summary_lines)
+                        first_sentence = re.split(r"(?<=[.!?])\s+", first_para, maxsplit=1)[0]
+                        words = first_sentence.split()
+                        if len(words) >= 15:
+                            errors.append(
+                                f"{rel_f}:{doc_start + 1} public rustdoc summary has {len(words)} words (must be < 15): {first_sentence!r}"
+                            )
+                else:
+                    idx += 1
 
 if errors:
     print("OPEN CORE / INVARIANT CHECK FAILED:", file=sys.stderr)
@@ -135,7 +176,7 @@ if errors:
 print(
     f"OK: verified {len(community_ids)} AGPL-3.0-only community crates, "
     f"{len(enterprise_ids)} isolated enterprise crates, zero boundary crossings, "
-    f"no-float guards in zetik-ir/zetik-expr/zetik-render, no HashMap in zetik-ir, "
-    f"and zero wildcard re-exports."
+    f"no-float guards in zetik-ir/zetik-expr/zetik-gs1/zetik-render, no HashMap in zetik-ir, "
+    f"compliance headers, <15-word public rustdoc summaries, and zero wildcard re-exports."
 )
 PY
