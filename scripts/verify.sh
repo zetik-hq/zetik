@@ -56,12 +56,26 @@ else
   pnpm typecheck
   pnpm test
   pnpm build
+  echo "    Checking air-gap bundle hygiene (zero external CDN/font/script links)"
+  if grep -rnE '(fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com|esm\.sh|googletagmanager\.com)' apps/studio/dist apps/web-portal/dist; then
+    echo "ERROR: external CDN/font URL detected in built frontend bundles" >&2
+    exit 1
+  fi
+  if grep -rnE '<(script|link)[^>]+(src|href)=["'\'']https?://' apps/studio/dist apps/web-portal/dist --include='*.html'; then
+    echo "ERROR: external script or stylesheet tag detected in built HTML" >&2
+    exit 1
+  fi
 fi
 
-echo "==> 9/9 Workflow trigger guard (no pull_request_target)"
+echo "==> 9/9 Workflow trigger & secret-scan guards"
 if grep -rnE '^[[:space:]]*pull_request_target:' .github/workflows/; then
   echo "ERROR: pull_request_target trigger is disallowed in .github/workflows/" >&2
   exit 1
+fi
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --redact --log-opts="origin/main..HEAD"
+else
+  echo "    Note: gitleaks not installed locally; PR Hygiene CI runs gitleaks on pull requests."
 fi
 
 echo "ALL CHECKS PASSED."

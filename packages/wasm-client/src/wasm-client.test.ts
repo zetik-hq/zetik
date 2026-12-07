@@ -294,4 +294,23 @@ describe("createFakeWasmClient deterministic test double", () => {
     expect(new TextDecoder().decode(compiled)).toContain("^XA");
     client.dispose();
   });
+
+  it("enforces latest-wins cancellation on concurrent same-channel calls while keeping channels independent", async () => {
+    const client = createFakeWasmClient();
+    const docJson = JSON.stringify(SAMPLE_LABEL_DOCUMENT);
+    const dataJson = JSON.stringify(SAMPLE_LABEL_DATA);
+
+    const stalePreview = client.renderPreview(docJson, dataJson, { dpi: 203 });
+    const latestPreview = client.renderPreview(docJson, dataJson, { dpi: 300 });
+    const concurrentAudit = client.auditLabel(docJson, dataJson, { dpi: 300 });
+
+    await expect(stalePreview).rejects.toThrow(WasmCancelledError);
+    const [frame, audit] = await Promise.all([latestPreview, concurrentAudit]);
+    expect(frame.widthDots).toBeGreaterThan(800);
+    expect(audit.iso_grade).toBe("A");
+
+    const pendingBeforeDispose = client.auditGs1String("(01)03456789012340");
+    client.dispose();
+    await expect(pendingBeforeDispose).rejects.toThrow(WasmCancelledError);
+  });
 });
