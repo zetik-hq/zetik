@@ -7,8 +7,8 @@ import type { StudioPersistenceAdapter } from "../lib/indexeddb.js";
 import { readFileAsText } from "../lib/zetik-file.js";
 import { useStudioStoreApi } from "../store/StudioStoreProvider.js";
 import { DiagnosticsDrawer } from "./DiagnosticsDrawer.js";
-import { LeftPanelSlot } from "./LeftPanelSlot.js";
-import { RightInspectorSlot } from "./RightInspectorSlot.js";
+import { StudioLeftPanel } from "./left-panel/StudioLeftPanel.js";
+import { RightInspectorPanel } from "./right-inspector/RightInspectorPanel.js";
 import { StudioTopBar } from "./StudioTopBar.js";
 import { ThermalCanvasViewport } from "./ThermalCanvasViewport.js";
 import { StudioFileDropOverlay } from "./persistence/StudioFileDropOverlay.js";
@@ -186,9 +186,9 @@ export function StudioWorkspace({
         onDismissError={persistenceController.dismissError}
       />
       <main className="flex min-h-0 flex-1 overflow-hidden">
-        {leftPanel ?? <LeftPanelSlot />}
+        {leftPanel ?? <StudioLeftPanel />}
         <ThermalCanvasViewport />
-        {rightPanel ?? <RightInspectorSlot client={client} />}
+        {rightPanel ?? <RightInspectorPanel client={client} />}
       </main>
       <DiagnosticsDrawer />
     </div>

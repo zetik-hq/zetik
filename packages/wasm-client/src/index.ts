@@ -5,10 +5,14 @@ export {
   IR_HANDOFF_PREFIX,
   MAX_HANDOFF_FRAGMENT_LENGTH,
   buildStudioHandoffUrl,
+  decodeIrHandoffEnvelope,
   decodeIrHandoffFragment,
+  decodeIrHandoffRawJson,
   encodeIrHandoffFragment,
+  extractIrHashParam,
   type EncodeIrHandoffOptions,
   type EncodedIrHandoff,
+  type IrHandoffEnvelope,
 } from "./ir-handoff.js";
 export { SAMPLE_LABEL_DATA, SAMPLE_LABEL_DOCUMENT } from "./sample.js";
 export { handleWorkerRequest, type WorkerPostMessage } from "./worker-handler.js";

@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -308,5 +308,134 @@ describe("@zetik/studio #41 persistence, .zetik.json import/export, printer/PDF 
     expect(screen.queryByTestId("studio-persistence-error")).not.toBeInTheDocument();
 
     wasmClient.dispose();
+  });
+
+  it("autosaves fresh sessions without manual Save Draft and persists Master Fragments, CSV datasets, and ERP variable required flags across reloads", async () => {
+    const user = userEvent.setup();
+    const persistence = createInMemoryPersistence();
+    const wasmClient1 = createFakeWasmClient();
+
+    const { unmount } = render(
+      <StudioApp
+        wasmClient={wasmClient1}
+        persistence={persistence}
+        initialLocale="en"
+        initialTheme="light"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("studio-grade-badge")).toHaveTextContent("GS1 Grade A");
+    });
+
+    // 1. Edit on a fresh session (no manual Save Draft click): switch to 600 DPI.
+    await user.click(screen.getByRole("button", { name: "600 DPI" }));
+
+    // 2. Author & lock a custom Master Fragment and insert it onto the canvas.
+    await user.click(screen.getByRole("tab", { name: /Fragments/i }));
+    await user.click(screen.getByTestId("fragment-new-toggle"));
+    await user.type(screen.getByLabelText(/Fragment name/i), "EU Cold Chain");
+    await user.type(screen.getByLabelText(/Alias/i), "eu_cold_chain");
+    await user.type(screen.getByLabelText(/Text content/i), "KEEP +2C");
+    await user.click(screen.getByTestId("fragment-create-submit"));
+
+    const fragCard = await screen.findByTestId("master-fragment-eu_cold_chain");
+    await user.click(within(fragCard).getByTestId("fragment-lock-eu_cold_chain"));
+    await user.click(within(fragCard).getByTestId("fragment-insert-eu_cold_chain"));
+    expect(await screen.findByTestId("layer-overlay-eu_cold_chain/frame")).toBeInTheDocument();
+
+    // 3. Define an optional (required = false) ERP variable and verify flag survives tab switch.
+    await user.click(screen.getByRole("tab", { name: /Variables/i }));
+    await user.click(screen.getByTestId("variable-new-toggle"));
+    await user.type(screen.getByLabelText(/Variable name/i), "batch_note");
+    await user.type(screen.getByLabelText(/Sample value/i), "FRAGILE");
+    const requiredCheckbox = screen.getByLabelText(/Required/i) as HTMLInputElement;
+    expect(requiredCheckbox.checked).toBe(true);
+    await user.click(requiredCheckbox);
+    expect(requiredCheckbox.checked).toBe(false);
+    await user.click(screen.getByTestId("variable-save-submit"));
+
+    const varRow = await screen.findByTestId("erp-variable-batch_note");
+    expect(varRow).not.toHaveTextContent("*");
+
+    // Switch away to Components tab and back to Variables -> optional flag persists.
+    await user.click(screen.getByRole("tab", { name: /Components/i }));
+    await user.click(screen.getByRole("tab", { name: /Variables/i }));
+    expect(screen.getByTestId("erp-variable-batch_note")).not.toHaveTextContent("*");
+
+    // 4. Import a CSV dataset in the Right Inspector Data/SKUs tab.
+    await user.click(screen.getByRole("tab", { name: /Data \/ SKUs/i }));
+    await user.click(screen.getByRole("button", { name: /Sample Batch/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId("sku-position-readout")).toHaveTextContent("1 / ");
+    });
+
+    // Wait for debounced autosave + IndexedDB sync to flush all edits.
+    await waitFor(
+      async () => {
+        const savedId = await persistence.getActiveDraftId();
+        expect(savedId).not.toBeNull();
+        const savedDraft = savedId ? await persistence.getDraft(savedId) : null;
+        expect(savedDraft?.dpi).toBe(600);
+        expect(
+          savedDraft?.document.layers.some((l) => l.layer_id === "eu_cold_chain/frame"),
+        ).toBe(true);
+        expect(savedDraft?.variableRequiredFlags?.batch_note).toBe(false);
+        expect((await persistence.listFragments()).some((f) => f.alias === "eu_cold_chain")).toBe(
+          true,
+        );
+        expect((await persistence.listDatasets()).length).toBeGreaterThanOrEqual(1);
+      },
+      { timeout: 3_000 },
+    );
+
+    unmount();
+    wasmClient1.dispose();
+
+    // 5. Simulate full page reload with a brand-new StudioApp sharing the same persistence adapter.
+    const wasmClient2 = createFakeWasmClient();
+    render(
+      <StudioApp
+        wasmClient={wasmClient2}
+        persistence={persistence}
+        initialLocale="en"
+        initialTheme="light"
+      />,
+    );
+
+    // Fresh-session edit (600 DPI + inserted fragment layer) survived without manual Save Draft!
+    await waitFor(() => {
+      expect(screen.getByTestId("studio-frame-meta")).toHaveTextContent("@ 600 DPI");
+      expect(screen.getByTestId("layer-overlay-eu_cold_chain/frame")).toBeInTheDocument();
+    });
+
+    // Master Fragment restored in Fragments tab with lock state preserved.
+    await user.click(screen.getByRole("tab", { name: /Fragments/i }));
+    const restoredFrag = await screen.findByTestId("master-fragment-eu_cold_chain");
+    expect(within(restoredFrag).getByTestId("fragment-lock-eu_cold_chain")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    // Optional ERP variable required=false flag survived full reload.
+    await user.click(screen.getByRole("tab", { name: /Variables/i }));
+    const restoredVar = await screen.findByTestId("erp-variable-batch_note");
+    expect(restoredVar).not.toHaveTextContent("*");
+
+    // Imported CSV dataset restored in Data/SKUs tab and loadable from DraftsDialog.
+    await user.click(screen.getByRole("tab", { name: /Data \/ SKUs/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId("sku-position-readout")).toHaveTextContent("1 / ");
+    });
+
+    await user.click(screen.getByTestId("studio-drafts-button"));
+    await user.click(screen.getByRole("tab", { name: /Datasets/i }));
+    expect(screen.getByTestId("datasets-list")).toHaveTextContent("sample-erp.csv");
+    const persistedDatasets = await persistence.listDatasets();
+    const firstDatasetId = persistedDatasets[0]?.id;
+    expect(firstDatasetId).toBeDefined();
+    await user.click(screen.getByTestId(`dataset-load-${firstDatasetId}`));
+
+    wasmClient2.dispose();
   });
 });

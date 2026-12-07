@@ -4,7 +4,6 @@ import { Badge, Button, useI18n } from "@zetik/ui";
 import { STUDIO_DICTIONARY } from "../../i18n/studio-dictionary.js";
 import { formatUmAsMm } from "../../lib/geometry.js";
 import {
-  DEFAULT_MASTER_FRAGMENTS,
   createMasterFragment,
   insertFragmentIntoDocument,
   type MasterFragmentRecord,
@@ -16,10 +15,8 @@ export function MasterFragmentsTab() {
   const { t } = useI18n(STUDIO_DICTIONARY);
   const storeApi = useStudioStoreApi();
   const activeFragments = useStudioStore((s) => s.document.fragments ?? []);
+  const fragments = useStudioStore((s) => s.masterFragments);
 
-  const [fragments, setFragments] = useState<MasterFragmentRecord[]>(() => [
-    ...DEFAULT_MASTER_FRAGMENTS,
-  ]);
   const [inspectedId, setInspectedId] = useState<string | null>(null);
   const [showCreateForm, setShowCreateForm] = useState(false);
 
@@ -36,31 +33,39 @@ export function MasterFragmentsTab() {
     if (!name.trim()) {
       return;
     }
-    const created = createMasterFragment({
-      name,
-      alias: alias || name,
-      widthMm: Math.max(4, Number.parseFloat(widthMm) || 40),
-      heightMm: Math.max(4, Number.parseFloat(heightMm) || 12),
-      text: textContent || name,
-      locked: false,
-    });
-    setFragments((prev) => [created, ...prev]);
+    const nextName = name;
+    const nextAlias = alias || name;
+    const nextWidthMm = Math.max(4, Number.parseFloat(widthMm) || 40);
+    const nextHeightMm = Math.max(4, Number.parseFloat(heightMm) || 12);
+    const nextText = textContent || name;
     setName("");
     setAlias("");
     setTextContent("");
     setShowCreateForm(false);
+
+    void createMasterFragment({
+      name: nextName,
+      alias: nextAlias,
+      widthMm: nextWidthMm,
+      heightMm: nextHeightMm,
+      text: nextText,
+      locked: false,
+    }).then((created) => {
+      storeApi.getState().upsertMasterFragment(created);
+    });
   };
 
   const handleToggleLock = (fragmentId: string) => {
-    setFragments((prev) =>
-      prev.map((item) => (item.id === fragmentId ? { ...item, locked: !item.locked } : item)),
-    );
+    storeApi.getState().toggleMasterFragmentLock(fragmentId);
   };
 
   const handleInsert = (fragment: MasterFragmentRecord) => {
     const state = storeApi.getState();
     const result = insertFragmentIntoDocument(state.document, fragment);
     state.setDocument(result.nextDocument);
+    if (fragment.locked) {
+      state.setLockedFragmentAliases([...state.lockedFragmentAliases, result.inclusion.alias]);
+    }
     state.selectLayers(result.insertedLayerIds);
   };
 

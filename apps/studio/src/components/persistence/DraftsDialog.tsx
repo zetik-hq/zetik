@@ -232,15 +232,30 @@ export function DraftsDialog({ open, onOpenChange, controller }: DraftsDialogPro
                         })}
                       </div>
                     </div>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      aria-label={t("deleteButton")}
-                      onClick={() => void controller.deleteDataset(dataset.id)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                    </Button>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        data-testid={`dataset-load-${dataset.id}`}
+                        onClick={() => {
+                          controller.loadDataset(dataset.id);
+                          onOpenChange(false);
+                        }}
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        {t("openDraftButton")}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        aria-label={t("deleteButton")}
+                        onClick={() => void controller.deleteDataset(dataset.id)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      </Button>
+                    </div>
                   </div>
                 ))
               )}

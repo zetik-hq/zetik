@@ -1,16 +1,24 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SAMPLE_LABEL_DOCUMENT } from "@zetik/wasm-client";
 import { createFakeWasmClient } from "@zetik/wasm-client/testing";
 import { parseCheckerInput } from "./input-parser.js";
 import { runReadinessAudit } from "./audit-engine.js";
 
+const FIXED_REFERENCE_DATE = "2026-12-07";
+
 describe("runReadinessAudit", () => {
   it("runs all 5 diagnostic pillars across 203, 300, and 600 DPI for a valid GS1 HRI", async () => {
     const client = createFakeWasmClient();
+    const auditLabelSpy = vi.spyOn(client, "auditLabel");
     const parsed = parseCheckerInput("(01)03456789012340(10)LOT2026A(21)SN998877");
 
-    const result = await runReadinessAudit(client, parsed);
+    const result = await runReadinessAudit(client, parsed, FIXED_REFERENCE_DATE);
 
+    expect(auditLabelSpy).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(String),
+      expect.objectContaining({ reference_date: FIXED_REFERENCE_DATE }),
+    );
     expect(result.gs1Report).not.toBeNull();
     expect(result.gs1Report?.syntax_errors).toHaveLength(0);
     expect(result.gs1Report?.elements.map((e) => e.ai)).toEqual(["01", "10", "21"]);
@@ -38,7 +46,7 @@ describe("runReadinessAudit", () => {
     }
 
     const parsed = parseCheckerInput(JSON.stringify(invalidDoc), "inco-fail.zetik.json");
-    const result = await runReadinessAudit(client, parsed);
+    const result = await runReadinessAudit(client, parsed, FIXED_REFERENCE_DATE);
 
     expect(result.regulatory.inco1169.hasIncoLayers).toBe(true);
     expect(result.regulatory.inco1169.compliant).toBe(false);
@@ -52,7 +60,7 @@ describe("runReadinessAudit", () => {
     // 03456789012349 has invalid check digit (expected 0).
     const parsed = parseCheckerInput("(01)03456789012349(10)LOT2026A");
 
-    const result = await runReadinessAudit(client, parsed);
+    const result = await runReadinessAudit(client, parsed, FIXED_REFERENCE_DATE);
 
     expect(result.gs1Report?.syntax_errors.length).toBeGreaterThan(0);
     expect(result.regulatory.batteryPassport.compliant).toBe(false);

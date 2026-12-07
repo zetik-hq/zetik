@@ -1,4 +1,5 @@
 import type { LabelDocument, LabelLayer, SupportedDpi } from "@zetik/wasm-client";
+import type { MasterFragmentCategory } from "./master-fragments.js";
 
 export const STUDIO_IDB_NAME = "zetik-studio-db";
 export const STUDIO_IDB_VERSION = 1;
@@ -18,6 +19,9 @@ export interface LabelDraftRecord {
   document: LabelDocument;
   sampleData: Record<string, unknown>;
   dpi: SupportedDpi;
+  variableRequiredFlags?: Record<string, boolean>;
+  lockedFragmentAliases?: string[];
+  activeDatasetId?: string | null;
   updatedAt: number;
 }
 
@@ -25,6 +29,10 @@ export interface MasterFragmentRecord {
   id: string;
   name: string;
   description?: string;
+  commitId?: string;
+  alias?: string;
+  category?: MasterFragmentCategory;
+  locked?: boolean;
   width_um: number;
   height_um: number;
   layers: LabelLayer[];

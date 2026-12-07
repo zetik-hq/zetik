@@ -58,8 +58,9 @@ export function ErpVariablesTab() {
   const selectedLayerIds = useStudioStore((s) => s.selectedLayerIds);
   const layers = useStudioStore((s) => s.document.layers);
 
-  // Required/optional flag kept outside LabelDocument to satisfy serde(deny_unknown_fields).
-  const [requiredFlags, setRequiredFlags] = useState<Record<string, boolean>>({});
+  // Required/optional flag kept outside LabelDocument to satisfy serde(deny_unknown_fields),
+  // persisted in StudioStore + IndexedDB draft metadata across tab switches and reloads.
+  const requiredFlags = useStudioStore((s) => s.variableRequiredFlags);
   const [showForm, setShowForm] = useState(false);
   const [editingName, setEditingName] = useState<string | null>(null);
 
@@ -136,6 +137,7 @@ export function ErpVariablesTab() {
       const removed = removeErpVariable(doc, data, editingName);
       doc = removed.nextDocument;
       data = removed.nextSampleData;
+      state.removeVariableRequired(editingName);
     }
 
     const result = upsertErpVariable(doc, data, {
@@ -146,7 +148,7 @@ export function ErpVariablesTab() {
 
     state.setSampleData(result.nextSampleData);
     state.setDocument(result.nextDocument);
-    setRequiredFlags((prev) => ({ ...prev, [varName.trim()]: required }));
+    state.setVariableRequired(varName.trim(), required);
     resetForm();
     setShowForm(false);
   };
@@ -156,6 +158,7 @@ export function ErpVariablesTab() {
     const result = removeErpVariable(state.document, state.sampleData, name);
     state.setSampleData(result.nextSampleData);
     state.setDocument(result.nextDocument);
+    state.removeVariableRequired(name);
   };
 
   const handleBind = (name: string, spec: VariableSpec) => {

@@ -6,6 +6,7 @@ import type {
   SupportedDpi,
   WasmClient,
 } from "@zetik/wasm-client";
+import { mmNumberToUm } from "./mm-units.js";
 import { serializeCanonicalZetikJson } from "./zetik-file.js";
 
 export interface PrinterTargetSpec {
@@ -106,10 +107,6 @@ function clampInt(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, safe));
 }
 
-function mmToIntUm(mm: number): number {
-  return Number.isFinite(mm) ? Math.round(mm * 1_000) : 0;
-}
-
 /** Converts export dialog form state into strictly bounded WasmClient CompileOptions. */
 export function buildCompileOptions(form: ExportFormValues): CompileOptions {
   const options: CompileOptions = {
@@ -118,8 +115,8 @@ export function buildCompileOptions(form: ExportFormValues): CompileOptions {
     copies: Math.max(1, Number.isFinite(form.copies) ? Math.round(form.copies) : 1),
     speed: clampInt(form.speed, 1, 14),
     darkness: clampInt(form.darkness, -30, 30),
-    offset_x_um: mmToIntUm(form.offsetXMm),
-    offset_y_um: mmToIntUm(form.offsetYMm),
+    offset_x_um: mmNumberToUm(form.offsetXMm),
+    offset_y_um: mmNumberToUm(form.offsetYMm),
     force_full_raster: Boolean(form.forceFullRaster),
   };
 
@@ -129,10 +126,10 @@ export function buildCompileOptions(form: ExportFormValues): CompileOptions {
       page_height_um: DEFAULT_A4_SHEET_LAYOUT.page_height_um,
       columns: Math.max(1, clampInt(form.sheetColumns, 1, 20)),
       rows: Math.max(1, clampInt(form.sheetRows, 1, 40)),
-      margin_left_um: Math.max(0, mmToIntUm(form.sheetMarginLeftMm)),
-      margin_top_um: Math.max(0, mmToIntUm(form.sheetMarginTopMm)),
-      pitch_x_um: Math.max(1_000, mmToIntUm(form.sheetPitchXMm)),
-      pitch_y_um: Math.max(1_000, mmToIntUm(form.sheetPitchYMm)),
+      margin_left_um: Math.max(0, mmNumberToUm(form.sheetMarginLeftMm)),
+      margin_top_um: Math.max(0, mmNumberToUm(form.sheetMarginTopMm)),
+      pitch_x_um: Math.max(1_000, mmNumberToUm(form.sheetPitchXMm)),
+      pitch_y_um: Math.max(1_000, mmNumberToUm(form.sheetPitchYMm)),
     };
   }
 
@@ -198,11 +195,12 @@ export async function compileAndDownload(
   documentName: string,
   form: ExportFormValues,
   downloader: BinaryDownloader = triggerBrowserDownload,
+  referenceDate: string = new Date().toISOString().slice(0, 10),
 ): Promise<{ filename: string; byteLength: number; options: CompileOptions }> {
   const options = buildCompileOptions(form);
   const compileOptions: CompileOptions = {
     ...options,
-    reference_date: new Date().toISOString().slice(0, 10),
+    reference_date: referenceDate,
     holiday_country: "FR",
   };
   const docJson = serializeCanonicalZetikJson(document);

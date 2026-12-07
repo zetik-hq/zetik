@@ -11,11 +11,11 @@ import {
 import { Badge, Button, useI18n } from "@zetik/ui";
 import type { WasmClient } from "@zetik/wasm-client";
 import { RIGHT_INSPECTOR_DICTIONARY } from "../../i18n/right-inspector-dictionary.js";
+import type { DatasetRecord } from "../../lib/indexeddb.js";
 import {
   SAMPLE_ERP_CSV,
   auditSkuDataset,
   parseSkuCatalogText,
-  type SkuRow,
   type SkuRowAuditResult,
 } from "../../lib/sku-dataset.js";
 import { useStudioStore } from "../../store/StudioStoreProvider.js";
@@ -26,6 +26,13 @@ export interface SkuCatalogStepperSectionProps {
 
 const VISIBLE_WINDOW_SIZE = 25;
 
+function generateDatasetId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `ds-${crypto.randomUUID()}`;
+  }
+  return `ds-${Date.now()}-${Math.floor(Math.random() * 100_000)}`;
+}
+
 /**
  * CSV / JSON ERP product catalog importer, live SKU preview stepper, and batch auditor
  * supporting 200+ SKUs with direct jumping to blocking errors & INCO 1.2 mm overflows.
@@ -35,11 +42,13 @@ export function SkuCatalogStepperSection({ client }: SkuCatalogStepperSectionPro
   const document = useStudioStore((s) => s.document);
   const dpi = useStudioStore((s) => s.dpi);
   const validationProfile = useStudioStore((s) => s.validationProfile);
-  const setSampleData = useStudioStore((s) => s.setSampleData);
+  const rows = useStudioStore((s) => s.skuRows);
+  const activeIndex = useStudioStore((s) => s.activeSkuIndex);
+  const upsertDataset = useStudioStore((s) => s.upsertDataset);
+  const loadDatasetIntoStepper = useStudioStore((s) => s.loadDatasetIntoStepper);
+  const setActiveSkuIndex = useStudioStore((s) => s.setActiveSkuIndex);
 
   const [pasteText, setPasteText] = useState("");
-  const [rows, setRows] = useState<SkuRow[]>([]);
-  const [activeIndex, setActiveIndex] = useState(0);
   const [parseError, setParseError] = useState<string | null>(null);
   const [auditResults, setAuditResults] = useState<Map<number, SkuRowAuditResult>>(new Map());
   const [isAuditing, setIsAuditing] = useState(false);
@@ -52,24 +61,25 @@ export function SkuCatalogStepperSection({ client }: SkuCatalogStepperSectionPro
   const jumpRowId = useId();
   const errorsOnlyId = useId();
 
-  const applyRowAt = (nextRows: readonly SkuRow[], index: number) => {
-    const clamped = Math.min(Math.max(0, index), nextRows.length - 1);
-    const target = nextRows[clamped];
-    if (!target) {
-      return;
-    }
-    setActiveIndex(clamped);
-    setSampleData(target.data);
+  const applyRowAt = (index: number) => {
+    setActiveSkuIndex(index);
   };
 
   const importCatalogText = (rawText: string, fileName?: string) => {
     try {
       const parsed = parseSkuCatalogText(rawText, fileName);
-      setRows(parsed.rows);
+      const record: DatasetRecord = {
+        id: generateDatasetId(),
+        name: fileName?.trim() || `Imported ${parsed.format.toUpperCase()} (${parsed.rows.length} rows)`,
+        format: parsed.format,
+        rows: parsed.rows.map((r) => structuredClone(r.data)),
+        updatedAt: Date.now(),
+      };
       setParseError(null);
       setAuditResults(new Map());
       setErrorsOnly(false);
-      applyRowAt(parsed.rows, 0);
+      upsertDataset(record);
+      loadDatasetIntoStepper(record);
     } catch (error: unknown) {
       setParseError(error instanceof Error ? error.message : String(error));
     }
@@ -151,7 +161,7 @@ export function SkuCatalogStepperSection({ client }: SkuCatalogStepperSectionPro
     const nextAfterCurrent = errorIndices.find((idx) => idx > activeIndex);
     const target = nextAfterCurrent ?? errorIndices[0];
     if (target !== undefined) {
-      applyRowAt(rows, target);
+      applyRowAt(target);
     }
   };
 
@@ -260,7 +270,7 @@ export function SkuCatalogStepperSection({ client }: SkuCatalogStepperSectionPro
               variant="secondary"
               aria-label={t("prevSku")}
               disabled={activeIndex <= 0}
-              onClick={() => applyRowAt(rows, activeIndex - 1)}
+              onClick={() => applyRowAt(activeIndex - 1)}
             >
               <ChevronLeft className="h-3.5 w-3.5" strokeWidth={2} />
             </Button>
@@ -277,7 +287,7 @@ export function SkuCatalogStepperSection({ client }: SkuCatalogStepperSectionPro
               onChange={(e) => {
                 const parsed = Number.parseInt(e.target.value, 10);
                 if (!Number.isNaN(parsed)) {
-                  applyRowAt(rows, parsed - 1);
+                  applyRowAt(parsed - 1);
                 }
               }}
               className="font-mono h-7 flex-1 rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-center text-xs text-[var(--text-primary)]"
@@ -289,7 +299,7 @@ export function SkuCatalogStepperSection({ client }: SkuCatalogStepperSectionPro
               variant="secondary"
               aria-label={t("nextSku")}
               disabled={activeIndex >= rows.length - 1}
-              onClick={() => applyRowAt(rows, activeIndex + 1)}
+              onClick={() => applyRowAt(activeIndex + 1)}
             >
               <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} />
             </Button>
@@ -373,7 +383,7 @@ export function SkuCatalogStepperSection({ client }: SkuCatalogStepperSectionPro
                     type="button"
                     data-testid={`sku-row-${row.index}`}
                     data-audit-status={audit?.status ?? "pending"}
-                    onClick={() => applyRowAt(rows, row.index)}
+                    onClick={() => applyRowAt(row.index)}
                     className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] border px-2 py-1 text-left font-mono text-[11px] transition-colors ${
                       isError
                         ? "border-[var(--color-safety-red)] bg-[var(--color-safety-red)]/10 text-[var(--color-safety-red)]"

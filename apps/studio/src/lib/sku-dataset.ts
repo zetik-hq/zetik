@@ -44,6 +44,15 @@ function deriveRowLabel(data: Record<string, unknown>, index: number): string {
   return `Row #${index + 1}`;
 }
 
+/** Converts persisted raw dataset row records into indexed `SkuRow` entries for the SKU stepper. */
+export function buildSkuRowsFromRecords(records: readonly Record<string, unknown>[]): SkuRow[] {
+  return records.map((data, index) => ({
+    index,
+    label: deriveRowLabel(data, index),
+    data: structuredClone(data),
+  }));
+}
+
 function detectCsvDelimiter(headerLine: string): "," | ";" {
   let commaCount = 0;
   let semicolonCount = 0;

@@ -16,6 +16,12 @@ import {
   translateLayer,
   type ResizeHandle,
 } from "../lib/geometry.js";
+import type { DatasetRecord } from "../lib/indexeddb.js";
+import {
+  DEFAULT_MASTER_FRAGMENTS,
+  type MasterFragmentRecord,
+} from "../lib/master-fragments.js";
+import { buildSkuRowsFromRecords, type SkuRow } from "../lib/sku-dataset.js";
 
 export const MAX_HISTORY_SNAPSHOTS = 50;
 export const MIN_ZOOM = 0.25;
@@ -38,6 +44,13 @@ export interface StudioState {
   documentName: string;
   documentStatus: DocumentStatus;
   isDirty: boolean;
+  variableRequiredFlags: Record<string, boolean>;
+  masterFragments: MasterFragmentRecord[];
+  lockedFragmentAliases: string[];
+  datasets: DatasetRecord[];
+  activeDatasetId: string | null;
+  skuRows: SkuRow[];
+  activeSkuIndex: number;
 
   // Selection
   selectedLayerIds: string[];
@@ -114,6 +127,21 @@ export interface StudioState {
   setDocumentName: (name: string) => void;
   setDiagnosticsOpen: (open: boolean) => void;
 
+  // External UI metadata (kept outside LabelDocument for serde deny_unknown_fields)
+  setVariableRequired: (name: string, required: boolean) => void;
+  removeVariableRequired: (name: string) => void;
+  setVariableRequiredFlags: (flags: Record<string, boolean>) => void;
+  setMasterFragments: (fragments: MasterFragmentRecord[]) => void;
+  upsertMasterFragment: (fragment: MasterFragmentRecord) => void;
+  removeMasterFragment: (fragmentId: string) => void;
+  toggleMasterFragmentLock: (fragmentId: string) => void;
+  setLockedFragmentAliases: (aliases: string[]) => void;
+  setDatasets: (datasets: DatasetRecord[]) => void;
+  upsertDataset: (dataset: DatasetRecord) => void;
+  removeDataset: (datasetId: string) => void;
+  loadDatasetIntoStepper: (dataset: DatasetRecord) => void;
+  setActiveSkuIndex: (index: number) => void;
+
   // Live Wasm result sync
   setEngineRendering: (isRendering: boolean) => void;
   setEngineResult: (frame: PreviewFrameResult, audit: LabelAuditReport) => void;
@@ -143,6 +171,53 @@ function documentsEqual(a: LabelDocument, b: LabelDocument): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/**
+ * Returns true if `layerId` belongs to a locked Master Fragment inclusion (either listed
+ * explicitly in `lockedFragmentAliases` or referenced by a locked fragment in `masterFragments`).
+ */
+export function isLayerLocked(
+  state: Pick<StudioState, "document" | "masterFragments" | "lockedFragmentAliases">,
+  layerId: string,
+): boolean {
+  const slashIdx = layerId.indexOf("/");
+  if (slashIdx <= 0) {
+    return false;
+  }
+  const alias = layerId.slice(0, slashIdx);
+  if (state.lockedFragmentAliases.includes(alias)) {
+    return true;
+  }
+  const inclusion = (state.document.fragments ?? []).find((f) => f.alias === alias);
+  if (!inclusion) {
+    return false;
+  }
+  const fragmentId = inclusion.fragment.split("@")[0];
+  const fragment = state.masterFragments.find((f) => f.id === fragmentId);
+  return Boolean(fragment?.locked);
+}
+
+function syncLockedAliasesForFragment(
+  state: Pick<StudioState, "document" | "lockedFragmentAliases">,
+  fragmentId: string,
+  locked: boolean,
+): string[] {
+  const matchingAliases = (state.document.fragments ?? [])
+    .filter((f) => f.fragment.split("@")[0] === fragmentId)
+    .map((f) => f.alias);
+  if (matchingAliases.length === 0) {
+    return state.lockedFragmentAliases;
+  }
+  const nextSet = new Set(state.lockedFragmentAliases);
+  for (const alias of matchingAliases) {
+    if (locked) {
+      nextSet.add(alias);
+    } else {
+      nextSet.delete(alias);
+    }
+  }
+  return Array.from(nextSet);
+}
+
 /** Creates an isolated Zustand v5 Studio store instance. */
 export function createStudioStore(initial: StudioInitialState = {}): StudioStore {
   const initialDoc = structuredClone(initial.document ?? SAMPLE_LABEL_DOCUMENT);
@@ -156,6 +231,13 @@ export function createStudioStore(initial: StudioInitialState = {}): StudioStore
     documentName: initial.documentName ?? "GS1-128 Logistics Label",
     documentStatus: "draft_local",
     isDirty: false,
+    variableRequiredFlags: {},
+    masterFragments: [...DEFAULT_MASTER_FRAGMENTS],
+    lockedFragmentAliases: [],
+    datasets: [],
+    activeDatasetId: null,
+    skuRows: [],
+    activeSkuIndex: 0,
 
     selectedLayerIds: [],
 
@@ -265,6 +347,9 @@ export function createStudioStore(initial: StudioInitialState = {}): StudioStore
 
     updateLayer: (layerId, updater) =>
       set((state) => {
+        if (isLayerLocked(state, layerId)) {
+          return state;
+        }
         const nextLayers = state.document.layers.map((layer) =>
           layer.layer_id === layerId ? updater(layer) : layer,
         );
@@ -285,9 +370,14 @@ export function createStudioStore(initial: StudioInitialState = {}): StudioStore
         if (state.selectedLayerIds.length === 0 || (dxUm === 0 && dyUm === 0)) {
           return state;
         }
-        const selectedSet = new Set(state.selectedLayerIds);
+        const movableSet = new Set(
+          state.selectedLayerIds.filter((id) => !isLayerLocked(state, id)),
+        );
+        if (movableSet.size === 0) {
+          return state;
+        }
         const nextLayers = state.document.layers.map((layer) =>
-          selectedSet.has(layer.layer_id) ? translateLayer(layer, dxUm, dyUm) : layer,
+          movableSet.has(layer.layer_id) ? translateLayer(layer, dxUm, dyUm) : layer,
         );
         const nextDoc: LabelDocument = { ...state.document, layers: nextLayers };
         return {
@@ -337,9 +427,14 @@ export function createStudioStore(initial: StudioInitialState = {}): StudioStore
         if (state.selectedLayerIds.length === 0) {
           return state;
         }
-        const selectedSet = new Set(state.selectedLayerIds);
+        const deletableSet = new Set(
+          state.selectedLayerIds.filter((id) => !isLayerLocked(state, id)),
+        );
+        if (deletableSet.size === 0) {
+          return state;
+        }
         const nextLayers = state.document.layers.filter(
-          (layer) => !selectedSet.has(layer.layer_id),
+          (layer) => !deletableSet.has(layer.layer_id),
         );
         if (nextLayers.length === state.document.layers.length) {
           return state;
@@ -350,7 +445,7 @@ export function createStudioStore(initial: StudioInitialState = {}): StudioStore
           past: pushBounded(state.past, state.document),
           future: [],
           isDirty: true,
-          selectedLayerIds: [],
+          selectedLayerIds: state.selectedLayerIds.filter((id) => !deletableSet.has(id)),
         };
       }),
 
@@ -374,9 +469,14 @@ export function createStudioStore(initial: StudioInitialState = {}): StudioStore
         if (state.selectedLayerIds.length === 0) {
           return state;
         }
-        const selectedSet = new Set(state.selectedLayerIds);
+        const movableSet = new Set(
+          state.selectedLayerIds.filter((id) => !isLayerLocked(state, id)),
+        );
+        if (movableSet.size === 0) {
+          return state;
+        }
         const nextLayers = state.document.layers.map((layer) =>
-          selectedSet.has(layer.layer_id) ? translateLayer(layer, dxUm, dyUm) : layer,
+          movableSet.has(layer.layer_id) ? translateLayer(layer, dxUm, dyUm) : layer,
         );
         return {
           document: { ...state.document, layers: nextLayers },
@@ -385,6 +485,9 @@ export function createStudioStore(initial: StudioInitialState = {}): StudioStore
 
     resizeLayerTransient: (layerId, handle, dxUm, dyUm) =>
       set((state) => {
+        if (isLayerLocked(state, layerId)) {
+          return state;
+        }
         const nextLayers = state.document.layers.map((layer) =>
           layer.layer_id === layerId ? resizeLayer(layer, handle, dxUm, dyUm) : layer,
         );
@@ -500,6 +603,115 @@ export function createStudioStore(initial: StudioInitialState = {}): StudioStore
     setSampleData: (sampleData) => set({ sampleData: structuredClone(sampleData) }),
     setDocumentName: (documentName) => set({ documentName }),
     setDiagnosticsOpen: (diagnosticsOpen) => set({ diagnosticsOpen }),
+
+    setVariableRequired: (name, required) =>
+      set((state) => ({
+        variableRequiredFlags: { ...state.variableRequiredFlags, [name]: required },
+      })),
+
+    removeVariableRequired: (name) =>
+      set((state) => {
+        if (!(name in state.variableRequiredFlags)) {
+          return state;
+        }
+        const next = Object.fromEntries(
+          Object.entries(state.variableRequiredFlags).filter(([key]) => key !== name),
+        );
+        return { variableRequiredFlags: next };
+      }),
+
+    setVariableRequiredFlags: (flags) =>
+      set({ variableRequiredFlags: { ...flags } }),
+
+    setMasterFragments: (fragments) =>
+      set({ masterFragments: structuredClone(fragments) }),
+
+    upsertMasterFragment: (fragment) =>
+      set((state) => {
+        const cloned = structuredClone(fragment);
+        const exists = state.masterFragments.some((f) => f.id === cloned.id);
+        const nextFragments = exists
+          ? state.masterFragments.map((f) => (f.id === cloned.id ? cloned : f))
+          : [cloned, ...state.masterFragments];
+        return {
+          masterFragments: nextFragments,
+          lockedFragmentAliases: syncLockedAliasesForFragment(state, cloned.id, cloned.locked),
+        };
+      }),
+
+    removeMasterFragment: (fragmentId) =>
+      set((state) => ({
+        masterFragments: state.masterFragments.filter((f) => f.id !== fragmentId),
+      })),
+
+    toggleMasterFragmentLock: (fragmentId) =>
+      set((state) => {
+        const target = state.masterFragments.find((f) => f.id === fragmentId);
+        if (!target) {
+          return state;
+        }
+        const nextLocked = !target.locked;
+        const nextFragments = state.masterFragments.map((item) =>
+          item.id === fragmentId
+            ? { ...item, locked: nextLocked, updatedAt: Date.now() }
+            : item,
+        );
+        return {
+          masterFragments: nextFragments,
+          lockedFragmentAliases: syncLockedAliasesForFragment(state, fragmentId, nextLocked),
+        };
+      }),
+
+    setLockedFragmentAliases: (aliases) =>
+      set({ lockedFragmentAliases: Array.from(new Set(aliases)) }),
+
+    setDatasets: (datasets) => set({ datasets: structuredClone(datasets) }),
+
+    upsertDataset: (dataset) =>
+      set((state) => {
+        const cloned = structuredClone(dataset);
+        const exists = state.datasets.some((d) => d.id === cloned.id);
+        const nextDatasets = exists
+          ? state.datasets.map((d) => (d.id === cloned.id ? cloned : d))
+          : [cloned, ...state.datasets];
+        return { datasets: nextDatasets };
+      }),
+
+    removeDataset: (datasetId) =>
+      set((state) => ({
+        datasets: state.datasets.filter((d) => d.id !== datasetId),
+        ...(state.activeDatasetId === datasetId
+          ? { activeDatasetId: null, skuRows: [], activeSkuIndex: 0 }
+          : {}),
+      })),
+
+    loadDatasetIntoStepper: (dataset) =>
+      set((state) => {
+        const rows = buildSkuRowsFromRecords(dataset.rows);
+        const firstRow = rows[0];
+        return {
+          activeDatasetId: dataset.id,
+          skuRows: rows,
+          activeSkuIndex: 0,
+          ...(firstRow ? { sampleData: structuredClone(firstRow.data) } : { sampleData: state.sampleData }),
+        };
+      }),
+
+    setActiveSkuIndex: (index) =>
+      set((state) => {
+        if (state.skuRows.length === 0) {
+          return state;
+        }
+        const clamped = Math.min(Math.max(0, index), state.skuRows.length - 1);
+        const target = state.skuRows[clamped];
+        if (!target) {
+          return state;
+        }
+        return {
+          activeSkuIndex: clamped,
+          sampleData: structuredClone(target.data),
+        };
+      }),
 
     setEngineRendering: (isRendering) => set({ isRendering }),
     setEngineResult: (previewFrame, auditReport) =>
