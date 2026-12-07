@@ -8,5 +8,19 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+thiserror = { workspace = true, features = ["std"] }
+wasm-bindgen = { workspace = true, features = ["std"] }
+zetik-backends = { workspace = true }
+zetik-expr = { workspace = true }
+zetik-gs1 = { workspace = true }
+zetik-ir = { workspace = true }
+zetik-render = { workspace = true }
+
 [lints]
 workspace = true
