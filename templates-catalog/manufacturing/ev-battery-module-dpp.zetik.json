@@ -1,0 +1,189 @@
+{
+  "ir_version": "1.0",
+  "id": "0195f2c0-7a1b-7000-8000-000000000119",
+  "canvas": {
+    "width_um": 100000,
+    "height_um": 80000,
+    "corner_radius_um": 2000,
+    "gap_um": 3000,
+    "media_type": "thermal_transfer",
+    "orientation": 0
+  },
+  "variables": {
+    "module_name": {
+      "type": "string",
+      "max_length": 44
+    },
+    "hv_warning": {
+      "type": "string",
+      "max_length": 44
+    },
+    "elec_rating": {
+      "type": "string",
+      "max_length": 44
+    },
+    "gtin": {
+      "type": "gs1_gtin14"
+    },
+    "serial": {
+      "type": "string",
+      "max_length": 20
+    },
+    "auth_tag_91": {
+      "type": "string",
+      "max_length": 30
+    }
+  },
+  "computed": {},
+  "fragments": [],
+  "translations": {},
+  "layers": [
+    {
+      "type": "shape_box",
+      "layer_id": "frame",
+      "x_um": 2000,
+      "y_um": 2000,
+      "width_um": 96000,
+      "height_um": 76000,
+      "stroke_um": 400,
+      "corner_radius_um": 0,
+      "filled": false
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hdr_mod",
+      "x_um": 4000,
+      "y_um": 4000,
+      "width_um": 92000,
+      "height_um": 8000,
+      "font_family": "Inter",
+      "font_size_um": 2600,
+      "text_expr": "module_name",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hdr_warn",
+      "x_um": 4000,
+      "y_um": 13000,
+      "width_um": 92000,
+      "height_um": 7000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 2000,
+      "text_expr": "hv_warning",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "line",
+      "layer_id": "div_1",
+      "x1_um": 2000,
+      "y1_um": 22000,
+      "x2_um": 98000,
+      "y2_um": 22000,
+      "stroke_um": 300
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_elec",
+      "x_um": 4000,
+      "y_um": 25000,
+      "width_um": 58000,
+      "height_um": 7000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 1800,
+      "text_expr": "elec_rating",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_sn",
+      "x_um": 4000,
+      "y_um": 34000,
+      "width_um": 58000,
+      "height_um": 7000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 1700,
+      "text_expr": "concat(\"MOD S/N: \", serial)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_tag",
+      "x_um": 4000,
+      "y_um": 43000,
+      "width_um": 58000,
+      "height_um": 6000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 1400,
+      "text_expr": "concat(\"AUTH (91): \", auth_tag_91)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "barcode_2d",
+      "layer_id": "dm_mod",
+      "x_um": 4000,
+      "y_um": 52000,
+      "width_um": 22000,
+      "height_um": 22000,
+      "symbology": "gs1_datamatrix",
+      "target_module_um": 340,
+      "quiet_zone_modules": 2,
+      "rotation": 0,
+      "gs1_elements": [
+        {
+          "ai": "01",
+          "expr": "gtin"
+        },
+        {
+          "ai": "21",
+          "expr": "serial"
+        }
+      ]
+    },
+    {
+      "type": "barcode_2d",
+      "layer_id": "qr_ev_dpp",
+      "x_um": 64000,
+      "y_um": 28000,
+      "width_um": 32000,
+      "height_um": 32000,
+      "symbology": "gs1_digital_link_qr",
+      "target_module_um": 425,
+      "quiet_zone_modules": 4,
+      "rotation": 0,
+      "digital_link_domain": "https://id.zetik.io",
+      "gs1_elements": [
+        {
+          "ai": "01",
+          "expr": "gtin"
+        },
+        {
+          "ai": "21",
+          "expr": "serial"
+        },
+        {
+          "ai": "91",
+          "expr": "auth_tag_91"
+        }
+      ]
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "lbl_dpp",
+      "x_um": 64000,
+      "y_um": 64000,
+      "width_um": 32000,
+      "height_um": 8000,
+      "font_family": "Liberation Sans Narrow",
+      "font_size_um": 1500,
+      "text_expr": "\"EU BATTERY DPP 2027\"",
+      "align": "center",
+      "rotation": 0
+    }
+  ]
+}

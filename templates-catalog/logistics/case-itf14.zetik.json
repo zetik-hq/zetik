@@ -1,0 +1,143 @@
+{
+  "ir_version": "1.0",
+  "id": "0195f2c0-7a1b-7000-8000-000000000103",
+  "canvas": {
+    "width_um": 100000,
+    "height_um": 150000,
+    "corner_radius_um": 2000,
+    "gap_um": 3000,
+    "media_type": "direct_thermal",
+    "orientation": 0
+  },
+  "variables": {
+    "brand": {
+      "type": "string",
+      "max_length": 40
+    },
+    "description": {
+      "type": "string",
+      "max_length": 60
+    },
+    "gtin": {
+      "type": "gs1_gtin14"
+    },
+    "lot": {
+      "type": "string",
+      "max_length": 20
+    },
+    "gross_weight_kg": {
+      "type": "string",
+      "max_length": 12
+    }
+  },
+  "computed": {},
+  "fragments": [],
+  "translations": {},
+  "layers": [
+    {
+      "type": "shape_box",
+      "layer_id": "frame",
+      "x_um": 3000,
+      "y_um": 3000,
+      "width_um": 94000,
+      "height_um": 144000,
+      "stroke_um": 500,
+      "corner_radius_um": 0,
+      "filled": false
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hdr_brand",
+      "x_um": 6000,
+      "y_um": 6000,
+      "width_um": 88000,
+      "height_um": 10000,
+      "font_family": "Inter",
+      "font_size_um": 3800,
+      "text_expr": "brand",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hdr_desc",
+      "x_um": 6000,
+      "y_um": 18000,
+      "width_um": 88000,
+      "height_um": 10000,
+      "font_family": "Inter",
+      "font_size_um": 2800,
+      "text_expr": "description",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "line",
+      "layer_id": "div_1",
+      "x1_um": 3000,
+      "y1_um": 31000,
+      "x2_um": 97000,
+      "y2_um": 31000,
+      "stroke_um": 400
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "meta_wt",
+      "x_um": 6000,
+      "y_um": 35000,
+      "width_um": 88000,
+      "height_um": 8000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 2400,
+      "text_expr": "concat(\"GROSS WEIGHT: \", gross_weight_kg, \" kg   LOT: \", lot)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "barcode_1d",
+      "layer_id": "bc_itf14",
+      "x_um": 6000,
+      "y_um": 48000,
+      "width_um": 88000,
+      "height_um": 42000,
+      "symbology": "itf14",
+      "target_module_um": 500,
+      "quiet_zone_modules": 10,
+      "show_human_readable": true,
+      "rotation": 0,
+      "data_expr": "gtin"
+    },
+    {
+      "type": "line",
+      "layer_id": "div_2",
+      "x1_um": 3000,
+      "y1_um": 96000,
+      "x2_um": 97000,
+      "y2_um": 96000,
+      "stroke_um": 400
+    },
+    {
+      "type": "barcode_1d",
+      "layer_id": "bc_gs1_lot",
+      "x_um": 6000,
+      "y_um": 102000,
+      "width_um": 88000,
+      "height_um": 40000,
+      "symbology": "gs1_128",
+      "target_module_um": 250,
+      "quiet_zone_modules": 10,
+      "show_human_readable": true,
+      "rotation": 0,
+      "gs1_elements": [
+        {
+          "ai": "01",
+          "expr": "gtin"
+        },
+        {
+          "ai": "10",
+          "expr": "lot"
+        }
+      ]
+    }
+  ]
+}
