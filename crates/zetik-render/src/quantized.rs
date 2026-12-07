@@ -3,8 +3,10 @@
 // Rust guideline compliant 2026-10-09
 
 use serde::{Deserialize, Serialize};
-use zetik_ir::{DocumentId, Orientation};
+use zetik_ir::{DocumentId, Orientation, TextAlign};
 
+use crate::bitmap::Bitmap1Bit;
+use crate::font::EmbeddedFontFamily;
 use crate::geometry::{DotPoint, DotRect};
 use crate::overlay::OverlayBox;
 use crate::profile::ThermalHeadProfile;
@@ -73,6 +75,70 @@ pub struct QuantizedLine {
     pub stroke_dots: i64,
 }
 
+/// Styled text run produced after evaluating expressions and EU INCO allergen formatting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StyledTextSpan {
+    /// Text content of this styled run.
+    pub text: String,
+    /// Whether this run renders in boldface.
+    pub bold: bool,
+    /// Whether this run renders with a baseline underline.
+    pub underline: bool,
+}
+
+/// Quantized rich-text layer with resolved font size, styled spans, and 1-bit monochrome block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuantizedRichText {
+    /// Source IR `layer_id`.
+    pub layer_id: String,
+    /// Final post-orientation bounding box in thermal dots.
+    pub bounds: DotRect,
+    /// Resolved embedded font family.
+    pub font_family: EmbeddedFontFamily,
+    /// Final resolved font size in micrometers after optional `auto_shrink`.
+    pub resolved_font_size_um: i64,
+    /// Horizontal alignment applied to each wrapped line.
+    pub align: TextAlign,
+    /// Effective clockwise rotation combining layer and canvas orientation.
+    pub effective_rotation: Orientation,
+    /// Ordered styled text spans (preserving EU INCO allergen emphasis for PDF/A and raster).
+    pub spans: Vec<StyledTextSpan>,
+    /// Pre-rasterized 1-bit monochrome bitmap in final post-orientation dot coordinates.
+    pub raster: Bitmap1Bit,
+}
+
+/// Quantized column header and width definition for a [`QuantizedDynamicTable`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuantizedTableColumn {
+    /// Column header label text.
+    pub header: String,
+    /// Snapped column width in thermal dots.
+    pub width_dots: i64,
+    /// Horizontal text alignment inside this column.
+    pub align: TextAlign,
+}
+
+/// Quantized single-page slice of a paginated [`zetik_ir::DynamicTableLayer`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuantizedDynamicTable {
+    /// Source IR `layer_id`.
+    pub layer_id: String,
+    /// Final post-orientation bounding box in thermal dots.
+    pub bounds: DotRect,
+    /// Grid border stroke thickness in thermal dots.
+    pub stroke_dots: i64,
+    /// Snapped header row height in thermal dots.
+    pub header_height_dots: i64,
+    /// Snapped data row height in thermal dots.
+    pub row_height_dots: i64,
+    /// Ordered column metadata.
+    pub columns: Vec<QuantizedTableColumn>,
+    /// Row cell values rendered on this page (each row aligns with `columns`).
+    pub rows: Vec<Vec<String>>,
+    /// Pre-rasterized 1-bit monochrome table bitmap in final post-orientation dot coordinates.
+    pub raster: Bitmap1Bit,
+}
+
 /// Resolved, dot-snapped layer ready for 1-bit rasterization or native printer transpilation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -82,6 +148,10 @@ pub enum QuantizedLayer {
     ShapeBox(QuantizedShapeBox),
     /// Straight line segment primitive.
     Line(QuantizedLine),
+    /// Rich text block with embedded typography and EU INCO styling.
+    RichText(QuantizedRichText),
+    /// Paginated dynamic table slice with repeated headers and grid borders.
+    DynamicTable(QuantizedDynamicTable),
 }
 
 impl QuantizedLayer {
@@ -91,6 +161,8 @@ impl QuantizedLayer {
         match self {
             Self::ShapeBox(b) => &b.layer_id,
             Self::Line(l) => &l.layer_id,
+            Self::RichText(rt) => &rt.layer_id,
+            Self::DynamicTable(dt) => &dt.layer_id,
         }
     }
 }

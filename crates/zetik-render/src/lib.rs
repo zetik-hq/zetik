@@ -13,11 +13,14 @@
 mod asset;
 mod bitmap;
 mod error;
+mod font;
 mod geometry;
 mod overlay;
 mod pipeline;
 mod profile;
 mod quantized;
+mod table;
+mod text;
 
 #[doc(inline)]
 pub use asset::{AssetResolver, EmptyAssetResolver, ResolvedAsset};
@@ -25,6 +28,8 @@ pub use asset::{AssetResolver, EmptyAssetResolver, ResolvedAsset};
 pub use bitmap::{Bitmap1Bit, DEFAULT_INK_RGBA, DEFAULT_MEDIA_RGBA, MAX_BITMAP_DOTS};
 #[doc(inline)]
 pub use error::RenderError;
+#[doc(inline)]
+pub use font::{EmbeddedFontFamily, FontWeight, RasterizedGlyph, rasterize_glyph};
 #[doc(inline)]
 pub use geometry::{
     DotPoint, DotRect, compose_orientations, oriented_dimensions, rotate_point, rotate_rect,
@@ -40,6 +45,7 @@ pub use profile::{
 };
 #[doc(inline)]
 pub use quantized::{
-    QuantizedLabel, QuantizedLayer, QuantizedLine, QuantizedShapeBox, RenderDiagnostic,
-    RenderDiagnosticCode, RenderDiagnosticSeverity,
+    QuantizedDynamicTable, QuantizedLabel, QuantizedLayer, QuantizedLine, QuantizedRichText,
+    QuantizedShapeBox, QuantizedTableColumn, RenderDiagnostic, RenderDiagnosticCode,
+    RenderDiagnosticSeverity, StyledTextSpan,
 };

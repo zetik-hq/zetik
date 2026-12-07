@@ -64,6 +64,41 @@ pub enum RenderError {
         reason: String,
     },
 
+    /// Requested font family is not one of the four embedded fonts.
+    #[error("unknown font family `{font_family}` in layer `{layer_id}`")]
+    UnknownFontFamily {
+        /// Identifier of the offending layer.
+        layer_id: String,
+        /// Requested logical font family name.
+        font_family: String,
+    },
+
+    /// Text still overflows its bounding box at the effective minimum font size floor.
+    #[error(
+        "text overflow at floor ({floor_um} um) in layer `{layer_id}`: requires {required_height_dots} dots, available {available_height_dots} dots"
+    )]
+    TextOverflowAtFloor {
+        /// Identifier of the overflowing text layer.
+        layer_id: String,
+        /// Effective minimum font size floor in micrometers (`µm`).
+        floor_um: i64,
+        /// Required vertical layout height in thermal dots at `floor_um`.
+        required_height_dots: i64,
+        /// Available vertical box height in thermal dots.
+        available_height_dots: i64,
+    },
+
+    /// Dynamic table `source_var` data is missing or malformed.
+    #[error("invalid table data for `{source_var}` in layer `{layer_id}`: {reason}")]
+    InvalidTableData {
+        /// Identifier of the offending table layer.
+        layer_id: String,
+        /// Name of the table data variable.
+        source_var: String,
+        /// Human-readable reason why the table data could not be parsed.
+        reason: String,
+    },
+
     /// Layer type is not yet supported by the active pipeline stage.
     #[error("unsupported layer `{layer_id}` of type `{layer_type}`")]
     UnsupportedLayer {

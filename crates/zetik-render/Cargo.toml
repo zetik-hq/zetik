@@ -11,6 +11,7 @@ authors.workspace = true
 [dependencies]
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
+skrifa = { workspace = true, features = ["libm"] }
 thiserror = { workspace = true, features = ["std"] }
 zetik-expr = { workspace = true }
 zetik-ir = { workspace = true }

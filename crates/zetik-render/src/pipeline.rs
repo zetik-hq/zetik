@@ -13,7 +13,23 @@ use crate::error::RenderError;
 use crate::geometry::{DotPoint, DotRect, oriented_dimensions, rotate_point, rotate_rect};
 use crate::overlay::{OverlayBox, OverlayKind};
 use crate::profile::ThermalHeadProfile;
-use crate::quantized::{QuantizedLabel, QuantizedLayer, QuantizedLine, QuantizedShapeBox};
+use crate::quantized::{
+    QuantizedDynamicTable, QuantizedLabel, QuantizedLayer, QuantizedLine, QuantizedShapeBox,
+    RenderDiagnostic,
+};
+use crate::table::quantize_dynamic_table;
+use crate::text::quantize_rich_text;
+
+enum PreparedEntry {
+    Static {
+        layer: QuantizedLayer,
+        overlay: OverlayBox,
+    },
+    PaginatedTable {
+        pages: Vec<QuantizedDynamicTable>,
+        overlay: OverlayBox,
+    },
+}
 
 /// Evaluates `doc.computed` expressions on top of runtime `data` in deterministic dependency order.
 ///
@@ -121,7 +137,7 @@ pub fn prepare_label(
         });
     }
 
-    let _resolved_ctx = evaluate_document_context(doc, data)?;
+    let resolved_ctx = evaluate_document_context(doc, data)?;
 
     let raw_w = profile.um_to_dots_round(doc.canvas.width_um)?;
     let raw_h = profile.um_to_dots_round(doc.canvas.height_um)?;
@@ -139,79 +155,177 @@ pub fn prepare_label(
         u32::try_from(oriented_height).map_err(|_| RenderError::ArithmeticOverflow)?;
     let gap_dots = u32::try_from(gap_dots_i64).map_err(|_| RenderError::ArithmeticOverflow)?;
 
-    let mut layers = Vec::with_capacity(doc.layers.len());
-    let mut overlays = Vec::with_capacity(doc.layers.len());
+    let mut entries = Vec::with_capacity(doc.layers.len());
+    let mut diagnostics: Vec<RenderDiagnostic> = Vec::new();
+    let mut total_pages_usize = 1usize;
 
     for layer in &doc.layers {
-        match layer {
-            Layer::ShapeBox(shape) => {
-                let quantized = quantize_shape_box(shape, profile, raw_w, raw_h, orientation)?;
-                overlays.push(OverlayBox {
-                    layer_id: quantized.layer_id.clone(),
-                    kind: OverlayKind::ShapeBox,
-                    bounds: quantized.bounds,
-                    label: None,
-                });
-                layers.push(QuantizedLayer::ShapeBox(quantized));
-            }
-            Layer::Line(line) => {
-                let quantized = quantize_line(line, profile, raw_w, raw_h, orientation)?;
-                let bounds =
-                    line_bounding_rect(quantized.start, quantized.end, quantized.stroke_dots);
-                overlays.push(OverlayBox {
-                    layer_id: quantized.layer_id.clone(),
-                    kind: OverlayKind::Line,
-                    bounds,
-                    label: None,
-                });
-                layers.push(QuantizedLayer::Line(quantized));
-            }
-            Layer::RichText(l) => {
-                return Err(RenderError::UnsupportedLayer {
-                    layer_id: l.layer_id.clone(),
-                    layer_type: "rich_text",
-                });
-            }
-            Layer::Barcode1d(l) => {
-                return Err(RenderError::UnsupportedLayer {
-                    layer_id: l.layer_id.clone(),
-                    layer_type: "barcode_1d",
-                });
-            }
-            Layer::Barcode2d(l) => {
-                return Err(RenderError::UnsupportedLayer {
-                    layer_id: l.layer_id.clone(),
-                    layer_type: "barcode_2d",
-                });
-            }
-            Layer::MonochromeGraphic(l) => {
-                return Err(RenderError::UnsupportedLayer {
-                    layer_id: l.layer_id.clone(),
-                    layer_type: "monochrome_graphic",
-                });
-            }
-            Layer::DynamicTable(l) => {
-                return Err(RenderError::UnsupportedLayer {
-                    layer_id: l.layer_id.clone(),
-                    layer_type: "dynamic_table",
-                });
-            }
+        let entry = prepare_layer(
+            layer,
+            &resolved_ctx,
+            profile,
+            raw_w,
+            raw_h,
+            orientation,
+            &mut diagnostics,
+        )?;
+        if let PreparedEntry::PaginatedTable { ref pages, .. } = entry {
+            total_pages_usize = total_pages_usize.max(pages.len());
         }
+        entries.push(entry);
     }
 
-    Ok(vec![QuantizedLabel {
-        document_id: doc.id,
+    assemble_pages(
+        doc.id,
         profile,
-        page_index: 0,
-        total_pages: 1,
         width_dots,
         height_dots,
-        canvas_orientation: orientation,
+        orientation,
         gap_dots,
-        layers,
-        overlays,
-        diagnostics: Vec::new(),
-    }])
+        total_pages_usize,
+        &entries,
+        &diagnostics,
+    )
+}
+
+fn prepare_layer(
+    layer: &Layer,
+    resolved_ctx: &EvalContext,
+    profile: ThermalHeadProfile,
+    raw_w: i64,
+    raw_h: i64,
+    orientation: Orientation,
+    diagnostics: &mut Vec<RenderDiagnostic>,
+) -> Result<PreparedEntry, RenderError> {
+    match layer {
+        Layer::ShapeBox(shape) => {
+            let quantized = quantize_shape_box(shape, profile, raw_w, raw_h, orientation)?;
+            let overlay = OverlayBox {
+                layer_id: quantized.layer_id.clone(),
+                kind: OverlayKind::ShapeBox,
+                bounds: quantized.bounds,
+                label: None,
+            };
+            Ok(PreparedEntry::Static {
+                layer: QuantizedLayer::ShapeBox(quantized),
+                overlay,
+            })
+        }
+        Layer::Line(line) => {
+            let quantized = quantize_line(line, profile, raw_w, raw_h, orientation)?;
+            let bounds = line_bounding_rect(quantized.start, quantized.end, quantized.stroke_dots);
+            let overlay = OverlayBox {
+                layer_id: quantized.layer_id.clone(),
+                kind: OverlayKind::Line,
+                bounds,
+                label: None,
+            };
+            Ok(PreparedEntry::Static {
+                layer: QuantizedLayer::Line(quantized),
+                overlay,
+            })
+        }
+        Layer::RichText(rt) => {
+            let (quantized, diag) =
+                quantize_rich_text(rt, resolved_ctx, profile, raw_w, raw_h, orientation)?;
+            if let Some(d) = diag {
+                diagnostics.push(d);
+            }
+            let overlay = OverlayBox {
+                layer_id: quantized.layer_id.clone(),
+                kind: OverlayKind::TextBox,
+                bounds: quantized.bounds,
+                label: None,
+            };
+            Ok(PreparedEntry::Static {
+                layer: QuantizedLayer::RichText(quantized),
+                overlay,
+            })
+        }
+        Layer::DynamicTable(table) => {
+            let table_pages =
+                quantize_dynamic_table(table, resolved_ctx, profile, raw_w, raw_h, orientation)?;
+            let overlay = OverlayBox {
+                layer_id: table.layer_id.clone(),
+                kind: OverlayKind::Table,
+                bounds: table_pages[0].bounds,
+                label: None,
+            };
+            Ok(PreparedEntry::PaginatedTable {
+                pages: table_pages,
+                overlay,
+            })
+        }
+        Layer::Barcode1d(l) => Err(RenderError::UnsupportedLayer {
+            layer_id: l.layer_id.clone(),
+            layer_type: "barcode_1d",
+        }),
+        Layer::Barcode2d(l) => Err(RenderError::UnsupportedLayer {
+            layer_id: l.layer_id.clone(),
+            layer_type: "barcode_2d",
+        }),
+        Layer::MonochromeGraphic(l) => Err(RenderError::UnsupportedLayer {
+            layer_id: l.layer_id.clone(),
+            layer_type: "monochrome_graphic",
+        }),
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "assembles paginated QuantizedLabel pages from pre-snapped canvas metadata"
+)]
+fn assemble_pages(
+    document_id: zetik_ir::DocumentId,
+    profile: ThermalHeadProfile,
+    width_dots: u32,
+    height_dots: u32,
+    canvas_orientation: Orientation,
+    gap_dots: u32,
+    total_pages_usize: usize,
+    entries: &[PreparedEntry],
+    diagnostics: &[RenderDiagnostic],
+) -> Result<Vec<QuantizedLabel>, RenderError> {
+    let total_pages =
+        u32::try_from(total_pages_usize).map_err(|_| RenderError::ArithmeticOverflow)?;
+    let mut output_pages = Vec::with_capacity(total_pages_usize);
+
+    for page_idx in 0..total_pages_usize {
+        let mut page_layers = Vec::with_capacity(entries.len());
+        let mut page_overlays = Vec::with_capacity(entries.len());
+
+        for entry in entries {
+            match entry {
+                PreparedEntry::Static { layer, overlay } => {
+                    page_layers.push(layer.clone());
+                    page_overlays.push(overlay.clone());
+                }
+                PreparedEntry::PaginatedTable { pages, overlay } => {
+                    if let Some(table_slice) = pages.get(page_idx) {
+                        page_layers.push(QuantizedLayer::DynamicTable(table_slice.clone()));
+                        page_overlays.push(overlay.clone());
+                    }
+                }
+            }
+        }
+
+        let page_index = u32::try_from(page_idx).map_err(|_| RenderError::ArithmeticOverflow)?;
+        output_pages.push(QuantizedLabel {
+            document_id,
+            profile,
+            page_index,
+            total_pages,
+            width_dots,
+            height_dots,
+            canvas_orientation,
+            gap_dots,
+            layers: page_layers,
+            overlays: page_overlays,
+            diagnostics: diagnostics.to_vec(),
+        });
+    }
+
+    Ok(output_pages)
 }
 
 /// Rasterizes a [`QuantizedLabel`] into a deterministic 1-bit monochrome [`Bitmap1Bit`].
@@ -233,6 +347,12 @@ pub fn rasterize(label: &QuantizedLabel) -> Result<Bitmap1Bit, RenderError> {
             }
             QuantizedLayer::Line(line) => {
                 bitmap.draw_line(line.start, line.end, line.stroke_dots);
+            }
+            QuantizedLayer::RichText(rt) => {
+                bitmap.blit(&rt.raster, rt.bounds.x, rt.bounds.y);
+            }
+            QuantizedLayer::DynamicTable(table) => {
+                bitmap.blit(&table.raster, table.bounds.x, table.bounds.y);
             }
         }
     }
