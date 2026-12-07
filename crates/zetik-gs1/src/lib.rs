@@ -11,9 +11,7 @@
 #![deny(clippy::float_arithmetic)]
 #![deny(clippy::float_cmp)]
 
-// `zetik-crypto` is wired as the sole cryptographic backend for AI 91 KMAC256 tagging.
-use zetik_crypto as _;
-
+mod auth_tag;
 mod charset;
 mod check_digit;
 mod date;
@@ -24,6 +22,12 @@ mod error;
 mod optimizer;
 mod relations;
 
+#[doc(inline)]
+pub use auth_tag::{
+    AUTH_TAG_AI, DEFAULT_TAG_BIT_LENGTH, canonical_auth_tag_payload, compute_auth_tag,
+    compute_auth_tag_default, compute_auth_tag_element, compute_raw_auth_tag, verify_auth_tag,
+    verify_elements_auth_tag, verify_raw_auth_tag,
+};
 #[doc(inline)]
 pub use charset::AiCharset;
 #[doc(inline)]
