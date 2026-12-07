@@ -1,8 +1,8 @@
 # Zetik — Execution Progress
 
-- **Current Epic:** EPIC 1.2 — Geometric Model (`zetik-ir`) & Regulatory Expression Engine (`zetik-expr`)
-- **Last Validated Sub-task:** EPIC 1.1 — Monorepo bootstrap, governance/CI & hybrid post-quantum `zetik-crypto` (all tests + Wasm green)
-- **Immediate Next Action:** Begin EPIC 1.2 (`zetik-ir` `i64`/`BTreeMap` `LabelDocument` & `zetik-expr` dates/EU INCO allergens)
+- **Current Epic:** EPIC 1.3 — Normative Engine (`zetik-gs1`: GS1-128, Sunrise 2027 & DPP)
+- **Last Validated Sub-task:** EPIC 1.2 — Geometric Model (`zetik-ir`) & Regulatory Expression Engine (`zetik-expr`) (all tests, `musl`, and `wasm32` green)
+- **Immediate Next Action:** Begin EPIC 1.3 (`zetik-gs1` AI dictionary, Modulo-10 check digits, FNC1 optimizer, GS1 Digital Link)
 
 ---
 
@@ -15,10 +15,10 @@
 - [x] Verify DoD: `cargo test -p zetik-crypto` 100% green (including 1-bit negative tamper tests on both classical and post-quantum components) and valid `wasm32-unknown-unknown` cross-compilation.
 
 ### EPIC 1.2 — Geometric Model (`zetik-ir`) & Regulatory Expression Engine (`zetik-expr`)
-- [ ] Implement all `LabelDocument` structures in `zetik-ir` using signed integer micrometers (`i64`) and deterministic `BTreeMap` maps.
-- [ ] Implement geometric validator (media overflow, minimum module width, 1200 um EU INCO legal font floor) and canonical `SHA-512` commit hash.
-- [ ] Implement versioned Master Fragment resolution (cycle-free recursive inclusion with relative positioning).
-- [ ] Implement `zetik-expr`: sandboxed deterministic date arithmetic (best-before + N days/months, end-of-month, Sunday/holiday exclusions) and EU INCO 1169/2011 14-allergen formatter (FR, EN, DE, ES, IT, NL).
+- [x] Implement all `LabelDocument` structures in `zetik-ir` using signed integer micrometers (`i64`) and deterministic `BTreeMap` maps.
+- [x] Implement geometric validator (media overflow, minimum module width, 1200 um EU INCO legal font floor) and canonical `SHA-512` commit hash.
+- [x] Implement versioned Master Fragment resolution (cycle-free recursive inclusion with relative positioning).
+- [x] Implement `zetik-expr`: sandboxed deterministic date arithmetic (best-before + N days/months, end-of-month, Sunday/holiday exclusions) and EU INCO 1169/2011 14-allergen formatter (FR, EN, DE, ES, IT, NL).
 
 ### EPIC 1.3 — Normative Engine (`zetik-gs1`: GS1-128, Sunrise 2027 & DPP)
 - [ ] Implement complete official GS1 Application Identifier (AI) dictionary (fixed vs variable length, allowed charsets, implicit decimal weights `310n`).
