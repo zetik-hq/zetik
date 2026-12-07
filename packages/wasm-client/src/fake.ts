@@ -71,6 +71,110 @@ function parseHriElements(rawInput: string): Gs1ElementReport[] {
   return elements;
 }
 
+function parseDigitalLinkElements(uri: string): Gs1ElementReport[] {
+  try {
+    const url = new URL(uri);
+    const segments = url.pathname.split("/").filter((s) => s.length > 0);
+    const elements: Gs1ElementReport[] = [];
+    for (let i = 0; i + 1 < segments.length; i += 2) {
+      const ai = segments[i];
+      const val = segments[i + 1];
+      if (ai && val && /^\d{2,4}$/.test(ai)) {
+        elements.push({ ai, value: decodeURIComponent(val) });
+      }
+    }
+    url.searchParams.forEach((value, key) => {
+      if (/^\d{2,4}$/.test(key) && value.length > 0) {
+        elements.push({ ai: key, value });
+      }
+    });
+    return elements;
+  } catch {
+    return [];
+  }
+}
+
+function parseRawElementString(raw: string): Gs1ElementReport[] {
+  const elements: Gs1ElementReport[] = [];
+  let cursor = 0;
+  const fixedLengths: Record<string, number> = {
+    "00": 18,
+    "01": 14,
+    "02": 14,
+    "11": 6,
+    "13": 6,
+    "15": 6,
+    "17": 6,
+  };
+  while (cursor < raw.length) {
+    if (raw[cursor] === "\x1d") {
+      cursor += 1;
+      continue;
+    }
+    const ai2 = raw.slice(cursor, cursor + 2);
+    const fixedLen = fixedLengths[ai2];
+    if (fixedLen !== undefined) {
+      const val = raw.slice(cursor + 2, cursor + 2 + fixedLen);
+      if (val.length === fixedLen) {
+        elements.push({ ai: ai2, value: val });
+        cursor += 2 + fixedLen;
+        continue;
+      }
+      break;
+    }
+    if (ai2 === "10" || ai2 === "21" || ai2 === "22") {
+      const nextGs = raw.indexOf("\x1d", cursor + 2);
+      const end = nextGs >= 0 ? nextGs : raw.length;
+      const val = raw.slice(cursor + 2, end);
+      if (val.length > 0) {
+        elements.push({ ai: ai2, value: val });
+      }
+      cursor = end + 1;
+      continue;
+    }
+    break;
+  }
+  return elements;
+}
+
+function isValidGs1Mod10(digits: string): boolean {
+  if (!/^\d+$/.test(digits) || digits.length < 2) {
+    return false;
+  }
+  const checkDigit = Number(digits[digits.length - 1]);
+  let sum = 0;
+  let weight = 3;
+  for (let i = digits.length - 2; i >= 0; i--) {
+    sum += Number(digits[i]) * weight;
+    weight = weight === 3 ? 1 : 3;
+  }
+  const expected = (10 - (sum % 10)) % 10;
+  return checkDigit === expected;
+}
+
+function buildFakeDigitalLink(elements: Gs1ElementReport[]): string | null {
+  const gtin = elements.find((e) => e.ai === "01");
+  if (!gtin) {
+    return null;
+  }
+  const lot = elements.find((e) => e.ai === "10");
+  const serial = elements.find((e) => e.ai === "21");
+  let uri = `https://id.gs1.org/01/${encodeURIComponent(gtin.value)}`;
+  if (lot) {
+    uri += `/10/${encodeURIComponent(lot.value)}`;
+  }
+  if (serial) {
+    uri += `/21/${encodeURIComponent(serial.value)}`;
+  }
+  const queryParts = elements
+    .filter((e) => e.ai !== "01" && e.ai !== "10" && e.ai !== "21")
+    .map((e) => `${encodeURIComponent(e.ai)}=${encodeURIComponent(e.value)}`);
+  if (queryParts.length > 0) {
+    uri += `?${queryParts.join("&")}`;
+  }
+  return uri;
+}
+
 /**
  * Deterministic in-process WasmClient test double for Vitest behavioral tests.
  * Never touches real Web Workers, network, or wall-clock state.
@@ -235,36 +339,71 @@ export function createFakeWasmClient(options: FakeWasmClientOptions = {}): WasmC
         auditOptions.format === "digital_link" ||
         trimmed.startsWith("https://") ||
         trimmed.startsWith("http://");
+      const isHri =
+        auditOptions.format === "hri" || (!isDigitalLink && /^\(\d{2,4}\)/.test(trimmed));
+
       const elements = isDigitalLink
-        ? [{ ai: "01", value: "03456789012340" }]
-        : parseHriElements(trimmed);
-      const syntaxErrors =
-        elements.length === 0
-          ? [
-              {
-                kind: "EmptyOrUnrecognizedGs1",
-                ai: null,
-                offset: 0,
-                message: "No valid GS1 Application Identifiers detected",
-              },
-            ]
-          : [];
+        ? parseDigitalLinkElements(trimmed)
+        : isHri
+          ? parseHriElements(trimmed)
+          : parseRawElementString(trimmed);
+
+      const syntaxErrors: Gs1AuditReport["syntax_errors"] = [];
+      if (elements.length === 0) {
+        syntaxErrors.push({
+          kind: "EmptyOrUnrecognizedGs1",
+          ai: null,
+          offset: 0,
+          message: "No valid GS1 Application Identifiers detected",
+        });
+      }
+
+      for (const el of elements) {
+        if ((el.ai === "01" || el.ai === "02") && (el.value.length !== 14 || !isValidGs1Mod10(el.value))) {
+          syntaxErrors.push({
+            kind: "InvalidCheckDigit",
+            ai: el.ai,
+            offset: null,
+            message: `AI (${el.ai}) GTIN-14 "${el.value}" failed GS1 Modulo-10 check digit validation`,
+          });
+        }
+        if (el.ai === "00" && (el.value.length !== 18 || !isValidGs1Mod10(el.value))) {
+          syntaxErrors.push({
+            kind: "InvalidCheckDigit",
+            ai: el.ai,
+            offset: null,
+            message: `AI (00) SSCC-18 "${el.value}" failed GS1 Modulo-10 check digit validation`,
+          });
+        }
+      }
+
+      const profile = auditOptions.regulatory_profile ?? "sunrise_2027";
+      const violations: string[] = syntaxErrors.map((e) => e.message);
+
+      if (profile === "eu_battery_passport_2027" || profile === "eu_battery_passport_2027_auth_tag") {
+        if (!elements.some((e) => e.ai === "01")) {
+          violations.push("EU Battery Passport requires AI (01) GTIN-14 identifier");
+        }
+        if (!elements.some((e) => e.ai === "21")) {
+          violations.push("EU Battery Passport requires AI (21) unique serial number");
+        }
+      }
 
       return {
-        format: isDigitalLink ? "DigitalLink" : "Hri",
+        format: isDigitalLink ? "DigitalLink" : isHri ? "Hri" : "RawElementString",
         symbology: isDigitalLink ? "Gs1QrCode" : "Gs1128",
         elements,
         syntax_errors: syntaxErrors,
         relation_diagnostics: [],
         warnings: [],
         profile_result: {
-          profile: auditOptions.regulatory_profile ?? "sunrise_2027",
-          compliant: syntaxErrors.length === 0,
-          violations: syntaxErrors.map((e) => e.message),
+          profile,
+          compliant: violations.length === 0,
+          violations,
         },
         auth_tag_status: null,
         optimized: null,
-        digital_link: null,
+        digital_link: buildFakeDigitalLink(elements),
       };
     },
 
