@@ -137,7 +137,8 @@ export function StudioWorkspace({
   }, [storeApi]);
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
-    if (event.dataTransfer.types.includes("Files")) {
+    const types = event.dataTransfer?.types;
+    if (types && Array.from(types).includes("Files")) {
       event.preventDefault();
       setIsDraggingFile(true);
     }
@@ -150,12 +151,12 @@ export function StudioWorkspace({
   };
 
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
     setIsDraggingFile(false);
-    const file = event.dataTransfer.files?.[0];
+    const file = event.dataTransfer?.files?.[0];
     if (!file) {
       return;
     }
+    event.preventDefault();
     void readFileAsText(file).then((text) =>
       persistenceController.importZetikJsonText(text, file.name),
     );

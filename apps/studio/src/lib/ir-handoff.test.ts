@@ -1,19 +1,14 @@
-import { deflateRawSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { SAMPLE_LABEL_DATA, SAMPLE_LABEL_DOCUMENT } from "@zetik/wasm-client";
+import {
+  SAMPLE_LABEL_DATA,
+  SAMPLE_LABEL_DOCUMENT,
+  encodeIrHandoffFragment,
+} from "@zetik/wasm-client";
 import {
   decodeIrHandoffHash,
   encodeIrHandoffPayload,
   extractIrHashParam,
 } from "./ir-handoff.js";
-
-function toBase64UrlNode(bytes: Uint8Array): string {
-  return Buffer.from(bytes)
-    .toString("base64")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
-}
 
 describe("ir-handoff (#ir=<base64url(deflate-raw(json))>)", () => {
   it("extracts the ir parameter from URL hashes", () => {
@@ -23,11 +18,10 @@ describe("ir-handoff (#ir=<base64url(deflate-raw(json))>)", () => {
     expect(extractIrHashParam("#foo=1&ir=abc_123-XYZ&bar=2")).toBe("abc_123-XYZ");
   });
 
-  it("decodes a raw LabelDocument compressed independently with RFC 1951 deflate-raw", async () => {
-    const deflated = deflateRawSync(Buffer.from(JSON.stringify(SAMPLE_LABEL_DOCUMENT), "utf8"));
-    const hash = `#ir=${toBase64UrlNode(deflated)}`;
+  it("decodes a raw LabelDocument produced by @zetik/wasm-client encodeIrHandoffFragment", async () => {
+    const { fragment } = await encodeIrHandoffFragment(SAMPLE_LABEL_DOCUMENT);
 
-    const result = await decodeIrHandoffHash(hash);
+    const result = await decodeIrHandoffHash(fragment);
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.document).toEqual(SAMPLE_LABEL_DOCUMENT);
@@ -59,10 +53,10 @@ describe("ir-handoff (#ir=<base64url(deflate-raw(json))>)", () => {
     const corruptDeflate = await decodeIrHandoffHash("#ir=AAAA");
     expect(corruptDeflate.ok).toBe(false);
 
-    const invalidDocDeflated = deflateRawSync(
-      Buffer.from(JSON.stringify({ ir_version: "9.9", bad: true }), "utf8"),
+    const { fragment: invalidDocFragment } = await encodeIrHandoffFragment(
+      JSON.stringify({ ir_version: "9.9", bad: true }),
     );
-    const invalidDoc = await decodeIrHandoffHash(`#ir=${toBase64UrlNode(invalidDocDeflated)}`);
+    const invalidDoc = await decodeIrHandoffHash(invalidDocFragment);
     expect(invalidDoc.ok).toBe(false);
     if (!invalidDoc.ok) {
       expect(invalidDoc.error).toContain("ir_version");
