@@ -53,7 +53,7 @@ getrandom = { version = "0.4.3", default-features = false }
 ml-dsa = { version = "0.1.2", default-features = false }
 ml-kem = { version = "0.3.4", default-features = false }
 serde = { version = "1.0.219", default-features = false }
-serde_json = { version = "1.0.140", default-features = false }
+serde_json = { version = "1.0.157", default-features = false }
 sha2 = { version = "0.11.3", default-features = false }
 signature = { version = "3.0.0", default-features = false }
 slh-dsa = { version = "0.2.0", default-features = false }
