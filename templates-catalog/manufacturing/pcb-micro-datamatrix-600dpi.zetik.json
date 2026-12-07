@@ -1,0 +1,89 @@
+{
+  "ir_version": "1.0",
+  "id": "0195f2c0-7a1b-7000-8000-000000000116",
+  "canvas": {
+    "width_um": 30000,
+    "height_um": 15000,
+    "corner_radius_um": 500,
+    "gap_um": 2000,
+    "media_type": "thermal_transfer",
+    "orientation": 0
+  },
+  "variables": {
+    "board_rev": {
+      "type": "string",
+      "max_length": 16
+    },
+    "gtin": {
+      "type": "gs1_gtin14"
+    },
+    "serial": {
+      "type": "string",
+      "max_length": 16
+    }
+  },
+  "computed": {},
+  "fragments": [],
+  "translations": {},
+  "layers": [
+    {
+      "type": "shape_box",
+      "layer_id": "frame",
+      "x_um": 500,
+      "y_um": 500,
+      "width_um": 29000,
+      "height_um": 14000,
+      "stroke_um": 200,
+      "corner_radius_um": 500,
+      "filled": false
+    },
+    {
+      "type": "barcode_2d",
+      "layer_id": "dm_pcb",
+      "x_um": 1500,
+      "y_um": 1500,
+      "width_um": 12000,
+      "height_um": 12000,
+      "symbology": "gs1_datamatrix",
+      "target_module_um": 300,
+      "quiet_zone_modules": 2,
+      "rotation": 0,
+      "gs1_elements": [
+        {
+          "ai": "01",
+          "expr": "gtin"
+        },
+        {
+          "ai": "21",
+          "expr": "serial"
+        }
+      ]
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_rev",
+      "x_um": 14500,
+      "y_um": 2000,
+      "width_um": 14000,
+      "height_um": 4000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 1400,
+      "text_expr": "board_rev",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_sn",
+      "x_um": 14500,
+      "y_um": 7000,
+      "width_um": 14000,
+      "height_um": 5000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 1200,
+      "text_expr": "concat(\"SN:\", serial)",
+      "align": "left",
+      "rotation": 0
+    }
+  ]
+}

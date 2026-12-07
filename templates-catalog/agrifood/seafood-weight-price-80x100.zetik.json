@@ -1,0 +1,239 @@
+{
+  "ir_version": "1.0",
+  "id": "0195f2c0-7a1b-7000-8000-000000000109",
+  "canvas": {
+    "width_um": 80000,
+    "height_um": 100000,
+    "corner_radius_um": 2000,
+    "gap_um": 3000,
+    "media_type": "direct_thermal",
+    "orientation": 0
+  },
+  "variables": {
+    "species": {
+      "type": "string",
+      "max_length": 48
+    },
+    "fao_zone": {
+      "type": "string",
+      "max_length": 40
+    },
+    "ingredients": {
+      "type": "string",
+      "max_length": 250
+    },
+    "gtin": {
+      "type": "gs1_gtin14"
+    },
+    "net_weight_grams_gs1": {
+      "type": "string",
+      "max_length": 6
+    },
+    "weight_price": {
+      "type": "string",
+      "max_length": 32
+    },
+    "lot": {
+      "type": "string",
+      "max_length": 16
+    },
+    "exp_gs1": {
+      "type": "string",
+      "max_length": 6
+    },
+    "health_mark": {
+      "type": "string",
+      "max_length": 24
+    }
+  },
+  "computed": {},
+  "fragments": [],
+  "translations": {},
+  "layers": [
+    {
+      "type": "shape_box",
+      "layer_id": "frame",
+      "x_um": 2000,
+      "y_um": 2000,
+      "width_um": 76000,
+      "height_um": 96000,
+      "stroke_um": 350,
+      "corner_radius_um": 0,
+      "filled": false
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "title",
+      "x_um": 4000,
+      "y_um": 4000,
+      "width_um": 72000,
+      "height_um": 9000,
+      "font_family": "Inter",
+      "font_size_um": 2800,
+      "text_expr": "species",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "fao",
+      "x_um": 4000,
+      "y_um": 14000,
+      "width_um": 72000,
+      "height_um": 6000,
+      "font_family": "Liberation Sans Narrow",
+      "font_size_um": 1800,
+      "text_expr": "concat(\"CATCH ZONE: \", fao_zone)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "line",
+      "layer_id": "div_1",
+      "x1_um": 2000,
+      "y1_um": 21000,
+      "x2_um": 78000,
+      "y2_um": 21000,
+      "stroke_um": 250
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "inco_text",
+      "x_um": 4000,
+      "y_um": 23000,
+      "width_um": 48000,
+      "height_um": 22000,
+      "font_family": "Inter",
+      "font_size_um": 1600,
+      "text_expr": "ingredients",
+      "align": "left",
+      "rotation": 0,
+      "auto_shrink_min_um": 1200,
+      "inco_formatter": {
+        "language": "en",
+        "emphasis": "bold"
+      }
+    },
+    {
+      "type": "barcode_2d",
+      "layer_id": "dm_seafood",
+      "x_um": 54000,
+      "y_um": 24000,
+      "width_um": 22000,
+      "height_um": 22000,
+      "symbology": "gs1_datamatrix",
+      "target_module_um": 340,
+      "quiet_zone_modules": 2,
+      "rotation": 0,
+      "gs1_elements": [
+        {
+          "ai": "01",
+          "expr": "gtin"
+        },
+        {
+          "ai": "3103",
+          "expr": "net_weight_grams_gs1"
+        },
+        {
+          "ai": "17",
+          "expr": "exp_gs1"
+        },
+        {
+          "ai": "10",
+          "expr": "lot"
+        }
+      ]
+    },
+    {
+      "type": "line",
+      "layer_id": "div_2",
+      "x1_um": 2000,
+      "y1_um": 48000,
+      "x2_um": 78000,
+      "y2_um": 48000,
+      "stroke_um": 250
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_wp",
+      "x_um": 4000,
+      "y_um": 50000,
+      "width_um": 44000,
+      "height_um": 8000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 2000,
+      "text_expr": "weight_price",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_lot",
+      "x_um": 4000,
+      "y_um": 59000,
+      "width_um": 44000,
+      "height_um": 6000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 1600,
+      "text_expr": "concat(\"LOT: \", lot, \"  EXP: \", exp_gs1)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "shape_box",
+      "layer_id": "eu_oval",
+      "x_um": 50000,
+      "y_um": 51000,
+      "width_um": 25000,
+      "height_um": 13000,
+      "stroke_um": 300,
+      "corner_radius_um": 6500,
+      "filled": false
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "eu_oval_txt",
+      "x_um": 52000,
+      "y_um": 54000,
+      "width_um": 21000,
+      "height_um": 7000,
+      "font_family": "Liberation Sans Narrow",
+      "font_size_um": 1400,
+      "text_expr": "health_mark",
+      "align": "center",
+      "rotation": 0
+    },
+    {
+      "type": "line",
+      "layer_id": "div_3",
+      "x1_um": 2000,
+      "y1_um": 67000,
+      "x2_um": 78000,
+      "y2_um": 67000,
+      "stroke_um": 250
+    },
+    {
+      "type": "barcode_1d",
+      "layer_id": "bc_seafood",
+      "x_um": 4000,
+      "y_um": 70000,
+      "width_um": 72000,
+      "height_um": 25000,
+      "symbology": "gs1_128",
+      "target_module_um": 255,
+      "quiet_zone_modules": 10,
+      "show_human_readable": true,
+      "rotation": 0,
+      "gs1_elements": [
+        {
+          "ai": "01",
+          "expr": "gtin"
+        },
+        {
+          "ai": "10",
+          "expr": "lot"
+        }
+      ]
+    }
+  ]
+}
