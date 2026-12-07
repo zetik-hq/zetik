@@ -87,6 +87,8 @@ pub enum ValidationCode {
     UnresolvedFragments,
     /// A shape box had zero stroke and was not filled, making it invisible.
     InvisibleShapeBox,
+    /// A 2D barcode's `digital_link_domain` was empty or malformed.
+    InvalidDigitalLinkDomain,
 }
 
 /// Single geometric or regulatory diagnostic produced during document validation.
@@ -523,6 +525,17 @@ impl Validator {
                 ),
             );
         }
+
+        if let Some(domain) = layer.digital_link_domain.as_deref()
+            && let Err(reason) = validate_digital_link_domain(domain)
+        {
+            self.push_error(
+                ValidationCode::InvalidDigitalLinkDomain,
+                layer_id,
+                format!("{layer_path}.digital_link_domain"),
+                format!("invalid digital_link_domain {domain:?}: {reason}"),
+            );
+        }
     }
 
     fn validate_shape_box(
@@ -732,6 +745,104 @@ impl Validator {
             );
         }
     }
+}
+
+/// Maximum DNS hostname length in ASCII bytes per RFC 1035 / RFC 1123.
+const MAX_DNS_HOSTNAME_LEN: usize = 253;
+
+/// Maximum DNS label length in ASCII bytes per RFC 1035.
+const MAX_DNS_LABEL_LEN: usize = 63;
+
+/// Minimum DNS top-level domain label length in ASCII bytes per ICANN / RFC 1123.
+const MIN_DNS_TLD_LEN: usize = 2;
+
+fn validate_digital_link_domain(raw: &str) -> Result<(), &'static str> {
+    if raw.is_empty() {
+        return Err("domain must not be empty");
+    }
+    if raw
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_ascii_control())
+    {
+        return Err("domain must not contain whitespace or control characters");
+    }
+
+    let authority = if let Some((scheme, rest)) = raw.split_once("://") {
+        if scheme != "https" && scheme != "http" {
+            return Err("scheme must be lowercase 'https://' or 'http://'");
+        }
+        rest
+    } else {
+        raw
+    };
+
+    if authority.is_empty() {
+        return Err("host must not be empty");
+    }
+    if authority
+        .bytes()
+        .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b'\\'))
+    {
+        return Err("domain must not include userinfo, path, query, or fragment");
+    }
+
+    let host = match authority.split_once(':') {
+        Some((host_part, port_part)) => {
+            validate_port(port_part)?;
+            host_part
+        }
+        None => authority,
+    };
+
+    validate_dns_hostname(host)
+}
+
+fn validate_port(port: &str) -> Result<(), &'static str> {
+    if port.is_empty() {
+        return Err("port must not be empty");
+    }
+    if port.starts_with('0') || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("port must be an integer between 1 and 65535 without leading zeros");
+    }
+    let parsed = port
+        .parse::<u16>()
+        .map_err(|_| "port must be an integer between 1 and 65535")?;
+    if parsed == 0 {
+        return Err("port must be between 1 and 65535");
+    }
+    Ok(())
+}
+
+fn validate_dns_hostname(host: &str) -> Result<(), &'static str> {
+    if host.is_empty() || host.len() > MAX_DNS_HOSTNAME_LEN {
+        return Err("host length must be between 1 and 253 bytes");
+    }
+    if !host.contains('.') {
+        return Err("host must be a fully qualified domain name with at least two labels");
+    }
+
+    let mut last_label = "";
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > MAX_DNS_LABEL_LEN {
+            return Err("each DNS label must be between 1 and 63 bytes");
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return Err("DNS labels must not start or end with a hyphen");
+        }
+        if !label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err("DNS labels must contain only ASCII letters, digits, or hyphens");
+        }
+        last_label = label;
+    }
+
+    if last_label.len() < MIN_DNS_TLD_LEN || last_label.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("top-level domain must be at least 2 characters and not all numeric");
+    }
+
+    Ok(())
 }
 
 const fn oriented_dimensions(

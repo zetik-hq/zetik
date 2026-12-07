@@ -812,6 +812,11 @@ dependencies = [
 [[package]]
 name = "zetik-gs1"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror",
+ "zetik-crypto",
+]
 
 [[package]]
 name = "zetik-hub"

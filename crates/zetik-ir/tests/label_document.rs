@@ -367,6 +367,7 @@ fn sample_text_and_barcode_layers() -> Vec<Layer> {
             symbology: Barcode2dSymbology::Gs1DigitalLinkQr,
             target_module_um: 500,
             quiet_zone_modules: 4,
+            digital_link_domain: None,
             data_expr: None,
             gs1_elements: vec![Gs1Element {
                 ai: "01".to_owned(),
@@ -652,6 +653,7 @@ fn wire_json_uses_normative_snake_case_tags() {
                 symbology: Barcode2dSymbology::Gs1DataMatrix,
                 target_module_um: 400,
                 quiet_zone_modules: 1,
+                digital_link_domain: None,
                 data_expr: None,
                 gs1_elements: Vec::new(),
                 rotation: Orientation::Deg0,

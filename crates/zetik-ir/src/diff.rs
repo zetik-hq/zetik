@@ -1159,6 +1159,13 @@ fn diff_barcode_2d_layer(
     diff_option_string(
         entries,
         s,
+        format!("{base_path}.digital_link_domain"),
+        old.digital_link_domain.clone(),
+        new.digital_link_domain.clone(),
+    );
+    diff_option_string(
+        entries,
+        s,
         format!("{base_path}.data_expr"),
         old.data_expr.clone(),
         new.data_expr.clone(),
