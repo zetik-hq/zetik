@@ -1,0 +1,113 @@
+{
+  "ir_version": "1.0",
+  "id": "0195f2c0-7a1b-7000-8000-000000000106",
+  "canvas": {
+    "width_um": 80000,
+    "height_um": 50000,
+    "corner_radius_um": 2000,
+    "gap_um": 3000,
+    "media_type": "direct_thermal",
+    "orientation": 0
+  },
+  "variables": {
+    "item_name": {
+      "type": "string",
+      "max_length": 40
+    },
+    "price_eur": {
+      "type": "string",
+      "max_length": 12
+    },
+    "ean13_code": {
+      "type": "string",
+      "max_length": 13
+    },
+    "gtin14_code": {
+      "type": "gs1_gtin14"
+    }
+  },
+  "computed": {},
+  "fragments": [],
+  "translations": {},
+  "layers": [
+    {
+      "type": "shape_box",
+      "layer_id": "frame",
+      "x_um": 2000,
+      "y_um": 2000,
+      "width_um": 76000,
+      "height_um": 46000,
+      "stroke_um": 300,
+      "corner_radius_um": 0,
+      "filled": false
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hdr_item",
+      "x_um": 4000,
+      "y_um": 4000,
+      "width_um": 46000,
+      "height_um": 9000,
+      "font_family": "Inter",
+      "font_size_um": 2400,
+      "text_expr": "item_name",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hdr_price",
+      "x_um": 52000,
+      "y_um": 4000,
+      "width_um": 24000,
+      "height_um": 9000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 2600,
+      "text_expr": "concat(price_eur, \" EUR\")",
+      "align": "right",
+      "rotation": 0
+    },
+    {
+      "type": "line",
+      "layer_id": "div_1",
+      "x1_um": 2000,
+      "y1_um": 14000,
+      "x2_um": 78000,
+      "y2_um": 14000,
+      "stroke_um": 250
+    },
+    {
+      "type": "barcode_1d",
+      "layer_id": "bc_ean13",
+      "x_um": 4000,
+      "y_um": 18000,
+      "width_um": 46000,
+      "height_um": 26000,
+      "symbology": "ean13",
+      "target_module_um": 340,
+      "quiet_zone_modules": 11,
+      "show_human_readable": true,
+      "rotation": 0,
+      "data_expr": "ean13_code"
+    },
+    {
+      "type": "barcode_2d",
+      "layer_id": "qr_sunrise",
+      "x_um": 52000,
+      "y_um": 17000,
+      "width_um": 24000,
+      "height_um": 24000,
+      "symbology": "gs1_digital_link_qr",
+      "target_module_um": 425,
+      "quiet_zone_modules": 4,
+      "rotation": 0,
+      "digital_link_domain": "https://id.zetik.io",
+      "gs1_elements": [
+        {
+          "ai": "01",
+          "expr": "gtin14_code"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,980 @@
+{
+  "schema_version": "1.0",
+  "catalog_id": "zetik-industrial-25",
+  "families": [
+    {
+      "id": "logistics",
+      "title": {
+        "en": "Logistics, Retail & Transport",
+        "fr": "Logistique, Retail & Transport"
+      },
+      "description": {
+        "en": "GS1 A5 pallets, homogeneous cases, cross-docking pagination, carrier parcels, and retail shelf labels.",
+        "fr": "Palettes GS1 A5, cartons homogenes, cross-docking pagine, colis transporteurs et etiquettes retail."
+      }
+    },
+    {
+      "id": "agrifood",
+      "title": {
+        "en": "Agri-Food, Wine & Fresh Produce",
+        "fr": "Agroalimentaire, Vins & Produits Frais"
+      },
+      "description": {
+        "en": "EU INCO 1169/2011 allergen-highlighted weight-price labels, EU Wine QR e-labels, cold-chain, and fresh produce.",
+        "fr": "Etiquettes poids-prix UE INCO 1169/2011 avec allergenes en gras, e-etiquettes vins QR, surgele et primeurs."
+      }
+    },
+    {
+      "id": "manufacturing",
+      "title": {
+        "en": "Discrete Manufacturing, Automotive & Battery DPP",
+        "fr": "Industrie Manufacturiere, Automobile & Batterie DPP"
+      },
+      "description": {
+        "en": "GALIA/VDA 4994 automotive masters, EU Battery Digital Product Passport 2027 rating plates, and 600 dpi PCB micro-DataMatrix.",
+        "fr": "Etiquettes automobiles GALIA/VDA 4994, passeports batterie UE 2027 et micro-DataMatrix PCB 600 dpi."
+      }
+    },
+    {
+      "id": "chemicals-healthcare",
+      "title": {
+        "en": "Chemicals & Healthcare",
+        "fr": "Chimie & Sante"
+      },
+      "description": {
+        "en": "Bicolor red/black GHS/CLP hazard labels (drum, jerrycan, bottle), EU MDR/FDA UDI medical devices, and serialized pharma.",
+        "fr": "Etiquettes bicolores GHS/CLP (fut, bidon, flacon), dispositifs medicaux UDI UE MDR/FDA et pharmacie serialisee."
+      }
+    }
+  ],
+  "templates": [
+    {
+      "id": "logistics-gs1-a5-pallet",
+      "family": "logistics",
+      "path": "logistics/gs1-a5-pallet.zetik.json",
+      "title": {
+        "en": "GS1 A5 Pallet Label (SSCC-18)",
+        "fr": "Etiquette Palette GS1 A5 (SSCC-18)"
+      },
+      "description": {
+        "en": "Standard GS1 Logistics A5 pallet label with SSCC-18, trade item GTIN, batch, and case count.",
+        "fr": "Etiquette logistique palette GS1 A5 avec SSCC-18, GTIN contenu, lot et nombre de colis."
+      },
+      "width_mm": 148,
+      "height_mm": 210,
+      "target_dpi": 300,
+      "regulatory_profile": "gs1_logistics_a5",
+      "audit_regulatory_profile": null,
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "gs1-128",
+        "sscc",
+        "a5",
+        "pallet",
+        "logistics"
+      ],
+      "sample_data": {
+        "shipper_name": "ZETIK DISTRIBUTION EUROPE SAS",
+        "ship_to": "PLATEFORME CARREFOUR LYON-EST - QUAI 14",
+        "sscc": "337601234500000127",
+        "content_gtin": "13760123450017",
+        "batch_lot": "LOT26A041",
+        "case_count": "48",
+        "best_before_gs1": "271231"
+      }
+    },
+    {
+      "id": "logistics-case-gs1-128",
+      "family": "logistics",
+      "path": "logistics/case-gs1-128.zetik.json",
+      "title": {
+        "en": "Homogeneous Case / Carton (GS1-128)",
+        "fr": "Carton Homogene (GS1-128)"
+      },
+      "description": {
+        "en": "Standard 100x150 mm master carton label combining GS1-128 linear barcode and Sunrise 2027 GS1 DataMatrix.",
+        "fr": "Etiquette carton standard 100x150 mm combinant code-barres GS1-128 et DataMatrix GS1 Sunrise 2027."
+      },
+      "width_mm": 100,
+      "height_mm": 150,
+      "target_dpi": 300,
+      "regulatory_profile": "gs1_sunrise_2027",
+      "audit_regulatory_profile": null,
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "gs1-128",
+        "gs1-datamatrix",
+        "case",
+        "carton"
+      ],
+      "sample_data": {
+        "product_name": "EXTRA VIRGIN OLIVE OIL 12x750ML",
+        "sku": "EVOO-12-750",
+        "gtin": "13760123450109",
+        "lot": "L2612A",
+        "expiry_gs1": "280630",
+        "units_per_case": 12
+      }
+    },
+    {
+      "id": "logistics-case-itf14",
+      "family": "logistics",
+      "path": "logistics/case-itf14.zetik.json",
+      "title": {
+        "en": "Corrugated Outer Case (ITF-14)",
+        "fr": "Carton Ondule Externe (ITF-14)"
+      },
+      "description": {
+        "en": "High-contrast 203 dpi corrugated carton label with wide-module ITF-14 GTIN-14 and GS1-128 batch tracking.",
+        "fr": "Etiquette carton ondule 203 dpi haute lisibilite avec ITF-14 large module et suivi de lot GS1-128."
+      },
+      "width_mm": 100,
+      "height_mm": 150,
+      "target_dpi": 203,
+      "regulatory_profile": "gs1_itf14_case",
+      "audit_regulatory_profile": null,
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "itf14",
+        "gs1-128",
+        "corrugated",
+        "case"
+      ],
+      "sample_data": {
+        "brand": "ATELIER PROVENCE",
+        "description": "MINERAL WATER SPARKLING 24x500ML",
+        "gtin": "13760123450208",
+        "lot": "B26490",
+        "gross_weight_kg": "13.4"
+      }
+    },
+    {
+      "id": "logistics-cross-dock-pallet",
+      "family": "logistics",
+      "path": "logistics/cross-dock-pallet.zetik.json",
+      "title": {
+        "en": "Cross-Docking Heterogeneous Pallet (Paginated)",
+        "fr": "Palette Heterogene Cross-Docking (Paginee)"
+      },
+      "description": {
+        "en": "Multi-SKU cross-docking pallet manifest with automatic sequential dynamic_table pagination and SSCC-18.",
+        "fr": "Manifeste palette cross-docking multi-references avec pagination sequentielle automatique et SSCC-18."
+      },
+      "width_mm": 148,
+      "height_mm": 210,
+      "target_dpi": 300,
+      "regulatory_profile": "gs1_cross_dock_pallet",
+      "audit_regulatory_profile": null,
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "cross-dock",
+        "paginated",
+        "dynamic-table",
+        "sscc",
+        "a5"
+      ],
+      "sample_data": {
+        "hub_route": "PARIS-NORD -> LILLE-HUB",
+        "dock_door": "B12",
+        "sscc": "337601234500009915",
+        "order_ref": "PO-2026-88412",
+        "line_items": [
+          {
+            "sku": "SKU-1001",
+            "desc": "Organic Flour T65 25kg",
+            "lot": "L26A1",
+            "qty": "10"
+          },
+          {
+            "sku": "SKU-1002",
+            "desc": "Sea Salt Fine 10kg",
+            "lot": "L26A2",
+            "qty": "8"
+          },
+          {
+            "sku": "SKU-1003",
+            "desc": "Olive Oil Can 5L",
+            "lot": "L26B4",
+            "qty": "12"
+          },
+          {
+            "sku": "SKU-1004",
+            "desc": "Cane Sugar 20kg",
+            "lot": "L26C1",
+            "qty": "6"
+          },
+          {
+            "sku": "SKU-1005",
+            "desc": "Tomato Puree 6x3kg",
+            "lot": "L26C9",
+            "qty": "15"
+          },
+          {
+            "sku": "SKU-1006",
+            "desc": "Durum Pasta 12x1kg",
+            "lot": "L26D2",
+            "qty": "20"
+          }
+        ]
+      }
+    },
+    {
+      "id": "logistics-parcel-shipping",
+      "family": "logistics",
+      "path": "logistics/parcel-shipping.zetik.json",
+      "title": {
+        "en": "Carrier Parcel Shipping Label (4x6 in)",
+        "fr": "Etiquette Colis Transporteur (100x150 mm)"
+      },
+      "description": {
+        "en": "Express carrier 100x150 mm parcel label with routing postal code AI 420, SSCC-18, and tracking Digital Link QR.",
+        "fr": "Etiquette colis express 100x150 mm avec code postal AI 420, SSCC-18 et QR de suivi GS1 Digital Link."
+      },
+      "width_mm": 100,
+      "height_mm": 150,
+      "target_dpi": 203,
+      "regulatory_profile": "gs1_sunrise_2027",
+      "audit_regulatory_profile": "sunrise_2027",
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "parcel",
+        "shipping",
+        "sscc",
+        "digital-link",
+        "4x6"
+      ],
+      "sample_data": {
+        "carrier": "CHRONO INDUS",
+        "recipient": "ATELIER MECANIQUE DU RHONE",
+        "address": "18 RUE AMPERE, 69007 LYON, FR",
+        "postal_code": "69007",
+        "sscc": "337601234500004569",
+        "gtin": "03760123450508",
+        "parcel_seq": "1 / 3"
+      }
+    },
+    {
+      "id": "logistics-retail-ean13-shelf",
+      "family": "logistics",
+      "path": "logistics/retail-ean13-shelf.zetik.json",
+      "title": {
+        "en": "Retail Trade Item (EAN-13 + Sunrise 2027 QR)",
+        "fr": "Article Retail (EAN-13 + QR Sunrise 2027)"
+      },
+      "description": {
+        "en": "Dual-marking retail label pairing legacy POS EAN-13 with a GS1 Digital Link QR code for Sunrise 2027 transition.",
+        "fr": "Etiquette retail double marquage associant EAN-13 caisse et QR GS1 Digital Link pour la transition Sunrise 2027."
+      },
+      "width_mm": 80,
+      "height_mm": 50,
+      "target_dpi": 300,
+      "regulatory_profile": "gs1_sunrise_2027",
+      "audit_regulatory_profile": "sunrise_2027",
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "ean13",
+        "sunrise-2027",
+        "digital-link",
+        "retail"
+      ],
+      "sample_data": {
+        "item_name": "ESPRESSO BEANS 500G",
+        "price_eur": "12.90",
+        "ean13_code": "3760123450607",
+        "gtin14_code": "03760123450607"
+      }
+    },
+    {
+      "id": "logistics-warehouse-bin-location",
+      "family": "logistics",
+      "path": "logistics/warehouse-bin-location.zetik.json",
+      "title": {
+        "en": "Warehouse Rack & Bin Location",
+        "fr": "Emplacement Rack & Allees Entrepot"
+      },
+      "description": {
+        "en": "High-contrast WMS rack location label with large human-readable bay code, Code 128, and quick-scan QR.",
+        "fr": "Etiquette emplacement WMS haute lisibilite avec code allee geant, Code 128 et QR de scan rapide."
+      },
+      "width_mm": 100,
+      "height_mm": 50,
+      "target_dpi": 203,
+      "regulatory_profile": "wms_warehouse_location",
+      "audit_regulatory_profile": null,
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "warehouse",
+        "wms",
+        "code128",
+        "qr",
+        "location"
+      ],
+      "sample_data": {
+        "zone_label": "AMBIENT PICK ZONE A",
+        "bin_code": "A04-12-B2",
+        "check_digits": "74"
+      }
+    },
+    {
+      "id": "agrifood-fresh-weight-price-60x80",
+      "family": "agrifood",
+      "path": "agrifood/fresh-weight-price-60x80.zetik.json",
+      "title": {
+        "en": "Fresh Deli Weight-Price (60x80 mm, EU INCO)",
+        "fr": "Frais / Traiteur Poids-Prix (60x80 mm, UE INCO)"
+      },
+      "description": {
+        "en": "Variable weight-price fresh food label with EU INCO 1169/2011 14-allergen auto-bolding, EU oval health mark, DLC formula, and Sunrise 2027 GS1 DataMatrix.",
+        "fr": "Etiquette poids-prix produits frais avec allergenes UE INCO 1169/2011 en gras auto, marque ovale UE, formule DLC et DataMatrix GS1 Sunrise 2027."
+      },
+      "width_mm": 60,
+      "height_mm": 80,
+      "target_dpi": 300,
+      "regulatory_profile": "eu_inco_1169_2011",
+      "audit_regulatory_profile": null,
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "inco-1169",
+        "allergens",
+        "weight-price",
+        "dlc",
+        "gs1-datamatrix"
+      ],
+      "sample_data": {
+        "product_title": "QUICHE LORRAINE FRAICHE",
+        "ingredients": "Farine de ble, creme fraiche (lait), oeufs frais, lardons fumes, beurre, sel.",
+        "gtin": "03760123450805",
+        "net_weight_grams_gs1": "000420",
+        "net_weight_display": "0.420 kg",
+        "price_display": "6.85 EUR",
+        "lot": "QL2649",
+        "dlc_gs1": "261214",
+        "health_mark": "FR 69.123.001 CE"
+      }
+    },
+    {
+      "id": "agrifood-seafood-weight-price-80x100",
+      "family": "agrifood",
+      "path": "agrifood/seafood-weight-price-80x100.zetik.json",
+      "title": {
+        "en": "Seafood Weight-Price (80x100 mm, EU INCO)",
+        "fr": "Maree / Poissonnerie Poids-Prix (80x100 mm)"
+      },
+      "description": {
+        "en": "Seafood catch-area variable weight label with EU INCO allergen emphasis, FAO zone, EU health mark, GS1 DataMatrix, and GS1-128.",
+        "fr": "Etiquette maree poids variable avec allergenes UE INCO, zone FAO, marque ovale UE, DataMatrix GS1 et GS1-128."
+      },
+      "width_mm": 80,
+      "height_mm": 100,
+      "target_dpi": 300,
+      "regulatory_profile": "eu_inco_1169_2011",
+      "audit_regulatory_profile": null,
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "seafood",
+        "inco-1169",
+        "fao",
+        "gs1-datamatrix",
+        "gs1-128"
+      ],
+      "sample_data": {
+        "species": "ATLANTIC SALMON FILLET (Salmo salar)",
+        "fao_zone": "FAO 27 - North-East Atlantic",
+        "ingredients": "Ingredients: Fresh Atlantic salmon (fish), sea salt. May contain traces of crustaceans and molluscs.",
+        "gtin": "03760123450904",
+        "net_weight_grams_gs1": "000650",
+        "weight_price": "0.650 kg  |  18.90 EUR",
+        "lot": "MAR2612",
+        "exp_gs1": "261212",
+        "health_mark": "FR 29.019.004 CE"
+      }
+    },
+    {
+      "id": "agrifood-wine-eu-qr-back",
+      "family": "agrifood",
+      "path": "agrifood/wine-eu-qr-back.zetik.json",
+      "title": {
+        "en": "EU Wine & Spirits E-Label Back Label (QR)",
+        "fr": "Contre-Etiquette Vin UE E-Label (QR)"
+      },
+      "description": {
+        "en": "EU Regulation 2021/2117 wine back label with mandatory energy value, sulfite INCO bolding, and GS1 Digital Link QR.",
+        "fr": "Contre-etiquette vin Reglement UE 2021/2117 avec valeur energetique, sulfites en gras INCO et QR GS1 Digital Link."
+      },
+      "width_mm": 70,
+      "height_mm": 90,
+      "target_dpi": 300,
+      "regulatory_profile": "eu_wine_2021_2117",
+      "audit_regulatory_profile": "sunrise_2027",
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "wine",
+        "eu-2021-2117",
+        "digital-link",
+        "inco-1169"
+      ],
+      "sample_data": {
+        "cuvee": "CHATEAU BELLEVUE 2024",
+        "appellation": "AOP COTES DU RHONE VILLAGES",
+        "energy_100ml": "315 kJ / 76 kcal per 100ml",
+        "allergens_text": "Contient des sulfites. Produit de France.",
+        "abv_volume": "13.5% vol.  750 ml",
+        "gtin": "03760123451000",
+        "lot": "24CR08"
+      }
+    },
+    {
+      "id": "agrifood-wine-carton-6-bottles",
+      "family": "agrifood",
+      "path": "agrifood/wine-carton-6-bottles.zetik.json",
+      "title": {
+        "en": "Wine & Spirits 6-Bottle Export Carton",
+        "fr": "Carton Export Vin 6 Bouteilles"
+      },
+      "description": {
+        "en": "Export wine carton label combining GS1-128 case identification, vintage/lot metadata, and GS1 Digital Link QR.",
+        "fr": "Etiquette carton export vin combinant GS1-128, millesime/lot et QR GS1 Digital Link."
+      },
+      "width_mm": 100,
+      "height_mm": 150,
+      "target_dpi": 300,
+      "regulatory_profile": "gs1_sunrise_2027",
+      "audit_regulatory_profile": "sunrise_2027",
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "wine",
+        "carton",
+        "gs1-128",
+        "digital-link"
+      ],
+      "sample_data": {
+        "estate": "DOMAINE DES ROCHES BLANCHES",
+        "cuvee": "SANCERRE BLANC 2025 - EXPORT",
+        "format_str": "6 x 750 ml  |  13.0% vol.",
+        "gtin": "13760123451106",
+        "lot": "L25SB14"
+      }
+    },
+    {
+      "id": "agrifood-frozen-cold-chain",
+      "family": "agrifood",
+      "path": "agrifood/frozen-cold-chain.zetik.json",
+      "title": {
+        "en": "Frozen & Cold-Chain Traceability (EU INCO)",
+        "fr": "Surgele & Chaine du Froid (UE INCO)"
+      },
+      "description": {
+        "en": "Sub-zero cold-chain label with freezing date AI 11, expiry AI 17, EU INCO allergen bolding, and GS1 DataMatrix.",
+        "fr": "Etiquette surgele chaine du froid avec date de congelation AI 11, DDM AI 17, allergenes UE INCO et DataMatrix GS1."
+      },
+      "width_mm": 100,
+      "height_mm": 70,
+      "target_dpi": 300,
+      "regulatory_profile": "eu_inco_1169_2011",
+      "audit_regulatory_profile": null,
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "frozen",
+        "cold-chain",
+        "inco-1169",
+        "gs1-datamatrix"
+      ],
+      "sample_data": {
+        "product": "CROISSANTS PUR BEURRE SURGELES",
+        "storage_temp": "-18 C MAX",
+        "ingredients": "Farine de ble, beurre 24% (lait), eau, levure, sucre, oeufs, sel.",
+        "gtin": "03760123451208",
+        "prod_date_gs1": "261201",
+        "exp_date_gs1": "271201",
+        "lot": "FZ2612A"
+      }
+    },
+    {
+      "id": "agrifood-produce-crate-gs1",
+      "family": "agrifood",
+      "path": "agrifood/produce-crate-gs1.zetik.json",
+      "title": {
+        "en": "Fresh Produce Crate (Origin & Traceability)",
+        "fr": "Caisse Primeurs (Origine & Tracabilite)"
+      },
+      "description": {
+        "en": "Fresh fruit and vegetable crate label with ISO numeric country of origin AI 422, grower ID, GS1-128, and Digital Link QR.",
+        "fr": "Etiquette caisse fruits et legumes avec pays d'origine AI 422, producteur, GS1-128 et QR Digital Link."
+      },
+      "width_mm": 100,
+      "height_mm": 100,
+      "target_dpi": 203,
+      "regulatory_profile": "gs1_sunrise_2027",
+      "audit_regulatory_profile": "sunrise_2027",
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "produce",
+        "origin",
+        "gs1-128",
+        "digital-link"
+      ],
+      "sample_data": {
+        "commodity": "APPLES PINK LADY - CAT I",
+        "variety_caliber": "CAL 75/80  |  NET 12 KG",
+        "origin_label": "FRANCE (250)",
+        "origin_iso_num": "250",
+        "gtin": "13760123451304",
+        "lot": "VERG2649"
+      }
+    },
+    {
+      "id": "manufacturing-galia-odette-vda4994",
+      "family": "manufacturing",
+      "path": "manufacturing/galia-odette-vda4994.zetik.json",
+      "title": {
+        "en": "GALIA / ODETTE & VDA 4994 Automotive Master",
+        "fr": "Etiquette Automobile GALIA / ODETTE & VDA 4994"
+      },
+      "description": {
+        "en": "Landscape A5 automotive tier-1 master label following VDA 4994 / GALIA ODETTE grid with part, quantity, supplier, and 2D traceability.",
+        "fr": "Etiquette A5 paysage equipementier automobile VDA 4994 / GALIA ODETTE avec reference piece, quantite, fournisseur et tracabilite 2D."
+      },
+      "width_mm": 210,
+      "height_mm": 148,
+      "target_dpi": 300,
+      "regulatory_profile": "vda_4994_galia",
+      "audit_regulatory_profile": null,
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "vda-4994",
+        "galia",
+        "odette",
+        "automotive",
+        "a5-landscape"
+      ],
+      "sample_data": {
+        "receiver": "STELLANTIS SOCHAUX PLANT 04",
+        "dock_gate": "G-14B",
+        "part_number": "9842105580",
+        "quantity": "240",
+        "supplier_id": "SUP90412",
+        "serial_pkg": "2600048192",
+        "gtin": "03760123451406"
+      }
+    },
+    {
+      "id": "manufacturing-eu-battery-dpp-2027",
+      "family": "manufacturing",
+      "path": "manufacturing/eu-battery-dpp-2027.zetik.json",
+      "title": {
+        "en": "EU Battery Digital Product Passport 2027",
+        "fr": "Passeport Numerique Batterie UE 2027"
+      },
+      "description": {
+        "en": "EU Battery Regulation 2023/1542 rating plate with GS1 Digital Link QR, unit serial AI 21, and KMAC256 anti-counterfeit auth tag slot AI 91.",
+        "fr": "Plaque signaletique Reglement Batterie UE 2023/1542 avec QR GS1 Digital Link, numero de serie AI 21 et slot KMAC256 AI 91."
+      },
+      "width_mm": 100,
+      "height_mm": 60,
+      "target_dpi": 300,
+      "regulatory_profile": "eu_battery_passport_2027",
+      "audit_regulatory_profile": "eu_battery_passport_2027_auth_tag",
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "battery-dpp",
+        "eu-2023-1542",
+        "digital-link",
+        "kmac256",
+        "ai-91"
+      ],
+      "sample_data": {
+        "manufacturer": "VOLTA CELL INDUSTRIES SAS",
+        "model_code": "VCI-LFP-48V100",
+        "chemistry": "LiFePO4",
+        "nominal_specs": "51.2V  100Ah  5.12kWh",
+        "carbon_footprint": "62 kg CO2e/kWh (Class B)",
+        "gtin": "03760123451505",
+        "serial": "BAT27FR00094812",
+        "auth_tag_91": "K9F4A2C8E1B703D5"
+      }
+    },
+    {
+      "id": "manufacturing-pcb-micro-datamatrix-600dpi",
+      "family": "manufacturing",
+      "path": "manufacturing/pcb-micro-datamatrix-600dpi.zetik.json",
+      "title": {
+        "en": "Electronics / PCB Micro-DataMatrix (600 dpi)",
+        "fr": "Electronique / PCB Micro-DataMatrix (600 dpi)"
+      },
+      "description": {
+        "en": "Ultra-compact 30x15 mm 600 dpi polyimide PCB traceability label with high-density GS1 DataMatrix and serial HRI.",
+        "fr": "Etiquette PCB polyimide 30x15 mm 600 dpi haute densite avec micro-DataMatrix GS1 et numero de serie."
+      },
+      "width_mm": 30,
+      "height_mm": 15,
+      "target_dpi": 600,
+      "regulatory_profile": "ipc_7061_pcb_600dpi",
+      "audit_regulatory_profile": null,
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "600dpi",
+        "pcb",
+        "electronics",
+        "gs1-datamatrix",
+        "micro"
+      ],
+      "sample_data": {
+        "board_rev": "MCU-480 REV.C",
+        "gtin": "03760123451604",
+        "serial": "P2609412A"
+      }
+    },
+    {
+      "id": "manufacturing-industrial-asset-plate",
+      "family": "manufacturing",
+      "path": "manufacturing/industrial-asset-plate.zetik.json",
+      "title": {
+        "en": "Industrial Asset & Serial Rating Plate",
+        "fr": "Plaque Signaletique Machine & Actif"
+      },
+      "description": {
+        "en": "Durable thermal-transfer equipment rating plate with CE electrical specs, Code 128 serial, and Sunrise 2027 service QR.",
+        "fr": "Plaque transfert thermique durable avec caracteristiques CE, numero de serie Code 128 et QR SAV Sunrise 2027."
+      },
+      "width_mm": 100,
+      "height_mm": 50,
+      "target_dpi": 300,
+      "regulatory_profile": "ce_machinery_2006_42",
+      "audit_regulatory_profile": "sunrise_2027",
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "asset",
+        "rating-plate",
+        "code128",
+        "digital-link",
+        "ce"
+      ],
+      "sample_data": {
+        "manufacturer": "ZETIK AUTOMATION GMBH",
+        "model": "ZA-DRIVE-400",
+        "elec_rating": "400V~ 3ph 50/60Hz 12A 5.5kW",
+        "gtin": "03760123451703",
+        "serial": "SN2026-004819"
+      }
+    },
+    {
+      "id": "manufacturing-wire-cable-spool",
+      "family": "manufacturing",
+      "path": "manufacturing/wire-cable-spool.zetik.json",
+      "title": {
+        "en": "Cable & Wire Spool Traceability",
+        "fr": "Etiquette Bobine Cable & Fil"
+      },
+      "description": {
+        "en": "Industrial wire and cable reel label with GS1 length measure AI 3110, batch traceability, GS1-128, and DataMatrix.",
+        "fr": "Etiquette touret/bobine cable industriel avec longueur GS1 AI 3110, lot, GS1-128 et DataMatrix."
+      },
+      "width_mm": 100,
+      "height_mm": 70,
+      "target_dpi": 300,
+      "regulatory_profile": "gs1_industrial_reel",
+      "audit_regulatory_profile": null,
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "cable",
+        "spool",
+        "gs1-128",
+        "gs1-datamatrix"
+      ],
+      "sample_data": {
+        "cable_spec": "H07RN-F 5G6.0mm2 HEAVY RUBBER",
+        "length_m_display": "500 m",
+        "length_gs1": "000500",
+        "gtin": "03760123451802",
+        "lot": "CBL2612"
+      }
+    },
+    {
+      "id": "manufacturing-ev-battery-module-dpp",
+      "family": "manufacturing",
+      "path": "manufacturing/ev-battery-module-dpp.zetik.json",
+      "title": {
+        "en": "EV Battery Module Passport (High-Voltage)",
+        "fr": "Passeport Module Batterie VE (Haute Tension)"
+      },
+      "description": {
+        "en": "High-voltage EV battery module passport with Digital Link QR (AI 01/21/91), secondary GS1 DataMatrix, and safety warnings.",
+        "fr": "Passeport module batterie VE haute tension avec QR Digital Link (AI 01/21/91), DataMatrix GS1 secondaire et consignes securite."
+      },
+      "width_mm": 100,
+      "height_mm": 80,
+      "target_dpi": 300,
+      "regulatory_profile": "eu_battery_passport_2027",
+      "audit_regulatory_profile": "eu_battery_passport_2027_auth_tag",
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "ev-battery",
+        "battery-dpp",
+        "digital-link",
+        "gs1-datamatrix",
+        "ai-91"
+      ],
+      "sample_data": {
+        "module_name": "EV HV MODULE NMC-811  800V ARCHITECTURE",
+        "hv_warning": "DANGER: HIGH VOLTAGE 400V DC - ISOLATE",
+        "elec_rating": "44.4V  120Ah  5.33kWh  32kg",
+        "gtin": "03760123451901",
+        "serial": "EVM27DE0081924",
+        "auth_tag_91": "A7C2E904B1F8D362"
+      }
+    },
+    {
+      "id": "chemicals-ghs-clp-drum-200l",
+      "family": "chemicals-healthcare",
+      "path": "chemicals-healthcare/ghs-clp-drum-200l.zetik.json",
+      "title": {
+        "en": "GHS/CLP Bicolor 200 L Industrial Drum",
+        "fr": "Etiquette Bicolore GHS/CLP Fut 200 L"
+      },
+      "description": {
+        "en": "A5 bicolor red/black GHS/CLP Regulation 1272/2008 chemical drum label with UFI, UN code, H/P hazard statements, and GS1-128.",
+        "fr": "Etiquette A5 bicolore rouge/noir GHS/CLP Reglement 1272/2008 pour fut 200 L avec UFI, code ONU, phrases H/P et GS1-128."
+      },
+      "width_mm": 148,
+      "height_mm": 210,
+      "target_dpi": 300,
+      "regulatory_profile": "ghs_clp_1272_2008",
+      "audit_regulatory_profile": null,
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "ghs",
+        "clp",
+        "bicolor",
+        "drum-200l",
+        "chemicals"
+      ],
+      "sample_data": {
+        "substance_name": "ISOPROPYL ALCOHOL 99.9% (200 L DRUM)",
+        "un_ufi": "UN 1219  |  CAS 67-63-0  |  UFI: 7H30-G09A-R00X-9K42",
+        "signal_word": "DANGER",
+        "h_phrases": "H225: Highly flammable liquid and vapour. H319: Causes serious eye irritation. H336: May cause drowsiness or dizziness.",
+        "p_phrases": "P210: Keep away from heat, sparks, open flames. P280: Wear protective gloves and eye protection. P305+P351+P338: Rinse cautiously with water.",
+        "supplier_info": "CHEMTECH EUROPE SAS - 69190 SAINT-FONS, FRANCE - TEL +33 4 72 00 00 00",
+        "gtin": "03760123452007",
+        "lot": "CHM26D200"
+      }
+    },
+    {
+      "id": "chemicals-ghs-clp-jerrycan-20l",
+      "family": "chemicals-healthcare",
+      "path": "chemicals-healthcare/ghs-clp-jerrycan-20l.zetik.json",
+      "title": {
+        "en": "GHS/CLP Bicolor 20 L Jerrycan (A6)",
+        "fr": "Etiquette Bicolore GHS/CLP Bidon 20 L (A6)"
+      },
+      "description": {
+        "en": "A6 bicolor red/black GHS/CLP jerrycan label with corrosive/irritant pictogram slot, UFI, H/P statements, and GS1 DataMatrix.",
+        "fr": "Etiquette A6 bicolore rouge/noir GHS/CLP pour bidon 20 L avec pictogramme corrosif, UFI, phrases H/P et DataMatrix GS1."
+      },
+      "width_mm": 105,
+      "height_mm": 148,
+      "target_dpi": 300,
+      "regulatory_profile": "ghs_clp_1272_2008",
+      "audit_regulatory_profile": null,
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "ghs",
+        "clp",
+        "bicolor",
+        "jerrycan-20l",
+        "a6"
+      ],
+      "sample_data": {
+        "product": "ALKALINE CIP CLEANER - 20 L",
+        "un_ufi": "UN 1824  |  UFI: 4K91-20M8-S00Y-3P17",
+        "signal_word": "DANGER",
+        "hazard_text": "H290: May be corrosive to metals. H314: Causes severe skin burns and eye damage. P280: Wear protective gloves, clothing, and face protection.",
+        "gtin": "03760123452106",
+        "lot": "CIP2620L",
+        "exp_gs1": "280331"
+      }
+    },
+    {
+      "id": "chemicals-ghs-clp-bottle-1l",
+      "family": "chemicals-healthcare",
+      "path": "chemicals-healthcare/ghs-clp-bottle-1l.zetik.json",
+      "title": {
+        "en": "GHS/CLP Bicolor 1 L Lab Bottle (A7)",
+        "fr": "Etiquette Bicolore GHS/CLP Flacon 1 L (A7)"
+      },
+      "description": {
+        "en": "Compact A7 bicolor GHS/CLP laboratory reagent bottle label with hazard diamond slot, signal word, and GS1 DataMatrix.",
+        "fr": "Etiquette compacte A7 bicolore GHS/CLP pour flacon reactif 1 L avec pictogramme, mention de danger et DataMatrix GS1."
+      },
+      "width_mm": 74,
+      "height_mm": 105,
+      "target_dpi": 300,
+      "regulatory_profile": "ghs_clp_1272_2008",
+      "audit_regulatory_profile": null,
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "ghs",
+        "clp",
+        "bicolor",
+        "bottle-1l",
+        "a7"
+      ],
+      "sample_data": {
+        "reagent": "ACETONE HPLC GRADE 1 L",
+        "cas_grade": "CAS 67-64-1  |  >= 99.8%",
+        "signal_word": "DANGER",
+        "h_summary": "H225: Highly flammable liquid. H319: Serious eye irritation. P210: Keep away from ignition sources.",
+        "gtin": "03760123452205",
+        "lot": "LAB261L"
+      }
+    },
+    {
+      "id": "healthcare-udi-mdr-device-box",
+      "family": "chemicals-healthcare",
+      "path": "chemicals-healthcare/udi-mdr-device-box.zetik.json",
+      "title": {
+        "en": "EU MDR / FDA Medical Device UDI Box",
+        "fr": "Dispositif Medical UDI UE MDR / FDA (Boite)"
+      },
+      "description": {
+        "en": "Medical device outer box label with ISO 15223-1 symbols (REF, LOT, EXP, STERILE EO, CE MD), UDI-DI/UDI-PI GS1-128, and GS1 DataMatrix.",
+        "fr": "Etiquette boite dispositif medical avec symboles ISO 15223-1 (REF, LOT, EXP, STERILE EO, CE MD), GS1-128 UDI et DataMatrix GS1."
+      },
+      "width_mm": 100,
+      "height_mm": 70,
+      "target_dpi": 300,
+      "regulatory_profile": "eu_mdr_fda_udi",
+      "audit_regulatory_profile": null,
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "udi",
+        "eu-mdr",
+        "fda-udi",
+        "iso-15223-1",
+        "gs1-128",
+        "gs1-datamatrix"
+      ],
+      "sample_data": {
+        "device_name": "SINGLE-USE SURGICAL CATHETER 14FR",
+        "ref_code": "CAT-14FR-STER",
+        "gtin": "03760123452304",
+        "exp_gs1": "290630",
+        "lot": "MED26491"
+      }
+    },
+    {
+      "id": "healthcare-udi-sterile-pouch",
+      "family": "chemicals-healthcare",
+      "path": "chemicals-healthcare/udi-sterile-pouch.zetik.json",
+      "title": {
+        "en": "Medical Device Sterile Pouch UDI",
+        "fr": "Sachet Sterile Dispositif Medical UDI"
+      },
+      "description": {
+        "en": "Compact Tyvek sterile pouch UDI label with unit serial UDI-PI AI 21, ISO 15223-1 sterile/single-use badges, and GS1 DataMatrix.",
+        "fr": "Etiquette compacte sachet sterile Tyvek UDI avec numero de serie AI 21, mentions ISO 15223-1 et DataMatrix GS1."
+      },
+      "width_mm": 80,
+      "height_mm": 50,
+      "target_dpi": 300,
+      "regulatory_profile": "eu_mdr_fda_udi",
+      "audit_regulatory_profile": null,
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "udi",
+        "sterile-pouch",
+        "iso-15223-1",
+        "gs1-datamatrix"
+      ],
+      "sample_data": {
+        "device_name": "TITANIUM ORTHO SCREW 4.5x30MM",
+        "gtin": "03760123452403",
+        "exp_gs1": "301231",
+        "serial": "ORT2600941"
+      }
+    },
+    {
+      "id": "healthcare-pharma-fmd-unit-pack",
+      "family": "chemicals-healthcare",
+      "path": "chemicals-healthcare/pharma-fmd-unit-pack.zetik.json",
+      "title": {
+        "en": "Pharma EU FMD / DSCSA Serialized Pack",
+        "fr": "Boite Pharmacie Serialisee UE FMD / DSCSA"
+      },
+      "description": {
+        "en": "Serialized pharmaceutical unit-of-sale label with four-element GS1 DataMatrix (GTIN, SN, EXP, LOT) and OCR-B HRI block.",
+        "fr": "Etiquette unitaire pharmaceutique serialisee avec DataMatrix GS1 4 elements (GTIN, SN, EXP, LOT) et bloc HRI OCR-B."
+      },
+      "width_mm": 70,
+      "height_mm": 40,
+      "target_dpi": 300,
+      "regulatory_profile": "eu_fmd_fda_dscsa",
+      "audit_regulatory_profile": null,
+      "validation_profile": "standard",
+      "reference_date": "2026-12-07",
+      "holiday_country": "FR",
+      "tags": [
+        "pharma",
+        "eu-fmd",
+        "dscsa",
+        "serialization",
+        "gs1-datamatrix"
+      ],
+      "sample_data": {
+        "drug_name": "AMOXICILLINE 500MG - 24 CAPS",
+        "gtin": "03400930000250",
+        "serial": "FMD269481024",
+        "exp_gs1": "281130",
+        "lot": "PH26K42"
+      }
+    }
+  ]
+}
