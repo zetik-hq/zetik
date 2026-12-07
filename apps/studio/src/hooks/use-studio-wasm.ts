@@ -39,25 +39,45 @@ export function useStudioWasm(client: WasmClient): void {
 
     const dispatchRender = () => {
       const seq = ++requestSeqRef.current;
+      const referenceDate = new Date().toISOString().slice(0, 10);
       storeApi.getState().setEngineRendering(true);
 
-      void Promise.all([
-        client.renderPreview(docJson, dataJson, { dpi }),
-        client.auditLabel(docJson, dataJson, { dpi, validation_profile: validationProfile }),
-      ])
-        .then(([frame, audit]) => {
-          if (cancelled || seq !== requestSeqRef.current) {
-            return;
-          }
-          storeApi.getState().setEngineResult(frame, audit);
-        })
-        .catch((error: unknown) => {
-          if (cancelled || seq !== requestSeqRef.current || isWasmCancelledError(error)) {
-            return;
-          }
-          const message = error instanceof Error ? error.message : String(error);
-          storeApi.getState().setEngineError(message);
-        });
+      void Promise.allSettled([
+        client.renderPreview(docJson, dataJson, {
+          dpi,
+          reference_date: referenceDate,
+          holiday_country: "FR",
+        }),
+        client.auditLabel(docJson, dataJson, {
+          dpi,
+          validation_profile: validationProfile,
+          reference_date: referenceDate,
+          holiday_country: "FR",
+        }),
+      ]).then(([frameResult, auditResult]) => {
+        if (cancelled || seq !== requestSeqRef.current) {
+          return;
+        }
+        if (
+          (frameResult.status === "rejected" && isWasmCancelledError(frameResult.reason)) ||
+          (auditResult.status === "rejected" && isWasmCancelledError(auditResult.reason))
+        ) {
+          return;
+        }
+        if (frameResult.status === "fulfilled" && auditResult.status === "fulfilled") {
+          storeApi.getState().setEngineResult(frameResult.value, auditResult.value);
+          return;
+        }
+        const err =
+          frameResult.status === "rejected"
+            ? frameResult.reason
+            : auditResult.status === "rejected"
+              ? auditResult.reason
+              : new Error("Unknown engine error");
+        const message = err instanceof Error ? err.message : String(err);
+        const resolvedAudit = auditResult.status === "fulfilled" ? auditResult.value : undefined;
+        storeApi.getState().setEngineError(message, resolvedAudit);
+      });
     };
 
     if (isGestureActive) {

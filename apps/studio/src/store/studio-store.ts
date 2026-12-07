@@ -117,7 +117,7 @@ export interface StudioState {
   // Live Wasm result sync
   setEngineRendering: (isRendering: boolean) => void;
   setEngineResult: (frame: PreviewFrameResult, audit: LabelAuditReport) => void;
-  setEngineError: (message: string | null) => void;
+  setEngineError: (message: string | null, audit?: LabelAuditReport) => void;
 }
 
 export type StudioStore = StoreApi<StudioState>;
@@ -504,6 +504,11 @@ export function createStudioStore(initial: StudioInitialState = {}): StudioStore
     setEngineRendering: (isRendering) => set({ isRendering }),
     setEngineResult: (previewFrame, auditReport) =>
       set({ previewFrame, auditReport, engineError: null, isRendering: false }),
-    setEngineError: (engineError) => set({ engineError, isRendering: false }),
+    setEngineError: (engineError, auditReport) =>
+      set({
+        engineError,
+        ...(auditReport !== undefined ? { auditReport } : {}),
+        isRendering: false,
+      }),
   }));
 }

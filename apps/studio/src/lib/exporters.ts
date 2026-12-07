@@ -200,9 +200,14 @@ export async function compileAndDownload(
   downloader: BinaryDownloader = triggerBrowserDownload,
 ): Promise<{ filename: string; byteLength: number; options: CompileOptions }> {
   const options = buildCompileOptions(form);
+  const compileOptions: CompileOptions = {
+    ...options,
+    reference_date: new Date().toISOString().slice(0, 10),
+    holiday_country: "FR",
+  };
   const docJson = serializeCanonicalZetikJson(document);
   const dataJson = JSON.stringify(sampleData);
-  const bytes = await client.compile(docJson, dataJson, options);
+  const bytes = await client.compile(docJson, dataJson, compileOptions);
   const spec = getTargetSpec(form.target);
   const filename = buildExportFilename(
     documentName,

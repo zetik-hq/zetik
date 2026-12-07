@@ -316,9 +316,6 @@ export function synthesizeStarterDocument(options: {
   titleText?: string;
   digitalLinkDomain?: string;
 }): { document: LabelDocument; data: Record<string, unknown> } {
-  const widthUm = options.widthUm ?? DEFAULT_WIDTH_UM;
-  const heightUm = options.heightUm ?? DEFAULT_HEIGHT_UM;
-
   const effectiveElements: Gs1ElementReport[] =
     options.elements.length > 0
       ? options.elements
@@ -326,6 +323,23 @@ export function synthesizeStarterDocument(options: {
           { ai: "01", value: "03456789012340" },
           { ai: "10", value: "LOT2026A" },
         ];
+
+  const is2D =
+    options.preferredSymbology === "gs1_datamatrix" ||
+    options.preferredSymbology === "gs1_digital_link_qr" ||
+    options.preferredSymbology === "qr_raw";
+
+  const totalGs1Chars = effectiveElements.reduce(
+    (sum, el) => sum + el.ai.length + el.value.length,
+    0,
+  );
+  const widthUm =
+    options.widthUm !== undefined
+      ? options.widthUm
+      : !is2D && totalGs1Chars > 24
+        ? 120_000
+        : DEFAULT_WIDTH_UM;
+  const heightUm = options.heightUm ?? DEFAULT_HEIGHT_UM;
 
   const variables: Record<string, VariableSpec> = {
     label_title: { type: "string", max_length: 120 },
@@ -372,11 +386,6 @@ export function synthesizeStarterDocument(options: {
     },
   ];
 
-  const is2D =
-    options.preferredSymbology === "gs1_datamatrix" ||
-    options.preferredSymbology === "gs1_digital_link_qr" ||
-    options.preferredSymbology === "qr_raw";
-
   if (is2D) {
     const sym: "gs1_datamatrix" | "gs1_digital_link_qr" =
       options.preferredSymbology === "gs1_datamatrix"
@@ -408,7 +417,7 @@ export function synthesizeStarterDocument(options: {
       width_um: Math.max(20_000, widthUm - 10_000),
       height_um: Math.max(18_000, heightUm - 26_000),
       symbology: "gs1_128",
-      target_module_um: 375,
+      target_module_um: totalGs1Chars > 24 ? 255 : 375,
       quiet_zone_modules: 10,
       show_human_readable: true,
       gs1_elements: gs1Elements,

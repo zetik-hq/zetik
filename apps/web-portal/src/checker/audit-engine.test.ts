@@ -16,7 +16,7 @@ describe("runReadinessAudit", () => {
     expect(result.gs1Report?.elements.map((e) => e.ai)).toEqual(["01", "10", "21"]);
 
     expect(result.multiDpi.map((entry) => entry.dpi)).toEqual([203, 300, 600]);
-    expect(result.multiDpi[0]?.preview.widthDots).toBeGreaterThan(0);
+    expect(result.multiDpi[0]?.preview?.widthDots).toBeGreaterThan(0);
     expect(result.multiDpi[1]?.audit.dpi).toBe(300);
 
     expect(result.sunrise2027.digitalLinkUri).toContain("https://id.gs1.org/01/03456789012340");

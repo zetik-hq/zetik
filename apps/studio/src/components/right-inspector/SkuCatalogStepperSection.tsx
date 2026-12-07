@@ -103,7 +103,12 @@ export function SkuCatalogStepperSection({ client }: SkuCatalogStepperSectionPro
         client,
         document,
         rows,
-        { dpi, validation_profile: validationProfile },
+        {
+          dpi,
+          validation_profile: validationProfile,
+          reference_date: new Date().toISOString().slice(0, 10),
+          holiday_country: "FR",
+        },
         controller.signal,
       );
       if (controller.signal.aborted) {

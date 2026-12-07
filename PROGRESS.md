@@ -1,8 +1,8 @@
 # Zetik — Execution Progress
 
-- **Current Epic:** EPIC 1.5 — Zetik Studio Web v1, 25 Pre-Certified Templates & GS1 Sunrise 2027 Checker
-- **Last Validated Sub-task:** EPIC 1.4 — Thermal Quantification (`zetik-render`), Native Transpilers (`zetik-backends`: ZPL II, TSPL2, SBPL, DPL, vector PDF/A-2b with A4 multi-up `SheetLayout`) & `zetik-wasm` browser bindings (`render_preview_rgba`, `compile_to_printer_lang`, `audit_gs1_and_dpi`, `audit_gs1_string`; `< 2 ms` native compilation, `< 5 ms/frame` preview, all tests, `musl`, and `wasm32` green)
-- **Immediate Next Action:** Begin EPIC 1.5 (`apps/studio` 2D canvas & inspector, 25 pre-certified templates in `templates-catalog/`, and client-side Wasm GS1 & Sunrise 2027 Readiness Checker in `apps/web-portal`)
+- **Current Epic:** EPIC 1.6 — Edge Factory Daemon (`zetik-edge`), HA Spooler & Tele-Maintenance (`zetik-assist`)
+- **Last Validated Sub-task:** EPIC 1.5 — Zetik Studio Web v1 (`apps/studio` hybrid 2D thermal canvas, mm rulers, hatched Quiet Zones, 203/300/600 dpi Wasm preview, real-time GS1 Grade A badge, left panel & 25-template gallery, right inspector with 1.2 mm EU INCO floor, DLC wizard & multi-SKU CSV/JSON stepping, IndexedDB persistence, `.zetik.json` I/O, native ZPL II/TSPL2/SBPL/DPL/PDF-A export), 25 pre-certified Grade A industrial templates (`templates-catalog/`), 100% client-side Wasm GS1 & Sunrise 2027 Readiness Checker (`apps/web-portal` with `pdf-lib` report & `#ir=` Studio handoff), and air-gap Playwright E2E suite (`pnpm test:e2e` green with 0 external requests)
+- **Immediate Next Action:** Begin EPIC 1.6 (local SQLite WAL `print_ledger`, `zetik-spool` virtual TCP 9100 printer simulator & HA pools, `zetik-edge` REST/Watched Folders/MQTT, and `zetik-assist` + `zetik-relay`)
 
 ---
 
@@ -33,10 +33,10 @@
 - [x] Expose browser bindings in `zetik-wasm`: `render_preview_rgba()`, `compile_to_printer_lang()`, `audit_gs1_and_dpi()`.
 
 ### EPIC 1.5 — Zetik Studio Web v1, 25 Pre-Certified Templates & GS1 Sunrise 2027 Checker
-- [ ] Build `apps/studio`: precision 2D canvas, mm rulers, snap-to-grid, hatched Quiet Zones, instant 203/300/600 dpi Wasm preview, real-time GS1 Grade A badge.
-- [ ] Add left panel (Master Fragments, ERP Variables, domain components) and right inspector (mm dimensions, 1.2 mm legal floor, DLC formula wizard, CSV/JSON preview stepping).
-- [ ] Author 25 pre-certified industrial templates in `templates-catalog/`.
-- [ ] Build 100% client-side Wasm "GS1 & Sunrise 2027 Readiness Checker" in `apps/web-portal` with one-click open in Zetik Studio.
+- [x] Build `apps/studio`: precision 2D canvas, mm rulers, snap-to-grid, hatched Quiet Zones, instant 203/300/600 dpi Wasm preview, real-time GS1 Grade A badge.
+- [x] Add left panel (Master Fragments, ERP Variables, domain components) and right inspector (mm dimensions, 1.2 mm legal floor, DLC formula wizard, CSV/JSON preview stepping).
+- [x] Author 25 pre-certified industrial templates in `templates-catalog/`.
+- [x] Build 100% client-side Wasm "GS1 & Sunrise 2027 Readiness Checker" in `apps/web-portal` with one-click open in Zetik Studio.
 
 ### EPIC 1.6 — Edge Factory Daemon (`zetik-edge`), HA Spooler & Tele-Maintenance (`zetik-assist`)
 - [ ] Create local SQLite WAL database with all `00.1` tables and append-only chained `print_ledger` (`SHA-512`).

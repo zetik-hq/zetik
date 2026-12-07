@@ -191,7 +191,12 @@ function WebPortalShell({
     if (!auditResult) {
       return;
     }
-    const encoded = await encodeIrHandoffFragment(auditResult.document, {
+    const envelopeJson = JSON.stringify({
+      document: auditResult.document,
+      sampleData: auditResult.data,
+      ...(auditResult.parsed.sourceName ? { name: auditResult.parsed.sourceName } : {}),
+    });
+    const encoded = await encodeIrHandoffFragment(envelopeJson, {
       maxFragmentLength: maxHandoffFragmentLength,
     });
     if (encoded.exceedsLimit) {
@@ -523,15 +528,22 @@ function WebPortalShell({
                   <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
                     <span>{t("thermalPreviewTitle")}</span>
                     <span data-testid="portal-frame-meta" className="font-mono">
-                      {activeDpiSnapshot.preview.widthDots} × {activeDpiSnapshot.preview.heightDots}{" "}
-                      dots @ {activeDpiSnapshot.dpi} DPI
+                      {activeDpiSnapshot.preview
+                        ? `${activeDpiSnapshot.preview.widthDots} × ${activeDpiSnapshot.preview.heightDots} dots @ ${activeDpiSnapshot.dpi} DPI`
+                        : `${activeDpiSnapshot.dpi} DPI`}
                     </span>
                   </div>
                   <div className="antigravity-surface-0 flex min-h-40 items-center justify-center p-3">
-                    <ThermalCanvas
-                      frame={activeDpiSnapshot.preview}
-                      testId="portal-preview-canvas"
-                    />
+                    {activeDpiSnapshot.preview ? (
+                      <ThermalCanvas
+                        frame={activeDpiSnapshot.preview}
+                        testId="portal-preview-canvas"
+                      />
+                    ) : (
+                      <p className="font-mono text-xs text-[#b91c1c] dark:text-[#f87171]">
+                        {activeDpiSnapshot.audit.render_error ?? "Render overflow at this DPI"}
+                      </p>
+                    )}
                   </div>
                 </div>
               )}
