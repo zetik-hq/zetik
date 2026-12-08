@@ -763,7 +763,9 @@ async fn handle_edge_event_publish(
         | EdgeEvent::AssistSessionExtended { .. }
         | EdgeEvent::AssistSessionEnded { .. }
         | EdgeEvent::ScaleWeight(_)
-        | EdgeEvent::StationState(_) => {
+        | EdgeEvent::StationState(_)
+        | EdgeEvent::MatchVerifyLocked(_)
+        | EdgeEvent::MatchVerifyCleared(_) => {
             // Assist session, scale telemetry, and local station state events remain strictly local to SSE.
         }
     }

@@ -42,6 +42,67 @@ export interface StationKioskSummary {
   scale_id: string | null;
 }
 
+export type MatchVerifyPhase = "PRE_PRINT" | "POST_PRINT";
+
+export interface MatchVerifyLockInfo {
+  phase: MatchVerifyPhase;
+  expected: string;
+  scanned: string;
+  reason: string;
+  operator_id: string | null;
+  work_order_id: string | null;
+  locked_at: string;
+  ledger_ref: string | null;
+}
+
+export interface MatchVerifyStatus {
+  pre_print_enabled: boolean;
+  post_print_enabled: boolean;
+  pre_print_verified: boolean;
+  post_print_pending: boolean;
+  post_print_job_id: string | null;
+  locked: boolean;
+  lock_info: MatchVerifyLockInfo | null;
+}
+
+export interface MatchVerifyLockedEvent {
+  station_id: string;
+  phase: MatchVerifyPhase;
+  expected: string;
+  scanned: string;
+  reason: string;
+  operator_id: string | null;
+  work_order_id: string | null;
+  locked_at: string;
+  ledger_ref: string | null;
+}
+
+export interface MatchVerifyClearedEvent {
+  station_id: string;
+  supervisor_id: string;
+  supervisor_name: string;
+  cleared_at: string;
+  ledger_ref: string;
+}
+
+export interface MatchVerifyScanResponse {
+  matched: boolean;
+  locked: boolean;
+  phase: MatchVerifyPhase;
+  expected: string;
+  scanned: string;
+  message: string;
+  ledger_ref: string | null;
+  station_state: StationStateSnapshot;
+}
+
+export interface MatchVerifyUnlockResponse {
+  unlocked: boolean;
+  supervisor: StationOperatorPublic;
+  ledger_ref: string;
+  station_state: StationStateSnapshot;
+}
+
 export interface StationStateSnapshot {
   station_id: string;
   station_name: string;
@@ -52,6 +113,7 @@ export interface StationStateSnapshot {
   active_work_order: StationWorkOrderView | null;
   auto_print_enabled: boolean;
   match_verify_locked: boolean;
+  match_verify?: MatchVerifyStatus;
   last_job_id: string | null;
   updated_at: string;
 }
@@ -79,6 +141,8 @@ export interface StationPrintResponse {
 
 export interface StationSseHandlers {
   onStationState: (snapshot: StationStateSnapshot) => void;
+  onMatchVerifyLocked?: (event: MatchVerifyLockedEvent) => void;
+  onMatchVerifyCleared?: (event: MatchVerifyClearedEvent) => void;
   onConnectionChange: (connected: boolean) => void;
 }
 
@@ -101,6 +165,14 @@ export interface StationApiClient {
     stationId: string,
     payload: { quantity: number; variables?: Record<string, unknown> },
   ): Promise<StationPrintResponse>;
+  verifyMatchScan?: (
+    stationId: string,
+    payload: { payload: string; phase?: MatchVerifyPhase },
+  ) => Promise<MatchVerifyScanResponse>;
+  unlockMatchVerify?: (
+    stationId: string,
+    credentials: { badge?: string; pin?: string; operator_id?: string; note?: string },
+  ) => Promise<MatchVerifyUnlockResponse>;
   subscribeEvents(handlers: StationSseHandlers): () => void;
 }
 
@@ -177,6 +249,22 @@ export function createHttpStationApiClient(baseUrl = ""): StationApiClient {
           body: JSON.stringify(payload),
         },
       ),
+    verifyMatchScan: (stationId, payload) =>
+      request<MatchVerifyScanResponse>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/match-verify/scan`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
+      ),
+    unlockMatchVerify: (stationId, credentials) =>
+      request<MatchVerifyUnlockResponse>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/match-verify/unlock`,
+        {
+          method: "POST",
+          body: JSON.stringify(credentials),
+        },
+      ),
     subscribeEvents: (handlers) => {
       if (typeof EventSource === "undefined") {
         handlers.onConnectionChange(false);
@@ -195,6 +283,22 @@ export function createHttpStationApiClient(baseUrl = ""): StationApiClient {
             type?: string;
           };
           handlers.onStationState(parsed);
+        } catch {
+          // ignore malformed event payload
+        }
+      });
+      source.addEventListener("match_verify_locked", (event) => {
+        try {
+          const parsed = JSON.parse((event as MessageEvent<string>).data) as MatchVerifyLockedEvent;
+          handlers.onMatchVerifyLocked?.(parsed);
+        } catch {
+          // ignore malformed event payload
+        }
+      });
+      source.addEventListener("match_verify_cleared", (event) => {
+        try {
+          const parsed = JSON.parse((event as MessageEvent<string>).data) as MatchVerifyClearedEvent;
+          handlers.onMatchVerifyCleared?.(parsed);
         } catch {
           // ignore malformed event payload
         }

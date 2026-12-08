@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use zetik_spool::{FailoverRecord, PrinterSnapshot, WearAlert};
 
+use crate::match_verify::{MatchVerifyClearedEvent, MatchVerifyLockedEvent};
 use crate::scale::ScaleWeightSnapshot;
 use crate::station::StationStateSnapshot;
 
@@ -108,6 +109,10 @@ pub enum EdgeEvent {
     ScaleWeight(ScaleWeightSnapshot),
     /// Live Zetik Station kiosk operational state changed.
     StationState(Box<StationStateSnapshot>),
+    /// Station locked server-side following a Match & Verify barcode mismatch.
+    MatchVerifyLocked(MatchVerifyLockedEvent),
+    /// Station Match & Verify lock cleared by an authorized supervisor.
+    MatchVerifyCleared(MatchVerifyClearedEvent),
 }
 
 impl EdgeEvent {
@@ -126,6 +131,8 @@ impl EdgeEvent {
             Self::AssistSessionEnded { .. } => "assist_session_ended",
             Self::ScaleWeight(_) => "scale_weight",
             Self::StationState(_) => "station_state",
+            Self::MatchVerifyLocked(_) => "match_verify_locked",
+            Self::MatchVerifyCleared(_) => "match_verify_cleared",
         }
     }
 }
