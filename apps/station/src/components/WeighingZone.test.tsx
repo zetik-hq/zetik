@@ -254,6 +254,21 @@ describe("WeighingZone & Local Audio Feedback (Issue #70)", () => {
           scale_id: "scale-1",
         },
       ]),
+      getProfile: vi.fn(async () => ({
+        id: "station-weigh-1",
+        name: "Weighing Table 1",
+        template_id: "tpl-salmon",
+        pool_id: "pool-weigh-1",
+        scale_id: "scale-1",
+        auto_print_config: {},
+        match_verify_config: {},
+        allow_remote_tare_zero: true,
+        reprint_reasons: ["DAMAGED_LABEL", "OTHER"],
+        max_reprints_per_job: null,
+        visible_fields: [],
+        created_at: "2026-12-08T10:00:00Z",
+        updated_at: "2026-12-08T10:00:00Z",
+      })),
       getState: vi.fn(async () => signedInState),
       login: vi.fn(async () => signedInState),
       logout: vi.fn(async () => baseState({ active_operator: null })),
@@ -277,6 +292,10 @@ describe("WeighingZone & Local Audio Feedback (Issue #70)", () => {
       })),
       scaleTare: vi.fn(async () => makeWeight({ net_mg: 0, tare_mg: 252_000 })),
       scaleZero: vi.fn(async () => makeWeight({ net_mg: 0, tare_mg: 0, gross_mg: 0 })),
+      listRecentJobs: vi.fn(async () => []),
+      reprintJob: vi.fn(async () => {
+        throw new Error("not used");
+      }),
       subscribeEvents: vi.fn((handlers) => {
         sseHandlers = handlers;
         handlers.onConnectionChange(true);

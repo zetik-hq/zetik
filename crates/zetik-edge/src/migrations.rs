@@ -45,11 +45,12 @@ const EXPECTED_TABLES: &[&str] = &[
     "edge_odoo_webhooks",
     // Epic 2.1 certified industrial scales (1)
     "edge_scales",
-    // Epic 2.1 Zetik Station kiosk operational tables (4)
+    // Epic 2.1 Zetik Station kiosk operational tables (5)
     "station_operators",
     "station_products",
     "station_work_orders",
     "station_profiles",
+    "station_print_jobs",
 ];
 
 /// Migration v1: canonical `00.1` schema and append-only `print_ledger` triggers.
@@ -603,7 +604,35 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "009_station_core",
         sql: MIGRATION_009_STATION_CORE,
     },
+    Migration {
+        version: 10,
+        name: "010_station_reprint_jobs",
+        sql: MIGRATION_010_STATION_REPRINT_JOBS,
+    },
 ];
+
+/// Migration v10: station print job snapshots for exact controlled reprint and cap enforcement.
+const MIGRATION_010_STATION_REPRINT_JOBS: &str = r"
+CREATE TABLE station_print_jobs (
+    job_id TEXT PRIMARY KEY REFERENCES print_jobs(id) ON DELETE CASCADE,
+    station_id TEXT NOT NULL REFERENCES station_profiles(id) ON DELETE CASCADE,
+    pool_id TEXT NOT NULL REFERENCES printer_pools(id) ON DELETE RESTRICT,
+    template_commit_id TEXT REFERENCES template_commits(id) ON DELETE RESTRICT,
+    variables_json TEXT NOT NULL,
+    quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity >= 1),
+    work_order_id TEXT,
+    of_number TEXT,
+    sku TEXT,
+    locked_lot TEXT,
+    operator_id TEXT,
+    reprint_count INTEGER NOT NULL DEFAULT 0 CHECK (reprint_count >= 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_station_print_jobs_station_created
+    ON station_print_jobs(station_id, created_at DESC);
+";
 
 /// Migration v8: certified industrial scale configurations for TCP, RS-232/USB-Serial, and Virtual drivers.
 const MIGRATION_008_EDGE_SCALES: &str = r"

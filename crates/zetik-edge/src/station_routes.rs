@@ -29,6 +29,7 @@ use crate::station::{
     StationProfileRecord, StationStateSnapshot, StationWorkOrderView, UpdateStationOperatorInput,
     UpsertStationProductInput, UpsertStationProfileInput, UpsertStationWorkOrderInput,
 };
+use crate::station_reprint::{RecordStationPrintJobInput, with_station_reprint_routes};
 use crate::ui_assets::{serve_station_redirect, serve_station_spa};
 
 /// Operator sign-in payload accepting either a scanned badge or a gloved keypad PIN.
@@ -89,7 +90,7 @@ const fn default_station_print_quantity() -> u32 {
 
 /// Attaches all Zetik Station REST routes to the `zetik-edge` Axum router.
 pub(crate) fn with_station_routes(router: Router<EdgeServer>) -> Router<EdgeServer> {
-    router
+    let router = router
         .route("/api/v1/stations/kiosk", get(list_station_kiosks_handler))
         .route(
             "/api/v1/stations/assets/{product_id}",
@@ -167,7 +168,8 @@ pub(crate) fn with_station_routes(router: Router<EdgeServer>) -> Router<EdgeServ
         )
         .route("/station", get(serve_station_redirect))
         .route("/station/", get(serve_station_spa))
-        .route("/station/{*path}", get(serve_station_spa))
+        .route("/station/{*path}", get(serve_station_spa));
+    with_station_reprint_routes(router)
 }
 
 /// Public minimal kiosk listing for the pre-login station selector.
@@ -497,6 +499,29 @@ pub(crate) fn build_station_label_variables(
     serde_json::Value::Object(map)
 }
 
+async fn attach_live_scale_variables(
+    server: &EdgeServer,
+    station_id: &str,
+    snapshot: &StationStateSnapshot,
+    variables: &mut serde_json::Value,
+) -> Option<ScaleLedgerMetadata> {
+    let scale_id = snapshot.scale_id.as_ref()?;
+    let weight_snap = server.latest_scale_snapshot(scale_id).await?;
+    if weight_snap.status != ScaleStatus::Ok || weight_snap.net_mg < 0 {
+        return None;
+    }
+    let profile = server.store().get_station_profile(station_id).ok()??;
+    let cfg = AutoPrintConfig::from_json_value(&profile.auto_print_config);
+    if let Some(map) = variables.as_object_mut() {
+        let _ = inject_scale_weight_variables(map, &weight_snap, cfg.gs1_310n_decimals);
+    }
+    Some(ScaleLedgerMetadata {
+        scale_id: scale_id.clone(),
+        weight_mg: weight_snap.net_mg,
+        tare_mg: weight_snap.tare_mg,
+    })
+}
+
 pub(crate) async fn station_preview_handler(
     State(server): State<EdgeServer>,
     Path(station_id): Path<String>,
@@ -529,17 +554,7 @@ pub(crate) async fn station_preview_handler(
 
     let doc = decode_label_document(&ir_bytes)?;
     let mut variables = build_station_label_variables(&snapshot, req.variables.as_ref());
-    if let Some(ref scale_id) = snapshot.scale_id
-        && let Some(weight_snap) = server.latest_scale_snapshot(scale_id).await
-        && weight_snap.status == ScaleStatus::Ok
-        && weight_snap.net_mg >= 0
-        && let Ok(Some(profile)) = server.store().get_station_profile(&station_id)
-    {
-        let cfg = AutoPrintConfig::from_json_value(&profile.auto_print_config);
-        if let Some(map) = variables.as_object_mut() {
-            let _ = inject_scale_weight_variables(map, &weight_snap, cfg.gs1_310n_decimals);
-        }
-    }
+    let _ = attach_live_scale_variables(&server, &station_id, &snapshot, &mut variables).await;
     let dpi = req.dpi.unwrap_or(203);
     let resp = render_preview(
         &commit_id,
@@ -586,23 +601,8 @@ pub(crate) async fn station_print_handler(
     };
 
     let mut variables = build_station_label_variables(&snapshot, req.variables.as_ref());
-    let mut scale_meta: Option<ScaleLedgerMetadata> = None;
-    if let Some(ref scale_id) = snapshot.scale_id
-        && let Some(weight_snap) = server.latest_scale_snapshot(scale_id).await
-        && weight_snap.status == ScaleStatus::Ok
-        && weight_snap.net_mg >= 0
-        && let Ok(Some(profile)) = server.store().get_station_profile(&station_id)
-    {
-        let cfg = AutoPrintConfig::from_json_value(&profile.auto_print_config);
-        if let Some(map) = variables.as_object_mut() {
-            let _ = inject_scale_weight_variables(map, &weight_snap, cfg.gs1_310n_decimals);
-        }
-        scale_meta = Some(ScaleLedgerMetadata {
-            scale_id: scale_id.clone(),
-            weight_mg: weight_snap.net_mg,
-            tare_mg: weight_snap.tare_mg,
-        });
-    }
+    let scale_meta =
+        attach_live_scale_variables(&server, &station_id, &snapshot, &mut variables).await;
 
     let idem_key = match req.idempotency_key {
         Some(ref key) if !key.trim().is_empty() => key.trim().to_owned(),
@@ -613,8 +613,8 @@ pub(crate) async fn station_print_handler(
         .dispatch_station_print_with_scale(
             &principal.actor_id,
             snapshot.pool_id.clone(),
-            Some(commit_id),
-            variables,
+            Some(commit_id.clone()),
+            variables.clone(),
             req.quantity,
             idem_key,
             scale_meta,
@@ -622,6 +622,33 @@ pub(crate) async fn station_print_handler(
         .await?;
 
     if !job_resp.deduplicated {
+        server
+            .store()
+            .record_station_print_job(RecordStationPrintJobInput {
+                job_id: job_resp.job_id.clone(),
+                station_id: station_id.clone(),
+                pool_id: snapshot.pool_id.clone(),
+                template_commit_id: Some(commit_id),
+                variables,
+                quantity: req.quantity,
+                work_order_id: snapshot
+                    .active_work_order
+                    .as_ref()
+                    .map(|wo| wo.work_order.id.clone()),
+                of_number: snapshot
+                    .active_work_order
+                    .as_ref()
+                    .map(|wo| wo.work_order.of_number.clone()),
+                sku: snapshot
+                    .active_work_order
+                    .as_ref()
+                    .map(|wo| wo.product.sku.clone()),
+                locked_lot: snapshot
+                    .active_work_order
+                    .as_ref()
+                    .map(|wo| wo.work_order.locked_lot.clone()),
+                operator_id: snapshot.active_operator.as_ref().map(|op| op.id.clone()),
+            })?;
         if let Some(ref wo) = snapshot.active_work_order {
             let delta = i64::from(req.quantity);
             server

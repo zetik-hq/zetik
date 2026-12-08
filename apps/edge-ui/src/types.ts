@@ -1,4 +1,21 @@
-export type ApiKeyScope = "print" | "supervise" | "connector" | "admin";
+export type ApiKeyScope = "print" | "supervise" | "connector" | "admin" | "station";
+
+export type StationOperatorRole = "OPERATOR" | "OPERATOR_REPRINT" | "SUPERVISOR";
+
+export type StationWorkOrderStatus = "QUEUED" | "ACTIVE" | "COMPLETED" | "CANCELLED";
+
+export type ScaleProtocol =
+  | "METTLER_TOLEDO_SICS"
+  | "OHAUS"
+  | "SARTORIUS"
+  | "PRECIA_MOLEN"
+  | "VIRTUAL";
+
+export type ScaleTransportType = "TCP" | "SERIAL" | "VIRTUAL";
+
+export type SerialParity = "NONE" | "EVEN" | "ODD";
+
+export type ScaleStatus = "OK" | "MOTION" | "OVERLOAD" | "UNDERLOAD" | "DISCONNECTED";
 
 export type PoolRole = "PRIMARY" | "STANDBY_FAILOVER" | "LOAD_BALANCED";
 
@@ -244,4 +261,225 @@ export type EdgeEvent =
       session_id: string;
       termination_reason: string;
       duration_ms: number;
-    };
+    }
+  | ({ type: "scale_weight" } & ScaleWeightSnapshot)
+  | ({ type: "station_state" } & StationStateSnapshot);
+
+export interface AutoPrintConfig {
+  enabled: boolean;
+  debounce_ms: number;
+  min_weight_mg: number;
+  zero_return_mg: number;
+}
+
+export interface MatchVerifyConfig {
+  pre_print_enabled: boolean;
+  post_print_enabled: boolean;
+}
+
+export interface StationProfileRecord {
+  id: string;
+  name: string;
+  template_id: string;
+  pool_id: string;
+  scale_id: string | null;
+  auto_print_config: Partial<AutoPrintConfig> & Record<string, unknown>;
+  match_verify_config: Partial<MatchVerifyConfig> & Record<string, unknown>;
+  allow_remote_tare_zero: boolean;
+  reprint_reasons: string[];
+  max_reprints_per_job: number | null;
+  visible_fields: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UpsertStationProfileInput {
+  id?: string;
+  name: string;
+  template_id: string;
+  pool_id: string;
+  scale_id: string | null;
+  auto_print_config: AutoPrintConfig;
+  match_verify_config: MatchVerifyConfig;
+  allow_remote_tare_zero: boolean;
+  reprint_reasons: string[];
+  max_reprints_per_job: number | null;
+  visible_fields: string[];
+}
+
+export interface StationProductRecord {
+  id: string;
+  sku: string;
+  gtin: string;
+  name: string;
+  min_target_mg: number | null;
+  max_target_mg: number | null;
+  photo_mime: string | null;
+  photo_url: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UpsertStationProductInput {
+  id?: string;
+  sku: string;
+  gtin: string;
+  name: string;
+  min_target_mg: number | null;
+  max_target_mg: number | null;
+  photo_mime?: string | null;
+  photo_base64?: string | null;
+  metadata?: Record<string, unknown>;
+}
+
+export interface StationWorkOrderView {
+  id: string;
+  of_number: string;
+  product_id: string;
+  locked_lot: string;
+  target_quantity: number;
+  printed_quantity: number;
+  status: StationWorkOrderStatus;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  product: StationProductRecord;
+}
+
+export interface UpsertStationWorkOrderInput {
+  id?: string;
+  of_number: string;
+  product_id: string;
+  locked_lot: string;
+  target_quantity: number;
+  status: StationWorkOrderStatus;
+  metadata?: Record<string, unknown>;
+}
+
+export interface StationOperatorRecord {
+  id: string;
+  display_name: string;
+  role: StationOperatorRole;
+  active: boolean;
+  has_pin: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateStationOperatorInput {
+  id?: string;
+  display_name: string;
+  badge: string;
+  pin?: string | null;
+  role: StationOperatorRole;
+  active: boolean;
+}
+
+export interface UpdateStationOperatorInput {
+  display_name: string;
+  badge?: string | null;
+  pin?: string | null;
+  role: StationOperatorRole;
+  active: boolean;
+}
+
+export interface ScaleWeightSnapshot {
+  scale_id: string;
+  weight_mg: number;
+  gross_mg: number;
+  tare_mg: number;
+  net_mg: number;
+  unit: string;
+  unit_raw: string;
+  stable: boolean;
+  status: ScaleStatus;
+  timestamp_utc: string;
+}
+
+export interface ScaleHealthDiagnostic {
+  scale_id: string;
+  connected: boolean;
+  status: ScaleStatus;
+  last_reading: ScaleWeightSnapshot | null;
+  last_error: string | null;
+  permission_hint: string | null;
+  reconnect_count: number;
+  frames_parsed: number;
+  parse_errors: number;
+}
+
+export interface EdgeScaleRecord {
+  id: string;
+  name: string;
+  protocol: ScaleProtocol;
+  transport_type: ScaleTransportType;
+  host: string | null;
+  port: number | null;
+  device_path: string | null;
+  baud_rate: number;
+  data_bits: number;
+  parity: SerialParity;
+  stop_bits: number;
+  poll_interval_ms: number;
+  allow_remote_tare_zero: boolean;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ScaleWithHealth {
+  scale: EdgeScaleRecord;
+  health: ScaleHealthDiagnostic;
+}
+
+export interface CreateScaleInput {
+  id?: string;
+  name: string;
+  protocol: ScaleProtocol;
+  transport_type: ScaleTransportType;
+  host?: string | null;
+  port?: number | null;
+  device_path?: string | null;
+  baud_rate?: number;
+  data_bits?: number;
+  parity?: SerialParity;
+  stop_bits?: number;
+  poll_interval_ms?: number;
+  allow_remote_tare_zero?: boolean;
+  enabled?: boolean;
+}
+
+export interface UpdateScaleInput {
+  name?: string;
+  protocol?: ScaleProtocol;
+  transport_type?: ScaleTransportType;
+  host?: string | null;
+  port?: number | null;
+  device_path?: string | null;
+  baud_rate?: number;
+  data_bits?: number;
+  parity?: SerialParity;
+  stop_bits?: number;
+  poll_interval_ms?: number;
+  allow_remote_tare_zero?: boolean;
+  enabled?: boolean;
+}
+
+export interface StationStateSnapshot {
+  station_id: string;
+  station_name: string;
+  template_id: string;
+  pool_id: string;
+  scale_id: string | null;
+  active_operator: {
+    id: string;
+    display_name: string;
+    role: StationOperatorRole;
+  } | null;
+  active_work_order: StationWorkOrderView | null;
+  auto_print_enabled: boolean;
+  match_verify_locked: boolean;
+  last_job_id: string | null;
+  updated_at: string;
+}

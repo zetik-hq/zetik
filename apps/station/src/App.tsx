@@ -5,21 +5,27 @@ import {
   Plus,
   Printer,
   RefreshCw,
+  RotateCcw,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type AutoPrintTriggeredEvent,
+  type ControlledReprintRequest,
+  type ControlledReprintResponse,
   type ScaleWeightSnapshot,
   type StationApiClient,
   type StationKioskSummary,
   type StationPreviewResponse,
+  type StationPrintJobSummary,
   type StationPrintResponse,
   type StationProductRecord,
+  type StationProfileRecord,
   type StationStateSnapshot,
   type StationWorkOrderView,
   createHttpStationApiClient,
 } from "./api.js";
 import { type StationAudioFeedback, createStationAudioFeedback } from "./audio.js";
+import { ControlledReprintModal } from "./components/ControlledReprintModal.js";
 import { OperatorAuthGate } from "./components/OperatorAuthGate.js";
 import { TopBar } from "./components/TopBar.js";
 import { WeighingZone } from "./components/WeighingZone.js";
@@ -45,6 +51,10 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
   const [preview, setPreview] = useState<StationPreviewResponse | null>(null);
   const [quantity, setQuantity] = useState<number>(1);
   const [lastPrint, setLastPrint] = useState<StationPrintResponse | null>(null);
+  const [stationProfile, setStationProfile] = useState<StationProfileRecord | null>(null);
+  const [reprintOpen, setReprintOpen] = useState<boolean>(false);
+  const [recentJobs, setRecentJobs] = useState<StationPrintJobSummary[]>([]);
+  const [loadingJobs, setLoadingJobs] = useState<boolean>(false);
   const [pickerOpen, setPickerOpen] = useState<boolean>(false);
   const [sseConnected, setSseConnected] = useState<boolean>(true);
   const [busy, setBusy] = useState<boolean>(false);
@@ -111,13 +121,18 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
       return;
     }
     let active = true;
-    void Promise.all([client.listWorkOrders(), client.listProducts()])
-      .then(([woList, prodList]) => {
+    void Promise.all([
+      client.listWorkOrders(),
+      client.listProducts(),
+      client.getProfile(selectedStationId).catch(() => null),
+    ])
+      .then(([woList, prodList, profile]) => {
         if (!active) {
           return;
         }
         setWorkOrders(woList);
         setProducts(prodList);
+        setStationProfile(profile);
       })
       .catch((err: unknown) => {
         if (active) {
@@ -329,6 +344,43 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
     }
   };
 
+  const handleOpenReprintModal = async () => {
+    if (!selectedStationId) {
+      return;
+    }
+    setReprintOpen(true);
+    setLoadingJobs(true);
+    try {
+      const jobs = await client.listRecentJobs(selectedStationId, 20);
+      setRecentJobs(jobs);
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to load recent print jobs");
+    } finally {
+      setLoadingJobs(false);
+    }
+  };
+
+  const handleControlledReprint = async (
+    payload: ControlledReprintRequest,
+  ): Promise<ControlledReprintResponse> => {
+    const resp = await client.reprintJob(selectedStationId, payload);
+    setLastPrint({
+      job_id: resp.job_id,
+      status: resp.status,
+      deduplicated: resp.deduplicated,
+      total_labels: resp.total_labels,
+      ledger_ref: resp.ledger_ref,
+    });
+    setRecentJobs((prev) =>
+      prev.map((job) =>
+        job.job_id === resp.original_job_id
+          ? { ...job, reprint_count: resp.reprint_count }
+          : job,
+      ),
+    );
+    return resp;
+  };
+
   const currentStationName =
     stationState?.station_name ??
     kiosks.find((k) => k.id === selectedStationId)?.name ??
@@ -538,9 +590,33 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
                 <Printer className="h-7 w-7" aria-hidden="true" />
                 <span>IMPRIMER</span>
               </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  void handleOpenReprintModal();
+                }}
+                className="station-btn-touch flex min-h-[64px] w-full items-center justify-center gap-2.5 border border-[#374151] bg-[#0D0F13] px-5 text-base font-bold text-[#F1F5F9] hover:border-[#F97316]"
+              >
+                <RotateCcw className="h-5 w-5 text-[#F97316]" aria-hidden="true" />
+                <span>Controlled Reprint</span>
+              </button>
             </div>
           </section>
         </main>
+      )}
+
+      {reprintOpen && stationState?.active_operator && (
+        <ControlledReprintModal
+          operator={stationState.active_operator}
+          jobs={recentJobs}
+          loadingJobs={loadingJobs}
+          reasons={stationProfile?.reprint_reasons ?? []}
+          maxReprintsPerJob={stationProfile?.max_reprints_per_job ?? null}
+          onSubmitReprint={handleControlledReprint}
+          onClose={() => setReprintOpen(false)}
+        />
       )}
 
       {pickerOpen && (

@@ -21,6 +21,7 @@ pub mod scale;
 pub mod server;
 pub mod sscc;
 pub mod station;
+pub mod station_reprint;
 mod station_routes;
 mod station_store;
 pub mod store;
@@ -66,8 +67,8 @@ pub use error::EdgeError;
 pub use events::{AutoPrintTriggeredEvent, EdgeEvent, OdometerEvent, PoolStateEvent};
 #[doc(inline)]
 pub use ledger::{
-    DEFAULT_SEAL_EVERY_ENTRIES, DEFAULT_SEAL_INTERVAL_MS, LedgerEntry, LedgerEventInput,
-    LedgerSeal, LedgerVerificationReport, SEAL_CHECKPOINT_EVENT_TYPE,
+    DEFAULT_SEAL_EVERY_ENTRIES, DEFAULT_SEAL_INTERVAL_MS, LABEL_REPRINTED_EVENT_TYPE, LedgerEntry,
+    LedgerEventInput, LedgerSeal, LedgerVerificationReport, SEAL_CHECKPOINT_EVENT_TYPE,
     SUPPORT_ASSIST_ACTION_EVENT_TYPE, SealReason,
 };
 #[doc(inline)]
@@ -129,6 +130,11 @@ pub use station::{
     StationWorkOrderRecord, StationWorkOrderStatus, StationWorkOrderView,
     UpdateStationOperatorInput, UpsertStationProductInput, UpsertStationProfileInput,
     UpsertStationWorkOrderInput,
+};
+#[doc(inline)]
+pub use station_reprint::{
+    ControlledReprintRequest, ControlledReprintResponse, StationPrintJobRecord,
+    StationPrintJobSummary,
 };
 #[doc(inline)]
 pub use store::{EdgeStore, EdgeStoreConfig};

@@ -52,7 +52,7 @@ use crate::cloud_tunnel::{
 };
 use crate::error::EdgeError;
 use crate::events::{EdgeEvent, OdometerEvent, PoolStateEvent};
-use crate::ledger::{LedgerEventInput, SealReason};
+use crate::ledger::{LABEL_REPRINTED_EVENT_TYPE, LedgerEventInput, SealReason};
 use crate::models::{
     AdminUserRecord, ApiKeyRecord, CreatePrinterEndpointInput, CreatePrinterPoolInput,
     CreateTemplateCommitInput, CreateTemplateInput, CreateWatchedFolderRuleInput,
@@ -420,12 +420,83 @@ impl EdgeServer {
             quantity,
             labels,
             ReprintMetadata {
-                reason: None,
-                operator: None,
                 scale: scale_meta,
+                ..ReprintMetadata::default()
             },
         )
         .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal controlled reprint dispatch forwards exact original job snapshot and audit metadata"
+    )]
+    pub(crate) async fn dispatch_station_reprint(
+        &self,
+        principal: &AuthPrincipal,
+        station_id: String,
+        original_job_id: String,
+        pool_id: String,
+        template_commit_id: Option<String>,
+        variables: serde_json::Value,
+        quantity: u32,
+        idempotency_key: String,
+        reprint_reason: String,
+        reprint_note: Option<String>,
+        reprint_operator: String,
+        approver_operator: Option<String>,
+    ) -> Result<(StatusCode, PrintJobResponse), EdgeError> {
+        let extra = format!(
+            "station-reprint|{station_id}|{original_job_id}|{quantity}|{DEFAULT_LABEL_HEIGHT_UM}|{DEFAULT_LABEL_GAP_UM}"
+        );
+        let (vars_sha512_hex, payload_hash) = compute_idempotency_hashes(
+            template_commit_id.as_deref(),
+            &pool_id,
+            &variables,
+            extra.as_bytes(),
+        )?;
+        let pool_dpi = resolve_pool_dpi(self, &pool_id);
+        let compiled_doc = load_compiled_template_doc(self, template_commit_id.as_deref())?;
+        let mut labels = Vec::with_capacity(usize::try_from(quantity).unwrap_or(1));
+        for idx in 0..u64::from(quantity) {
+            labels.push(build_label_unit(
+                compiled_doc.as_ref(),
+                template_commit_id.as_deref(),
+                idx,
+                &variables,
+                None,
+                PayloadFormat::Zpl2,
+                pool_dpi,
+                DEFAULT_LABEL_HEIGHT_UM,
+                DEFAULT_LABEL_GAP_UM,
+            )?);
+        }
+        let reprint = ReprintMetadata {
+            event_type: Some(LABEL_REPRINTED_EVENT_TYPE),
+            station_id: Some(station_id),
+            original_job_id: Some(original_job_id),
+            reason: Some(reprint_reason),
+            note: reprint_note,
+            operator: Some(reprint_operator),
+            approver: approver_operator,
+            scale: None,
+        };
+        let (status, Json(resp)) = dispatch_reserved_print(
+            self,
+            principal,
+            "UI",
+            idempotency_key,
+            payload_hash,
+            vars_sha512_hex,
+            template_commit_id,
+            pool_id,
+            quantity,
+            labels,
+            reprint,
+        )
+        .await
+        .map_err(|api_err| api_err.0)?;
+        Ok((status, resp))
     }
 
     /// Returns the current runtime snapshot of the persistent outbound Cloud tunnel.
@@ -2270,20 +2341,30 @@ pub(crate) struct ScaleLedgerMetadata {
 
 #[derive(Debug, Default, Clone)]
 struct ReprintMetadata {
+    event_type: Option<&'static str>,
+    station_id: Option<String>,
+    original_job_id: Option<String>,
     reason: Option<String>,
+    note: Option<String>,
     operator: Option<String>,
+    approver: Option<String>,
     scale: Option<ScaleLedgerMetadata>,
 }
 
 impl ReprintMetadata {
     fn from_raw(reason: Option<String>, operator: Option<String>) -> Self {
         Self {
+            event_type: None,
+            station_id: None,
+            original_job_id: None,
             reason: reason
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty()),
+            note: None,
             operator: operator
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty()),
+            approver: None,
             scale: None,
         }
     }
@@ -2898,20 +2979,36 @@ async fn record_burst_ledger_and_telemetry(
         "printed_count".to_owned(),
         CborValue::Unsigned(u64::try_from(report.total_labels).unwrap_or(0)),
     );
+    if let Some(station_id) = reprint.station_id {
+        print_payload.insert("station_id".to_owned(), CborValue::Text(station_id));
+    }
+    if let Some(original_job_id) = reprint.original_job_id {
+        print_payload.insert(
+            "original_job_id".to_owned(),
+            CborValue::Text(original_job_id),
+        );
+    }
     if let Some(reason) = reprint.reason {
         print_payload.insert("reprint_reason".to_owned(), CborValue::Text(reason));
     }
+    if let Some(note) = reprint.note {
+        print_payload.insert("reprint_note".to_owned(), CborValue::Text(note));
+    }
     if let Some(operator) = reprint.operator {
         print_payload.insert("reprint_operator".to_owned(), CborValue::Text(operator));
+    }
+    if let Some(approver) = reprint.approver {
+        print_payload.insert("approver_operator".to_owned(), CborValue::Text(approver));
     }
     if let Some(scale) = reprint.scale {
         print_payload.insert("scale_id".to_owned(), CborValue::Text(scale.scale_id));
         print_payload.insert("weight_mg".to_owned(), CborValue::Integer(scale.weight_mg));
         print_payload.insert("tare_mg".to_owned(), CborValue::Integer(scale.tare_mg));
     }
+    let event_type = reprint.event_type.unwrap_or("PRINT_COMPLETED").to_owned();
     let entry = server.inner.store.append_ledger_event(LedgerEventInput {
         event_id: generate_id("evt")?,
-        event_type: "PRINT_COMPLETED".to_owned(),
+        event_type,
         job_id: Some(job_id.to_owned()),
         actor_id: actor_id.to_owned(),
         payload: print_payload,
@@ -3019,12 +3116,21 @@ pub struct LedgerEntryView {
     pub entry_hash: String,
     /// `true` when this entry carries a composite PQC seal.
     pub sealed: bool,
+    /// Optional original job identifier for `LABEL_REPRINTED` entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_job_id: Option<String>,
     /// Optional controlled reprint justification recorded in the CBOR payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reprint_reason: Option<String>,
+    /// Optional controlled reprint free-text note recorded in the CBOR payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reprint_note: Option<String>,
     /// Optional controlled reprint operator recorded in the CBOR payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reprint_operator: Option<String>,
+    /// Optional supervisor approver identifier for overridden reprints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver_operator: Option<String>,
     /// Optional scale identifier sealed for scale-driven prints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale_id: Option<String>,
@@ -3037,8 +3143,11 @@ pub struct LedgerEntryView {
 }
 
 struct ExtractedLedgerFields {
+    original_job_id: Option<String>,
     reprint_reason: Option<String>,
+    reprint_note: Option<String>,
     reprint_operator: Option<String>,
+    approver_operator: Option<String>,
     scale_id: Option<String>,
     weight_mg: Option<i64>,
     tare_mg: Option<i64>,
@@ -3055,33 +3164,29 @@ fn cbor_as_i64(val: &CborValue) -> Option<i64> {
 fn extract_ledger_payload_fields(payload_cbor: &[u8]) -> ExtractedLedgerFields {
     let Ok(CborValue::Map(map)) = decode_deterministic_cbor(payload_cbor) else {
         return ExtractedLedgerFields {
+            original_job_id: None,
             reprint_reason: None,
+            reprint_note: None,
             reprint_operator: None,
+            approver_operator: None,
             scale_id: None,
             weight_mg: None,
             tare_mg: None,
         };
     };
-    let reprint_reason = match map.get("reprint_reason") {
+    let get_text = |key: &str| match map.get(key) {
         Some(CborValue::Text(s)) => Some(s.clone()),
         _ => None,
     };
-    let reprint_operator = match map.get("reprint_operator") {
-        Some(CborValue::Text(s)) => Some(s.clone()),
-        _ => None,
-    };
-    let scale_id = match map.get("scale_id") {
-        Some(CborValue::Text(s)) => Some(s.clone()),
-        _ => None,
-    };
-    let weight_mg = map.get("weight_mg").and_then(cbor_as_i64);
-    let tare_mg = map.get("tare_mg").and_then(cbor_as_i64);
     ExtractedLedgerFields {
-        reprint_reason,
-        reprint_operator,
-        scale_id,
-        weight_mg,
-        tare_mg,
+        original_job_id: get_text("original_job_id"),
+        reprint_reason: get_text("reprint_reason"),
+        reprint_note: get_text("reprint_note"),
+        reprint_operator: get_text("reprint_operator"),
+        approver_operator: get_text("approver_operator"),
+        scale_id: get_text("scale_id"),
+        weight_mg: map.get("weight_mg").and_then(cbor_as_i64),
+        tare_mg: map.get("tare_mg").and_then(cbor_as_i64),
     }
 }
 
@@ -3110,8 +3215,11 @@ async fn list_ledger_entries_handler(
                 actor_id: e.actor_id,
                 entry_hash: encode_hex(e.entry_hash.as_bytes()),
                 sealed: e.seal.is_some(),
+                original_job_id: fields.original_job_id,
                 reprint_reason: fields.reprint_reason,
+                reprint_note: fields.reprint_note,
                 reprint_operator: fields.reprint_operator,
+                approver_operator: fields.approver_operator,
                 scale_id: fields.scale_id,
                 weight_mg: fields.weight_mg,
                 tare_mg: fields.tare_mg,
