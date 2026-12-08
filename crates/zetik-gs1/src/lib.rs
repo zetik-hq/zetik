@@ -20,6 +20,7 @@ mod decimal;
 mod dictionary;
 mod digital_link;
 mod element;
+mod epc;
 mod error;
 mod optimizer;
 mod relations;
@@ -55,6 +56,8 @@ pub use digital_link::{
 };
 #[doc(inline)]
 pub use element::Gs1Element;
+#[doc(inline)]
+pub use epc::{DecodedEpc, Epc96, Sscc96, decode_epc96};
 #[doc(inline)]
 pub use error::Gs1Error;
 #[doc(inline)]

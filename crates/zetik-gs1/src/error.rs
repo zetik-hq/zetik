@@ -121,4 +121,11 @@ pub enum Gs1Error {
     /// Constant-time `KMAC256` verification of an AI `91` authentication tag failed.
     #[error("AI 91 authentication tag verification failed")]
     AuthTagVerificationFailed,
+
+    /// EPC binary encoding input, hex string, or decoded EPC bank was invalid.
+    #[error("invalid EPC: {reason}")]
+    InvalidEpc {
+        /// Human-readable reason the EPC input or bank content is invalid.
+        reason: String,
+    },
 }
