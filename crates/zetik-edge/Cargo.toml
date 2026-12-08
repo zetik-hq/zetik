@@ -11,6 +11,7 @@ authors.workspace = true
 [dependencies]
 axum = { workspace = true, features = ["http1", "json", "matched-path", "query", "tokio"] }
 csv = { workspace = true }
+futures-util = { workspace = true, features = ["io", "sink", "std"] }
 getrandom = { workspace = true }
 notify = { workspace = true }
 png = { workspace = true }
@@ -19,12 +20,18 @@ roxmltree = { workspace = true, features = ["std"] }
 rumqttc = { workspace = true }
 rusqlite = { workspace = true, features = ["bundled"] }
 rust-embed = { workspace = true }
+rustls = { workspace = true, features = ["std"] }
+rustls-pki-types = { workspace = true, features = ["std"] }
+rustls-pure = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 thiserror = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { workspace = true }
 tokio-stream = { workspace = true, features = ["sync"] }
+tokio-tungstenite = { workspace = true, features = ["handshake", "stream"] }
 tracing = { workspace = true, features = ["std"] }
+yamux = { workspace = true }
 zetik-assist = { workspace = true }
 zetik-backends = { workspace = true }
 zetik-crypto = { workspace = true }

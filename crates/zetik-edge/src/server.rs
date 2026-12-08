@@ -46,6 +46,9 @@ use crate::auth::{
 };
 use crate::cbor::{CborValue, encode_deterministic_cbor};
 use crate::clock::{Clock, format_unix_ms_rfc3339};
+use crate::cloud_tunnel::{
+    CloudTunnelConfig, CloudTunnelHandle, CloudTunnelStatus, spawn_cloud_tunnel,
+};
 use crate::error::EdgeError;
 use crate::events::{EdgeEvent, OdometerEvent, PoolStateEvent};
 use crate::ledger::{LedgerEventInput, SealReason};
@@ -115,6 +118,8 @@ pub struct EdgeServerConfig {
     pub webhook_max_attempts: u32,
     /// Base backoff duration between failed Odoo webhook delivery attempts.
     pub webhook_retry_backoff: Duration,
+    /// Optional persistent outbound Cloud tunnel configuration for Odoo.sh / Cloud mode.
+    pub cloud_tunnel: Option<CloudTunnelConfig>,
 }
 
 impl Default for EdgeServerConfig {
@@ -132,6 +137,7 @@ impl Default for EdgeServerConfig {
             webhook_timeout: DEFAULT_WEBHOOK_TIMEOUT,
             webhook_max_attempts: DEFAULT_WEBHOOK_MAX_ATTEMPTS,
             webhook_retry_backoff: DEFAULT_WEBHOOK_RETRY_BACKOFF,
+            cloud_tunnel: None,
         }
     }
 }
@@ -194,6 +200,7 @@ struct EdgeServerInner {
     watched_folder_reload: RwLock<Option<mpsc::Sender<()>>>,
     mqtt_bridges: Mutex<BTreeMap<String, MqttBridgeHandle>>,
     allowed_origins: RwLock<BTreeSet<String>>,
+    cloud_tunnel_status: Arc<std::sync::Mutex<CloudTunnelStatus>>,
 }
 
 impl std::fmt::Debug for EdgeServer {
@@ -212,6 +219,7 @@ pub struct EdgeServerHandle {
     join_handle: JoinHandle<()>,
     watched_folder_handle: Option<WatchedFolderHandle>,
     webhook_handle: Option<WebhookDispatcherHandle>,
+    cloud_tunnel_handle: Option<CloudTunnelHandle>,
     server: EdgeServer,
 }
 
@@ -222,8 +230,11 @@ impl EdgeServerHandle {
         self.local_addr
     }
 
-    /// Gracefully stops the HTTP/SSE server, MQTT bridges, watched folder engine, and awaits completion.
+    /// Gracefully stops the HTTP/SSE server, cloud tunnel, bridges, and watched folder engine.
     pub async fn shutdown(mut self) {
+        if let Some(tunnel) = self.cloud_tunnel_handle.take() {
+            tunnel.shutdown().await;
+        }
         self.server.shutdown_mqtt_bridges().await;
         if let Some(wh) = self.webhook_handle.take() {
             wh.shutdown().await;
@@ -263,6 +274,7 @@ impl EdgeServer {
                 watched_folder_reload: RwLock::new(None),
                 mqtt_bridges: Mutex::new(BTreeMap::new()),
                 allowed_origins: RwLock::new(initial_origins),
+                cloud_tunnel_status: Arc::new(std::sync::Mutex::new(CloudTunnelStatus::default())),
             }),
         };
         server.hydrate_existing_pools_sync()?;
@@ -272,6 +284,16 @@ impl EdgeServer {
     /// Broadcasts an operational [`EdgeEvent`] to SSE subscribers and outbound webhooks.
     pub fn publish_event(&self, event: EdgeEvent) {
         let _ = self.inner.events_tx.send(event);
+    }
+
+    /// Returns the current runtime snapshot of the persistent outbound Cloud tunnel.
+    #[must_use]
+    pub fn cloud_tunnel_status(&self) -> CloudTunnelStatus {
+        self.inner
+            .cloud_tunnel_status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Builds the Axum [`Router`] exposing all REST and SSE endpoints.
@@ -409,6 +431,16 @@ impl EdgeServer {
 
         self.reload_mqtt_bridges().await;
 
+        let cloud_tunnel_handle = self.inner.config.cloud_tunnel.clone().map(|tunnel_cfg| {
+            let node_id = resolve_node_id(self);
+            spawn_cloud_tunnel(
+                node_id,
+                tunnel_cfg,
+                self.router(),
+                Arc::clone(&self.inner.cloud_tunnel_status),
+            )
+        });
+
         let join_handle = tokio::spawn(async move {
             let server = axum::serve(listener, router).with_graceful_shutdown(async {
                 let _ = shutdown_rx.await;
@@ -424,6 +456,7 @@ impl EdgeServer {
             join_handle,
             watched_folder_handle: Some(watched_folder_handle),
             webhook_handle: Some(webhook_handle),
+            cloud_tunnel_handle,
             server: self.clone(),
         })
     }
@@ -1138,16 +1171,24 @@ async fn create_pairing_key_handler(
         })
         .unwrap_or_else(|| "http://127.0.0.1:4175".to_owned());
 
+    let node_id = resolve_node_id(&server);
     let relay_url = req
         .relay_url
-        .or_else(|| server.inner.config.relay_url.clone());
+        .or_else(|| server.inner.config.relay_url.clone())
+        .or_else(|| {
+            server
+                .inner
+                .config
+                .cloud_tunnel
+                .as_ref()
+                .map(|cfg| cfg.advertised_relay_url(&node_id))
+        });
     let ttl_ms = match req.ttl_seconds {
         Some(secs) => secs
             .checked_mul(1_000)
             .ok_or_else(|| EdgeError::BadRequest("ttl_seconds overflow".to_owned()))?,
         None => DEFAULT_PAIRING_KEY_TTL_MS,
     };
-    let node_id = resolve_node_id(&server);
     let name = req.name.unwrap_or_else(|| "odoo-connector".to_owned());
 
     let issued = server.inner.store.create_pairing_token(
