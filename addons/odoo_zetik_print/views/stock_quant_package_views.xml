@@ -6,10 +6,8 @@
         <field name="model">stock.quant.package</field>
         <field name="inherit_id" ref="stock.view_quant_package_form"/>
         <field name="arch" type="xml">
-            <xpath expr="//sheet" position="before">
-                <header>
-                    <button name="action_zetik_print" string="Allocate SSCC-18 &amp; Print Pallet Label" type="object" class="btn-primary" groups="odoo_zetik_print.group_zetik_operator"/>
-                </header>
+            <xpath expr="//header" position="inside">
+                <button name="action_zetik_print" string="Allocate SSCC-18 &amp; Print Pallet Label" type="object" class="btn-primary" groups="odoo_zetik_print.group_zetik_operator"/>
             </xpath>
             <xpath expr="//div[@name='button_box']" position="inside">
                 <button name="action_view_zetik_print_jobs" type="object" class="oe_stat_button" icon="fa-print" groups="odoo_zetik_print.group_zetik_operator" invisible="zetik_print_job_count == 0">

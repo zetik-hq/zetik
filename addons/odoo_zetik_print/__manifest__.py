@@ -33,6 +33,7 @@
     ],
     "assets": {
         "web.assets_backend": [
+            "odoo_zetik_print/static/src/core/odoo_version_adapter.js",
             "odoo_zetik_print/static/src/core/mapper_logic.js",
             "odoo_zetik_print/static/src/core/lan_fallback_logic.js",
             "odoo_zetik_print/static/src/core/webhook_bus_logic.js",
