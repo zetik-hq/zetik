@@ -9,7 +9,14 @@ import {
   Zap,
 } from "lucide-react";
 import { Badge, Button, SurfaceCard } from "@zetik/ui";
-import type { FailoverRecord, PoolOverview, PrinterSnapshot } from "../types.js";
+import type {
+  FailoverRecord,
+  PoolOverview,
+  PrinterRfidCalibration,
+  PrinterSnapshot,
+  PrinterVoidLogEntry,
+} from "../types.js";
+import { DEFAULT_RFID_CALIBRATION, PrinterRfidPanel } from "./PrinterRfidPanel.js";
 import { WearBar } from "./WearBar.js";
 
 export interface FailoverFeedItem {
@@ -28,6 +35,12 @@ export interface PoolMapProps {
     reason?: string,
   ) => Promise<void>;
   onRecoverPrinter: (poolId: string, printerId: string) => Promise<void>;
+  onSaveRfidCalibration?: (
+    poolId: string,
+    printerId: string,
+    calibration: PrinterRfidCalibration,
+  ) => Promise<void>;
+  onLoadPrinterVoids?: (poolId: string, printerId: string) => Promise<PrinterVoidLogEntry[]>;
 }
 
 function roleLabel(role: PrinterSnapshot["role"], isStandbyActive: boolean): string {
@@ -52,6 +65,8 @@ export function PoolMap({
   failoverFeed,
   onTriggerFailover,
   onRecoverPrinter,
+  onSaveRfidCalibration,
+  onLoadPrinterVoids,
 }: PoolMapProps) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -297,6 +312,16 @@ export function PoolMap({
                         headLimitMm={printer.head_limit_mm}
                         printerName={printer.name}
                       />
+
+                      {endpoint && onSaveRfidCalibration && onLoadPrinterVoids && (
+                        <PrinterRfidPanel
+                          poolId={overview.pool.id}
+                          printerId={printer.id}
+                          calibration={endpoint.rfid ?? DEFAULT_RFID_CALIBRATION}
+                          onSaveCalibration={onSaveRfidCalibration}
+                          onLoadVoids={onLoadPrinterVoids}
+                        />
+                      )}
                     </SurfaceCard>
                   );
                 })}

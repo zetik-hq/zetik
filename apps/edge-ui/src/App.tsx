@@ -41,6 +41,7 @@ import type {
   EdgeEvent,
   LedgerVerifyResponse,
   PoolOverview,
+  PrinterRfidCalibration,
   PrinterSnapshot,
   ScaleWeightSnapshot,
   ScaleWithHealth,
@@ -445,6 +446,24 @@ function EdgeCockpitInner({ api }: { api: EdgeApiClient }) {
     );
   };
 
+  const handleSaveRfidCalibration = async (
+    poolId: string,
+    printerId: string,
+    calibration: PrinterRfidCalibration,
+  ) => {
+    const updated = await api.updatePrinterRfidCalibration(poolId, printerId, calibration);
+    setPools((prev) =>
+      prev.map((p) =>
+        p.pool.id === poolId
+          ? {
+              ...p,
+              endpoints: p.endpoints.map((ep) => (ep.id === printerId ? updated : ep)),
+            }
+          : p,
+      ),
+    );
+  };
+
   const handleCreateWatchedFolder = async (input: CreateWatchedFolderInput) => {
     const created = await api.createWatchedFolder(input);
     setWatchedFolders((prev) => [...prev, created]);
@@ -750,6 +769,10 @@ function EdgeCockpitInner({ api }: { api: EdgeApiClient }) {
               failoverFeed={failoverFeed}
               onTriggerFailover={handleTriggerFailover}
               onRecoverPrinter={handleRecoverPrinter}
+              onSaveRfidCalibration={handleSaveRfidCalibration}
+              onLoadPrinterVoids={(poolId, printerId) =>
+                api.listPrinterVoids(poolId, printerId)
+              }
             />
           </TabsContent>
 
