@@ -21,6 +21,7 @@ mod overlay;
 mod pipeline;
 mod profile;
 mod quantized;
+mod rfid;
 mod stencil;
 mod table;
 mod text;
@@ -61,6 +62,8 @@ pub use quantized::{
     QuantizedTableColumn, RenderDiagnostic, RenderDiagnosticCode, RenderDiagnosticSeverity,
     StyledTextSpan,
 };
+#[doc(inline)]
+pub use rfid::{ResolvedEpc, RfidEpcError, resolve_rfid_epc};
 #[doc(inline)]
 pub use stencil::{
     B3_STENCIL_DEFAULT_SIZE_UM, BUILTIN_B3_STENCIL_URI, BuiltinAssetResolver, render_b3_stencil,

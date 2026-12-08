@@ -555,7 +555,10 @@ impl FromStr for RawEpc {
             return Err(invalid("raw EPC must contain only hexadecimal digits"));
         }
         let max_digits = MAX_RAW_EPC_WORDS * HEX_DIGITS_PER_WORD;
-        if hex.is_empty() || hex.len() % HEX_DIGITS_PER_WORD != 0 || hex.len() > max_digits {
+        if hex.is_empty()
+            || !hex.len().is_multiple_of(HEX_DIGITS_PER_WORD)
+            || hex.len() > max_digits
+        {
             return Err(invalid(format!(
                 "raw EPC must hold 1 to {MAX_RAW_EPC_WORDS} whole 16-bit words \
                  ({HEX_DIGITS_PER_WORD} to {max_digits} hex digits), got {} digits",
@@ -616,7 +619,12 @@ fn decode_sgtin96(epc: Epc96) -> Result<Sgtin96, Gs1Error> {
     let company_prefix = format_digits(prefix, prefix_digits)?;
     let item_reference = format_digits(reference, reference_digits)?;
     let filter = u8::try_from(filter).map_err(|_| invalid("filter out of range"))?;
-    Sgtin96::new(filter, &company_prefix, &item_reference, &serial.to_string())
+    Sgtin96::new(
+        filter,
+        &company_prefix,
+        &item_reference,
+        &serial.to_string(),
+    )
 }
 
 fn check_filter(filter: u8) -> Result<(), Gs1Error> {

@@ -25,7 +25,10 @@ fn encodes_official_tds_sgtin96_example() {
         sgtin.pure_identity_uri(),
         "urn:epc:id:sgtin:0614141.812345.6789"
     );
-    assert_eq!(sgtin.tag_uri(), "urn:epc:tag:sgtin-96:3.0614141.812345.6789");
+    assert_eq!(
+        sgtin.tag_uri(),
+        "urn:epc:tag:sgtin-96:3.0614141.812345.6789"
+    );
     assert_eq!(sgtin.gtin(), "80614141123458");
     assert_eq!(sgtin.serial(), 6789);
     assert_eq!(sgtin.partition(), 5);
@@ -113,7 +116,7 @@ impl XorShift {
 
     fn digits(&mut self, count: usize) -> String {
         (0..count)
-            .map(|_| char::from(b'0' + u8::try_from(self.next() % 10).expect("digit fits u8")))
+            .map(|_| char::from(b'0' + u8::try_from(self.next() % 10).unwrap_or(0)))
             .collect()
     }
 }
