@@ -15,8 +15,7 @@ use tracing::{Level, event};
 use crate::error::SpoolError;
 use crate::protocol::{FaultKind, HostStatus};
 use crate::sim_rfid::{
-    RfidCommands, SimulatedTag, VoidedLabel, faulted_read_back_epc, read_back_reply,
-    simulated_tid,
+    RfidCommands, SimulatedTag, VoidedLabel, faulted_read_back_epc, read_back_reply, simulated_tid,
 };
 use crate::snmp::{
     OID_HR_PRINTER_ERROR_STATE, OID_HR_PRINTER_STATUS, OID_PRT_CONSOLE_DISPLAY,
