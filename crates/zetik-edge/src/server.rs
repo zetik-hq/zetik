@@ -60,7 +60,7 @@ use crate::models::{
     FieldMappingConfig, IdempotencyReservation, IssuedApiKey, MqttConfigRecord, PrintJobRecord,
     PrinterEndpointRecord, PrinterPoolRecord, ReservePrintJobInput, TemplateCommitRecord,
     TemplateRecord, UpdateWatchedFolderRuleInput, UpsertMqttConfigInput, WatchedFileFormat,
-    WatchedFolderRuleRecord,
+    WatchedFolderRuleRecord, is_zero_u32,
 };
 use crate::mqtt::{MqttBridgeConfig, MqttBridgeHandle};
 use crate::pairing::{
@@ -70,9 +70,8 @@ use crate::render_pipeline::{
     PreviewResponse, TemplateSchemaResponse, compile_label_stream, decode_label_document,
     extract_template_schema, render_preview,
 };
-use crate::rfid::{
-    JobLabels, RfidLabelPlan, RfidPrintJob, RfidTagRecord, require_all_verified, verify_read_backs,
-};
+use crate::rfid::{JobLabels, RfidPrintJob, RfidTagRecord};
+use crate::rfid_dispatch::{RfidDispatchContext, RfidDispatchOutcome, dispatch_rfid_job};
 use crate::scale::manager::ScaleManager;
 use crate::scale::{
     CreateScaleInput, EdgeScaleRecord, ScaleCommand, ScaleHealthDiagnostic, ScaleWeightSnapshot,
@@ -427,7 +426,7 @@ impl EdgeServer {
         &self,
         params: &StationDispatchParams,
         idempotency_extra: &str,
-    ) -> Result<(String, [u8; 32], Vec<LabelUnit>), EdgeError> {
+    ) -> Result<(String, [u8; 32], JobLabels), EdgeError> {
         let (vars_sha512_hex, payload_hash) = compute_idempotency_hashes(
             params.template_commit_id.as_deref(),
             &params.pool_id,
@@ -436,7 +435,22 @@ impl EdgeServer {
         )?;
         let pool_dpi = resolve_pool_dpi(self, &params.pool_id);
         let compiled_doc = load_compiled_template_doc(self, params.template_commit_id.as_deref())?;
-        let mut labels = Vec::with_capacity(usize::try_from(params.quantity).unwrap_or(1));
+        let label_count = usize::try_from(params.quantity).unwrap_or(1);
+        let rfid_job = RfidPrintJob::plan(
+            compiled_doc.as_ref(),
+            false,
+            PayloadFormat::Zpl2,
+            pool_dpi,
+            vec![params.variables.clone(); label_count],
+        )?;
+        if let Some(job) = rfid_job {
+            return Ok((
+                vars_sha512_hex,
+                payload_hash,
+                JobLabels::Rfid(Box::new(job)),
+            ));
+        }
+        let mut labels = Vec::with_capacity(label_count);
         for idx in 0..u64::from(params.quantity) {
             labels.push(build_label_unit(
                 compiled_doc.as_ref(),
@@ -450,7 +464,7 @@ impl EdgeServer {
                 DEFAULT_LABEL_GAP_UM,
             )?);
         }
-        Ok((vars_sha512_hex, payload_hash, labels))
+        Ok((vars_sha512_hex, payload_hash, JobLabels::Ready(labels)))
     }
 
     pub(crate) async fn dispatch_station_print_with_scale(
@@ -475,7 +489,7 @@ impl EdgeServer {
             params.template_commit_id,
             params.pool_id,
             params.quantity,
-            labels.into(),
+            labels,
             ReprintMetadata {
                 scale: scale_meta,
                 ..ReprintMetadata::default()
@@ -516,7 +530,7 @@ impl EdgeServer {
             params.template_commit_id,
             params.pool_id,
             params.quantity,
-            labels.into(),
+            labels,
             reprint,
         )
         .await
@@ -2512,8 +2526,11 @@ pub struct PrintJobResponse {
     pub status: String,
     /// `true` when returned from an idempotent retry without reprinting.
     pub deduplicated: bool,
-    /// Total number of labels printed.
+    /// Total number of labels printed; RFID jobs count verified tags only.
     pub total_labels: usize,
+    /// Labels voided by RFID read-after-write failures, omitted from JSON when zero.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub void_count: u32,
     /// Per-printer label count breakdown for newly dispatched bursts.
     pub printed_by_printer: BTreeMap<String, usize>,
     /// Automatic failover transitions executed during dispatch.
@@ -2858,21 +2875,42 @@ async fn dispatch_reserved_print(
     Ok((status, Json(resp)))
 }
 
-/// Checks the burst's RFID read-backs and fails the job when any tag is unverified.
-fn verify_rfid_burst(
+/// Labels that count toward the job: physical labels minus voided ones.
+///
+/// The odometer keeps counting every physical label, voided ones included.
+fn verified_label_count(report: &zetik_spool::BurstReport, void_count: u32) -> usize {
+    report
+        .total_labels
+        .saturating_sub(usize::try_from(void_count).unwrap_or(usize::MAX))
+}
+
+/// Prints the job's labels and returns the burst, verified tags and VOID counter.
+async fn dispatch_job_labels(
     server: &EdgeServer,
+    spooler: &PrinterPoolSpooler,
     job_id: &str,
-    rfid_plans: Option<(Vec<RfidLabelPlan>, bool)>,
-    report: &zetik_spool::BurstReport,
-) -> Result<Vec<RfidTagRecord>, EdgeError> {
-    let Some((plans, verify)) = rfid_plans else {
-        return Ok(Vec::new());
-    };
-    let outcomes = verify_read_backs(&plans, &report.rfid_read_backs, verify);
-    require_all_verified(outcomes).map_err(|reason| {
-        let _ = server.inner.store.fail_print_job(job_id, &reason);
-        EdgeError::Conflict(reason)
-    })
+    pool_id: &str,
+    labels: JobLabels,
+) -> Result<RfidDispatchOutcome, EdgeError> {
+    match labels {
+        JobLabels::Ready(labels) => Ok(RfidDispatchOutcome {
+            report: spooler.dispatch_burst(&labels).await?,
+            tags: Vec::new(),
+            void_count: 0,
+        }),
+        JobLabels::Rfid(rfid_job) => {
+            let edge_node_id = resolve_node_id(server);
+            let ctx = RfidDispatchContext {
+                store: &server.inner.store,
+                events: &server.inner.events_tx,
+                spooler,
+                job_id,
+                pool_id,
+                edge_node_id: &edge_node_id,
+            };
+            dispatch_rfid_job(&ctx, &rfid_job).await
+        }
+    }
 }
 
 #[expect(
@@ -2920,6 +2958,7 @@ async fn dispatch_reserved_print_with_source(
                     status: existing.status,
                     deduplicated: true,
                     total_labels: usize::try_from(existing.printed_count).unwrap_or(0),
+                    void_count: existing.void_count,
                     printed_by_printer: BTreeMap::new(),
                     failovers: Vec::new(),
                     wear_alerts: Vec::new(),
@@ -2935,28 +2974,18 @@ async fn dispatch_reserved_print_with_source(
         IdempotencyReservation::Created(created) => created,
     };
 
-    let (labels, rfid_plans) = match labels {
-        JobLabels::Ready(labels) => (labels, None),
-        JobLabels::Rfid(rfid_job) => {
-            match rfid_job.encode(&server.inner.store, &resolve_node_id(server)) {
-                Ok((labels, plans)) => (labels, Some((plans, rfid_job.verifies()))),
-                Err(err) => {
-                    let _ = server.inner.store.fail_print_job(&job.id, &err.to_string());
-                    return Err(err);
-                }
-            }
-        }
-    };
-
-    let report = match spooler.dispatch_burst(&labels).await {
-        Ok(rep) => rep,
+    let dispatched = match dispatch_job_labels(server, &spooler, &job.id, &pool_id, labels).await {
+        Ok(dispatched) => dispatched,
         Err(err) => {
             let _ = server.inner.store.fail_print_job(&job.id, &err.to_string());
-            return Err(EdgeError::Spool(err));
+            return Err(err);
         }
     };
-
-    let rfid_tags = verify_rfid_burst(server, &job.id, rfid_plans, &report)?;
+    let RfidDispatchOutcome {
+        report,
+        tags: rfid_tags,
+        void_count,
+    } = dispatched;
 
     let ledger_ref = record_burst_ledger_and_telemetry(
         server,
@@ -2969,6 +2998,7 @@ async fn dispatch_reserved_print_with_source(
         vars_sha512_hex,
         &report,
         rfid_tags,
+        void_count,
         reprint,
     )
     .await?;
@@ -2979,7 +3009,8 @@ async fn dispatch_reserved_print_with_source(
             job_id: job.id,
             status: "COMPLETED".to_owned(),
             deduplicated: false,
-            total_labels: report.total_labels,
+            total_labels: verified_label_count(&report, void_count),
+            void_count,
             printed_by_printer: report.printed_by_printer,
             failovers: report.failovers,
             wear_alerts: report.wear_alerts,
@@ -3049,6 +3080,28 @@ fn record_spool_alerts_to_ledger(
     Ok(())
 }
 
+/// Adds the station, reprint, approval and scale fields to a print payload.
+fn insert_reprint_metadata(payload: &mut BTreeMap<String, CborValue>, reprint: ReprintMetadata) {
+    let texts = [
+        ("station_id", reprint.station_id),
+        ("original_job_id", reprint.original_job_id),
+        ("reprint_reason", reprint.reason),
+        ("reprint_note", reprint.note),
+        ("reprint_operator", reprint.operator),
+        ("approver_operator", reprint.approver),
+    ];
+    for (key, value) in texts {
+        if let Some(value) = value {
+            payload.insert(key.to_owned(), CborValue::Text(value));
+        }
+    }
+    if let Some(scale) = reprint.scale {
+        payload.insert("scale_id".to_owned(), CborValue::Text(scale.scale_id));
+        payload.insert("weight_mg".to_owned(), CborValue::Integer(scale.weight_mg));
+        payload.insert("tare_mg".to_owned(), CborValue::Integer(scale.tare_mg));
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "internal post-burst helper writes telemetry, job completion, and ledger entry"
@@ -3064,8 +3117,10 @@ async fn record_burst_ledger_and_telemetry(
     vars_sha512_hex: String,
     report: &zetik_spool::BurstReport,
     rfid_tags: Vec<RfidTagRecord>,
+    void_count: u32,
     reprint: ReprintMetadata,
 ) -> Result<String, EdgeError> {
+    let printed_labels = verified_label_count(report, void_count);
     record_spool_alerts_to_ledger(&server.inner.store, job_id, pool_id, report)?;
 
     let snapshots = spooler.snapshots().await;
@@ -3091,7 +3146,7 @@ async fn record_burst_ledger_and_telemetry(
     }
 
     let primary_printer = report.printed_by_printer.keys().next().map(String::as_str);
-    let printed_u32 = u32::try_from(report.total_labels).unwrap_or(u32::MAX);
+    let printed_u32 = u32::try_from(printed_labels).unwrap_or(u32::MAX);
     server
         .inner
         .store
@@ -3109,41 +3164,22 @@ async fn record_burst_ledger_and_telemetry(
     );
     print_payload.insert(
         "printed_count".to_owned(),
-        CborValue::Unsigned(u64::try_from(report.total_labels).unwrap_or(0)),
+        CborValue::Unsigned(u64::try_from(printed_labels).unwrap_or(0)),
     );
-    if let Some(station_id) = reprint.station_id {
-        print_payload.insert("station_id".to_owned(), CborValue::Text(station_id));
-    }
-    if let Some(original_job_id) = reprint.original_job_id {
+    if void_count > 0 {
         print_payload.insert(
-            "original_job_id".to_owned(),
-            CborValue::Text(original_job_id),
+            "void_count".to_owned(),
+            CborValue::Unsigned(u64::from(void_count)),
         );
     }
-    if let Some(reason) = reprint.reason {
-        print_payload.insert("reprint_reason".to_owned(), CborValue::Text(reason));
-    }
-    if let Some(note) = reprint.note {
-        print_payload.insert("reprint_note".to_owned(), CborValue::Text(note));
-    }
-    if let Some(operator) = reprint.operator {
-        print_payload.insert("reprint_operator".to_owned(), CborValue::Text(operator));
-    }
-    if let Some(approver) = reprint.approver {
-        print_payload.insert("approver_operator".to_owned(), CborValue::Text(approver));
-    }
-    if let Some(scale) = reprint.scale {
-        print_payload.insert("scale_id".to_owned(), CborValue::Text(scale.scale_id));
-        print_payload.insert("weight_mg".to_owned(), CborValue::Integer(scale.weight_mg));
-        print_payload.insert("tare_mg".to_owned(), CborValue::Integer(scale.tare_mg));
-    }
+    let event_type = reprint.event_type.unwrap_or("PRINT_COMPLETED").to_owned();
+    insert_reprint_metadata(&mut print_payload, reprint);
     if !rfid_tags.is_empty() {
         print_payload.insert(
             "rfid".to_owned(),
             CborValue::Array(rfid_tags.iter().map(RfidTagRecord::to_cbor).collect()),
         );
     }
-    let event_type = reprint.event_type.unwrap_or("PRINT_COMPLETED").to_owned();
     let entry = server.inner.store.append_ledger_event(LedgerEventInput {
         event_id: generate_id("evt")?,
         event_type,
@@ -3156,8 +3192,9 @@ async fn record_burst_ledger_and_telemetry(
     let _ = server.inner.events_tx.send(EdgeEvent::JobCompleted {
         job_id: job_id.to_owned(),
         pool_id: pool_id.to_owned(),
-        total_labels: report.total_labels,
+        total_labels: printed_labels,
         rfid: rfid_tags,
+        void_count,
     });
     let _ = server.inner.events_tx.send(EdgeEvent::PoolState {
         pools: vec![PoolStateEvent {

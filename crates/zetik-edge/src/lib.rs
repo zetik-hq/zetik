@@ -20,6 +20,7 @@ pub mod mqtt;
 pub mod pairing;
 pub mod render_pipeline;
 pub mod rfid;
+mod rfid_dispatch;
 pub mod scale;
 pub mod server;
 pub mod sscc;
@@ -72,7 +73,7 @@ pub use events::{AutoPrintTriggeredEvent, EdgeEvent, OdometerEvent, PoolStateEve
 pub use ledger::{
     DEFAULT_SEAL_EVERY_ENTRIES, DEFAULT_SEAL_INTERVAL_MS, LABEL_REPRINTED_EVENT_TYPE, LedgerEntry,
     LedgerEventInput, LedgerSeal, LedgerVerificationReport, SEAL_CHECKPOINT_EVENT_TYPE,
-    SUPPORT_ASSIST_ACTION_EVENT_TYPE, SealReason,
+    SUPPORT_ASSIST_ACTION_EVENT_TYPE, SealReason, VOID_RFID_EVENT_TYPE,
 };
 #[doc(inline)]
 pub use match_verify::{
@@ -113,7 +114,7 @@ pub use render_pipeline::{
     TemplateSchemaResponse, TemplateVariableSchema, decode_label_document,
 };
 #[doc(inline)]
-pub use rfid::RfidTagRecord;
+pub use rfid::{MAX_CONSECUTIVE_VOIDS, RfidTagRecord};
 #[doc(inline)]
 pub use scale::{
     CreateScaleInput, DEFAULT_SCALE_BAUD_RATE, DEFAULT_SCALE_DATA_BITS,

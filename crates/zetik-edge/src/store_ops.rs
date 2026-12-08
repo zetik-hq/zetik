@@ -1172,12 +1172,14 @@ impl EdgeStore {
                             (SELECT pl.entry_hash FROM print_ledger pl
                              WHERE pl.job_id = pj.id AND pl.event_type = 'PRINT_COMPLETED'
                              ORDER BY pl.seq_no DESC LIMIT 1),
+                            (SELECT COUNT(*) FROM print_ledger pl
+                             WHERE pl.job_id = pj.id AND pl.event_type = 'VOID_RFID'),
                             pj.payload_hash
                      FROM print_jobs pj WHERE pj.idempotency_key = ?1",
                     params![input.idempotency_key],
                     |r| {
                         let rec = decode_print_job_row(r)?;
-                        let hash: Vec<u8> = r.get(13)?;
+                        let hash: Vec<u8> = r.get(14)?;
                         Ok((rec, hash))
                     },
                 )
@@ -1227,6 +1229,7 @@ impl EdgeStore {
                 printer_endpoint_id: None,
                 quantity: input.quantity,
                 printed_count: 0,
+                void_count: 0,
                 status: "DISPATCHING".to_owned(),
                 source: input.source,
                 error_message: None,
@@ -1307,7 +1310,9 @@ impl EdgeStore {
                         pj.quantity, pj.printed_count, pj.status, pj.source, pj.error_message, pj.created_at, pj.updated_at,
                         (SELECT pl.entry_hash FROM print_ledger pl
                          WHERE pl.job_id = pj.id AND pl.event_type = 'PRINT_COMPLETED'
-                         ORDER BY pl.seq_no DESC LIMIT 1)
+                         ORDER BY pl.seq_no DESC LIMIT 1),
+                        (SELECT COUNT(*) FROM print_ledger pl
+                         WHERE pl.job_id = pj.id AND pl.event_type = 'VOID_RFID')
                  FROM print_jobs pj WHERE pj.id = ?1",
                 params![jid],
                 decode_print_job_row,
@@ -2824,6 +2829,7 @@ fn decode_print_job_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PrintJobRecor
     let printed_i64: i64 = r.get(6)?;
     let ledger_hash: Option<Vec<u8>> = r.get(12)?;
     let ledger_ref = ledger_hash.map(|bytes| format!("sha512:{}", encode_hex(&bytes)));
+    let void_i64: i64 = r.get(13)?;
     Ok(PrintJobRecord {
         id: r.get(0)?,
         idempotency_key: r.get(1)?,
@@ -2832,6 +2838,7 @@ fn decode_print_job_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PrintJobRecor
         printer_endpoint_id: r.get(4)?,
         quantity: u32::try_from(quantity_i64).unwrap_or(0),
         printed_count: u32::try_from(printed_i64).unwrap_or(0),
+        void_count: u32::try_from(void_i64).unwrap_or(0),
         status: r.get(7)?,
         source: r.get(8)?,
         error_message: r.get(9)?,

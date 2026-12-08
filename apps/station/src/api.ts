@@ -178,8 +178,36 @@ export interface StationPrintResponse {
   job_id: string;
   status: string;
   deduplicated: boolean;
+  /** Verified labels only; voided RFID labels are counted in `void_count`. */
   total_labels: number;
+  /** RFID labels voided on this job; omitted by the edge when zero. */
+  void_count?: number;
   ledger_ref: string | null;
+}
+
+export type RfidVoidReason = "no_read_back" | "epc_mismatch";
+
+/** One voided RFID label, streamed as the `rfid_voided` SSE event. */
+export interface RfidVoidedEvent {
+  type?: "rfid_voided";
+  job_id: string;
+  pool_id: string;
+  sequence: number;
+  /** Re-issued SSCC; absent for SGTIN-96 and raw hex labels. */
+  sscc?: string;
+  attempt: number;
+  reason: RfidVoidReason | string;
+  intended_epc: string;
+  read_back_epc?: string;
+  void_count: number;
+}
+
+/** Per-job VOID state shown by the Station banner. */
+export interface RfidVoidState {
+  job_id: string;
+  void_count: number;
+  sscc: string | null;
+  reason: string | null;
 }
 
 export interface StationProfileRecord {
@@ -246,6 +274,7 @@ export interface StationSseHandlers {
   onMatchVerifyCleared?: (event: MatchVerifyClearedEvent) => void;
   onScaleWeight?: (snapshot: ScaleWeightSnapshot) => void;
   onAutoPrintTriggered?: (event: AutoPrintTriggeredEvent) => void;
+  onRfidVoided?: (event: RfidVoidedEvent) => void;
   onConnectionChange: (connected: boolean) => void;
 }
 
@@ -449,6 +478,17 @@ export function createHttpStationApiClient(baseUrl = ""): StationApiClient {
         try {
           const parsed = JSON.parse((event as MessageEvent<string>).data) as MatchVerifyClearedEvent;
           handlers.onMatchVerifyCleared?.(parsed);
+        } catch {
+          // ignore malformed event payload
+        }
+      });
+      source.addEventListener("rfid_voided", (event) => {
+        if (!handlers.onRfidVoided) {
+          return;
+        }
+        try {
+          const parsed = JSON.parse((event as MessageEvent<string>).data) as RfidVoidedEvent;
+          handlers.onRfidVoided(parsed);
         } catch {
           // ignore malformed event payload
         }

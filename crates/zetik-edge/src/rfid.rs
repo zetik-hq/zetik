@@ -127,7 +127,7 @@ pub(crate) struct RfidLabelPlan {
 pub(crate) enum RfidTagOutcome {
     /// The tag read back the intended EPC bit for bit.
     Verified(RfidTagRecord),
-    /// The tag is missing or holds another EPC; dead-chip handling (#80) acts on it.
+    /// The tag is missing or holds another EPC; dead-chip handling voids it.
     Unverified {
         /// Zero-based label sequence within the print job.
         sequence: u64,
@@ -191,7 +191,7 @@ impl RfidPrintJob {
         }))
     }
 
-    /// Compiles each label with its EPC write, allocating SSCCs for SSCC-96.
+    /// Allocates serials and compiles each label with its EPC write.
     ///
     /// # Errors
     ///
@@ -202,66 +202,109 @@ impl RfidPrintJob {
         store: &EdgeStore,
         edge_node_id: &str,
     ) -> Result<(Vec<LabelUnit>, Vec<RfidLabelPlan>), EdgeError> {
-        match &self.source {
-            EpcSource::Sscc { company_prefix } => {
-                self.encode_sscc(store, edge_node_id, company_prefix)
-            }
-            EpcSource::Resolved(epcs) => self.encode_resolved(epcs),
-        }
-    }
-
-    fn encode_resolved(
-        &self,
-        epcs: &[String],
-    ) -> Result<(Vec<LabelUnit>, Vec<RfidLabelPlan>), EdgeError> {
+        let serials = self.allocate_serials(store, edge_node_id)?;
         let mut labels = Vec::with_capacity(self.items.len());
         let mut plans = Vec::with_capacity(self.items.len());
-        for ((sequence, item), epc_hex) in (0_u64..).zip(&self.items).zip(epcs) {
-            labels.push(self.compile_label(sequence, item, epc_hex)?);
-            plans.push(RfidLabelPlan {
-                sequence,
-                scheme: self.config.scheme,
-                sscc: None,
-                epc_hex: epc_hex.clone(),
-            });
+        for (sequence, serial) in (0_u64..).zip(serials) {
+            let (label, plan) = self.compile_attempt(sequence, sequence, serial)?;
+            labels.push(label);
+            plans.push(plan);
         }
         Ok((labels, plans))
     }
 
-    fn encode_sscc(
+    /// Number of logical labels, one serial each, that the job must verify.
+    pub(crate) fn label_count(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Returns one serial per logical label of the job.
+    ///
+    /// SSCC-96 jobs allocate one contiguous SSCC each. SGTIN-96 and raw hex
+    /// jobs carry their serial in the resolved EPC and allocate nothing, so
+    /// every entry is `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError`] when the job is too large or serial allocation fails.
+    pub(crate) fn allocate_serials(
         &self,
         store: &EdgeStore,
         edge_node_id: &str,
-        company_prefix: &str,
-    ) -> Result<(Vec<LabelUnit>, Vec<RfidLabelPlan>), EdgeError> {
+    ) -> Result<Vec<Option<String>>, EdgeError> {
+        let EpcSource::Sscc { company_prefix } = &self.source else {
+            return Ok(vec![None; self.items.len()]);
+        };
         let quantity = u32::try_from(self.items.len())
             .map_err(|_| EdgeError::BadRequest("RFID job exceeds u32::MAX labels".to_owned()))?;
         let allocation = store.allocate_sscc(
             &SsccAllocateRequest {
-                company_prefix: Some(company_prefix.to_owned()),
+                company_prefix: Some(company_prefix.clone()),
                 quantity: Some(quantity),
                 ..SsccAllocateRequest::default()
             },
             edge_node_id,
         )?;
+        Ok(allocation.ssccs.into_iter().map(Some).collect())
+    }
 
-        let mut labels = Vec::with_capacity(self.items.len());
-        let mut plans = Vec::with_capacity(self.items.len());
-        for ((sequence, item), sscc) in (0_u64..).zip(&self.items).zip(allocation.ssccs) {
-            let epc_hex = Sscc96::from_sscc(self.config.filter_value, company_prefix, &sscc)
-                .map_err(|err| EdgeError::BadRequest(format!("SSCC-96 encoding failed: {err}")))?
-                .encode()
-                .to_hex();
-            let variables = inject_serial(item, &self.config.serial_expr, &sscc)?;
-            labels.push(self.compile_label(sequence, &variables, &epc_hex)?);
-            plans.push(RfidLabelPlan {
+    /// Compiles one physical label that writes the EPC of logical label `sequence`.
+    ///
+    /// `physical_sequence` numbers every label fed through the printer, voided
+    /// ones included, and keys the read-back. `sequence` is the logical label
+    /// whose variables and serial the attempt carries. `sscc` is the serial
+    /// [`Self::allocate_serials`] returned for it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError`] when EPC encoding or label compilation fails.
+    pub(crate) fn compile_attempt(
+        &self,
+        physical_sequence: u64,
+        sequence: u64,
+        sscc: Option<String>,
+    ) -> Result<(LabelUnit, RfidLabelPlan), EdgeError> {
+        let index = usize::try_from(sequence).ok();
+        let out_of_range = || EdgeError::BadRequest(format!("RFID label {sequence} out of range"));
+        let item = index
+            .and_then(|idx| self.items.get(idx))
+            .ok_or_else(out_of_range)?;
+        let (variables, epc_hex) = match (&self.source, &sscc) {
+            (EpcSource::Sscc { company_prefix }, Some(sscc)) => {
+                let epc_hex = Sscc96::from_sscc(self.config.filter_value, company_prefix, sscc)
+                    .map_err(|err| {
+                        EdgeError::BadRequest(format!("SSCC-96 encoding failed: {err}"))
+                    })?
+                    .encode()
+                    .to_hex();
+                (
+                    inject_serial(item, &self.config.serial_expr, sscc)?,
+                    epc_hex,
+                )
+            }
+            (EpcSource::Sscc { .. }, None) => {
+                return Err(EdgeError::BadRequest(format!(
+                    "RFID label {sequence} has no SSCC"
+                )));
+            }
+            (EpcSource::Resolved(epcs), _) => {
+                let epc_hex = index
+                    .and_then(|idx| epcs.get(idx))
+                    .ok_or_else(out_of_range)?
+                    .clone();
+                (item.clone(), epc_hex)
+            }
+        };
+        let label = self.compile_label(physical_sequence, &variables, &epc_hex)?;
+        Ok((
+            label,
+            RfidLabelPlan {
                 sequence,
-                scheme: RfidScheme::Sscc96,
-                sscc: Some(sscc),
+                scheme: self.config.scheme,
+                sscc,
                 epc_hex,
-            });
-        }
-        Ok((labels, plans))
+            },
+        ))
     }
 
     fn compile_label(
@@ -332,29 +375,70 @@ pub(crate) fn verify_read_backs(
     plans
         .iter()
         .map(|plan| {
-            let record = |tid_hex: Option<String>| RfidTagRecord {
-                sequence: plan.sequence,
-                sscc: plan.sscc.clone(),
-                epc_hex: plan.epc_hex.clone(),
-                tid_hex,
-                attempts: 1,
-            };
-            if !verify {
-                return RfidTagOutcome::Verified(record(None));
-            }
-            let read_back = read_backs.get(&plan.sequence);
-            match read_back {
-                Some(tag) if read_back_matches(plan, &tag.epc_hex) => {
-                    RfidTagOutcome::Verified(record(tag.tid_hex.clone()))
-                }
-                _ => RfidTagOutcome::Unverified {
-                    sequence: plan.sequence,
-                    intended_epc_hex: plan.epc_hex.clone(),
-                    read_back_epc_hex: read_back.map(|tag| tag.epc_hex.clone()),
-                },
+            if verify {
+                verify_tag(plan, read_backs.get(&plan.sequence), 1)
+            } else {
+                RfidTagOutcome::Verified(plan.record(None, 1))
             }
         })
         .collect()
+}
+
+/// Checks one encoded label against the tag the printer read back.
+///
+/// `attempt` is the one-based write attempt recorded on a verified tag.
+pub(crate) fn verify_tag(
+    plan: &RfidLabelPlan,
+    read_back: Option<&RfidReadBack>,
+    attempt: u32,
+) -> RfidTagOutcome {
+    let read_back = read_back.filter(|tag| !tag.epc_hex.is_empty());
+    match read_back {
+        Some(tag) if read_back_matches(plan, &tag.epc_hex) => {
+            RfidTagOutcome::Verified(plan.record(tag.tid_hex.clone(), attempt))
+        }
+        _ => RfidTagOutcome::Unverified {
+            sequence: plan.sequence,
+            intended_epc_hex: plan.epc_hex.clone(),
+            read_back_epc_hex: read_back.map(|tag| tag.epc_hex.clone()),
+        },
+    }
+}
+
+impl RfidLabelPlan {
+    /// Zero-based logical label sequence within the job.
+    pub(crate) const fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    /// 18-digit SSCC this label carries, for `sscc_96` only.
+    pub(crate) fn sscc(&self) -> Option<&str> {
+        self.sscc.as_deref()
+    }
+
+    fn record(&self, tid_hex: Option<String>, attempts: u32) -> RfidTagRecord {
+        RfidTagRecord {
+            sequence: self.sequence,
+            sscc: self.sscc.clone(),
+            epc_hex: self.epc_hex.clone(),
+            tid_hex,
+            attempts,
+        }
+    }
+}
+
+/// Consecutive voided tags on one serial after which the job fails.
+///
+/// Automatic failover to a standby printer (#82) hooks in at this threshold.
+pub const MAX_CONSECUTIVE_VOIDS: u32 = 3;
+
+/// Ledger and event reason for an unverified tag: `no_read_back` or `epc_mismatch`.
+pub(crate) const fn void_reason(read_back_epc_hex: Option<&str>) -> &'static str {
+    if read_back_epc_hex.is_some() {
+        "epc_mismatch"
+    } else {
+        "no_read_back"
+    }
 }
 
 /// Whether `epc_hex` equals the planned EPC and decodes to the planned identity.

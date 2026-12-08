@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { StationApp } from "./App.js";
 import type {
+  RfidVoidedEvent,
   StationApiClient,
   StationProductRecord,
   StationSseHandlers,
@@ -159,6 +160,7 @@ function createMockClient() {
   return {
     client,
     emitConnectionChange: (connected: boolean) => sseHandlers?.onConnectionChange(connected),
+    emitRfidVoided: (event: RfidVoidedEvent) => sseHandlers?.onRfidVoided?.(event),
   };
 }
 
@@ -342,6 +344,63 @@ describe("Zetik Station kiosk (Issue #68)", () => {
         batch_note: "LINE-A-SHIFT-2",
         best_before: "2027-06-30",
       },
+    });
+  });
+
+  it("shows the per-job RFID VOID counter in a Safety Red banner and clears it on a clean job (Issue #80)", async () => {
+    const user = userEvent.setup();
+    const { client, emitRfidVoided } = createMockClient();
+
+    render(<StationApp apiClient={client} />);
+    const badgeInput = await screen.findByLabelText(/Badge scan/i);
+    await user.type(badgeInput, "RFID-ALICE-001{Enter}");
+    expect(await screen.findByText("Alice Martin")).toBeInTheDocument();
+
+    const voided = (overrides: Partial<RfidVoidedEvent>): RfidVoidedEvent => ({
+      type: "rfid_voided",
+      job_id: "job_0002",
+      pool_id: "pool-line-1",
+      sequence: 1,
+      sscc: "006141410000000029",
+      attempt: 1,
+      reason: "no_read_back",
+      intended_epc: "3154257BF400000002000000",
+      void_count: 1,
+      ...overrides,
+    });
+
+    // A VOID on another pool's printer is not this station's concern.
+    act(() => {
+      emitRfidVoided(voided({ pool_id: "pool-other" }));
+    });
+    expect(screen.queryByTestId("rfid-void-banner")).not.toBeInTheDocument();
+
+    // The edge streams each VOID while the job prints, then reports the total.
+    vi.mocked(client.printManual).mockImplementationOnce(async () => {
+      emitRfidVoided(voided({ void_count: 1 }));
+      emitRfidVoided(voided({ void_count: 2, attempt: 2 }));
+      return {
+        job_id: "job_0002",
+        status: "COMPLETED",
+        deduplicated: false,
+        total_labels: 1,
+        void_count: 2,
+        ledger_ref: "seq:43",
+      };
+    });
+    await user.click(screen.getByRole("button", { name: /IMPRIMER/i }));
+
+    const banner = await screen.findByTestId("rfid-void-banner");
+    expect(banner).toHaveAttribute("role", "alert");
+    expect(banner.className).toContain("bg-[#EF4444]");
+    expect(banner).toHaveTextContent("job_0002");
+    expect(banner).toHaveTextContent("006141410000000029");
+    expect(screen.getByTestId("rfid-void-counter")).toHaveTextContent("VOID 2");
+
+    // The next job prints every tag on the first try: the banner clears.
+    await user.click(screen.getByRole("button", { name: /IMPRIMER/i }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("rfid-void-banner")).not.toBeInTheDocument();
     });
   });
 });
