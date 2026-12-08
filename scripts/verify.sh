@@ -111,7 +111,7 @@ for addon in odoo_zetik_print odoo_zetik_print_delivery odoo_zetik_print_mrp odo
   if [ -d "addons/${addon}/tests" ]; then
     echo "    Python unit tests: ${addon}"
     if command -v pytest >/dev/null 2>&1; then
-      pytest -q "addons/${addon}/tests"/test_unit_*.py
+      python3 -m pytest -q "addons/${addon}/tests"/test_unit_*.py
     else
       python3 -m unittest discover -s "addons/${addon}/tests" -p "test_unit_*.py" -v
     fi

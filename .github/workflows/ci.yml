@@ -180,7 +180,7 @@ jobs:
       - name: Run Odoo Python unit, RelaxNG, and v16-v19 packaging tests
         run: |
           for addon in odoo_zetik_print odoo_zetik_print_delivery odoo_zetik_print_mrp odoo_zetik_print_barcode; do
-            pytest -q "addons/${addon}/tests"/test_unit_*.py
+            python3 -m pytest -q "addons/${addon}/tests"/test_unit_*.py
           done
       - name: Run Odoo JS/OWL pure-logic tests
         run: node --test addons/*/tests_js/*.mjs
