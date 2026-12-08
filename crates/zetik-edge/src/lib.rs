@@ -4,6 +4,7 @@
 
 pub mod assist;
 pub mod auth;
+pub mod auto_print;
 pub mod cbor;
 pub mod clock;
 pub mod cloud_tunnel;
@@ -41,6 +42,14 @@ pub use auth::{
     STATION_SESSION_COOKIE_NAME,
 };
 #[doc(inline)]
+pub use auto_print::{
+    AutoPrintAction, AutoPrintConfig, AutoPrintPhase, AutoPrintStateMachine, AutoPrintStep,
+    DEFAULT_AUTO_PRINT_DEBOUNCE_MS, DEFAULT_AUTO_PRINT_MIN_WEIGHT_MG,
+    DEFAULT_AUTO_PRINT_ZERO_RETURN_MG, DEFAULT_GS1_310N_DECIMALS, Gs1Weight310n,
+    MAX_GS1_310N_DECIMALS, WeightToleranceBounds, format_gs1_310n, format_mg_as_grams,
+    format_mg_as_kg, inject_scale_weight_variables,
+};
+#[doc(inline)]
 pub use cbor::{CborValue, decode_deterministic_cbor, encode_deterministic_cbor};
 #[doc(inline)]
 pub use clock::{Clock, ManualClock, SystemClock, format_unix_ms_rfc3339};
@@ -54,7 +63,7 @@ pub use entitlement::{CommunityEntitlementProvider, EdgeCapability, EntitlementP
 #[doc(inline)]
 pub use error::EdgeError;
 #[doc(inline)]
-pub use events::{EdgeEvent, OdometerEvent, PoolStateEvent};
+pub use events::{AutoPrintTriggeredEvent, EdgeEvent, OdometerEvent, PoolStateEvent};
 #[doc(inline)]
 pub use ledger::{
     DEFAULT_SEAL_EVERY_ENTRIES, DEFAULT_SEAL_INTERVAL_MS, LedgerEntry, LedgerEventInput,

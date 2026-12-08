@@ -1,14 +1,23 @@
-import { AlertTriangle, LogOut, Radio, UserCheck } from "lucide-react";
+import { AlertTriangle, LogOut, Radio, UserCheck, Volume2, VolumeX } from "lucide-react";
 import type { StationOperatorPublic } from "../api.js";
 
 export interface TopBarProps {
   stationName: string;
   operator: StationOperatorPublic | null;
   sseConnected: boolean;
+  audioMuted?: boolean;
+  onToggleMute?: () => void;
   onLogout: () => void;
 }
 
-export function TopBar({ stationName, operator, sseConnected, onLogout }: TopBarProps) {
+export function TopBar({
+  stationName,
+  operator,
+  sseConnected,
+  audioMuted = false,
+  onToggleMute,
+  onLogout,
+}: TopBarProps) {
   return (
     <div className="flex flex-col">
       <header className="flex items-center justify-between gap-4 border-b border-[#262C38] bg-[#181C24] px-5 py-3">
@@ -44,6 +53,27 @@ export function TopBar({ stationName, operator, sseConnected, onLogout }: TopBar
         </div>
 
         <div className="flex items-center gap-3">
+          {onToggleMute && (
+            <button
+              type="button"
+              onClick={onToggleMute}
+              aria-pressed={audioMuted}
+              aria-label={audioMuted ? "Unmute audio feedback" : "Mute audio feedback"}
+              className={`station-btn-touch flex items-center gap-2 border px-4 text-sm font-semibold ${
+                audioMuted
+                  ? "border-[#374151] bg-[#0D0F13] text-[#94A3B8]"
+                  : "border-[#374151] bg-[#0D0F13] text-[#F1F5F9] hover:border-[#F97316]"
+              }`}
+            >
+              {audioMuted ? (
+                <VolumeX className="h-5 w-5 text-[#94A3B8]" aria-hidden="true" />
+              ) : (
+                <Volume2 className="h-5 w-5 text-[#10B981]" aria-hidden="true" />
+              )}
+              <span>{audioMuted ? "Muted" : "Audio"}</span>
+            </button>
+          )}
+
           {/* Optical Green #10B981 strictly reserved for machine/system status */}
           <div
             className={`flex min-h-[48px] items-center gap-2 rounded-[8px] border px-3.5 py-2 text-xs font-semibold tracking-wide uppercase ${

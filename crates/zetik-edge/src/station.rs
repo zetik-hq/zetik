@@ -19,7 +19,9 @@ use crate::auth::{
     DEFAULT_STATION_SESSION_TTL_MS, generate_id, generate_station_session_token,
     hash_station_session_token,
 };
+use crate::auto_print::AutoPrintPhase;
 use crate::error::EdgeError;
+use crate::scale::ScaleWeightSnapshot;
 
 /// Maximum local Air-Gap product reference photo size (512 KiB).
 ///
@@ -458,6 +460,18 @@ pub struct StationStateSnapshot {
     pub active_work_order: Option<StationWorkOrderView>,
     /// Whether Auto-Print on Stable Weight is currently armed.
     pub auto_print_enabled: bool,
+    /// Whether remote scale Tare/Zero commands are permitted on this station.
+    #[serde(default)]
+    pub allow_remote_tare_zero: bool,
+    /// Current server-side Auto-Print on Stable Weight state machine phase.
+    #[serde(default)]
+    pub weighing_phase: AutoPrintPhase,
+    /// Optional operator alert for out-of-tolerance or scale fault states.
+    #[serde(default)]
+    pub weighing_alert: Option<String>,
+    /// Latest live weight reading from the bound scale, if available.
+    #[serde(default)]
+    pub last_weight: Option<ScaleWeightSnapshot>,
     /// Whether the station is locked by a Match & Verify mismatch.
     pub match_verify_locked: bool,
     /// Identifier of the most recently dispatched print job on this station.
@@ -555,7 +569,10 @@ pub(crate) struct StationSession {
 pub(crate) struct StationRuntimeEntry {
     pub(crate) active_operator: Option<StationOperatorPublic>,
     pub(crate) active_work_order_id: Option<String>,
-    pub(crate) auto_print_enabled: bool,
+    pub(crate) auto_print_enabled: Option<bool>,
+    pub(crate) weighing_phase: AutoPrintPhase,
+    pub(crate) weighing_alert: Option<String>,
+    pub(crate) last_weight: Option<ScaleWeightSnapshot>,
     pub(crate) match_verify_locked: bool,
     pub(crate) last_job_id: Option<String>,
     pub(crate) updated_at: String,
@@ -664,6 +681,40 @@ impl StationSessionManager {
         if let Ok(mut guard) = self.runtimes.write() {
             let entry = guard.entry(station_id.to_owned()).or_default();
             entry.last_job_id = Some(job_id);
+            entry.updated_at = updated_at;
+        }
+    }
+
+    /// Overrides the runtime Auto-Print armed toggle for `station_id`.
+    pub(crate) fn set_auto_print_enabled(
+        &self,
+        station_id: &str,
+        enabled: bool,
+        updated_at: String,
+    ) {
+        if let Ok(mut guard) = self.runtimes.write() {
+            let entry = guard.entry(station_id.to_owned()).or_default();
+            entry.auto_print_enabled = Some(enabled);
+            entry.updated_at = updated_at;
+        }
+    }
+
+    /// Updates the live weighing phase, alert, and latest scale snapshot for `station_id`.
+    pub(crate) fn set_weighing_state(
+        &self,
+        station_id: &str,
+        phase: AutoPrintPhase,
+        alert: Option<String>,
+        last_weight: Option<ScaleWeightSnapshot>,
+        updated_at: String,
+    ) {
+        if let Ok(mut guard) = self.runtimes.write() {
+            let entry = guard.entry(station_id.to_owned()).or_default();
+            entry.weighing_phase = phase;
+            entry.weighing_alert = alert;
+            if let Some(weight) = last_weight {
+                entry.last_weight = Some(weight);
+            }
             entry.updated_at = updated_at;
         }
     }

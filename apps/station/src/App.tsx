@@ -1,15 +1,15 @@
 import {
-  CheckCircle2,
   ImageOff,
   Layers,
   Minus,
   Plus,
   Printer,
   RefreshCw,
-  Scale,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  type AutoPrintTriggeredEvent,
+  type ScaleWeightSnapshot,
   type StationApiClient,
   type StationKioskSummary,
   type StationPreviewResponse,
@@ -19,29 +19,27 @@ import {
   type StationWorkOrderView,
   createHttpStationApiClient,
 } from "./api.js";
+import { type StationAudioFeedback, createStationAudioFeedback } from "./audio.js";
 import { OperatorAuthGate } from "./components/OperatorAuthGate.js";
 import { TopBar } from "./components/TopBar.js";
+import { WeighingZone } from "./components/WeighingZone.js";
 import { WorkOrderPickerModal } from "./components/WorkOrderPickerModal.js";
 
 export interface StationAppProps {
   apiClient?: StationApiClient;
+  audioFeedback?: StationAudioFeedback;
 }
 
-function formatGrams(mg: number): string {
-  const wholeGrams = Math.trunc(mg / 1000);
-  const remMg = Math.abs(mg % 1000);
-  if (remMg === 0) {
-    return `${wholeGrams} g`;
-  }
-  return `${wholeGrams}.${String(remMg).padStart(3, "0")} g`;
-}
-
-export function StationApp({ apiClient }: StationAppProps) {
+export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
   const client = useMemo(() => apiClient ?? createHttpStationApiClient(), [apiClient]);
+  const audio = useMemo(() => audioFeedback ?? createStationAudioFeedback(), [audioFeedback]);
 
   const [kiosks, setKiosks] = useState<StationKioskSummary[]>([]);
   const [selectedStationId, setSelectedStationId] = useState<string>("");
   const [stationState, setStationState] = useState<StationStateSnapshot | null>(null);
+  const [liveWeight, setLiveWeight] = useState<ScaleWeightSnapshot | null>(null);
+  const [lastAutoPrint, setLastAutoPrint] = useState<AutoPrintTriggeredEvent | null>(null);
+  const [audioMuted, setAudioMuted] = useState<boolean>(() => audio.isMuted());
   const [workOrders, setWorkOrders] = useState<StationWorkOrderView[]>([]);
   const [products, setProducts] = useState<StationProductRecord[]>([]);
   const [preview, setPreview] = useState<StationPreviewResponse | null>(null);
@@ -51,6 +49,10 @@ export function StationApp({ apiClient }: StationAppProps) {
   const [sseConnected, setSseConnected] = useState<boolean>(true);
   const [busy, setBusy] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const prevStableRef = useRef<boolean>(false);
+  const boundScaleIdRef = useRef<string | null>(null);
+  boundScaleIdRef.current = stationState?.scale_id ?? null;
 
   // Initial kiosk discovery
   useEffect(() => {
@@ -127,6 +129,31 @@ export function StationApp({ apiClient }: StationAppProps) {
       onStationState: (incoming) => {
         if (incoming.station_id === selectedStationId) {
           setStationState(incoming);
+          if (incoming.last_weight) {
+            setLiveWeight(incoming.last_weight);
+          }
+          if (
+            incoming.weighing_phase === "OUT_OF_TOLERANCE" ||
+            incoming.weighing_phase === "SCALE_FAULT"
+          ) {
+            audio.playAlertTone();
+          }
+        }
+      },
+      onScaleWeight: (incoming) => {
+        if (boundScaleIdRef.current && incoming.scale_id === boundScaleIdRef.current) {
+          setLiveWeight(incoming);
+          const nowStable = incoming.stable && incoming.status === "OK" && incoming.net_mg > 0;
+          if (nowStable && !prevStableRef.current) {
+            audio.playStableTick();
+          }
+          prevStableRef.current = nowStable;
+        }
+      },
+      onAutoPrintTriggered: (evt) => {
+        if (evt.station_id === selectedStationId) {
+          setLastAutoPrint(evt);
+          audio.playPrintChime();
         }
       },
       onConnectionChange: (connected) => {
@@ -138,7 +165,7 @@ export function StationApp({ apiClient }: StationAppProps) {
       active = false;
       unsubscribe();
     };
-  }, [activeOperatorId, client, selectedStationId]);
+  }, [activeOperatorId, audio, client, selectedStationId]);
 
   // Refresh live 1-bit monochrome thermal preview when station/work order changes
   const activeWorkOrderId = stationState?.active_work_order?.id ?? null;
@@ -225,6 +252,8 @@ export function StationApp({ apiClient }: StationAppProps) {
     try {
       const result = await client.printManual(selectedStationId, { quantity });
       setLastPrint(result);
+      setLastAutoPrint(null);
+      audio.playPrintChime();
       setStationState((prev) =>
         prev
           ? {
@@ -246,6 +275,60 @@ export function StationApp({ apiClient }: StationAppProps) {
     }
   };
 
+  const handleToggleMute = () => {
+    const next = !audioMuted;
+    audio.setMuted(next);
+    setAudioMuted(next);
+  };
+
+  const handleToggleAutoPrint = async (enabled: boolean) => {
+    if (!selectedStationId || !client.setAutoPrint) {
+      return;
+    }
+    setBusy(true);
+    setErrorMessage(null);
+    try {
+      const updated = await client.setAutoPrint(selectedStationId, enabled);
+      setStationState(updated);
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to update Auto-Print");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleScaleTare = async () => {
+    if (!selectedStationId || !client.scaleTare) {
+      return;
+    }
+    setBusy(true);
+    setErrorMessage(null);
+    try {
+      const snap = await client.scaleTare(selectedStationId);
+      setLiveWeight(snap);
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Scale Tare command failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleScaleZero = async () => {
+    if (!selectedStationId || !client.scaleZero) {
+      return;
+    }
+    setBusy(true);
+    setErrorMessage(null);
+    try {
+      const snap = await client.scaleZero(selectedStationId);
+      setLiveWeight(snap);
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Scale Zero command failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const currentStationName =
     stationState?.station_name ??
     kiosks.find((k) => k.id === selectedStationId)?.name ??
@@ -259,6 +342,8 @@ export function StationApp({ apiClient }: StationAppProps) {
         stationName={currentStationName}
         operator={stationState?.active_operator ?? null}
         sseConnected={sseConnected}
+        audioMuted={audioMuted}
+        onToggleMute={handleToggleMute}
         onLogout={() => {
           void handleLogout();
         }}
@@ -361,53 +446,23 @@ export function StationApp({ apiClient }: StationAppProps) {
             </button>
           </section>
 
-          {/* Center Zone: Scale / Metrology Status & Ledger Confirmation */}
-          <section className="station-card flex flex-col justify-between gap-4 p-5 lg:col-span-4">
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
-                  Station Mode
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#10B981]/40 bg-[#10B981]/10 px-2.5 py-1 font-mono text-xs font-semibold text-[#10B981]">
-                  <Scale className="h-3.5 w-3.5" aria-hidden="true" />
-                  {stationState.scale_id ? `SCALE ${stationState.scale_id}` : "MANUAL MODE"}
-                </span>
-              </div>
-
-              <div className="station-well flex flex-col items-center justify-center gap-2 px-4 py-10 text-center">
-                <div className="text-xs font-semibold tracking-widest text-[#94A3B8] uppercase">
-                  Net Weight Target
-                </div>
-                <div className="font-mono text-4xl font-black tracking-tight text-[#F1F5F9]">
-                  {activeWorkOrder?.product.min_target_mg != null &&
-                  activeWorkOrder.product.max_target_mg != null
-                    ? `${formatGrams(activeWorkOrder.product.min_target_mg)} – ${formatGrams(activeWorkOrder.product.max_target_mg)}`
-                    : "MANUAL"}
-                </div>
-                <div className="text-xs text-[#94A3B8]">
-                  Pool <span className="font-mono text-[#CBD5E1]">{stationState.pool_id}</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="station-well space-y-2 p-4">
-              <div className="text-[11px] font-semibold tracking-wider text-[#94A3B8] uppercase">
-                Last Sealed Print Job
-              </div>
-              {lastPrint ? (
-                <div className="flex items-center gap-2.5 text-sm font-semibold text-[#10B981]">
-                  <CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden="true" />
-                  <span className="font-mono">
-                    {lastPrint.job_id} ({lastPrint.total_labels}x)
-                  </span>
-                </div>
-              ) : (
-                <div className="font-mono text-sm text-[#64748B]">
-                  {stationState.last_job_id ?? "Ready for dispatch"}
-                </div>
-              )}
-            </div>
-          </section>
+          {/* Center Zone: Live Weighing Zone, Auto-Print Status, Tare/Zero & Ledger Confirmation */}
+          <WeighingZone
+            stationState={stationState}
+            liveWeight={liveWeight}
+            lastPrint={lastPrint}
+            lastAutoPrint={lastAutoPrint}
+            busy={busy}
+            onToggleAutoPrint={(enabled) => {
+              void handleToggleAutoPrint(enabled);
+            }}
+            onTare={() => {
+              void handleScaleTare();
+            }}
+            onZero={() => {
+              void handleScaleZero();
+            }}
+          />
 
           {/* Right Zone: Live Monochrome Thermal Preview & Giant Thermal Orange IMPRIMER */}
           <section className="station-card flex flex-col justify-between gap-4 p-5 lg:col-span-4">
