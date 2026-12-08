@@ -2508,6 +2508,7 @@ dependencies = [
  "rumqttc",
  "rusqlite",
  "rust-embed",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "rustls-pure",

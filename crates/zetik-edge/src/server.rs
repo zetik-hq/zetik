@@ -68,7 +68,12 @@ use crate::render_pipeline::{
     PreviewResponse, TemplateSchemaResponse, compile_label_stream, decode_label_document,
     extract_template_schema, render_preview,
 };
-use crate::scale::{ScaleWeightSnapshot, VirtualScaleReading, read_virtual_scale_weight};
+use crate::scale::manager::ScaleManager;
+use crate::scale::{
+    CreateScaleInput, EdgeScaleRecord, ScaleCommand, ScaleHealthDiagnostic, ScaleWeightSnapshot,
+    ScaleWithHealth, UpdateScaleInput, VirtualScaleReading, read_virtual_scale_weight,
+    validate_scale_id,
+};
 use crate::sscc::{SsccAllocateRequest, SsccAllocateResponse};
 use crate::store::EdgeStore;
 use crate::ui_assets::serve_spa_fallback;
@@ -202,6 +207,7 @@ struct EdgeServerInner {
     active_assist: Mutex<Option<ActiveAssistSession>>,
     watched_folder_reload: RwLock<Option<mpsc::Sender<()>>>,
     mqtt_bridges: Mutex<BTreeMap<String, MqttBridgeHandle>>,
+    scale_manager: ScaleManager,
     allowed_origins: RwLock<BTreeSet<String>>,
     cloud_tunnel_status: Arc<std::sync::Mutex<CloudTunnelStatus>>,
 }
@@ -238,6 +244,7 @@ impl EdgeServerHandle {
         if let Some(tunnel) = self.cloud_tunnel_handle.take() {
             tunnel.shutdown().await;
         }
+        self.server.shutdown_scales().await;
         self.server.shutdown_mqtt_bridges().await;
         if let Some(wh) = self.webhook_handle.take() {
             wh.shutdown().await;
@@ -264,6 +271,11 @@ impl EdgeServer {
         config: EdgeServerConfig,
     ) -> Result<Self, EdgeError> {
         let (events_tx, _) = broadcast::channel(SSE_CHANNEL_CAPACITY);
+        let scale_manager = ScaleManager::new(
+            Arc::clone(&clock),
+            events_tx.clone(),
+            config.virtual_scales.clone(),
+        );
         let initial_origins = store.list_allowed_odoo_origins()?;
         let server = Self {
             inner: Arc::new(EdgeServerInner {
@@ -276,6 +288,7 @@ impl EdgeServer {
                 active_assist: Mutex::new(None),
                 watched_folder_reload: RwLock::new(None),
                 mqtt_bridges: Mutex::new(BTreeMap::new()),
+                scale_manager,
                 allowed_origins: RwLock::new(initial_origins),
                 cloud_tunnel_status: Arc::new(std::sync::Mutex::new(CloudTunnelStatus::default())),
             }),
@@ -352,10 +365,7 @@ impl EdgeServer {
             )
             .route("/api/v1/preview", post(preview_label_handler))
             .route("/api/v1/sscc/allocate", post(allocate_sscc_handler))
-            .route(
-                "/api/v1/scales/{scale_id}/weight",
-                get(get_scale_weight_handler),
-            )
+            .merge(Self::scale_routes())
             .route(
                 "/api/v1/webhooks/odoo",
                 put(upsert_odoo_webhook_handler).get(get_odoo_webhook_handler),
@@ -401,6 +411,30 @@ impl EdgeServer {
             .with_state(self.clone())
     }
 
+    fn scale_routes() -> Router<Self> {
+        Router::new()
+            .route(
+                "/api/v1/scales",
+                post(create_scale_handler).get(list_scales_handler),
+            )
+            .route(
+                "/api/v1/scales/{scale_id}",
+                get(get_scale_handler)
+                    .put(update_scale_handler)
+                    .delete(delete_scale_handler),
+            )
+            .route(
+                "/api/v1/scales/{scale_id}/health",
+                get(get_scale_health_handler),
+            )
+            .route(
+                "/api/v1/scales/{scale_id}/weight",
+                get(get_scale_weight_handler),
+            )
+            .route("/api/v1/scales/{scale_id}/tare", post(scale_tare_handler))
+            .route("/api/v1/scales/{scale_id}/zero", post(scale_zero_handler))
+    }
+
     /// Binds a TCP listener on `bind_addr` and spawns the Axum HTTP/SSE server.
     ///
     /// # Errors
@@ -434,6 +468,7 @@ impl EdgeServer {
         );
 
         self.reload_mqtt_bridges().await;
+        self.reload_scales().await;
 
         let cloud_tunnel_handle = self.inner.config.cloud_tunnel.clone().map(|tunnel_cfg| {
             let node_id = resolve_node_id(self);
@@ -511,6 +546,52 @@ impl EdgeServer {
         EdgeEventSubscription {
             rx: self.inner.events_tx.subscribe(),
         }
+    }
+
+    /// Starts background scale drivers for all enabled rows in `edge_scales`.
+    pub(crate) async fn reload_scales(&self) {
+        self.inner.scale_manager.shutdown_all().await;
+        if let Ok(scales) = self.inner.store.list_scales() {
+            for scale in scales {
+                if scale.enabled {
+                    self.inner.scale_manager.upsert_worker(scale).await;
+                }
+            }
+        }
+    }
+
+    /// Stops all active background scale drivers cleanly.
+    pub(crate) async fn shutdown_scales(&self) {
+        self.inner.scale_manager.shutdown_all().await;
+    }
+
+    /// Dispatches an active Tare (`T`) or Zero (`Z`) command when opt-in is enabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::NotFound`] if the scale does not exist,
+    /// [`EdgeError::Forbidden`] if remote Tare/Zero is disabled (OIML/MID default),
+    /// or [`EdgeError::ServiceUnavailable`] if the scale is disconnected.
+    pub async fn send_scale_command(
+        &self,
+        scale_id: &str,
+        command: ScaleCommand,
+        station_profile_allows: bool,
+    ) -> Result<(), EdgeError> {
+        let record = self
+            .inner
+            .store
+            .get_scale(scale_id)?
+            .ok_or_else(|| EdgeError::NotFound(format!("scale `{scale_id}` not found")))?;
+        if !record.allow_remote_tare_zero && !station_profile_allows {
+            return Err(EdgeError::Forbidden(
+                "remote Tare/Zero commands are disabled by default for legal-for-trade OIML/MID compliance; enable opt-in on the scale or bound station profile".to_owned(),
+            ));
+        }
+        self.inner
+            .scale_manager
+            .send_command(&record.id, command)
+            .await
     }
 
     /// Returns a clone of the underlying [`EdgeStore`].
@@ -903,6 +984,9 @@ impl IntoResponse for ApiError {
             EdgeError::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
             EdgeError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
             EdgeError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
+            EdgeError::ServiceUnavailable(_) => {
+                (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable")
+            }
             EdgeError::Spool(_) => (StatusCode::BAD_GATEWAY, "spool_error"),
             EdgeError::LedgerIntegrityViolation { .. } => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -1319,17 +1403,158 @@ async fn get_odoo_webhook_handler(
     Ok(Json(record.to_response()))
 }
 
+async fn list_scales_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ScaleWithHealth>>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_any_scope(&[ApiKeyScope::Connector, ApiKeyScope::Supervise])?;
+    let scales = server.inner.store.list_scales()?;
+    let mut out = Vec::with_capacity(scales.len());
+    for scale in scales {
+        let health = server.inner.scale_manager.health_for(&scale.id).await;
+        out.push(ScaleWithHealth { scale, health });
+    }
+    Ok(Json(out))
+}
+
+async fn create_scale_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Json(input): Json<CreateScaleInput>,
+) -> Result<(StatusCode, Json<EdgeScaleRecord>), ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let record = server.inner.store.create_scale(&input)?;
+    server
+        .inner
+        .scale_manager
+        .upsert_worker(record.clone())
+        .await;
+    Ok((StatusCode::CREATED, Json(record)))
+}
+
+async fn get_scale_handler(
+    State(server): State<EdgeServer>,
+    Path(scale_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ScaleWithHealth>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_any_scope(&[ApiKeyScope::Connector, ApiKeyScope::Supervise])?;
+    let scale = server
+        .inner
+        .store
+        .get_scale(&scale_id)?
+        .ok_or_else(|| EdgeError::NotFound(format!("scale `{scale_id}` not found")))?;
+    let health = server.inner.scale_manager.health_for(&scale.id).await;
+    Ok(Json(ScaleWithHealth { scale, health }))
+}
+
+async fn update_scale_handler(
+    State(server): State<EdgeServer>,
+    Path(scale_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<UpdateScaleInput>,
+) -> Result<Json<EdgeScaleRecord>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let record = server.inner.store.update_scale(&scale_id, &input)?;
+    server
+        .inner
+        .scale_manager
+        .upsert_worker(record.clone())
+        .await;
+    Ok(Json(record))
+}
+
+async fn delete_scale_handler(
+    State(server): State<EdgeServer>,
+    Path(scale_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    server.inner.scale_manager.stop_worker(&scale_id).await;
+    let deleted = server.inner.store.delete_scale(&scale_id)?;
+    if !deleted {
+        return Err(ApiError(EdgeError::NotFound(format!(
+            "scale `{scale_id}` not found"
+        ))));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn get_scale_health_handler(
+    State(server): State<EdgeServer>,
+    Path(scale_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ScaleHealthDiagnostic>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_any_scope(&[ApiKeyScope::Connector, ApiKeyScope::Supervise])?;
+    let _ = server
+        .inner
+        .store
+        .get_scale(&scale_id)?
+        .ok_or_else(|| EdgeError::NotFound(format!("scale `{scale_id}` not found")))?;
+    let health = server.inner.scale_manager.health_for(&scale_id).await;
+    Ok(Json(health))
+}
+
 async fn get_scale_weight_handler(
     State(server): State<EdgeServer>,
     Path(scale_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<ScaleWeightSnapshot>, ApiError> {
     let principal = server.authenticate(&headers)?;
-    principal.require_scope(ApiKeyScope::Connector)?;
+    principal.require_any_scope(&[ApiKeyScope::Connector, ApiKeyScope::Supervise])?;
+    let validated = validate_scale_id(&scale_id)?;
+    if let Some(live) = server.inner.scale_manager.latest_snapshot(validated).await {
+        return Ok(Json(live));
+    }
     let now_ms = server.inner.clock.now_unix_ms();
     let snapshot =
-        read_virtual_scale_weight(&scale_id, &server.inner.config.virtual_scales, now_ms)?;
+        read_virtual_scale_weight(validated, &server.inner.config.virtual_scales, now_ms)?;
     Ok(Json(snapshot))
+}
+
+async fn scale_tare_handler(
+    State(server): State<EdgeServer>,
+    Path(scale_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ScaleWeightSnapshot>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_any_scope(&[ApiKeyScope::Connector, ApiKeyScope::Supervise])?;
+    server
+        .send_scale_command(&scale_id, ScaleCommand::Tare, false)
+        .await?;
+    let now_ms = server.inner.clock.now_unix_ms();
+    let snap = server
+        .inner
+        .scale_manager
+        .latest_snapshot(&scale_id)
+        .await
+        .unwrap_or_else(|| ScaleWeightSnapshot::disconnected(&scale_id, now_ms));
+    Ok(Json(snap))
+}
+
+async fn scale_zero_handler(
+    State(server): State<EdgeServer>,
+    Path(scale_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ScaleWeightSnapshot>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_any_scope(&[ApiKeyScope::Connector, ApiKeyScope::Supervise])?;
+    server
+        .send_scale_command(&scale_id, ScaleCommand::Zero, false)
+        .await?;
+    let now_ms = server.inner.clock.now_unix_ms();
+    let snap = server
+        .inner
+        .scale_manager
+        .latest_snapshot(&scale_id)
+        .await
+        .unwrap_or_else(|| ScaleWeightSnapshot::disconnected(&scale_id, now_ms));
+    Ok(Json(snap))
 }
 
 async fn allocate_sscc_handler(
