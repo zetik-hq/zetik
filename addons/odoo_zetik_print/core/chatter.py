@@ -127,3 +127,70 @@ def render_failed_badge(
         + " &middot; ".join(details)
         + "</div>"
     )
+
+
+def render_hardware_alert_badge(
+    event_type: str,
+    pool_name: str,
+    message: str,
+    *,
+    printer_id: str | None = None,
+    event_id: str | None = None,
+) -> str:
+    """Render an orange or red Chatter badge for an out-of-band Edge hardware webhook event."""
+    is_danger = event_type == "printer_faulted"
+    badge_class = "bg-danger text-white" if is_danger else "bg-warning text-dark"
+    label = {
+        "printer_faulted": "Printer Fault",
+        "failover_triggered": "Auto-Failover",
+        "wear_alert": "Printhead Wear Alert",
+    }.get(event_type, f"Edge Alert ({event_type})")
+
+    details = [
+        f"<strong>Pool:</strong> {escape(pool_name)}",
+        f"<strong>Details:</strong> {escape(message)}",
+    ]
+    if printer_id:
+        details.append(f"<strong>Printer:</strong> <code>{escape(printer_id)}</code>")
+    if event_id:
+        details.append(f"<strong>Event:</strong> <code>{escape(event_id)}</code>")
+
+    return (
+        "<div class=\"o_zetik_chatter_badge\">"
+        f"<span class=\"badge rounded-pill {badge_class}\">Zetik: {escape(label)}</span> "
+        + " &middot; ".join(details)
+        + "</div>"
+    )
+
+
+def render_reprint_badge(
+    job_id: str,
+    pool_name: str,
+    idempotency_key: str,
+    operator_name: str,
+    reason_label: str,
+    *,
+    note: str | None = None,
+    total_labels: int = 1,
+    ledger_ref: str | None = None,
+) -> str:
+    """Render a supervisor-authorized Controlled Reprint badge in Chatter."""
+    details = [
+        f"<strong>Pool:</strong> {escape(pool_name)}",
+        f"<strong>Supervisor:</strong> {escape(operator_name)}",
+        f"<strong>Reason:</strong> {escape(reason_label)}",
+        f"<strong>Labels:</strong> {int(total_labels)}",
+        f"<strong>Idempotency-Key:</strong> <code>{escape(idempotency_key)}</code>",
+        f"<strong>Job ID:</strong> <code>{escape(job_id)}</code>",
+    ]
+    if note:
+        details.append(f"<strong>Note:</strong> {escape(note)}")
+    if ledger_ref:
+        details.append(f"<strong>Ledger:</strong> <code>{escape(ledger_ref)}</code>")
+
+    return (
+        "<div class=\"o_zetik_chatter_badge\">"
+        "<span class=\"badge rounded-pill bg-info text-dark\">Zetik: Controlled Reprint</span> "
+        + " &middot; ".join(details)
+        + "</div>"
+    )

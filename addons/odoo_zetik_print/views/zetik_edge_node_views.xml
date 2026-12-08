@@ -24,6 +24,7 @@
                 <header>
                     <button name="action_pair" string="Pair Edge Node (1-Click)" type="object" class="btn-primary" groups="odoo_zetik_print.group_zetik_admin"/>
                     <button name="action_sync_all" string="Sync Pools &amp; Templates" type="object" class="btn-secondary" groups="odoo_zetik_print.group_zetik_admin" invisible="status == 'unpaired'"/>
+                    <button name="action_register_webhook" string="Register Odoo Webhook" type="object" class="btn-secondary" groups="odoo_zetik_print.group_zetik_admin" invisible="status == 'unpaired'"/>
                     <field name="status" widget="statusbar" statusbar_visible="unpaired,online,offline,error"/>
                 </header>
                 <sheet>
@@ -46,6 +47,9 @@
                             <field name="relay_url" invisible="connection_mode != 'cloud_relay'" placeholder="https://relay.zetik.example"/>
                             <field name="station_url" placeholder="http://192.168.10.25:4175"/>
                             <field name="verify_tls"/>
+                            <field name="sscc_pool_id"/>
+                            <field name="sscc_extension_digit"/>
+                            <field name="sscc_company_prefix"/>
                             <field name="last_sync_at"/>
                         </group>
                     </group>
