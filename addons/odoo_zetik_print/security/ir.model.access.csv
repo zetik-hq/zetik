@@ -12,3 +12,5 @@ access_zetik_field_mapping_admin,zetik.field.mapping.admin,model_zetik_field_map
 access_zetik_print_job_operator,zetik.print.job.operator,model_zetik_print_job,group_zetik_operator,1,0,1,0
 access_zetik_print_job_supervisor,zetik.print.job.supervisor,model_zetik_print_job,group_zetik_supervisor,1,1,1,0
 access_zetik_print_job_admin,zetik.print.job.admin,model_zetik_print_job,group_zetik_admin,1,1,1,0
+access_zetik_reprint_wizard_supervisor,zetik.reprint.wizard.supervisor,model_zetik_reprint_wizard,group_zetik_supervisor,1,1,1,1
+access_zetik_reprint_wizard_admin,zetik.reprint.wizard.admin,model_zetik_reprint_wizard,group_zetik_admin,1,1,1,1

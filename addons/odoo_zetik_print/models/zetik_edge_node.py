@@ -3,11 +3,15 @@
 
 import json
 import logging
+from urllib.parse import urlparse
 
+from markupsafe import Markup
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError
 
+from ..core.chatter import render_hardware_alert_badge
 from ..core.pairing import PairingKeyError
+from ..core.webhooks import build_bus_notification_payload
 from ..core.zetik_client import ZetikClientError, ZetikEdgeClient
 
 _logger = logging.getLogger(__name__)
@@ -74,6 +78,21 @@ class ZetikEdgeNode(models.Model):
         help="HMAC-SHA256 secret used to verify out-of-band webhooks from zetik-edge.",
     )
     verify_tls = fields.Boolean(string="Verify TLS Certificates", default=True)
+    sscc_pool_id = fields.Char(
+        string="SSCC-18 Serial Pool ID",
+        default="sscc-default",
+        help="Serial pool identifier on zetik-edge used for gap-free SSCC-18 pallet allocation.",
+    )
+    sscc_extension_digit = fields.Integer(
+        string="SSCC-18 Extension Digit",
+        default=0,
+        help="GS1 SSCC-18 extension digit (0-9) used when allocating new pallet SSCCs.",
+    )
+    sscc_company_prefix = fields.Char(
+        string="GS1 Company Prefix",
+        default="0000000",
+        help="6- to 12-digit GS1 Company Prefix passed to zetik-edge during SSCC-18 allocation.",
+    )
     status = fields.Selection(
         selection=[
             ("unpaired", "Unpaired"),
@@ -282,6 +301,115 @@ class ZetikEdgeNode(models.Model):
         self.action_sync_pools()
         self.action_sync_templates()
         return True
+
+    def action_register_webhook(self):
+        """Register Odoo's `/zetik/webhook/event` callback and CORS origin on `zetik-edge`."""
+        base_url = (
+            self.env["ir.config_parameter"].sudo().get_param("web.base.url") or ""
+        ).strip().rstrip("/")
+        if not base_url:
+            raise UserError(_("Odoo system parameter 'web.base.url' is not configured."))
+        parsed = urlparse(base_url)
+        origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else ""
+        callback_url = f"{base_url}/zetik/webhook/event"
+
+        for node in self:
+            if not self.env.user.has_group("odoo_zetik_print.group_zetik_admin"):
+                raise UserError(_("Only Zetik Administrators can register Edge webhooks."))
+            try:
+                client = node._build_client()
+                client.register_odoo_webhook(
+                    callback_url=callback_url,
+                    allowed_origins=[origin] if origin else [],
+                    enabled=True,
+                    webhook_secret=node.sudo().webhook_secret or None,
+                )
+            except ZetikClientError as err:
+                raise UserError(
+                    _("Failed to register Odoo webhook on '%s': %s") % (node.name, err)
+                ) from err
+        return True
+
+    def _broadcast_bus_event(self, bus_payload):
+        """Push a live `zetik_edge_event` notification over `bus.bus` to active Zetik users."""
+        if "bus.bus" not in self.env:
+            return
+        group = self.env.ref("odoo_zetik_print.group_zetik_operator", raise_if_not_found=False)
+        partners = group.users.mapped("partner_id") if group else self.env["res.partner"]
+        Bus = self.env["bus.bus"].sudo()
+        for partner in partners:
+            Bus._sendone(partner, "zetik_edge_event", bus_payload)
+
+    def _handle_webhook_event(self, event):
+        """Apply a verified `WebhookEvent` to pools/jobs, post Chatter alerts, and broadcast on `bus.bus`."""
+        self.ensure_one()
+        node_sudo = self.sudo()
+        Pool = self.env["zetik.printer.pool"].sudo()
+        Job = self.env["zetik.print.job"].sudo()
+
+        pool = None
+        if event.pool_id:
+            pool = Pool.search(
+                [("edge_node_id", "=", node_sudo.id), ("pool_id", "=", event.pool_id)],
+                limit=1,
+            )
+
+        updated_pool = False
+        updated_job = False
+        now = fields.Datetime.now()
+
+        if pool:
+            if event.event_type == "printer_faulted":
+                pool.write({"health_status": "degraded", "last_sync_at": now})
+                updated_pool = True
+            elif event.event_type == "failover_triggered":
+                pool.write({"health_status": "degraded", "last_sync_at": now})
+                updated_pool = True
+            elif event.event_type == "wear_alert":
+                pool.write({"wear_alert_active": True, "last_sync_at": now})
+                updated_pool = True
+            elif event.event_type == "pool_state":
+                raw_state = str(event.data.get("state") or event.data.get("health_status") or "").lower()
+                if raw_state in ("ready", "degraded", "offline", "unknown"):
+                    pool.write({"health_status": raw_state, "last_sync_at": now})
+                    updated_pool = True
+
+        job = None
+        if event.job_id:
+            job = Job.search(
+                [("edge_node_id", "=", node_sudo.id), ("remote_job_id", "=", event.job_id)],
+                limit=1,
+            )
+            if job and event.event_type == "job_completed":
+                updates = {"status": "completed", "error_message": False}
+                if event.data.get("printed_by_printer"):
+                    updates["printed_by_printer_json"] = json.dumps(
+                        event.data["printed_by_printer"], sort_keys=True
+                    )
+                if event.data.get("total_labels"):
+                    updates["total_labels"] = int(event.data["total_labels"])
+                job.write(updates)
+                updated_job = True
+
+        pool_name = pool.name if pool else (event.pool_id or node_sudo.name)
+        bus_payload = build_bus_notification_payload(event, pool_name=pool_name)
+
+        if event.event_type in ("printer_faulted", "failover_triggered", "wear_alert"):
+            badge_html = render_hardware_alert_badge(
+                event_type=event.event_type,
+                pool_name=pool_name,
+                message=bus_payload["message"],
+                printer_id=event.printer_id,
+                event_id=event.event_id,
+            )
+            node_sudo.message_post(body=Markup(badge_html), subtype_xmlid="mail.mt_note")
+            if job:
+                source_rec = job._get_source_record()
+                if source_rec and hasattr(source_rec, "message_post"):
+                    source_rec.message_post(body=Markup(badge_html), subtype_xmlid="mail.mt_note")
+
+        node_sudo._broadcast_bus_event(bus_payload)
+        return {"pool_updated": updated_pool, "job_updated": updated_job}
 
 
 def _derive_pool_health(live_printers):

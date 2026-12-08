@@ -1,0 +1,22 @@
+# Part of Zetik Print Connector for Odoo. See LICENSE file for full copyright and licensing details.
+# License LGPL-3.0 or later (https://www.gnu.org/licenses/lgpl-3.0.html).
+
+{
+    "name": "Zetik Print — Delivery & Dual Thermal/A4 Output Bridge",
+    "summary": "Auto-installed bridge adding carrier filtering and parallel thermal label + Odoo A4 delivery slip output.",
+    "version": "18.0.1.0.0",
+    "category": "Inventory/Delivery",
+    "author": "Zetik",
+    "website": "https://github.com/zetik-hq/zetik",
+    "license": "LGPL-3",
+    "depends": [
+        "odoo_zetik_print",
+        "delivery",
+    ],
+    "data": [
+        "views/zetik_print_rule_views.xml",
+    ],
+    "installable": True,
+    "application": False,
+    "auto_install": True,
+}

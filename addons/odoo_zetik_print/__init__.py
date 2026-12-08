@@ -9,4 +9,4 @@ except ImportError:
     odoo = None
 
 if odoo is not None:
-    from . import models
+    from . import controllers, models

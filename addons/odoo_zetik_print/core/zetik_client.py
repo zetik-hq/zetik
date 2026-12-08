@@ -89,7 +89,10 @@ class ZetikEdgeClient:
         """Return the base URL prefix before `/api/v1/...` for the active connection mode."""
         if self.connection_mode == "cloud_relay":
             assert self.relay_url is not None and self.node_id is not None
-            return f"{self.relay_url}/nodes/{quote(self.node_id, safe='')}"
+            suffix = f"/nodes/{quote(self.node_id, safe='')}"
+            if self.relay_url.endswith(suffix):
+                return self.relay_url
+            return f"{self.relay_url}{suffix}"
         return self.edge_url
 
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -308,3 +311,48 @@ class ZetikEdgeClient:
             "stable": bool(payload.get("stable")),
             "timestamp_utc": str(payload.get("timestamp_utc") or ""),
         }
+
+    def allocate_sscc(
+        self,
+        *,
+        pool_id: str | None = None,
+        extension_digit: int | None = None,
+        company_prefix: str | None = None,
+        quantity: int = 1,
+    ) -> dict[str, Any]:
+        """Call `POST /api/v1/sscc/allocate` to allocate one or more gap-free SSCC-18 codes."""
+        body: dict[str, Any] = {"quantity": int(quantity)}
+        if pool_id:
+            body["pool_id"] = pool_id
+        if extension_digit is not None:
+            body["extension_digit"] = int(extension_digit)
+        if company_prefix:
+            body["company_prefix"] = company_prefix
+        return self._request("POST", "/api/v1/sscc/allocate", json_body=body)
+
+    def validate_sscc(self, sscc: str) -> dict[str, Any]:
+        """Call `POST /api/v1/sscc/allocate` in validation mode for an existing SSCC-18."""
+        return self._request("POST", "/api/v1/sscc/allocate", json_body={"sscc": sscc.strip()})
+
+    def register_odoo_webhook(
+        self,
+        *,
+        callback_url: str,
+        allowed_origins: list[str] | None = None,
+        enabled: bool = True,
+        webhook_secret: str | None = None,
+    ) -> dict[str, Any]:
+        """Call `PUT /api/v1/webhooks/odoo` to register the Odoo webhook callback and CORS origins."""
+        body: dict[str, Any] = {
+            "callback_url": callback_url.strip(),
+            "enabled": bool(enabled),
+        }
+        if allowed_origins is not None:
+            body["allowed_origins"] = [origin.strip() for origin in allowed_origins if origin.strip()]
+        if webhook_secret:
+            body["webhook_secret"] = webhook_secret
+        return self._request("PUT", "/api/v1/webhooks/odoo", json_body=body)
+
+    def get_odoo_webhook(self) -> dict[str, Any]:
+        """Call `GET /api/v1/webhooks/odoo`."""
+        return self._request("GET", "/api/v1/webhooks/odoo")

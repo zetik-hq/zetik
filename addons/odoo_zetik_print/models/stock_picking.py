@@ -56,6 +56,26 @@ class StockPicking(models.Model):
                     )
         return res
 
+    def action_put_in_pack(self):
+        """Hook Put in Pack to allocate/validate SSCC-18 and print GS1-128 pallet labels non-blockingly."""
+        res = super().action_put_in_pack()
+        if hasattr(res, "_name") and res._name == "stock.quant.package":
+            picking = self[:1]
+            rules = res._matching_zetik_package_rules("on_pack", picking=picking)
+            if rules:
+                try:
+                    res.action_zetik_allocate_and_print(
+                        picking=picking,
+                        rule=rules,
+                        raise_on_error=False,
+                    )
+                except Exception:  # pragma: no cover - defensive guard so packing never blocks
+                    _logger.exception(
+                        "Unexpected Zetik auto-pack SSCC print error on stock.quant.package(%s)",
+                        res.id,
+                    )
+        return res
+
     def action_zetik_print(self):
         """Manually dispatch Zetik labels for the selected stock pickings."""
         jobs = self.env["zetik.print.job"]
