@@ -45,6 +45,8 @@ pub struct RelayConfig {
     pub max_attempts_per_ip: usize,
     /// Failed attempts before automatic code revocation (defaults to [`MAX_FAILED_ATTEMPTS_BEFORE_REVOCATION`]).
     pub max_failed_attempts: u32,
+    /// Timeout in milliseconds for proxied ERP node requests (defaults to 30 seconds).
+    pub node_proxy_timeout_ms: u64,
 }
 
 impl Default for RelayConfig {
@@ -55,6 +57,7 @@ impl Default for RelayConfig {
             rate_limit_window_ms: RATE_LIMIT_WINDOW_MS,
             max_attempts_per_ip: MAX_ATTEMPTS_PER_IP_PER_MINUTE,
             max_failed_attempts: MAX_FAILED_ATTEMPTS_BEFORE_REVOCATION,
+            node_proxy_timeout_ms: crate::node_tunnel::DEFAULT_NODE_PROXY_TIMEOUT_MS,
         }
     }
 }

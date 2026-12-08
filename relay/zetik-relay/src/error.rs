@@ -38,6 +38,18 @@ pub enum RelayError {
     #[error("unauthorized session extension request")]
     UnauthorizedExtension,
 
+    /// Supplied edge node identifier was empty or contained invalid characters.
+    #[error("invalid edge node identifier")]
+    InvalidNodeId,
+
+    /// Node tunnel registration carried a missing or invalid persistent credential.
+    #[error("unauthorized node tunnel credential")]
+    UnauthorizedNodeTunnel,
+
+    /// Yamux stream multiplexing failed on an active node tunnel.
+    #[error("yamux error: {0}")]
+    Yamux(String),
+
     /// Platform CSPRNG failed to generate random bytes.
     #[error("system random number generator failure")]
     RngFailure,

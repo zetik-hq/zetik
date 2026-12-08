@@ -28,6 +28,10 @@ use tracing::{Level, event};
 use crate::clock::{RelayClock, SystemRelayClock};
 use crate::code::RendezvousCode;
 use crate::error::RelayError;
+use crate::node_tunnel::{
+    NODE_TUNNEL_TOKEN_HEADER, NodeTunnelRegistry, handle_node_proxy_http, run_node_tunnel_driver,
+    validate_node_id,
+};
 use crate::registry::{DEFAULT_MAX_SESSION_DURATION_MS, RelayConfig, RelayRegistry};
 
 /// HTTP header carrying the opaque host session extension token.
@@ -121,6 +125,7 @@ type ServerWsStream = WebSocketStream<PrefixedTlsStream>;
 enum Route {
     Host(RendezvousCode),
     Join(RendezvousCode),
+    NodeTunnel(String),
 }
 
 struct PendingHostSocket {
@@ -131,6 +136,7 @@ struct PendingHostSocket {
 #[derive(Clone)]
 pub struct RelayServer {
     registry: RelayRegistry,
+    node_tunnels: NodeTunnelRegistry,
     tls_acceptor: TlsAcceptor,
     pending_sockets: Arc<Mutex<BTreeMap<RendezvousCode, PendingHostSocket>>>,
 }
@@ -139,6 +145,7 @@ impl std::fmt::Debug for RelayServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RelayServer")
             .field("registry", &self.registry)
+            .field("node_tunnels", &self.node_tunnels)
             .finish_non_exhaustive()
     }
 }
@@ -181,11 +188,43 @@ impl RelayServer {
         config: RelayConfig,
         tls_config: RelayTlsConfig,
     ) -> Self {
+        let proxy_timeout = Duration::from_millis(config.node_proxy_timeout_ms.max(100));
         Self {
             registry: RelayRegistry::new(clock, config),
+            node_tunnels: NodeTunnelRegistry::new(proxy_timeout),
             tls_acceptor: TlsAcceptor::from(tls_config.inner),
             pending_sockets: Arc::new(Mutex::new(BTreeMap::new())),
         }
+    }
+
+    /// Registers a persistent node tunnel credential for `node_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RelayError::InvalidNodeId`] or [`RelayError::UnauthorizedNodeTunnel`]
+    /// if `node_id` or `token` is invalid.
+    pub fn register_node_credential(
+        &self,
+        node_id: impl Into<String>,
+        token: impl AsRef<str>,
+    ) -> Result<(), RelayError> {
+        self.node_tunnels.register_credential(node_id, token)
+    }
+
+    /// Revokes a persistent node tunnel credential and disconnects any active tunnel.
+    pub fn revoke_node_credential(&self, node_id: &str) {
+        self.node_tunnels.revoke_credential(node_id);
+    }
+
+    /// Disconnects an active node tunnel without revoking its credential.
+    pub fn disconnect_node_tunnel(&self, node_id: &str) {
+        self.node_tunnels.disconnect_node(node_id);
+    }
+
+    /// Returns whether `node_id` currently has an active outbound tunnel.
+    #[must_use]
+    pub fn is_node_connected(&self, node_id: &str) -> bool {
+        self.node_tunnels.is_connected(node_id)
     }
 
     /// Returns a reference to the underlying [`RelayRegistry`].
@@ -253,6 +292,10 @@ impl RelayServer {
         })
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "dispatches TLS 1.3 connections across assist HTTP/WSS and ERP node tunnel routes"
+    )]
     async fn handle_connection(&self, tcp: TcpStream, peer_ip: IpAddr) {
         let mut tls_stream = match self.tls_acceptor.accept(tcp).await {
             Ok(stream) => stream,
@@ -269,7 +312,16 @@ impl RelayServer {
         };
         let initial = probe[..n].to_vec();
 
-        if initial.starts_with(b"POST ") {
+        if let Some(target) = extract_request_target(&initial) {
+            if target.starts_with("/v1/relay/extend/") {
+                self.handle_extend_http(tls_stream, initial).await;
+                return;
+            }
+            if target.starts_with("/nodes/") {
+                handle_node_proxy_http(&self.node_tunnels, tls_stream, initial).await;
+                return;
+            }
+        } else if initial.starts_with(b"POST ") {
             self.handle_extend_http(tls_stream, initial).await;
             return;
         }
@@ -281,6 +333,7 @@ impl RelayServer {
         };
 
         let registry = self.registry.clone();
+        let node_tunnels = self.node_tunnels.clone();
         let mut parsed_route: Option<Route> = None;
         let mut host_registration = None;
         let mut join_ticket = None;
@@ -306,6 +359,21 @@ impl RelayServer {
                         make_http_error(relay_error_status(&err), &err.to_string())
                     })?;
                     join_ticket = Some(ticket);
+                }
+                Route::NodeTunnel(node_id) => {
+                    let supplied = req
+                        .headers()
+                        .get(NODE_TUNNEL_TOKEN_HEADER)
+                        .and_then(|v| v.to_str().ok())
+                        .ok_or_else(|| {
+                            make_http_error(StatusCode::UNAUTHORIZED, "missing node tunnel token")
+                        })?;
+                    if !node_tunnels.verify_credential(node_id, supplied) {
+                        return Err(make_http_error(
+                            StatusCode::FORBIDDEN,
+                            "invalid node tunnel credential",
+                        ));
+                    }
                 }
             }
 
@@ -339,6 +407,9 @@ impl RelayServer {
                 if let Some(host_slot) = pending {
                     let _ = host_slot.ws_tx.send(ws);
                 }
+            }
+            Some(Route::NodeTunnel(node_id)) => {
+                run_node_tunnel_driver(self.node_tunnels.clone(), node_id, ws).await;
             }
             None => {}
         }
@@ -529,12 +600,29 @@ async fn bridge_blind_websockets(
     }
 }
 
+fn extract_request_target(initial: &[u8]) -> Option<&str> {
+    let line_end = initial
+        .windows(2)
+        .position(|w| w == b"\r\n")
+        .unwrap_or(initial.len());
+    let line = std::str::from_utf8(&initial[..line_end]).ok()?;
+    let mut parts = line.split_whitespace();
+    let _method = parts.next()?;
+    parts.next()
+}
+
 fn parse_route(path: &str) -> Option<Route> {
     if let Some(code_str) = path.strip_prefix("/v1/relay/host/") {
         return RendezvousCode::parse(code_str).ok().map(Route::Host);
     }
     if let Some(code_str) = path.strip_prefix("/v1/relay/join/") {
         return RendezvousCode::parse(code_str).ok().map(Route::Join);
+    }
+    if let Some(rest) = path.strip_prefix("/v1/nodes/")
+        && let Some(node_id) = rest.strip_suffix("/tunnel")
+        && validate_node_id(node_id).is_ok()
+    {
+        return Some(Route::NodeTunnel(node_id.to_owned()));
     }
     None
 }
@@ -550,13 +638,15 @@ fn extract_client_ip(req: &Request, peer_ip: IpAddr) -> IpAddr {
 
 const fn relay_error_status(err: &RelayError) -> StatusCode {
     match err {
-        RelayError::InvalidCode => StatusCode::BAD_REQUEST,
+        RelayError::InvalidCode | RelayError::InvalidNodeId => StatusCode::BAD_REQUEST,
         RelayError::CodeAlreadyRegistered | RelayError::CodeAlreadyUsed => StatusCode::CONFLICT,
         RelayError::CodeNotFound => StatusCode::NOT_FOUND,
         RelayError::CodeExpired | RelayError::CodeRevoked => StatusCode::GONE,
         RelayError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-        RelayError::UnauthorizedExtension => StatusCode::FORBIDDEN,
-        RelayError::RngFailure | RelayError::Tls(_) | RelayError::Io(_) => {
+        RelayError::UnauthorizedExtension | RelayError::UnauthorizedNodeTunnel => {
+            StatusCode::FORBIDDEN
+        }
+        RelayError::RngFailure | RelayError::Tls(_) | RelayError::Io(_) | RelayError::Yamux(_) => {
             StatusCode::INTERNAL_SERVER_ERROR
         }
     }
