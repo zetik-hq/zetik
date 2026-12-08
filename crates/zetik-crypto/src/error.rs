@@ -80,4 +80,21 @@ pub enum CryptoError {
         /// Sequence number where chain verification failed.
         seq_no: u64,
     },
+
+    /// Remote peer presented a verifying key outside the authorized set.
+    #[error("remote peer verifying key is not authorized")]
+    UnauthorizedPeer,
+
+    /// Encrypted stream received a replayed or out-of-order frame sequence number.
+    #[error("stream frame replay or reorder detected: expected seq {expected}, got {actual}")]
+    ReplayDetected {
+        /// Next expected monotonic frame sequence number.
+        expected: u64,
+        /// Sequence number carried by the received frame.
+        actual: u64,
+    },
+
+    /// Session cryptographic keys were zeroized and cannot process further frames.
+    #[error("session cryptographic state has been destroyed")]
+    SessionDestroyed,
 }

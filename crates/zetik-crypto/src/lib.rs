@@ -5,14 +5,21 @@
 
 // Rust guideline compliant 2026-10-09
 
+mod assist_channel;
 mod audit;
 mod content_hash;
 mod envelope;
 mod error;
+mod password;
 mod signature;
 mod suite;
 mod tag;
 
+#[doc(inline)]
+pub use assist_channel::{
+    AssistCipherState, AssistEdgeHandshake, AssistRole, AssistSessionKeys, AssistSupportHandshake,
+    Ed25519TlsKey, EdgeHello, Pkcs8DerKey, SupportAuth, constant_time_eq_bytes,
+};
 #[doc(inline)]
 pub use audit::{
     AUDIT_HASH_LEN, AuditChainEntry, AuditHash, compute_audit_entry_hash, verify_audit_chain,
@@ -26,6 +33,8 @@ pub use envelope::{
 };
 #[doc(inline)]
 pub use error::CryptoError;
+#[doc(inline)]
+pub use password::{hash_password, verify_password};
 #[doc(inline)]
 pub use signature::{CompositeSignature, CompositeSigningKey, CompositeVerifyingKey};
 #[doc(inline)]

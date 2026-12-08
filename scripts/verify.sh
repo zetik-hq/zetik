@@ -34,6 +34,52 @@ echo "==> 6/9 Open Core boundary & no-float guards"
 bash scripts/check-open-core-boundary.sh
 
 echo "==> 7/9 Cross-compile targets (musl x86_64/aarch64 + wasm32)"
+MUSL_CC_TMPDIR=""
+cleanup_musl_cc() {
+  if [ -n "$MUSL_CC_TMPDIR" ] && [ -d "$MUSL_CC_TMPDIR" ]; then
+    rm -rf "$MUSL_CC_TMPDIR"
+  fi
+}
+trap cleanup_musl_cc EXIT
+
+configure_musl_cc() {
+  local arch="$1"
+  local env_cc="CC_${arch}_unknown_linux_musl"
+  local env_ar="AR_${arch}_unknown_linux_musl"
+  if [ -n "${!env_cc:-}" ]; then
+    return 0
+  fi
+  if command -v "${arch}-linux-musl-gcc" >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ "$arch" = "x86_64" ] && command -v musl-gcc >/dev/null 2>&1; then
+    export "${env_cc}=musl-gcc"
+    return 0
+  fi
+  if command -v zig >/dev/null 2>&1; then
+    if [ -z "$MUSL_CC_TMPDIR" ]; then
+      MUSL_CC_TMPDIR="$(mktemp -d)"
+    fi
+    local wrapper="${MUSL_CC_TMPDIR}/zig-cc-${arch}-musl.sh"
+    cat >"$wrapper" <<WRAPPER_EOF
+#!/usr/bin/env bash
+args=()
+for arg in "\$@"; do
+  case "\$arg" in
+    --target=${arch}-unknown-linux-musl) args+=("-target" "${arch}-linux-musl") ;;
+    *) args+=("\$arg") ;;
+  esac
+done
+exec zig cc "\${args[@]}"
+WRAPPER_EOF
+    chmod +x "$wrapper"
+    export "${env_cc}=${wrapper}"
+    export "${env_ar}=zig ar"
+  fi
+}
+
+configure_musl_cc x86_64
+configure_musl_cc aarch64
 cargo check --workspace --target x86_64-unknown-linux-musl
 cargo check --workspace --target aarch64-unknown-linux-musl
 cargo build --target wasm32-unknown-unknown \
@@ -57,11 +103,11 @@ else
   pnpm test
   pnpm build
   echo "    Checking air-gap bundle hygiene (zero external CDN/font/script links)"
-  if grep -rnE '(fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com|esm\.sh|googletagmanager\.com)' apps/studio/dist apps/web-portal/dist; then
+  if grep -rnE '(fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com|esm\.sh|googletagmanager\.com)' apps/studio/dist apps/web-portal/dist apps/edge-ui/dist; then
     echo "ERROR: external CDN/font URL detected in built frontend bundles" >&2
     exit 1
   fi
-  if grep -rnE '<(script|link)[^>]+(src|href)=["'\'']https?://' apps/studio/dist apps/web-portal/dist --include='*.html'; then
+  if grep -rnE '<(script|link)[^>]+(src|href)=["'\'']https?://' apps/studio/dist apps/web-portal/dist apps/edge-ui/dist --include='*.html'; then
     echo "ERROR: external script or stylesheet tag detected in built HTML" >&2
     exit 1
   fi

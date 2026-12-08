@@ -1,0 +1,904 @@
+//! High-availability bounded-window thermal printer pool spooler.
+
+// Rust guideline compliant 2026-12-08
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::{Mutex, broadcast};
+use tracing::{Level, event};
+
+use crate::error::SpoolError;
+use crate::odometer::{HeadOdometer, WearAlertLevel, WearThresholds};
+use crate::snmp::{SnmpStatus, query_snmp_status};
+use crate::transport::{PayloadFormat, Tcp9100Connection, TransportKind};
+
+/// Default `SNMPv2c` community string used for Printer-MIB health polling.
+const DEFAULT_SNMP_COMMUNITY: &str = "public";
+
+/// Default in-flight label window size (strict 1-in-flight for serialized/SSCC labels).
+pub const DEFAULT_WINDOW_SIZE: usize = 1;
+/// Maximum allowed bounded window size for static batches.
+pub const MAX_WINDOW_SIZE: usize = 8;
+/// Default short TCP connect/write/probe timeout for `< 1s` failover.
+pub const DEFAULT_TCP_TIMEOUT: Duration = Duration::from_millis(300);
+/// Default rated printhead lifetime limit (50 km = 50,000,000 mm).
+pub const DEFAULT_HEAD_LIMIT_MM: i64 = 50_000_000;
+/// Broadcast channel capacity for live spooler events.
+const EVENT_CHANNEL_CAPACITY: usize = 256;
+
+/// Operational role of a printer within a high-availability pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PoolRole {
+    /// Active primary printer receiving traffic first.
+    Primary,
+    /// Hot standby printer activated automatically upon primary failure.
+    StandbyFailover,
+    /// Active printer sharing burst windows in round-robin order.
+    LoadBalanced,
+}
+
+/// Current operational health of a pool member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PrinterHealth {
+    /// Printer is healthy and eligible to receive labels.
+    Online,
+    /// Printer faulted and is excluded from scheduling until cleared.
+    Faulted {
+        /// Fault reason detected by `~HS` probe or transport error.
+        reason: String,
+    },
+}
+
+/// Configuration for a single physical or virtual printer in a pool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrinterConfig {
+    /// Stable unique identifier for this printer.
+    pub id: String,
+    /// Human-readable display name.
+    pub name: String,
+    /// Failover or load-balancing role in the pool.
+    pub role: PoolRole,
+    /// Network or local device transport endpoint.
+    pub transport: TransportKind,
+    /// Optional UDP SNMP socket address for telemetry polling.
+    pub snmp_addr: Option<SocketAddr>,
+    /// Rated thermal printhead lifetime in millimeters.
+    pub head_limit_mm: i64,
+    /// Preventive maintenance wear thresholds (Amber/Red).
+    pub wear_thresholds: WearThresholds,
+}
+
+impl PrinterConfig {
+    /// Creates a printer configuration with an arbitrary [`TransportKind`].
+    #[must_use]
+    pub fn new(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        role: PoolRole,
+        transport: TransportKind,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            role,
+            transport,
+            snmp_addr: None,
+            head_limit_mm: DEFAULT_HEAD_LIMIT_MM,
+            wear_thresholds: WearThresholds::DEFAULT,
+        }
+    }
+
+    /// Creates a raw TCP 9100 printer configuration.
+    #[must_use]
+    pub fn tcp(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        role: PoolRole,
+        addr: SocketAddr,
+    ) -> Self {
+        Self::new(id, name, role, TransportKind::TcpRaw9100 { addr })
+    }
+
+    /// Sets the optional UDP SNMP address.
+    #[must_use]
+    pub const fn with_snmp_addr(mut self, addr: SocketAddr) -> Self {
+        self.snmp_addr = Some(addr);
+        self
+    }
+
+    /// Overrides the rated printhead lifetime limit in millimeters.
+    #[must_use]
+    pub const fn with_head_limit_mm(mut self, head_limit_mm: i64) -> Self {
+        self.head_limit_mm = head_limit_mm;
+        self
+    }
+
+    /// Overrides the preventive wear alert thresholds.
+    #[must_use]
+    pub const fn with_wear_thresholds(mut self, thresholds: WearThresholds) -> Self {
+        self.wear_thresholds = thresholds;
+        self
+    }
+}
+
+/// Configuration for a [`PrinterPoolSpooler`] instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpoolerConfig {
+    /// Identifier of the printer pool (for example `DOCK-A`).
+    pub pool_id: String,
+    /// Maximum labels in flight before a synchronous `~HS` barrier (`1..=8`).
+    pub window_size: usize,
+    /// TCP connect and write timeout.
+    pub tcp_timeout: Duration,
+    /// Synchronous `~HS` host status read timeout.
+    pub probe_timeout: Duration,
+}
+
+impl SpoolerConfig {
+    /// Creates a pool spooler configuration with industrial HA defaults.
+    #[must_use]
+    pub fn new(pool_id: impl Into<String>) -> Self {
+        Self {
+            pool_id: pool_id.into(),
+            window_size: DEFAULT_WINDOW_SIZE,
+            tcp_timeout: DEFAULT_TCP_TIMEOUT,
+            probe_timeout: DEFAULT_TCP_TIMEOUT,
+        }
+    }
+
+    /// Sets the bounded send window size (`1..=8`).
+    #[must_use]
+    pub const fn with_window_size(mut self, window_size: usize) -> Self {
+        self.window_size = window_size;
+        self
+    }
+
+    /// Sets the TCP connect and write timeout.
+    #[must_use]
+    pub const fn with_tcp_timeout(mut self, timeout: Duration) -> Self {
+        self.tcp_timeout = timeout;
+        self
+    }
+
+    /// Sets the synchronous `~HS` status probe timeout.
+    #[must_use]
+    pub const fn with_probe_timeout(mut self, timeout: Duration) -> Self {
+        self.probe_timeout = timeout;
+        self
+    }
+
+    fn validate(&self) -> Result<(), SpoolError> {
+        if self.pool_id.trim().is_empty() {
+            return Err(SpoolError::InvalidConfig(
+                "pool_id must not be empty".to_owned(),
+            ));
+        }
+        if self.window_size == 0 || self.window_size > MAX_WINDOW_SIZE {
+            return Err(SpoolError::InvalidConfig(format!(
+                "window_size must be in 1..={MAX_WINDOW_SIZE}, got {}",
+                self.window_size
+            )));
+        }
+        if self.tcp_timeout.is_zero() || self.probe_timeout.is_zero() {
+            return Err(SpoolError::InvalidConfig(
+                "tcp_timeout and probe_timeout must be non-zero".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Single label unit submitted to a [`PrinterPoolSpooler`] burst.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelUnit {
+    /// Monotonic sequence number within the print burst.
+    pub sequence: u64,
+    /// Native printer language format of `payload`.
+    pub format: PayloadFormat,
+    /// Raw bytes for this single label.
+    pub payload: Vec<u8>,
+    /// Label canvas height in integer micrometers (`canvas.height_um`).
+    pub height_um: i64,
+    /// Inter-label gap in integer micrometers (`canvas.gap_um`).
+    pub gap_um: i64,
+}
+
+/// Record of an automatic failover transition executed during a burst.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailoverRecord {
+    /// Printer identifier that faulted.
+    pub from_printer_id: String,
+    /// Standby or healthy peer printer that took over.
+    pub to_printer_id: String,
+    /// Fault reason reported by `~HS` or transport I/O.
+    pub reason: String,
+    /// First unprinted label sequence replayed on the target printer.
+    pub at_sequence: u64,
+    /// Measured failover duration in milliseconds.
+    pub failover_latency_ms: u64,
+}
+
+/// Preventive maintenance wear alert emitted when a printhead crosses a threshold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WearAlert {
+    /// Identifier of the printer whose printhead crossed the threshold.
+    pub printer_id: String,
+    /// Newly reached wear alert severity (`Amber` or `Red`).
+    pub level: WearAlertLevel,
+    /// Current accumulated linear travel in whole millimeters.
+    pub head_odometer_mm: i64,
+    /// Rated printhead lifetime limit in millimeters.
+    pub head_limit_mm: i64,
+}
+
+/// Live operational event broadcast by [`PrinterPoolSpooler`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum SpoolEvent {
+    /// A printer encountered a hardware or socket fault.
+    PrinterFaulted {
+        /// Identifier of the faulted printer.
+        printer_id: String,
+        /// Human-readable fault reason.
+        reason: String,
+    },
+    /// Traffic failed over from a faulted printer to a healthy peer.
+    FailoverCompleted(FailoverRecord),
+    /// A printer's thermal head crossed a preventive wear threshold.
+    WearAlert(WearAlert),
+    /// A print burst finished across the pool.
+    BurstCompleted {
+        /// Pool identifier.
+        pool_id: String,
+        /// Total labels printed in the burst.
+        total_labels: usize,
+    },
+}
+
+/// Subscription receive error returned by [`SpoolEventSubscription::recv`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpoolSubscriptionError {
+    /// Event stream closed because the pool spooler was dropped.
+    Closed,
+    /// Subscriber lagged behind the broadcast buffer and missed events.
+    Lagged {
+        /// Number of missed events.
+        skipped: u64,
+    },
+}
+
+/// Owned subscription handle for live [`SpoolEvent`] notifications.
+#[derive(Debug)]
+pub struct SpoolEventSubscription {
+    rx: broadcast::Receiver<SpoolEvent>,
+}
+
+impl SpoolEventSubscription {
+    /// Awaits the next [`SpoolEvent`] emitted by the pool spooler.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpoolSubscriptionError::Lagged`] if buffered events were overwritten or
+    /// [`SpoolSubscriptionError::Closed`] when the spooler shuts down.
+    pub async fn recv(&mut self) -> Result<SpoolEvent, SpoolSubscriptionError> {
+        self.rx.recv().await.map_err(|err| match err {
+            broadcast::error::RecvError::Closed => SpoolSubscriptionError::Closed,
+            broadcast::error::RecvError::Lagged(skipped) => {
+                SpoolSubscriptionError::Lagged { skipped }
+            }
+        })
+    }
+
+    /// Attempts to receive a buffered [`SpoolEvent`] without awaiting.
+    #[must_use]
+    pub fn try_recv(&mut self) -> Option<SpoolEvent> {
+        self.rx.try_recv().ok()
+    }
+}
+
+/// Point-in-time status and odometer snapshot for a pool member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrinterSnapshot {
+    /// Printer identifier.
+    pub id: String,
+    /// Printer display name.
+    pub name: String,
+    /// Configured pool role.
+    pub role: PoolRole,
+    /// Current operational health.
+    pub health: PrinterHealth,
+    /// Total labels successfully printed by this printer.
+    pub printed_labels: u64,
+    /// Accumulated thermal head travel in whole millimeters.
+    pub head_odometer_mm: i64,
+    /// Exact accumulated thermal head travel in integer micrometers.
+    pub total_um: i64,
+    /// Rated thermal head lifetime limit in millimeters.
+    pub head_limit_mm: i64,
+    /// Current preventive wear alert level.
+    pub wear_level: WearAlertLevel,
+}
+
+/// Summary report returned after [`PrinterPoolSpooler::dispatch_burst`] completes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BurstReport {
+    /// Identifier of the pool that processed the burst.
+    pub pool_id: String,
+    /// Total number of labels successfully printed.
+    pub total_labels: usize,
+    /// Per-printer breakdown of printed label counts.
+    pub printed_by_printer: BTreeMap<String, usize>,
+    /// Failover transitions triggered during the burst.
+    pub failovers: Vec<FailoverRecord>,
+    /// Preventive wear alerts emitted during the burst.
+    pub wear_alerts: Vec<WearAlert>,
+    /// End-to-end wall-clock duration of the burst.
+    pub elapsed: Duration,
+}
+
+#[derive(Debug)]
+struct ManagedPrinter {
+    config: PrinterConfig,
+    health: PrinterHealth,
+    odometer: HeadOdometer,
+    printed_labels: u64,
+    connection: Option<Tcp9100Connection>,
+}
+
+impl ManagedPrinter {
+    fn new(config: PrinterConfig) -> Result<Self, SpoolError> {
+        let odometer = HeadOdometer::new(config.head_limit_mm, config.wear_thresholds)?;
+        Ok(Self {
+            config,
+            health: PrinterHealth::Online,
+            odometer,
+            printed_labels: 0,
+            connection: None,
+        })
+    }
+
+    fn is_online(&self) -> bool {
+        matches!(self.health, PrinterHealth::Online)
+    }
+
+    fn snapshot(&self) -> PrinterSnapshot {
+        PrinterSnapshot {
+            id: self.config.id.clone(),
+            name: self.config.name.clone(),
+            role: self.config.role,
+            health: self.health.clone(),
+            printed_labels: self.printed_labels,
+            head_odometer_mm: self.odometer.head_odometer_mm(),
+            total_um: self.odometer.total_um(),
+            head_limit_mm: self.odometer.head_limit_mm(),
+            wear_level: self.odometer.wear_level(),
+        }
+    }
+
+    async fn ensure_connected(&mut self, timeout: Duration) -> Result<(), SpoolError> {
+        if self.connection.is_some() {
+            return Ok(());
+        }
+        match &self.config.transport {
+            TransportKind::TcpRaw9100 { addr } => {
+                let conn = Tcp9100Connection::connect(*addr, timeout).await?;
+                self.connection = Some(conn);
+                Ok(())
+            }
+            TransportKind::Tls { .. } => Err(SpoolError::TransportUnsupported {
+                transport: "tls".to_owned(),
+            }),
+            TransportKind::Usb { .. } => Err(SpoolError::TransportUnsupported {
+                transport: "usb".to_owned(),
+            }),
+            TransportKind::Serial { .. } => Err(SpoolError::TransportUnsupported {
+                transport: "serial".to_owned(),
+            }),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct PoolState {
+    printers: Vec<ManagedPrinter>,
+    lb_cursor: usize,
+}
+
+impl PoolState {
+    fn select_next_printer(&mut self) -> Option<usize> {
+        // 1. Prefer an online Primary printer.
+        if let Some(idx) = self
+            .printers
+            .iter()
+            .position(|p| p.config.role == PoolRole::Primary && p.is_online())
+        {
+            return Some(idx);
+        }
+
+        // 2. Round-robin across online LoadBalanced printers.
+        let lb_indices: Vec<usize> = self
+            .printers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                (p.config.role == PoolRole::LoadBalanced && p.is_online()).then_some(i)
+            })
+            .collect();
+        if !lb_indices.is_empty() {
+            let pick = lb_indices[self.lb_cursor % lb_indices.len()];
+            self.lb_cursor = self.lb_cursor.wrapping_add(1);
+            return Some(pick);
+        }
+
+        // 3. Fall back to an online StandbyFailover printer.
+        self.printers
+            .iter()
+            .position(|p| p.config.role == PoolRole::StandbyFailover && p.is_online())
+    }
+}
+
+/// Async high-availability spooler managing a pool of thermal printers.
+#[derive(Debug, Clone)]
+pub struct PrinterPoolSpooler {
+    config: SpoolerConfig,
+    state: Arc<Mutex<PoolState>>,
+    events: broadcast::Sender<SpoolEvent>,
+}
+
+impl PrinterPoolSpooler {
+    /// Creates a new high-availability spooler for `printers`.
+    ///
+    /// # Errors
+    /// Returns [`SpoolError::InvalidConfig`] if `config` fails validation or
+    /// `printers` is empty, or [`SpoolError::InvalidMeasurement`] if any
+    /// printer's `head_limit_mm` is invalid.
+    pub fn new(config: SpoolerConfig, printers: Vec<PrinterConfig>) -> Result<Self, SpoolError> {
+        config.validate()?;
+        if printers.is_empty() {
+            return Err(SpoolError::InvalidConfig(
+                "printer pool must contain at least one printer".to_owned(),
+            ));
+        }
+        let mut managed = Vec::with_capacity(printers.len());
+        for p in printers {
+            managed.push(ManagedPrinter::new(p)?);
+        }
+        let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        Ok(Self {
+            config,
+            state: Arc::new(Mutex::new(PoolState {
+                printers: managed,
+                lb_cursor: 0,
+            })),
+            events,
+        })
+    }
+
+    /// Subscribes to live [`SpoolEvent`] notifications emitted by this pool.
+    #[must_use]
+    pub fn subscribe(&self) -> SpoolEventSubscription {
+        SpoolEventSubscription {
+            rx: self.events.subscribe(),
+        }
+    }
+
+    /// Polls configured SNMP endpoints for every printer in the pool and updates fault states.
+    ///
+    /// Returns the per-printer SNMP query result for every member with `snmp_addr` configured.
+    pub async fn poll_snmp_health(&self) -> Vec<(String, Result<SnmpStatus, SpoolError>)> {
+        let targets: Vec<(usize, String, SocketAddr)> = {
+            let st = self.state.lock().await;
+            st.printers
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, p)| {
+                    p.config
+                        .snmp_addr
+                        .map(|addr| (idx, p.config.id.clone(), addr))
+                })
+                .collect()
+        };
+
+        let mut results = Vec::with_capacity(targets.len());
+        for (idx, printer_id, snmp_addr) in targets {
+            let res =
+                query_snmp_status(snmp_addr, DEFAULT_SNMP_COMMUNITY, self.config.probe_timeout)
+                    .await;
+            if let Ok(ref status) = res
+                && let Some(reason) = status.fault_reason()
+            {
+                let mut st = self.state.lock().await;
+                if let Some(printer) = st.printers.get_mut(idx)
+                    && printer.is_online()
+                {
+                    printer.health = PrinterHealth::Faulted {
+                        reason: reason.clone(),
+                    };
+                    printer.connection = None;
+                    let _ = self.events.send(SpoolEvent::PrinterFaulted {
+                        printer_id: printer_id.clone(),
+                        reason,
+                    });
+                }
+            }
+            results.push((printer_id, res));
+        }
+        results
+    }
+
+    /// Returns a point-in-time snapshot of every printer in the pool.
+    pub async fn snapshots(&self) -> Vec<PrinterSnapshot> {
+        let st = self.state.lock().await;
+        st.printers.iter().map(ManagedPrinter::snapshot).collect()
+    }
+
+    /// Marks a previously faulted printer back online after operator recovery.
+    ///
+    /// # Errors
+    /// Returns [`SpoolError::InvalidConfig`] if `printer_id` is not in the pool.
+    pub async fn mark_online(&self, printer_id: &str) -> Result<(), SpoolError> {
+        let mut st = self.state.lock().await;
+        let printer = st
+            .printers
+            .iter_mut()
+            .find(|p| p.config.id == printer_id)
+            .ok_or_else(|| {
+                SpoolError::InvalidConfig(format!("unknown printer_id '{printer_id}'"))
+            })?;
+        printer.health = PrinterHealth::Online;
+        printer.connection = None;
+        Ok(())
+    }
+
+    /// Manually faults `from_printer_id` and fails traffic over to a healthy peer.
+    ///
+    /// # Errors
+    /// Returns [`SpoolError::InvalidConfig`] if `from_printer_id` is unknown, or
+    /// [`SpoolError::PoolExhausted`] if no healthy standby or peer printer is available.
+    pub async fn trigger_manual_failover(
+        &self,
+        from_printer_id: &str,
+        reason: &str,
+    ) -> Result<FailoverRecord, SpoolError> {
+        let started = Instant::now();
+        let normalized_reason = if reason.trim().is_empty() {
+            "Manual operator failover".to_owned()
+        } else {
+            reason.trim().to_owned()
+        };
+
+        let record = {
+            let mut st = self.state.lock().await;
+            let from_idx = st
+                .printers
+                .iter()
+                .position(|p| p.config.id == from_printer_id)
+                .ok_or_else(|| {
+                    SpoolError::InvalidConfig(format!("unknown printer_id '{from_printer_id}'"))
+                })?;
+
+            let target_idx = st
+                .printers
+                .iter()
+                .enumerate()
+                .find(|(idx, p)| {
+                    *idx != from_idx
+                        && matches!(p.health, PrinterHealth::Online)
+                        && p.config.role == PoolRole::StandbyFailover
+                })
+                .or_else(|| {
+                    st.printers.iter().enumerate().find(|(idx, p)| {
+                        *idx != from_idx && matches!(p.health, PrinterHealth::Online)
+                    })
+                })
+                .map(|(idx, _)| idx)
+                .ok_or_else(|| SpoolError::PoolExhausted {
+                    pool_id: self.config.pool_id.clone(),
+                })?;
+
+            let to_printer_id = st.printers[target_idx].config.id.clone();
+            st.printers[from_idx].health = PrinterHealth::Faulted {
+                reason: normalized_reason.clone(),
+            };
+            st.printers[from_idx].connection = None;
+
+            let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            FailoverRecord {
+                from_printer_id: from_printer_id.to_owned(),
+                to_printer_id,
+                reason: normalized_reason.clone(),
+                at_sequence: 0,
+                failover_latency_ms: latency_ms,
+            }
+        };
+
+        let _ = self.events.send(SpoolEvent::PrinterFaulted {
+            printer_id: record.from_printer_id.clone(),
+            reason: normalized_reason,
+        });
+        let _ = self
+            .events
+            .send(SpoolEvent::FailoverCompleted(record.clone()));
+        Ok(record)
+    }
+
+    /// Dispatches a burst of labels with bounded send window and `< 1s` HA failover.
+    ///
+    /// Guarantees zero lost labels and zero duplicates when failing over to a
+    /// healthy standby or load-balanced peer.
+    ///
+    /// # Errors
+    /// Returns [`SpoolError::InvalidMeasurement`] on negative label dimensions
+    /// or [`SpoolError::PoolExhausted`] if no healthy printer remains.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "bounded-window dispatch loop with SNMP pre-check and ~HS failover"
+    )]
+    pub async fn dispatch_burst(&self, labels: &[LabelUnit]) -> Result<BurstReport, SpoolError> {
+        let burst_start = Instant::now();
+        let mut printed_by_printer: BTreeMap<String, usize> = BTreeMap::new();
+        let mut failovers = Vec::new();
+        let mut wear_alerts = Vec::new();
+        let mut cursor = 0usize;
+        let mut pending_failover: Option<PendingFailover> = None;
+
+        while cursor < labels.len() {
+            let mut st = self.state.lock().await;
+            let Some(printer_idx) = st.select_next_printer() else {
+                return Err(SpoolError::PoolExhausted {
+                    pool_id: self.config.pool_id.clone(),
+                });
+            };
+
+            let target_id = st.printers[printer_idx].config.id.clone();
+            let window = slice_window(&labels[cursor..], self.config.window_size);
+
+            if let Some(reason) =
+                probe_snmp_fault(&st.printers[printer_idx], self.config.probe_timeout).await
+            {
+                let fo = begin_failover(
+                    &mut st.printers[printer_idx],
+                    reason,
+                    window[0].sequence,
+                    &self.events,
+                );
+                pending_failover.get_or_insert(fo);
+                continue;
+            }
+
+            if let Err(err) = st.printers[printer_idx]
+                .ensure_connected(self.config.tcp_timeout)
+                .await
+            {
+                let fo = begin_failover(
+                    &mut st.printers[printer_idx],
+                    err.to_string(),
+                    window[0].sequence,
+                    &self.events,
+                );
+                pending_failover.get_or_insert(fo);
+                continue;
+            }
+
+            if let Some(pending) = pending_failover.take() {
+                failovers.push(pending.complete(&self.config.pool_id, &target_id, &self.events));
+            }
+
+            let wire = concat_window_payload(window);
+            let probe_result = send_window(
+                &mut st.printers[printer_idx],
+                &wire,
+                self.config.tcp_timeout,
+                self.config.probe_timeout,
+            )
+            .await;
+
+            match probe_result {
+                Ok(status) if status.is_healthy() => {
+                    record_printed_labels(
+                        &mut st.printers[printer_idx],
+                        window,
+                        &mut printed_by_printer,
+                        &mut wear_alerts,
+                        &self.events,
+                    )?;
+                    cursor += window.len();
+                }
+                Ok(status) => {
+                    let reason = status.fault_reason().unwrap_or("hardware_fault").to_owned();
+                    let unprinted = usize::try_from(status.labels_remaining_in_batch)
+                        .unwrap_or(window.len())
+                        .clamp(1, window.len());
+                    let succeeded = window.len().saturating_sub(unprinted);
+
+                    if succeeded > 0 {
+                        record_printed_labels(
+                            &mut st.printers[printer_idx],
+                            &window[..succeeded],
+                            &mut printed_by_printer,
+                            &mut wear_alerts,
+                            &self.events,
+                        )?;
+                        cursor += succeeded;
+                    }
+
+                    pending_failover = Some(begin_failover(
+                        &mut st.printers[printer_idx],
+                        reason,
+                        labels[cursor].sequence,
+                        &self.events,
+                    ));
+                }
+                Err(err) => {
+                    pending_failover = Some(begin_failover(
+                        &mut st.printers[printer_idx],
+                        err.to_string(),
+                        labels[cursor].sequence,
+                        &self.events,
+                    ));
+                }
+            }
+        }
+
+        let _ = self.events.send(SpoolEvent::BurstCompleted {
+            pool_id: self.config.pool_id.clone(),
+            total_labels: labels.len(),
+        });
+
+        Ok(BurstReport {
+            pool_id: self.config.pool_id.clone(),
+            total_labels: labels.len(),
+            printed_by_printer,
+            failovers,
+            wear_alerts,
+            elapsed: burst_start.elapsed(),
+        })
+    }
+}
+
+struct PendingFailover {
+    from_id: String,
+    reason: String,
+    at_sequence: u64,
+    started_at: Instant,
+}
+
+impl PendingFailover {
+    fn complete(
+        self,
+        pool_id: &str,
+        to_printer_id: &str,
+        events: &broadcast::Sender<SpoolEvent>,
+    ) -> FailoverRecord {
+        let latency_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let rec = FailoverRecord {
+            from_printer_id: self.from_id,
+            to_printer_id: to_printer_id.to_owned(),
+            reason: self.reason,
+            at_sequence: self.at_sequence,
+            failover_latency_ms: latency_ms,
+        };
+        event!(
+            name: "spooler.pool.failover",
+            Level::WARN,
+            pool.id = %pool_id,
+            from.printer = %rec.from_printer_id,
+            to.printer = %rec.to_printer_id,
+            failover.latency_ms = rec.failover_latency_ms,
+            "printer failover completed",
+        );
+        let _ = events.send(SpoolEvent::FailoverCompleted(rec.clone()));
+        rec
+    }
+}
+
+async fn probe_snmp_fault(printer: &ManagedPrinter, timeout: Duration) -> Option<String> {
+    let snmp_addr = printer.config.snmp_addr?;
+    query_snmp_status(snmp_addr, DEFAULT_SNMP_COMMUNITY, timeout)
+        .await
+        .ok()?
+        .fault_reason()
+}
+
+async fn send_window(
+    printer: &mut ManagedPrinter,
+    wire: &[u8],
+    tcp_timeout: Duration,
+    probe_timeout: Duration,
+) -> Result<crate::protocol::HostStatus, SpoolError> {
+    match printer.connection.as_mut() {
+        Some(conn) => conn.send_and_probe(wire, tcp_timeout, probe_timeout).await,
+        None => Err(SpoolError::Protocol(
+            "missing active TCP connection".to_owned(),
+        )),
+    }
+}
+
+fn slice_window(remaining: &[LabelUnit], window_size: usize) -> &[LabelUnit] {
+    let max_window = if remaining[0].format == PayloadFormat::Zpl2 {
+        let zpl_run = remaining
+            .iter()
+            .take(window_size)
+            .take_while(|l| l.format == PayloadFormat::Zpl2)
+            .count();
+        zpl_run.max(1)
+    } else {
+        1
+    };
+    &remaining[..max_window]
+}
+
+fn concat_window_payload(window: &[LabelUnit]) -> Vec<u8> {
+    let total_len: usize = window.iter().map(|item| item.payload.len()).sum();
+    let mut wire = Vec::with_capacity(total_len);
+    for item in window {
+        wire.extend_from_slice(&item.payload);
+    }
+    wire
+}
+
+fn begin_failover(
+    printer: &mut ManagedPrinter,
+    reason: String,
+    at_sequence: u64,
+    events: &broadcast::Sender<SpoolEvent>,
+) -> PendingFailover {
+    let from_id = printer.config.id.clone();
+    printer.health = PrinterHealth::Faulted {
+        reason: reason.clone(),
+    };
+    printer.connection = None;
+    let _ = events.send(SpoolEvent::PrinterFaulted {
+        printer_id: from_id.clone(),
+        reason: reason.clone(),
+    });
+    PendingFailover {
+        from_id,
+        reason,
+        at_sequence,
+        started_at: Instant::now(),
+    }
+}
+
+fn record_printed_labels(
+    printer: &mut ManagedPrinter,
+    completed_labels: &[LabelUnit],
+    printed_by_printer: &mut BTreeMap<String, usize>,
+    wear_alerts: &mut Vec<WearAlert>,
+    events: &broadcast::Sender<SpoolEvent>,
+) -> Result<(), SpoolError> {
+    for label in completed_labels {
+        if let Some(level) = printer
+            .odometer
+            .record_label(label.height_um, label.gap_um)?
+        {
+            let alert = WearAlert {
+                printer_id: printer.config.id.clone(),
+                level,
+                head_odometer_mm: printer.odometer.head_odometer_mm(),
+                head_limit_mm: printer.odometer.head_limit_mm(),
+            };
+            event!(
+                name: "spooler.head.wear_alert",
+                Level::WARN,
+                printer.id = %alert.printer_id,
+                head.odometer_mm = alert.head_odometer_mm,
+                head.limit_mm = alert.head_limit_mm,
+                "thermal printhead crossed preventive wear threshold",
+            );
+            let _ = events.send(SpoolEvent::WearAlert(alert.clone()));
+            wear_alerts.push(alert);
+        }
+        printer.printed_labels = printer.printed_labels.saturating_add(1);
+    }
+    *printed_by_printer
+        .entry(printer.config.id.clone())
+        .or_insert(0) += completed_labels.len();
+    Ok(())
+}

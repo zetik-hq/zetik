@@ -1,0 +1,1945 @@
+//! SQLite WAL CRUD and atomic idempotency operations on [`EdgeStore`].
+
+// Rust guideline compliant 2026-12-08
+
+use std::collections::BTreeMap;
+
+use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
+use zetik_crypto::{CompositeSigningKey, compute_content_hash};
+use zetik_spool::PoolRole;
+
+use crate::auth::{
+    ApiKeyScope, CachedApiKey, encode_hex, generate_api_key, generate_id, generate_session_token,
+    hash_api_key, hash_password, hash_session_token, random_bytes, verify_password,
+};
+use crate::cbor::CborValue;
+use crate::clock::format_unix_ms_rfc3339;
+use crate::error::EdgeError;
+use crate::ledger::{LedgerEventInput, LedgerHeadState, append_entry_in_tx};
+use crate::models::{
+    AdminSessionRecord, AdminUserRecord, ApiKeyRecord, CreatePrinterEndpointInput,
+    CreatePrinterPoolInput, CreateTemplateCommitInput, CreateTemplateInput,
+    CreateWatchedFolderRuleInput, FieldMappingConfig, IdempotencyReservation, IssuedAdminSession,
+    IssuedApiKey, MqttConfigRecord, PrintJobRecord, PrinterEndpointRecord, PrinterPoolRecord,
+    ReservePrintJobInput, TemplateCommitRecord, TemplateRecord, UpdateWatchedFolderRuleInput,
+    UpsertMqttConfigInput, WatchedFileFormat, WatchedFolderRuleRecord,
+};
+use crate::store::EdgeStore;
+
+fn map_sqlite_err(context: &str, err: &rusqlite::Error) -> EdgeError {
+    if let rusqlite::Error::SqliteFailure(code, _) = err
+        && code.code == rusqlite::ErrorCode::ConstraintViolation
+    {
+        return EdgeError::Conflict(format!("{context}: {err}"));
+    }
+    EdgeError::Storage(format!("{context}: {err}"))
+}
+
+fn parse_pool_role(raw: &str) -> Result<PoolRole, EdgeError> {
+    match raw {
+        "PRIMARY" => Ok(PoolRole::Primary),
+        "STANDBY_FAILOVER" => Ok(PoolRole::StandbyFailover),
+        "LOAD_BALANCED" => Ok(PoolRole::LoadBalanced),
+        other => Err(EdgeError::Storage(format!(
+            "unexpected printer role `{other}`"
+        ))),
+    }
+}
+
+const fn pool_role_as_db_str(role: PoolRole) -> &'static str {
+    match role {
+        PoolRole::Primary => "PRIMARY",
+        PoolRole::StandbyFailover => "STANDBY_FAILOVER",
+        PoolRole::LoadBalanced => "LOAD_BALANCED",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_ledger_in_current_tx(
+    tx: &rusqlite::Transaction<'_>,
+    head: &mut LedgerHeadState,
+    event: LedgerEventInput,
+    now_ms: i64,
+    seal_every: u64,
+    seal_interval: i64,
+    signing_key: &CompositeSigningKey,
+) -> Result<(), EdgeError> {
+    let elapsed_ms = now_ms.saturating_sub(head.last_seal_at_ms);
+    let attach_seal =
+        head.entries_since_last_seal.saturating_add(1) >= seal_every || elapsed_ms >= seal_interval;
+    let _ = append_entry_in_tx(tx, head, event, now_ms, attach_seal, signing_key)?;
+    Ok(())
+}
+
+impl EdgeStore {
+    /// Returns `true` when at least one local administrator account exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn has_admin_user(&self) -> Result<bool, EdgeError> {
+        self.run_read(|conn| {
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM edge_admin_users", [], |row| {
+                    row.get(0)
+                })
+                .map_err(|err| map_sqlite_err("failed to count admin users", &err))?;
+            Ok(count > 0)
+        })
+    }
+
+    /// Bootstraps the initial local administrator account once on first run.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Conflict`] if an administrator already exists, or
+    /// [`EdgeError::BadRequest`] if username or password is invalid.
+    pub fn bootstrap_admin(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<AdminUserRecord, EdgeError> {
+        let trimmed_user = username.trim();
+        if trimmed_user.is_empty() {
+            return Err(EdgeError::BadRequest(
+                "admin username must not be empty".to_owned(),
+            ));
+        }
+        if password.len() < 8 {
+            return Err(EdgeError::BadRequest(
+                "admin password must be at least 8 characters".to_owned(),
+            ));
+        }
+
+        let user = trimmed_user.to_owned();
+        let pw = password.to_owned();
+        self.run_write(
+            move |conn, head, now_ms, seal_every, seal_interval, signing_key| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|err| map_sqlite_err("failed to begin bootstrap tx", &err))?;
+
+                let existing: i64 = tx
+                    .query_row("SELECT COUNT(*) FROM edge_admin_users", [], |row| {
+                        row.get(0)
+                    })
+                    .map_err(|err| map_sqlite_err("failed to check admin bootstrap", &err))?;
+                if existing > 0 {
+                    return Err(EdgeError::Conflict(
+                        "local admin account is already bootstrapped".to_owned(),
+                    ));
+                }
+
+                let id = generate_id("adm")?;
+                let salt = random_bytes::<16>()?;
+                let pw_hash = hash_password(&pw, &salt);
+                let now_str = format_unix_ms_rfc3339(now_ms);
+
+                tx.execute(
+                    "INSERT INTO edge_admin_users (id, username, password_salt, password_hash, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        id,
+                        user,
+                        salt.as_slice(),
+                        pw_hash.as_slice(),
+                        now_str,
+                        now_str
+                    ],
+                )
+                .map_err(|err| map_sqlite_err("failed to insert admin user", &err))?;
+
+                let mut next_head = *head;
+                let mut payload = BTreeMap::new();
+                payload.insert("username".to_owned(), CborValue::Text(user.clone()));
+                append_ledger_in_current_tx(
+                    &tx,
+                    &mut next_head,
+                    LedgerEventInput {
+                        event_id: generate_id("evt")?,
+                        event_type: "ADMIN_BOOTSTRAPPED".to_owned(),
+                        job_id: None,
+                        actor_id: format!("admin:{user}"),
+                        payload,
+                    },
+                    now_ms,
+                    seal_every,
+                    seal_interval,
+                    signing_key,
+                )?;
+
+                tx.commit()
+                    .map_err(|err| map_sqlite_err("failed to commit admin bootstrap", &err))?;
+                *head = next_head;
+
+                Ok(AdminUserRecord {
+                    id,
+                    username: user,
+                    created_at: now_str.clone(),
+                    updated_at: now_str,
+                })
+            },
+        )
+    }
+
+    /// Authenticates a local administrator and issues a persisted session token.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Unauthorized`] if credentials do not match.
+    pub fn authenticate_admin(
+        &self,
+        username: &str,
+        password: &str,
+        ttl_ms: i64,
+    ) -> Result<IssuedAdminSession, EdgeError> {
+        let user = username.trim().to_owned();
+        let pw = password.to_owned();
+        self.run_write(move |conn, _head, now_ms, _, _, _| {
+            let row: Option<(Vec<u8>, Vec<u8>)> = conn
+                .query_row(
+                    "SELECT password_salt, password_hash FROM edge_admin_users WHERE username = ?1",
+                    params![user],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|err| map_sqlite_err("failed to query admin user", &err))?;
+
+            let Some((salt_vec, hash_vec)) = row else {
+                return Err(EdgeError::Unauthorized(
+                    "invalid administrator credentials".to_owned(),
+                ));
+            };
+            let salt: [u8; 16] = salt_vec
+                .try_into()
+                .map_err(|_| EdgeError::Storage("corrupt admin password_salt".to_owned()))?;
+            let expected: [u8; 32] = hash_vec
+                .try_into()
+                .map_err(|_| EdgeError::Storage("corrupt admin password_hash".to_owned()))?;
+
+            if !verify_password(&pw, &salt, &expected) {
+                return Err(EdgeError::Unauthorized(
+                    "invalid administrator credentials".to_owned(),
+                ));
+            }
+
+            let session_id = generate_id("ses")?;
+            let (token, token_hash) = generate_session_token()?;
+            let created_at = format_unix_ms_rfc3339(now_ms);
+            let expires_at = format_unix_ms_rfc3339(now_ms.saturating_add(ttl_ms.max(1_000)));
+
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin session tx", &err))?;
+            tx.execute(
+                "INSERT INTO edge_admin_sessions (id, username, token_hash, created_at, expires_at, revoked_at, last_seen_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)",
+                params![
+                    session_id,
+                    user,
+                    token_hash.as_slice(),
+                    created_at,
+                    expires_at,
+                    created_at
+                ],
+            )
+            .map_err(|err| map_sqlite_err("failed to insert admin session", &err))?;
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit admin session", &err))?;
+
+            Ok(IssuedAdminSession {
+                token,
+                session: AdminSessionRecord {
+                    id: session_id,
+                    username: user,
+                    created_at: created_at.clone(),
+                    expires_at,
+                    revoked_at: None,
+                    last_seen_at: created_at,
+                },
+            })
+        })
+    }
+
+    /// Validates an opaque administrator session cookie token against SQLite.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn validate_admin_session(
+        &self,
+        token: &str,
+        now_unix_ms: i64,
+    ) -> Result<Option<AdminSessionRecord>, EdgeError> {
+        let token_hash = hash_session_token(token);
+        let now_str = format_unix_ms_rfc3339(now_unix_ms);
+        self.run_read(|conn| {
+            let row = conn
+                .query_row(
+                    "SELECT id, username, created_at, expires_at, revoked_at, last_seen_at
+                     FROM edge_admin_sessions
+                     WHERE token_hash = ?1 AND revoked_at IS NULL AND expires_at > ?2",
+                    params![token_hash.as_slice(), now_str],
+                    |r| {
+                        Ok(AdminSessionRecord {
+                            id: r.get(0)?,
+                            username: r.get(1)?,
+                            created_at: r.get(2)?,
+                            expires_at: r.get(3)?,
+                            revoked_at: r.get(4)?,
+                            last_seen_at: r.get(5)?,
+                        })
+                    },
+                )
+                .optional()
+                .map_err(|err| map_sqlite_err("failed to validate admin session", &err))?;
+            Ok(row)
+        })
+    }
+
+    /// Revokes an active administrator session by identifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite error.
+    pub fn revoke_admin_session(&self, session_id: &str) -> Result<bool, EdgeError> {
+        let sid = session_id.to_owned();
+        self.run_write(move |conn, _, now_ms, _, _, _| {
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin revoke session tx", &err))?;
+            let changed = tx
+                .execute(
+                    "UPDATE edge_admin_sessions SET revoked_at = ?1 WHERE id = ?2 AND revoked_at IS NULL",
+                    params![now_str, sid],
+                )
+                .map_err(|err| map_sqlite_err("failed to revoke admin session", &err))?;
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit revoke session", &err))?;
+            Ok(changed > 0)
+        })
+    }
+
+    /// Creates a new scoped `ztk_...` bearer API key and logs it to `print_ledger`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Conflict`] if `name` is already in use, or
+    /// [`EdgeError::BadRequest`] if `name` is empty.
+    pub fn create_api_key(
+        &self,
+        name: &str,
+        scope: ApiKeyScope,
+        expires_at_ms: Option<i64>,
+        actor_id: &str,
+    ) -> Result<IssuedApiKey, EdgeError> {
+        let trimmed_name = name.trim();
+        if trimmed_name.is_empty() {
+            return Err(EdgeError::BadRequest(
+                "API key name must not be empty".to_owned(),
+            ));
+        }
+
+        let name_owned = trimmed_name.to_owned();
+        let actor = actor_id.to_owned();
+        self.run_write(
+            move |conn, head, now_ms, seal_every, seal_interval, signing_key| {
+                let id = generate_id("key")?;
+                let (raw_key, key_prefix, key_hash) = generate_api_key()?;
+                let created_at = format_unix_ms_rfc3339(now_ms);
+                let expires_at = expires_at_ms.map(format_unix_ms_rfc3339);
+
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|err| map_sqlite_err("failed to begin create_api_key tx", &err))?;
+
+                tx.execute(
+                    "INSERT INTO edge_api_keys (id, name, key_prefix, key_hash, scope, revoked_at, expires_at, last_used_at, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, NULL, ?7)",
+                    params![
+                        id,
+                        name_owned,
+                        key_prefix,
+                        key_hash.as_slice(),
+                        scope.as_str(),
+                        expires_at,
+                        created_at
+                    ],
+                )
+                .map_err(|err| map_sqlite_err("failed to insert api key", &err))?;
+
+                let mut next_head = *head;
+                let mut payload = BTreeMap::new();
+                payload.insert("key_id".to_owned(), CborValue::Text(id.clone()));
+                payload.insert("name".to_owned(), CborValue::Text(name_owned.clone()));
+                payload.insert(
+                    "scope".to_owned(),
+                    CborValue::Text(scope.as_str().to_owned()),
+                );
+                append_ledger_in_current_tx(
+                    &tx,
+                    &mut next_head,
+                    LedgerEventInput {
+                        event_id: generate_id("evt")?,
+                        event_type: "API_KEY_CREATED".to_owned(),
+                        job_id: None,
+                        actor_id: actor,
+                        payload,
+                    },
+                    now_ms,
+                    seal_every,
+                    seal_interval,
+                    signing_key,
+                )?;
+
+                tx.commit()
+                    .map_err(|err| map_sqlite_err("failed to commit create_api_key", &err))?;
+                *head = next_head;
+
+                Ok(IssuedApiKey {
+                    api_key: raw_key,
+                    record: ApiKeyRecord {
+                        id,
+                        name: name_owned,
+                        key_prefix,
+                        scope,
+                        revoked_at: None,
+                        expires_at,
+                        last_used_at: None,
+                        created_at,
+                    },
+                })
+            },
+        )
+    }
+
+    /// Lists all API keys stored in `edge_api_keys` without exposing secret hashes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn list_api_keys(&self) -> Result<Vec<ApiKeyRecord>, EdgeError> {
+        self.run_read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, name, key_prefix, scope, revoked_at, expires_at, last_used_at, created_at
+                     FROM edge_api_keys ORDER BY created_at ASC, id ASC",
+                )
+                .map_err(|err| map_sqlite_err("failed to prepare list_api_keys", &err))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                        r.get::<_, String>(7)?,
+                    ))
+                })
+                .map_err(|err| map_sqlite_err("failed to query edge_api_keys", &err))?;
+            let mut out = Vec::new();
+            for row_res in rows {
+                let (id, name, key_prefix, scope_str, revoked_at, expires_at, last_used_at, created_at) =
+                    row_res.map_err(|err| map_sqlite_err("failed to decode api key row", &err))?;
+                out.push(ApiKeyRecord {
+                    id,
+                    name,
+                    key_prefix,
+                    scope: ApiKeyScope::parse(&scope_str)?,
+                    revoked_at,
+                    expires_at,
+                    last_used_at,
+                    created_at,
+                });
+            }
+            Ok(out)
+        })
+    }
+
+    /// Looks up a non-revoked, non-expired API key by its raw bearer secret.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn lookup_active_api_key(
+        &self,
+        raw_key: &str,
+        now_unix_ms: i64,
+    ) -> Result<Option<([u8; 32], CachedApiKey)>, EdgeError> {
+        let key_hash = hash_api_key(raw_key);
+        let now_str = format_unix_ms_rfc3339(now_unix_ms);
+        self.run_read(|conn| {
+            let row: Option<(String, String, String, Option<String>)> = conn
+                .query_row(
+                    "SELECT id, name, scope, expires_at
+                     FROM edge_api_keys
+                     WHERE key_hash = ?1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?2)",
+                    params![key_hash.as_slice(), now_str],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()
+                .map_err(|err| map_sqlite_err("failed to lookup api key", &err))?;
+            let Some((id, name, scope_str, _expires_at)) = row else {
+                return Ok(None);
+            };
+            Ok(Some((
+                key_hash,
+                CachedApiKey {
+                    id,
+                    name,
+                    scope: ApiKeyScope::parse(&scope_str)?,
+                    expires_at_ms: None,
+                },
+            )))
+        })
+    }
+
+    /// Revokes an active API key by identifier and appends an audit entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite error.
+    pub fn revoke_api_key(&self, key_id: &str, actor_id: &str) -> Result<bool, EdgeError> {
+        let kid = key_id.to_owned();
+        let actor = actor_id.to_owned();
+        self.run_write(
+            move |conn, head, now_ms, seal_every, seal_interval, signing_key| {
+                let now_str = format_unix_ms_rfc3339(now_ms);
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|err| map_sqlite_err("failed to begin revoke_api_key tx", &err))?;
+                let changed = tx
+                    .execute(
+                        "UPDATE edge_api_keys SET revoked_at = ?1 WHERE id = ?2 AND revoked_at IS NULL",
+                        params![now_str, kid],
+                    )
+                    .map_err(|err| map_sqlite_err("failed to revoke api key", &err))?;
+
+                if changed > 0 {
+                    let mut next_head = *head;
+                    let mut payload = BTreeMap::new();
+                    payload.insert("key_id".to_owned(), CborValue::Text(kid));
+                    append_ledger_in_current_tx(
+                        &tx,
+                        &mut next_head,
+                        LedgerEventInput {
+                            event_id: generate_id("evt")?,
+                            event_type: "API_KEY_REVOKED".to_owned(),
+                            job_id: None,
+                            actor_id: actor,
+                            payload,
+                        },
+                        now_ms,
+                        seal_every,
+                        seal_interval,
+                        signing_key,
+                    )?;
+                    tx.commit()
+                        .map_err(|err| map_sqlite_err("failed to commit revoke_api_key", &err))?;
+                    *head = next_head;
+                    Ok(true)
+                } else {
+                    tx.commit()
+                        .map_err(|err| map_sqlite_err("failed to commit noop revoke", &err))?;
+                    Ok(false)
+                }
+            },
+        )
+    }
+
+    /// Atomically rotates an API key, revoking the old secret and issuing a new one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::NotFound`] if `key_id` does not exist or is already revoked.
+    pub fn rotate_api_key(
+        &self,
+        key_id: &str,
+        expires_at_ms: Option<i64>,
+        actor_id: &str,
+    ) -> Result<IssuedApiKey, EdgeError> {
+        let old_id = key_id.to_owned();
+        let actor = actor_id.to_owned();
+        self.run_write(
+            move |conn, head, now_ms, seal_every, seal_interval, signing_key| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|err| map_sqlite_err("failed to begin rotate_api_key tx", &err))?;
+
+                let existing: Option<(String, String)> = tx
+                    .query_row(
+                        "SELECT name, scope FROM edge_api_keys WHERE id = ?1 AND revoked_at IS NULL",
+                        params![old_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(|err| map_sqlite_err("failed to query key for rotation", &err))?;
+
+                let Some((old_name, scope_str)) = existing else {
+                    return Err(EdgeError::NotFound(format!(
+                        "active API key `{old_id}` not found"
+                    )));
+                };
+                let scope = ApiKeyScope::parse(&scope_str)?;
+                let now_str = format_unix_ms_rfc3339(now_ms);
+                let archived_name = format!("{old_name}__revoked_{now_ms}");
+
+                tx.execute(
+                    "UPDATE edge_api_keys SET name = ?1, revoked_at = ?2 WHERE id = ?3",
+                    params![archived_name, now_str, old_id],
+                )
+                .map_err(|err| map_sqlite_err("failed to revoke old key on rotation", &err))?;
+
+                let new_id = generate_id("key")?;
+                let (raw_key, key_prefix, key_hash) = generate_api_key()?;
+                let expires_at = expires_at_ms.map(format_unix_ms_rfc3339);
+
+                tx.execute(
+                    "INSERT INTO edge_api_keys (id, name, key_prefix, key_hash, scope, revoked_at, expires_at, last_used_at, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, NULL, ?7)",
+                    params![
+                        new_id,
+                        old_name,
+                        key_prefix,
+                        key_hash.as_slice(),
+                        scope.as_str(),
+                        expires_at,
+                        now_str
+                    ],
+                )
+                .map_err(|err| map_sqlite_err("failed to insert rotated key", &err))?;
+
+                let mut next_head = *head;
+                let mut payload = BTreeMap::new();
+                payload.insert("old_key_id".to_owned(), CborValue::Text(old_id));
+                payload.insert("new_key_id".to_owned(), CborValue::Text(new_id.clone()));
+                payload.insert(
+                    "scope".to_owned(),
+                    CborValue::Text(scope.as_str().to_owned()),
+                );
+                append_ledger_in_current_tx(
+                    &tx,
+                    &mut next_head,
+                    LedgerEventInput {
+                        event_id: generate_id("evt")?,
+                        event_type: "API_KEY_ROTATED".to_owned(),
+                        job_id: None,
+                        actor_id: actor,
+                        payload,
+                    },
+                    now_ms,
+                    seal_every,
+                    seal_interval,
+                    signing_key,
+                )?;
+
+                tx.commit()
+                    .map_err(|err| map_sqlite_err("failed to commit rotate_api_key", &err))?;
+                *head = next_head;
+
+                Ok(IssuedApiKey {
+                    api_key: raw_key,
+                    record: ApiKeyRecord {
+                        id: new_id,
+                        name: old_name,
+                        key_prefix,
+                        scope,
+                        revoked_at: None,
+                        expires_at,
+                        last_used_at: None,
+                        created_at: now_str,
+                    },
+                })
+            },
+        )
+    }
+
+    /// Creates a persisted printer pool in `printer_pools`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] on invalid parameters or [`EdgeError::Conflict`] on duplicates.
+    pub fn create_printer_pool(
+        &self,
+        input: CreatePrinterPoolInput,
+    ) -> Result<PrinterPoolRecord, EdgeError> {
+        if input.name.trim().is_empty() || input.site_id.trim().is_empty() {
+            return Err(EdgeError::BadRequest(
+                "site_id and pool name must not be empty".to_owned(),
+            ));
+        }
+        if input.max_in_flight == 0 || input.max_in_flight > zetik_spool::MAX_WINDOW_SIZE {
+            return Err(EdgeError::BadRequest(format!(
+                "max_in_flight must be between 1 and {}",
+                zetik_spool::MAX_WINDOW_SIZE
+            )));
+        }
+
+        self.run_write(move |conn, _, now_ms, _, _, _| {
+            let id = match input.id {
+                Some(explicit) if !explicit.trim().is_empty() => explicit,
+                _ => generate_id("pool")?,
+            };
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let max_in_flight_i64 = i64::try_from(input.max_in_flight).unwrap_or(1);
+
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin create_printer_pool tx", &err))?;
+            tx.execute(
+                "INSERT INTO printer_pools (id, site_id, name, failover_policy, max_in_flight, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    id,
+                    input.site_id,
+                    input.name,
+                    input.failover_policy,
+                    max_in_flight_i64,
+                    now_str,
+                    now_str
+                ],
+            )
+            .map_err(|err| map_sqlite_err("failed to insert printer pool", &err))?;
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit printer pool", &err))?;
+
+            Ok(PrinterPoolRecord {
+                id,
+                site_id: input.site_id,
+                name: input.name,
+                failover_policy: input.failover_policy,
+                max_in_flight: input.max_in_flight,
+                created_at: now_str.clone(),
+                updated_at: now_str,
+            })
+        })
+    }
+
+    /// Lists all printer pools ordered by creation time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn list_printer_pools(&self) -> Result<Vec<PrinterPoolRecord>, EdgeError> {
+        self.run_read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, site_id, name, failover_policy, max_in_flight, created_at, updated_at
+                     FROM printer_pools ORDER BY created_at ASC, id ASC",
+                )
+                .map_err(|err| map_sqlite_err("failed to prepare list_printer_pools", &err))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    let max_i64: i64 = r.get(4)?;
+                    Ok(PrinterPoolRecord {
+                        id: r.get(0)?,
+                        site_id: r.get(1)?,
+                        name: r.get(2)?,
+                        failover_policy: r.get(3)?,
+                        max_in_flight: usize::try_from(max_i64).unwrap_or(1),
+                        created_at: r.get(5)?,
+                        updated_at: r.get(6)?,
+                    })
+                })
+                .map_err(|err| map_sqlite_err("failed to query printer_pools", &err))?;
+            let mut out = Vec::new();
+            for row_res in rows {
+                out.push(
+                    row_res
+                        .map_err(|err| map_sqlite_err("failed to decode printer_pool row", &err))?,
+                );
+            }
+            Ok(out)
+        })
+    }
+
+    /// Fetches a single printer pool by identifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn get_printer_pool(&self, pool_id: &str) -> Result<Option<PrinterPoolRecord>, EdgeError> {
+        let pid = pool_id.to_owned();
+        self.run_read(move |conn| {
+            conn.query_row(
+                "SELECT id, site_id, name, failover_policy, max_in_flight, created_at, updated_at
+                 FROM printer_pools WHERE id = ?1",
+                params![pid],
+                |r| {
+                    let max_i64: i64 = r.get(4)?;
+                    Ok(PrinterPoolRecord {
+                        id: r.get(0)?,
+                        site_id: r.get(1)?,
+                        name: r.get(2)?,
+                        failover_policy: r.get(3)?,
+                        max_in_flight: usize::try_from(max_i64).unwrap_or(1),
+                        created_at: r.get(5)?,
+                        updated_at: r.get(6)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|err| map_sqlite_err("failed to fetch printer_pool", &err))
+        })
+    }
+
+    /// Registers a printer endpoint inside an existing printer pool.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] on invalid parameters or [`EdgeError::Conflict`] on duplicates.
+    pub fn create_printer_endpoint(
+        &self,
+        input: CreatePrinterEndpointInput,
+    ) -> Result<PrinterEndpointRecord, EdgeError> {
+        if input.name.trim().is_empty() || input.host.trim().is_empty() {
+            return Err(EdgeError::BadRequest(
+                "printer name and host must not be empty".to_owned(),
+            ));
+        }
+        if input.head_max_um <= 0 {
+            return Err(EdgeError::BadRequest(
+                "head_max_um must be positive".to_owned(),
+            ));
+        }
+
+        self.run_write(move |conn, _, now_ms, _, _, _| {
+            let id = match input.id {
+                Some(explicit) if !explicit.trim().is_empty() => explicit,
+                _ => generate_id("prn")?,
+            };
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let role_str = pool_role_as_db_str(input.role);
+
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| {
+                    map_sqlite_err("failed to begin create_printer_endpoint tx", &err)
+                })?;
+            tx.execute(
+                "INSERT INTO printer_endpoints (
+                    id, pool_id, name, host, port, protocol, role, dpi,
+                    head_odometer_um, head_max_um, status, last_seen_at, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, 'ONLINE', ?10, ?11, ?12)",
+                params![
+                    id,
+                    input.pool_id,
+                    input.name,
+                    input.host,
+                    i64::from(input.port),
+                    input.protocol,
+                    role_str,
+                    i64::from(input.dpi),
+                    input.head_max_um,
+                    now_str,
+                    now_str,
+                    now_str
+                ],
+            )
+            .map_err(|err| map_sqlite_err("failed to insert printer endpoint", &err))?;
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit printer endpoint", &err))?;
+
+            Ok(PrinterEndpointRecord {
+                id,
+                pool_id: input.pool_id,
+                name: input.name,
+                host: input.host,
+                port: input.port,
+                protocol: input.protocol,
+                role: input.role,
+                dpi: input.dpi,
+                head_odometer_um: 0,
+                head_max_um: input.head_max_um,
+                status: "ONLINE".to_owned(),
+                last_seen_at: Some(now_str.clone()),
+                created_at: now_str.clone(),
+                updated_at: now_str,
+            })
+        })
+    }
+
+    /// Lists printer endpoints, optionally filtered by `pool_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn list_printer_endpoints(
+        &self,
+        pool_id: Option<&str>,
+    ) -> Result<Vec<PrinterEndpointRecord>, EdgeError> {
+        let pid = pool_id.map(ToOwned::to_owned);
+        self.run_read(move |conn| {
+            let sql = if pid.is_some() {
+                "SELECT id, pool_id, name, host, port, protocol, role, dpi,
+                        head_odometer_um, head_max_um, status, last_seen_at, created_at, updated_at
+                 FROM printer_endpoints WHERE pool_id = ?1 ORDER BY created_at ASC, id ASC"
+            } else {
+                "SELECT id, pool_id, name, host, port, protocol, role, dpi,
+                        head_odometer_um, head_max_um, status, last_seen_at, created_at, updated_at
+                 FROM printer_endpoints ORDER BY created_at ASC, id ASC"
+            };
+            let mut stmt = conn
+                .prepare(sql)
+                .map_err(|err| map_sqlite_err("failed to prepare list_printer_endpoints", &err))?;
+
+            let decode = |r: &rusqlite::Row<'_>| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, i64>(7)?,
+                    r.get::<_, i64>(8)?,
+                    r.get::<_, i64>(9)?,
+                    r.get::<_, String>(10)?,
+                    r.get::<_, Option<String>>(11)?,
+                    r.get::<_, String>(12)?,
+                    r.get::<_, String>(13)?,
+                ))
+            };
+
+            let rows = if let Some(ref filter_pool) = pid {
+                stmt.query_map(params![filter_pool], decode)
+            } else {
+                stmt.query_map([], decode)
+            }
+            .map_err(|err| map_sqlite_err("failed to query printer_endpoints", &err))?;
+
+            let mut out = Vec::new();
+            for row_res in rows {
+                let (
+                    id,
+                    pool_id_val,
+                    name,
+                    host,
+                    port_i64,
+                    protocol,
+                    role_str,
+                    dpi_i64,
+                    head_odometer_um,
+                    head_max_um,
+                    status,
+                    last_seen_at,
+                    created_at,
+                    updated_at,
+                ) = row_res
+                    .map_err(|err| map_sqlite_err("failed to decode printer_endpoint", &err))?;
+                out.push(PrinterEndpointRecord {
+                    id,
+                    pool_id: pool_id_val,
+                    name,
+                    host,
+                    port: u16::try_from(port_i64).unwrap_or(9100),
+                    protocol,
+                    role: parse_pool_role(&role_str)?,
+                    dpi: u32::try_from(dpi_i64).unwrap_or(203),
+                    head_odometer_um,
+                    head_max_um,
+                    status,
+                    last_seen_at,
+                    created_at,
+                    updated_at,
+                });
+            }
+            Ok(out)
+        })
+    }
+
+    /// Updates persisted odometer and operational status for a printer endpoint.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite error.
+    pub fn update_printer_telemetry(
+        &self,
+        endpoint_id: &str,
+        head_odometer_um: i64,
+        status: &str,
+    ) -> Result<(), EdgeError> {
+        let eid = endpoint_id.to_owned();
+        let st = status.to_owned();
+        self.run_write(move |conn, _, now_ms, _, _, _| {
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin telemetry tx", &err))?;
+            tx.execute(
+                "UPDATE printer_endpoints
+                 SET head_odometer_um = ?1, status = ?2, last_seen_at = ?3, updated_at = ?4
+                 WHERE id = ?5",
+                params![head_odometer_um, st, now_str, now_str, eid],
+            )
+            .map_err(|err| map_sqlite_err("failed to update printer telemetry", &err))?;
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit printer telemetry", &err))?;
+            Ok(())
+        })
+    }
+
+    /// Creates a label template record in `templates`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] on empty fields or [`EdgeError::Conflict`] on duplicates.
+    pub fn create_template(&self, input: CreateTemplateInput) -> Result<TemplateRecord, EdgeError> {
+        if input.slug.trim().is_empty() || input.name.trim().is_empty() {
+            return Err(EdgeError::BadRequest(
+                "template slug and name must not be empty".to_owned(),
+            ));
+        }
+        self.run_write(move |conn, _, now_ms, _, _, _| {
+            let id = match input.id {
+                Some(explicit) if !explicit.trim().is_empty() => explicit,
+                _ => generate_id("tpl")?,
+            };
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin create_template tx", &err))?;
+            tx.execute(
+                "INSERT INTO templates (id, tenant_id, slug, name, description, active_commit_id, status, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'DRAFT', ?6, ?7)",
+                params![
+                    id,
+                    input.tenant_id,
+                    input.slug,
+                    input.name,
+                    input.description,
+                    now_str,
+                    now_str
+                ],
+            )
+            .map_err(|err| map_sqlite_err("failed to insert template", &err))?;
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit template", &err))?;
+
+            Ok(TemplateRecord {
+                id,
+                tenant_id: input.tenant_id,
+                slug: input.slug,
+                name: input.name,
+                description: input.description,
+                active_commit_id: None,
+                status: "DRAFT".to_owned(),
+                created_at: now_str.clone(),
+                updated_at: now_str,
+            })
+        })
+    }
+
+    /// Lists all label templates ordered by creation time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn list_templates(&self) -> Result<Vec<TemplateRecord>, EdgeError> {
+        self.run_read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, tenant_id, slug, name, description, active_commit_id, status, created_at, updated_at
+                     FROM templates ORDER BY created_at ASC, id ASC",
+                )
+                .map_err(|err| map_sqlite_err("failed to prepare list_templates", &err))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(TemplateRecord {
+                        id: r.get(0)?,
+                        tenant_id: r.get(1)?,
+                        slug: r.get(2)?,
+                        name: r.get(3)?,
+                        description: r.get(4)?,
+                        active_commit_id: r.get(5)?,
+                        status: r.get(6)?,
+                        created_at: r.get(7)?,
+                        updated_at: r.get(8)?,
+                    })
+                })
+                .map_err(|err| map_sqlite_err("failed to query templates", &err))?;
+            let mut out = Vec::new();
+            for row_res in rows {
+                out.push(
+                    row_res
+                        .map_err(|err| map_sqlite_err("failed to decode template row", &err))?,
+                );
+            }
+            Ok(out)
+        })
+    }
+
+    /// Commits an immutable template revision in `template_commits`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Conflict`] on duplicate content hash or missing template.
+    pub fn create_template_commit(
+        &self,
+        input: CreateTemplateCommitInput,
+    ) -> Result<TemplateCommitRecord, EdgeError> {
+        self.run_write(move |conn, _, now_ms, _, _, _| {
+            let id = match input.id {
+                Some(explicit) if !explicit.trim().is_empty() => explicit,
+                _ => generate_id("cmt")?,
+            };
+            let full_hash = compute_content_hash(&input.ir_payload);
+            let mut hash32 = [0_u8; 32];
+            hash32.copy_from_slice(&full_hash.as_bytes()[..32]);
+            let now_str = format_unix_ms_rfc3339(now_ms);
+
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin template_commit tx", &err))?;
+            tx.execute(
+                "INSERT INTO template_commits (id, template_id, parent_commit_id, content_hash, ir_payload, author_id, commit_message, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    id,
+                    input.template_id,
+                    input.parent_commit_id,
+                    hash32.as_slice(),
+                    input.ir_payload,
+                    input.author_id,
+                    input.commit_message,
+                    now_str
+                ],
+            )
+            .map_err(|err| map_sqlite_err("failed to insert template commit", &err))?;
+
+            if input.activate {
+                tx.execute(
+                    "UPDATE templates SET active_commit_id = ?1, status = 'ACTIVE', updated_at = ?2 WHERE id = ?3",
+                    params![id, now_str, input.template_id],
+                )
+                .map_err(|err| map_sqlite_err("failed to activate template commit", &err))?;
+            }
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit template_commit", &err))?;
+
+            Ok(TemplateCommitRecord {
+                id,
+                template_id: input.template_id,
+                parent_commit_id: input.parent_commit_id,
+                content_hash_hex: encode_hex(&hash32),
+                author_id: input.author_id,
+                commit_message: input.commit_message,
+                created_at: now_str,
+            })
+        })
+    }
+
+    /// Atomically reserves a print job or resolves an `Idempotency-Key` replay/conflict.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] or [`EdgeError::Conflict`] on SQLite failures.
+    pub fn reserve_print_job(
+        &self,
+        input: ReservePrintJobInput,
+    ) -> Result<IdempotencyReservation, EdgeError> {
+        if input.idempotency_key.trim().is_empty() {
+            return Err(EdgeError::BadRequest(
+                "idempotency_key must not be empty".to_owned(),
+            ));
+        }
+
+        self.run_write(move |conn, _, now_ms, _, _, _| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin reserve_print_job tx", &err))?;
+
+            let existing: Option<(PrintJobRecord, Vec<u8>)> = tx
+                .query_row(
+                    "SELECT id, idempotency_key, template_commit_id, pool_id, printer_endpoint_id,
+                            quantity, printed_count, status, source, error_message, created_at, updated_at,
+                            payload_hash
+                     FROM print_jobs WHERE idempotency_key = ?1",
+                    params![input.idempotency_key],
+                    |r| {
+                        let rec = decode_print_job_row(r)?;
+                        let hash: Vec<u8> = r.get(12)?;
+                        Ok((rec, hash))
+                    },
+                )
+                .optional()
+                .map_err(|err| map_sqlite_err("failed to check idempotency_key", &err))?;
+
+            if let Some((record, existing_hash)) = existing {
+                tx.commit()
+                    .map_err(|err| map_sqlite_err("failed to commit idempotency read", &err))?;
+                if existing_hash.as_slice() == input.payload_hash.as_slice() {
+                    return Ok(IdempotencyReservation::Replay(record));
+                }
+                return Ok(IdempotencyReservation::Conflict {
+                    existing_job_id: record.id,
+                });
+            }
+
+            let job_id = generate_id("job")?;
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            tx.execute(
+                "INSERT INTO print_jobs (
+                    id, idempotency_key, payload_hash, template_commit_id, pool_id,
+                    printer_endpoint_id, quantity, printed_count, status, source,
+                    error_message, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, 0, 'DISPATCHING', ?7, NULL, ?8, ?9)",
+                params![
+                    job_id,
+                    input.idempotency_key,
+                    input.payload_hash.as_slice(),
+                    input.template_commit_id,
+                    input.pool_id,
+                    i64::from(input.quantity),
+                    input.source,
+                    now_str,
+                    now_str
+                ],
+            )
+            .map_err(|err| map_sqlite_err("failed to insert print_job", &err))?;
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit print_job reservation", &err))?;
+
+            Ok(IdempotencyReservation::Created(PrintJobRecord {
+                id: job_id,
+                idempotency_key: input.idempotency_key,
+                template_commit_id: input.template_commit_id,
+                pool_id: input.pool_id,
+                printer_endpoint_id: None,
+                quantity: input.quantity,
+                printed_count: 0,
+                status: "DISPATCHING".to_owned(),
+                source: input.source,
+                error_message: None,
+                created_at: now_str.clone(),
+                updated_at: now_str,
+            }))
+        })
+    }
+
+    /// Marks a print job as completed with its printed label count.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite error.
+    pub fn complete_print_job(
+        &self,
+        job_id: &str,
+        printer_endpoint_id: Option<&str>,
+        printed_count: u32,
+    ) -> Result<(), EdgeError> {
+        let jid = job_id.to_owned();
+        let pid = printer_endpoint_id.map(ToOwned::to_owned);
+        self.run_write(move |conn, _, now_ms, _, _, _| {
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin complete_print_job tx", &err))?;
+            tx.execute(
+                "UPDATE print_jobs
+                 SET status = 'COMPLETED', printed_count = ?1, printer_endpoint_id = ?2, updated_at = ?3
+                 WHERE id = ?4",
+                params![i64::from(printed_count), pid, now_str, jid],
+            )
+            .map_err(|err| map_sqlite_err("failed to complete print_job", &err))?;
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit complete_print_job", &err))?;
+            Ok(())
+        })
+    }
+
+    /// Marks a print job as failed with an error message.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite error.
+    pub fn fail_print_job(&self, job_id: &str, error_message: &str) -> Result<(), EdgeError> {
+        let jid = job_id.to_owned();
+        let msg = error_message.to_owned();
+        self.run_write(move |conn, _, now_ms, _, _, _| {
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin fail_print_job tx", &err))?;
+            tx.execute(
+                "UPDATE print_jobs
+                 SET status = 'FAILED', error_message = ?1, updated_at = ?2
+                 WHERE id = ?3",
+                params![msg, now_str, jid],
+            )
+            .map_err(|err| map_sqlite_err("failed to mark print_job failed", &err))?;
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit fail_print_job", &err))?;
+            Ok(())
+        })
+    }
+
+    /// Fetches a single print job by identifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn get_print_job(&self, job_id: &str) -> Result<Option<PrintJobRecord>, EdgeError> {
+        let jid = job_id.to_owned();
+        self.run_read(move |conn| {
+            conn.query_row(
+                "SELECT id, idempotency_key, template_commit_id, pool_id, printer_endpoint_id,
+                        quantity, printed_count, status, source, error_message, created_at, updated_at
+                 FROM print_jobs WHERE id = ?1",
+                params![jid],
+                decode_print_job_row,
+            )
+            .optional()
+            .map_err(|err| map_sqlite_err("failed to fetch print_job", &err))
+        })
+    }
+
+    /// Resolves a template's active commit identifier by template ID or slug.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn resolve_template_active_commit(
+        &self,
+        template_id_or_slug: &str,
+    ) -> Result<Option<String>, EdgeError> {
+        let key = template_id_or_slug.to_owned();
+        self.run_read(move |conn| {
+            conn.query_row(
+                "SELECT active_commit_id FROM templates WHERE id = ?1 OR slug = ?1 LIMIT 1",
+                params![key],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(|err| map_sqlite_err("failed to resolve template active commit", &err))
+        })
+    }
+
+    /// Creates and persists a new Watched Folder rule in `edge_watched_folder_rules`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] on invalid rule parameters, [`EdgeError::Conflict`]
+    /// on duplicate rule names or missing pool references, or [`EdgeError::Storage`] on SQLite failure.
+    pub fn create_watched_folder_rule(
+        &self,
+        input: CreateWatchedFolderRuleInput,
+    ) -> Result<WatchedFolderRuleRecord, EdgeError> {
+        validate_watched_folder_fields(
+            &input.name,
+            &input.directory_path,
+            &input.template_id,
+            &input.pool_id,
+        )?;
+        let mapping_json = serde_json::to_string(&input.field_mapping)
+            .map_err(|err| EdgeError::BadRequest(format!("invalid field mapping JSON: {err}")))?;
+        let rule_id = match input.id {
+            Some(id) if !id.trim().is_empty() => id.trim().to_owned(),
+            _ => generate_id("wf")?,
+        };
+        let name = input.name.trim().to_owned();
+        let directory_path = input.directory_path.trim().to_owned();
+        let template_id = input.template_id.trim().to_owned();
+        let pool_id = input.pool_id.trim().to_owned();
+        let format_db = input.file_format.as_db_str();
+        let enabled_int: i64 = i64::from(input.enabled);
+        let file_format = input.file_format;
+        let field_mapping = input.field_mapping;
+        let enabled = input.enabled;
+
+        self.run_write(move |conn, _, now_ms, _, _, _| {
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin watched folder insert tx", &err))?;
+            tx.execute(
+                "INSERT INTO edge_watched_folder_rules
+                 (id, name, directory_path, file_format, template_id, pool_id,
+                  field_mapping_json, enabled, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+                params![
+                    rule_id,
+                    name,
+                    directory_path,
+                    format_db,
+                    template_id,
+                    pool_id,
+                    mapping_json,
+                    enabled_int,
+                    now_str,
+                ],
+            )
+            .map_err(|err| map_sqlite_err("failed to insert watched folder rule", &err))?;
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit watched folder rule", &err))?;
+
+            Ok(WatchedFolderRuleRecord {
+                id: rule_id,
+                name,
+                directory_path,
+                file_format,
+                template_id,
+                pool_id,
+                field_mapping,
+                enabled,
+                created_at: now_str.clone(),
+                updated_at: now_str,
+            })
+        })
+    }
+
+    /// Fetches a single Watched Folder rule by identifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query or JSON decode failure.
+    pub fn get_watched_folder_rule(
+        &self,
+        rule_id: &str,
+    ) -> Result<Option<WatchedFolderRuleRecord>, EdgeError> {
+        let id = rule_id.to_owned();
+        self.run_read(move |conn| {
+            let row = conn
+                .query_row(
+                    "SELECT id, name, directory_path, file_format, template_id, pool_id,
+                            field_mapping_json, enabled, created_at, updated_at
+                     FROM edge_watched_folder_rules WHERE id = ?1",
+                    params![id],
+                    extract_watched_folder_raw,
+                )
+                .optional()
+                .map_err(|err| map_sqlite_err("failed to fetch watched folder rule", &err))?;
+            row.map(decode_watched_folder_raw).transpose()
+        })
+    }
+
+    /// Lists all persisted Watched Folder rules ordered by creation timestamp.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query or JSON decode failure.
+    pub fn list_watched_folder_rules(&self) -> Result<Vec<WatchedFolderRuleRecord>, EdgeError> {
+        self.run_read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, name, directory_path, file_format, template_id, pool_id,
+                            field_mapping_json, enabled, created_at, updated_at
+                     FROM edge_watched_folder_rules ORDER BY created_at ASC, id ASC",
+                )
+                .map_err(|err| map_sqlite_err("failed to prepare list watched folders", &err))?;
+            let rows = stmt
+                .query_map([], extract_watched_folder_raw)
+                .map_err(|err| map_sqlite_err("failed to query watched folders", &err))?;
+            let mut out = Vec::new();
+            for row in rows {
+                let raw =
+                    row.map_err(|err| map_sqlite_err("failed to read watched folder row", &err))?;
+                out.push(decode_watched_folder_raw(raw)?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Updates an existing Watched Folder rule in `edge_watched_folder_rules`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::NotFound`] if the rule does not exist, [`EdgeError::BadRequest`]
+    /// on invalid parameters, or [`EdgeError::Conflict`]/[`EdgeError::Storage`] on SQLite error.
+    pub fn update_watched_folder_rule(
+        &self,
+        rule_id: &str,
+        input: UpdateWatchedFolderRuleInput,
+    ) -> Result<WatchedFolderRuleRecord, EdgeError> {
+        validate_watched_folder_fields(
+            &input.name,
+            &input.directory_path,
+            &input.template_id,
+            &input.pool_id,
+        )?;
+        let mapping_json = serde_json::to_string(&input.field_mapping)
+            .map_err(|err| EdgeError::BadRequest(format!("invalid field mapping JSON: {err}")))?;
+        let id = rule_id.to_owned();
+        let name = input.name.trim().to_owned();
+        let directory_path = input.directory_path.trim().to_owned();
+        let template_id = input.template_id.trim().to_owned();
+        let pool_id = input.pool_id.trim().to_owned();
+        let format_db = input.file_format.as_db_str();
+        let enabled_int: i64 = i64::from(input.enabled);
+        let file_format = input.file_format;
+        let field_mapping = input.field_mapping;
+        let enabled = input.enabled;
+
+        self.run_write(move |conn, _, now_ms, _, _, _| {
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin watched folder update tx", &err))?;
+            let created_at: Option<String> = tx
+                .query_row(
+                    "SELECT created_at FROM edge_watched_folder_rules WHERE id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|err| map_sqlite_err("failed to lookup watched folder rule", &err))?;
+            let Some(created_at) = created_at else {
+                return Err(EdgeError::NotFound(format!(
+                    "watched folder rule `{id}` not found"
+                )));
+            };
+
+            tx.execute(
+                "UPDATE edge_watched_folder_rules
+                 SET name = ?1, directory_path = ?2, file_format = ?3, template_id = ?4,
+                     pool_id = ?5, field_mapping_json = ?6, enabled = ?7, updated_at = ?8
+                 WHERE id = ?9",
+                params![
+                    name,
+                    directory_path,
+                    format_db,
+                    template_id,
+                    pool_id,
+                    mapping_json,
+                    enabled_int,
+                    now_str,
+                    id,
+                ],
+            )
+            .map_err(|err| map_sqlite_err("failed to update watched folder rule", &err))?;
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit watched folder update", &err))?;
+
+            Ok(WatchedFolderRuleRecord {
+                id,
+                name,
+                directory_path,
+                file_format,
+                template_id,
+                pool_id,
+                field_mapping,
+                enabled,
+                created_at,
+                updated_at: now_str,
+            })
+        })
+    }
+
+    /// Deletes a Watched Folder rule by identifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::NotFound`] if the rule does not exist, or [`EdgeError::Storage`] on SQLite error.
+    pub fn delete_watched_folder_rule(&self, rule_id: &str) -> Result<(), EdgeError> {
+        let id = rule_id.to_owned();
+        self.run_write(move |conn, _, _, _, _, _| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin watched folder delete tx", &err))?;
+            let affected = tx
+                .execute(
+                    "DELETE FROM edge_watched_folder_rules WHERE id = ?1",
+                    params![id],
+                )
+                .map_err(|err| map_sqlite_err("failed to delete watched folder rule", &err))?;
+            if affected == 0 {
+                return Err(EdgeError::NotFound(format!(
+                    "watched folder rule `{id}` not found"
+                )));
+            }
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit watched folder delete", &err))?;
+            Ok(())
+        })
+    }
+
+    /// Creates or updates a persisted MQTT broker configuration in `edge_mqtt_configs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] on invalid fields or [`EdgeError::Storage`] on
+    /// SQLite failure.
+    pub fn upsert_mqtt_config(
+        &self,
+        input: UpsertMqttConfigInput,
+    ) -> Result<MqttConfigRecord, EdgeError> {
+        let validated = validate_mqtt_config_input(input)?;
+        self.run_write(move |conn, _, now_ms, _, _, _| {
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin upsert_mqtt_config tx", &err))?;
+
+            let existing: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT id, created_at FROM edge_mqtt_configs WHERE name = ?1",
+                    params![validated.name],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|err| map_sqlite_err("failed to query edge_mqtt_configs", &err))?;
+
+            let (id, created_at) = if let Some((existing_id, existing_created)) = existing {
+                tx.execute(
+                    "UPDATE edge_mqtt_configs
+                     SET site_id = ?1, broker_host = ?2, broker_port = ?3, client_id = ?4,
+                         use_tls = ?5, subscribe_topic = ?6, telemetry_topic = ?7,
+                         events_topic = ?8, qos = ?9, enabled = ?10, updated_at = ?11
+                     WHERE id = ?12",
+                    params![
+                        validated.site_id,
+                        validated.broker_host,
+                        i64::from(validated.broker_port),
+                        validated.client_id,
+                        i64::from(validated.use_tls),
+                        validated.subscribe_topic,
+                        validated.telemetry_topic,
+                        validated.events_topic,
+                        i64::from(validated.qos),
+                        i64::from(validated.enabled),
+                        now_str,
+                        existing_id,
+                    ],
+                )
+                .map_err(|err| map_sqlite_err("failed to update edge_mqtt_configs", &err))?;
+                (existing_id, existing_created)
+            } else {
+                let id = match validated.explicit_id {
+                    Some(v) => v,
+                    None => generate_id("mqtt")?,
+                };
+                tx.execute(
+                    "INSERT INTO edge_mqtt_configs (
+                        id, name, site_id, broker_host, broker_port, client_id, use_tls,
+                        subscribe_topic, telemetry_topic, events_topic, qos, enabled,
+                        created_at, updated_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                    params![
+                        id,
+                        validated.name,
+                        validated.site_id,
+                        validated.broker_host,
+                        i64::from(validated.broker_port),
+                        validated.client_id,
+                        i64::from(validated.use_tls),
+                        validated.subscribe_topic,
+                        validated.telemetry_topic,
+                        validated.events_topic,
+                        i64::from(validated.qos),
+                        i64::from(validated.enabled),
+                        now_str,
+                        now_str,
+                    ],
+                )
+                .map_err(|err| map_sqlite_err("failed to insert edge_mqtt_configs", &err))?;
+                (id, now_str.clone())
+            };
+
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit upsert_mqtt_config", &err))?;
+
+            Ok(MqttConfigRecord {
+                id,
+                name: validated.name,
+                site_id: validated.site_id,
+                broker_host: validated.broker_host,
+                broker_port: validated.broker_port,
+                client_id: validated.client_id,
+                use_tls: validated.use_tls,
+                subscribe_topic: validated.subscribe_topic,
+                telemetry_topic: validated.telemetry_topic,
+                events_topic: validated.events_topic,
+                qos: validated.qos,
+                enabled: validated.enabled,
+                created_at,
+                updated_at: now_str,
+            })
+        })
+    }
+
+    /// Fetches a persisted MQTT broker configuration by identifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn get_mqtt_config(&self, id: &str) -> Result<Option<MqttConfigRecord>, EdgeError> {
+        let cid = id.to_owned();
+        self.run_read(move |conn| {
+            conn.query_row(
+                "SELECT id, name, site_id, broker_host, broker_port, client_id, use_tls,
+                        subscribe_topic, telemetry_topic, events_topic, qos, enabled,
+                        created_at, updated_at
+                 FROM edge_mqtt_configs WHERE id = ?1",
+                params![cid],
+                decode_mqtt_config_row,
+            )
+            .optional()
+            .map_err(|err| map_sqlite_err("failed to fetch edge_mqtt_config", &err))
+        })
+    }
+
+    /// Lists all persisted MQTT broker configurations ordered by name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn list_mqtt_configs(&self) -> Result<Vec<MqttConfigRecord>, EdgeError> {
+        self.run_read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, name, site_id, broker_host, broker_port, client_id, use_tls,
+                            subscribe_topic, telemetry_topic, events_topic, qos, enabled,
+                            created_at, updated_at
+                     FROM edge_mqtt_configs ORDER BY name ASC",
+                )
+                .map_err(|err| map_sqlite_err("failed to prepare list_mqtt_configs", &err))?;
+            let rows = stmt
+                .query_map([], decode_mqtt_config_row)
+                .map_err(|err| map_sqlite_err("failed to query edge_mqtt_configs", &err))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(
+                    row.map_err(|err| map_sqlite_err("failed to decode edge_mqtt_config", &err))?,
+                );
+            }
+            Ok(out)
+        })
+    }
+
+    /// Deletes a persisted MQTT broker configuration by identifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite failure.
+    pub fn delete_mqtt_config(&self, id: &str) -> Result<bool, EdgeError> {
+        let cid = id.to_owned();
+        self.run_write(move |conn, _, _, _, _, _| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin delete_mqtt_config tx", &err))?;
+            let affected = tx
+                .execute("DELETE FROM edge_mqtt_configs WHERE id = ?1", params![cid])
+                .map_err(|err| map_sqlite_err("failed to delete edge_mqtt_config", &err))?;
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit delete_mqtt_config", &err))?;
+            Ok(affected > 0)
+        })
+    }
+}
+
+struct ValidatedMqttConfig {
+    explicit_id: Option<String>,
+    name: String,
+    site_id: String,
+    broker_host: String,
+    broker_port: u16,
+    client_id: String,
+    use_tls: bool,
+    subscribe_topic: String,
+    telemetry_topic: String,
+    events_topic: String,
+    qos: u8,
+    enabled: bool,
+}
+
+fn validate_mqtt_config_input(
+    input: UpsertMqttConfigInput,
+) -> Result<ValidatedMqttConfig, EdgeError> {
+    let name = input.name.trim().to_owned();
+    let site_id = input.site_id.trim().to_owned();
+    let broker_host = input.broker_host.trim().to_owned();
+    let client_id = input.client_id.trim().to_owned();
+    let subscribe_topic = input.subscribe_topic.trim().to_owned();
+    let telemetry_topic = input.telemetry_topic.trim().to_owned();
+    let events_topic = input.events_topic.trim().to_owned();
+
+    if name.is_empty() {
+        return Err(EdgeError::BadRequest(
+            "MQTT configuration name must not be empty".to_owned(),
+        ));
+    }
+    if site_id.is_empty() {
+        return Err(EdgeError::BadRequest(
+            "MQTT site_id must not be empty".to_owned(),
+        ));
+    }
+    if broker_host.is_empty() {
+        return Err(EdgeError::BadRequest(
+            "MQTT broker_host must not be empty".to_owned(),
+        ));
+    }
+    if input.broker_port == 0 {
+        return Err(EdgeError::BadRequest(
+            "MQTT broker_port must be between 1 and 65535".to_owned(),
+        ));
+    }
+    if client_id.is_empty() {
+        return Err(EdgeError::BadRequest(
+            "MQTT client_id must not be empty".to_owned(),
+        ));
+    }
+    if subscribe_topic.is_empty() || telemetry_topic.is_empty() || events_topic.is_empty() {
+        return Err(EdgeError::BadRequest(
+            "MQTT topic templates must not be empty".to_owned(),
+        ));
+    }
+    if input.qos > 2 {
+        return Err(EdgeError::BadRequest(
+            "MQTT qos must be 0, 1, or 2".to_owned(),
+        ));
+    }
+
+    Ok(ValidatedMqttConfig {
+        explicit_id: input.id.filter(|s| !s.trim().is_empty()),
+        name,
+        site_id,
+        broker_host,
+        broker_port: input.broker_port,
+        client_id,
+        use_tls: input.use_tls,
+        subscribe_topic,
+        telemetry_topic,
+        events_topic,
+        qos: input.qos,
+        enabled: input.enabled,
+    })
+}
+
+fn decode_mqtt_config_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MqttConfigRecord> {
+    let port_i64: i64 = r.get(4)?;
+    let use_tls_i64: i64 = r.get(6)?;
+    let qos_i64: i64 = r.get(10)?;
+    let enabled_i64: i64 = r.get(11)?;
+    Ok(MqttConfigRecord {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        site_id: r.get(2)?,
+        broker_host: r.get(3)?,
+        broker_port: u16::try_from(port_i64).unwrap_or(1883),
+        client_id: r.get(5)?,
+        use_tls: use_tls_i64 != 0,
+        subscribe_topic: r.get(7)?,
+        telemetry_topic: r.get(8)?,
+        events_topic: r.get(9)?,
+        qos: u8::try_from(qos_i64).unwrap_or(1),
+        enabled: enabled_i64 != 0,
+        created_at: r.get(12)?,
+        updated_at: r.get(13)?,
+    })
+}
+
+fn validate_watched_folder_fields(
+    name: &str,
+    directory_path: &str,
+    template_id: &str,
+    pool_id: &str,
+) -> Result<(), EdgeError> {
+    if name.trim().is_empty() {
+        return Err(EdgeError::BadRequest(
+            "watched folder rule name must not be empty".to_owned(),
+        ));
+    }
+    if directory_path.trim().is_empty() {
+        return Err(EdgeError::BadRequest(
+            "watched folder directory_path must not be empty".to_owned(),
+        ));
+    }
+    if template_id.trim().is_empty() {
+        return Err(EdgeError::BadRequest(
+            "watched folder template_id must not be empty".to_owned(),
+        ));
+    }
+    if pool_id.trim().is_empty() {
+        return Err(EdgeError::BadRequest(
+            "watched folder pool_id must not be empty".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+type RawWatchedFolderRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    String,
+    String,
+);
+
+fn extract_watched_folder_raw(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawWatchedFolderRow> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+        r.get(9)?,
+    ))
+}
+
+fn decode_watched_folder_raw(
+    raw: RawWatchedFolderRow,
+) -> Result<WatchedFolderRuleRecord, EdgeError> {
+    let (
+        id,
+        name,
+        directory_path,
+        format_str,
+        template_id,
+        pool_id,
+        mapping_json,
+        enabled_int,
+        created_at,
+        updated_at,
+    ) = raw;
+    let file_format = WatchedFileFormat::from_db_str(&format_str).ok_or_else(|| {
+        EdgeError::Storage(format!("unknown watched folder file_format `{format_str}`"))
+    })?;
+    let field_mapping: FieldMappingConfig = serde_json::from_str(&mapping_json)
+        .map_err(|err| EdgeError::Storage(format!("corrupt field_mapping_json: {err}")))?;
+    Ok(WatchedFolderRuleRecord {
+        id,
+        name,
+        directory_path,
+        file_format,
+        template_id,
+        pool_id,
+        field_mapping,
+        enabled: enabled_int != 0,
+        created_at,
+        updated_at,
+    })
+}
+
+fn decode_print_job_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PrintJobRecord> {
+    let quantity_i64: i64 = r.get(5)?;
+    let printed_i64: i64 = r.get(6)?;
+    Ok(PrintJobRecord {
+        id: r.get(0)?,
+        idempotency_key: r.get(1)?,
+        template_commit_id: r.get(2)?,
+        pool_id: r.get(3)?,
+        printer_endpoint_id: r.get(4)?,
+        quantity: u32::try_from(quantity_i64).unwrap_or(0),
+        printed_count: u32::try_from(printed_i64).unwrap_or(0),
+        status: r.get(7)?,
+        source: r.get(8)?,
+        error_message: r.get(9)?,
+        created_at: r.get(10)?,
+        updated_at: r.get(11)?,
+    })
+}

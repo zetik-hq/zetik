@@ -1,0 +1,492 @@
+import "@testing-library/jest-dom/vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { EdgeCockpitApp } from "./App.js";
+import type { CreateWatchedFolderInput, EdgeApiClient } from "./api.js";
+import type {
+  ApiKeyRecord,
+  AssistStatusResponse,
+  AuthStatusResponse,
+  EdgeEvent,
+  PoolOverview,
+  TemplateRecord,
+  WatchedFolderRuleRecord,
+} from "./types.js";
+import { computeWearSummary } from "./wear.js";
+
+function createMockPools(): PoolOverview[] {
+  return [
+    {
+      pool: {
+        id: "pool-dock-1",
+        site_id: "site-eu",
+        name: "Dock 1",
+        failover_policy: "ACTIVE_STANDBY",
+        max_in_flight: 1,
+        created_at: "2026-12-08T08:00:00Z",
+        updated_at: "2026-12-08T08:00:00Z",
+      },
+      endpoints: [
+        {
+          id: "prt-01",
+          pool_id: "pool-dock-1",
+          name: "Printer 01",
+          host: "10.20.1.10",
+          port: 9100,
+          protocol: "ZPL",
+          role: "PRIMARY",
+          dpi: 203,
+          head_odometer_um: 25_000_000_000,
+          head_max_um: 50_000_000_000,
+          status: "ONLINE",
+          last_seen_at: null,
+          created_at: "2026-12-08T08:00:00Z",
+          updated_at: "2026-12-08T08:00:00Z",
+        },
+        {
+          id: "prt-02",
+          pool_id: "pool-dock-1",
+          name: "Printer 02",
+          host: "10.20.1.11",
+          port: 9100,
+          protocol: "ZPL",
+          role: "STANDBY_FAILOVER",
+          dpi: 203,
+          head_odometer_um: 5_000_000_000,
+          head_max_um: 50_000_000_000,
+          status: "ONLINE",
+          last_seen_at: null,
+          created_at: "2026-12-08T08:00:00Z",
+          updated_at: "2026-12-08T08:00:00Z",
+        },
+      ],
+      live_printers: [
+        {
+          id: "prt-01",
+          name: "Printer 01",
+          role: "PRIMARY",
+          health: { state: "online" },
+          printed_labels: 1420,
+          head_odometer_mm: 25_000_000,
+          total_um: 25_000_000_000,
+          head_limit_mm: 50_000_000,
+          wear_level: "NORMAL",
+          vision_grade: "A",
+        },
+        {
+          id: "prt-02",
+          name: "Printer 02",
+          role: "STANDBY_FAILOVER",
+          health: { state: "online" },
+          printed_labels: 120,
+          head_odometer_mm: 5_000_000,
+          total_um: 5_000_000_000,
+          head_limit_mm: 50_000_000,
+          wear_level: "NORMAL",
+        },
+      ],
+    },
+  ];
+}
+
+function createMockClient(
+  overrides: Partial<{
+    authStatus: AuthStatusResponse;
+    assistStatus: AssistStatusResponse;
+  }> = {},
+) {
+  let currentAuth: AuthStatusResponse = overrides.authStatus ?? {
+    bootstrapped: true,
+    authenticated: true,
+    actor_id: "admin:operator",
+    scope: "admin",
+  };
+  let sseListener: ((event: EdgeEvent) => void) | null = null;
+  let sseStateListener: ((connected: boolean) => void) | null = null;
+  const pools = createMockPools();
+  const templates: TemplateRecord[] = [
+    {
+      id: "tpl-gs1-pallet",
+      tenant_id: "tenant-local",
+      slug: "gs1-pallet",
+      name: "GS1 Pallet Label",
+      description: "SSCC + GTIN pallet label",
+      active_commit_id: "cmt-1",
+      status: "ACTIVE",
+      created_at: "2026-12-08T08:00:00Z",
+      updated_at: "2026-12-08T08:00:00Z",
+    },
+  ];
+  const rules: WatchedFolderRuleRecord[] = [];
+  const apiKeys: ApiKeyRecord[] = [];
+
+  const client: EdgeApiClient = {
+    getAuthStatus: vi.fn(async () => currentAuth),
+    bootstrapAdmin: vi.fn(async (username: string) => {
+      currentAuth = {
+        bootstrapped: true,
+        authenticated: false,
+        actor_id: `admin:${username}`,
+        scope: null,
+      };
+    }),
+    loginAdmin: vi.fn(async (username: string) => {
+      currentAuth = {
+        bootstrapped: true,
+        authenticated: true,
+        actor_id: `admin:${username}`,
+        scope: "admin",
+      };
+      return {
+        session_id: "sess-1",
+        username,
+        expires_at: "2026-12-08T18:00:00Z",
+      };
+    }),
+    logoutAdmin: vi.fn(async () => {
+      currentAuth = {
+        bootstrapped: true,
+        authenticated: false,
+        actor_id: null,
+        scope: null,
+      };
+    }),
+    listApiKeys: vi.fn(async () => [...apiKeys]),
+    createApiKey: vi.fn(async (name, scope) => {
+      const record: ApiKeyRecord = {
+        id: "key-1",
+        name,
+        key_prefix: "ztk_test_key",
+        scope,
+        revoked_at: null,
+        expires_at: null,
+        last_used_at: null,
+        created_at: "2026-12-08T09:00:00Z",
+      };
+      apiKeys.push(record);
+      return { api_key: "ztk_test_created_value", record };
+    }),
+    rotateApiKey: vi.fn(async (id) => ({
+      api_key: "ztk_rotated_secret",
+      record: apiKeys[0] ?? {
+        id,
+        name: "rotated",
+        key_prefix: "ztk_rot",
+        scope: "print",
+        revoked_at: null,
+        expires_at: null,
+        last_used_at: null,
+        created_at: "2026-12-08T09:00:00Z",
+      },
+    })),
+    revokeApiKey: vi.fn(async () => {}),
+    listPools: vi.fn(async () => pools),
+    triggerManualFailover: vi.fn(async (_poolId, fromPrinterId, reason) => ({
+      from_printer_id: fromPrinterId,
+      to_printer_id: "prt-02",
+      reason: reason ?? "Manual operator failover",
+      at_sequence: 0,
+      failover_latency_ms: 42,
+    })),
+    recoverPrinter: vi.fn(async () => {
+      const first = pools[0];
+      if (!first) throw new Error("missing pool");
+      return first;
+    }),
+    listTemplates: vi.fn(async () => templates),
+    listWatchedFolders: vi.fn(async () => [...rules]),
+    previewWatchedFolder: vi.fn(async (req) => ({
+      format: req.file_format,
+      detected_fields: ["gtin", "lot", "expiry", "qty"],
+      sample_rows: [
+        { gtin: "03760123456789", lot: "LOT-26A", expiry: "270630", qty: "4" },
+      ],
+      total_rows: 1,
+    })),
+    createWatchedFolder: vi.fn(async (input: CreateWatchedFolderInput) => {
+      const created: WatchedFolderRuleRecord = {
+        id: "wf-1",
+        ...input,
+        created_at: "2026-12-08T09:00:00Z",
+        updated_at: "2026-12-08T09:00:00Z",
+      };
+      rules.push(created);
+      return created;
+    }),
+    updateWatchedFolder: vi.fn(async (id, input) => ({
+      id,
+      ...input,
+      created_at: "2026-12-08T09:00:00Z",
+      updated_at: "2026-12-08T09:05:00Z",
+    })),
+    deleteWatchedFolder: vi.fn(async () => {}),
+    getAssistStatus: vi.fn(
+      async () =>
+        overrides.assistStatus ?? {
+          active: false,
+          session_id: null,
+          code: null,
+          level: null,
+          allowed_printer_id: null,
+          expires_at: null,
+        },
+    ),
+    startAssistSession: vi.fn(async (level, printerId) => ({
+      session_id: "ast-1",
+      code: "ZTK-482-910",
+      level,
+      allowed_printer_id: printerId ?? null,
+      allowed_printer_ip: printerId ? "10.20.1.10" : null,
+      allowed_printer_port: printerId ? 9100 : null,
+      expires_at: new Date(Date.now() + 7_200_000).toISOString(),
+    })),
+    extendAssistSession: vi.fn(async () => ({
+      session_id: "ast-1",
+      expires_at: new Date(Date.now() + 10_800_000).toISOString(),
+    })),
+    killAssistSession: vi.fn(async () => ({
+      session_id: "ast-1",
+      termination_reason: "kill_switch",
+      duration_ms: 15_000,
+      resources_read: ["get_logs"],
+      ledger_seq_no: 12,
+    })),
+    verifyLedger: vi.fn(async () => ({
+      valid: true,
+      total_entries: 11,
+      sealed_entries: 1,
+      last_seq_no: 11,
+      last_entry_hash: "abcd1234",
+      last_sealed_seq_no: 10,
+    })),
+    subscribeEvents: vi.fn((onEvent, onStateChange) => {
+      sseListener = onEvent;
+      sseStateListener = onStateChange ?? null;
+      onStateChange?.(true);
+      return () => {
+        sseListener = null;
+        sseStateListener = null;
+      };
+    }),
+  };
+
+  return {
+    client,
+    emitSse: (event: EdgeEvent) => {
+      act(() => {
+        sseListener?.(event);
+      });
+    },
+    setSseConnected: (connected: boolean) => {
+      act(() => {
+        sseStateListener?.(connected);
+      });
+    },
+  };
+}
+
+describe("Thermal printhead wear thresholds", () => {
+  it("classifies Optical Green (<80%), Industrial Amber (80%), and Safety Red (95%)", () => {
+    const nominal = computeWearSummary(39_900_000, 50_000_000);
+    expect(nominal.level).toBe("NORMAL");
+    expect(nominal.colorHex).toBe("#10B981");
+
+    const amber = computeWearSummary(40_000_000, 50_000_000);
+    expect(amber.level).toBe("AMBER");
+    expect(amber.colorHex).toBe("#F59E0B");
+
+    const red = computeWearSummary(47_500_000, 50_000_000);
+    expect(red.level).toBe("RED");
+    expect(red.colorHex).toBe("#EF4444");
+  });
+});
+
+describe("EdgeCockpitApp (Screen 4)", () => {
+  it("supports initial admin bootstrap flow when unbootstrapped", async () => {
+    const user = userEvent.setup();
+    const { client } = createMockClient({
+      authStatus: {
+        bootstrapped: false,
+        authenticated: false,
+        actor_id: null,
+        scope: null,
+      },
+    });
+
+    render(<EdgeCockpitApp apiClient={client} />);
+
+    expect(
+      await screen.findByText("Initialize Edge Administrator"),
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Password"), "factory-secret-99");
+    await user.type(
+      screen.getByLabelText("Confirm Password"),
+      "factory-secret-99",
+    );
+    await user.click(screen.getByRole("button", { name: "Create Admin & Sign In" }));
+
+    expect(await screen.findByText("Dock 1")).toBeInTheDocument();
+    expect(client.bootstrapAdmin).toHaveBeenCalledWith("admin", "factory-secret-99");
+    expect(client.loginAdmin).toHaveBeenCalledWith("admin", "factory-secret-99");
+  });
+
+  it("updates printer failover state and printhead wear bars live via SSE without reload", async () => {
+    const { client, emitSse } = createMockClient();
+    render(<EdgeCockpitApp apiClient={client} />);
+
+    expect(await screen.findByText("Dock 1")).toBeInTheDocument();
+    expect(screen.getByTestId("vision-grade-prt-01")).toHaveTextContent(
+      "Vision Grade A",
+    );
+
+    // Emit live Ribbon Out fault + failover event
+    emitSse({
+      type: "printer_faulted",
+      pool_id: "pool-dock-1",
+      printer_id: "prt-01",
+      reason: "Ribbon Out",
+    });
+    emitSse({
+      type: "failover_triggered",
+      pool_id: "pool-dock-1",
+      record: {
+        from_printer_id: "prt-01",
+        to_printer_id: "prt-02",
+        reason: "Ribbon Out",
+        at_sequence: 1421,
+        failover_latency_ms: 88,
+      },
+    });
+
+    const banner = await screen.findByTestId("failover-transition-banner");
+    expect(banner).toHaveTextContent("Printer 01");
+    expect(banner).toHaveTextContent("Ribbon Out");
+    expect(banner).toHaveTextContent("redirected to Printer 02 (Standby Active)");
+
+    // Emit live odometer_updated crossing Amber (82%) then Red (96%)
+    emitSse({
+      type: "odometer_updated",
+      pool_id: "pool-dock-1",
+      printer_id: "prt-01",
+      head_odometer_mm: 41_000_000,
+      total_um: 41_000_000_000,
+      head_limit_mm: 50_000_000,
+    });
+
+    await waitFor(() => {
+      const wearBars = screen.getAllByTestId("wear-bar");
+      expect(wearBars[0]).toHaveAttribute("data-wear-level", "AMBER");
+    });
+
+    emitSse({
+      type: "odometer_updated",
+      pool_id: "pool-dock-1",
+      printer_id: "prt-01",
+      head_odometer_mm: 48_000_000,
+      total_um: 48_000_000_000,
+      head_limit_mm: 50_000_000,
+    });
+
+    await waitFor(() => {
+      const wearBars = screen.getAllByTestId("wear-bar");
+      expect(wearBars[0]).toHaveAttribute("data-wear-level", "RED");
+    });
+  });
+
+  it("opens a zetik-assist Level 2 session, displays the Industrial Amber banner, and severs via Kill Switch", async () => {
+    const user = userEvent.setup();
+    const { client } = createMockClient();
+    render(<EdgeCockpitApp apiClient={client} />);
+
+    await screen.findByText("Dock 1");
+    expect(screen.queryByTestId("assist-active-banner")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("open-assist-modal-btn"));
+    await user.click(screen.getByLabelText(/Level 2 — Sandbox/i));
+    await user.click(
+      screen.getByRole("button", { name: "Generate ZTK Code & Open Session" }),
+    );
+
+    const activeBanner = await screen.findByTestId("assist-active-banner");
+    expect(activeBanner).toBeInTheDocument();
+    expect(screen.getByTestId("assist-banner-code")).toHaveTextContent("ZTK-482-910");
+    expect(screen.getByTestId("assist-banner-level")).toHaveTextContent(
+      "Level 2 Sandbox + Printer IP (Printer 01 · 10.20.1.10:9100)",
+    );
+
+    await user.click(screen.getByTestId("assist-kill-switch"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("assist-active-banner")).not.toBeInTheDocument();
+    });
+    expect(client.killAssistSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a sample CSV in the Watched Folder visual mapper, maps fields, and persists the rule", async () => {
+    const user = userEvent.setup();
+    const { client } = createMockClient();
+    render(<EdgeCockpitApp apiClient={client} />);
+
+    await screen.findByText("Dock 1");
+    await user.click(screen.getByTestId("tab-watched-folders"));
+
+    const fileInput = screen.getByTestId("sample-file-input") as HTMLInputElement;
+    const csvFile = new File(
+      ["gtin,lot,expiry,qty\n03760123456789,LOT-26A,270630,4\n"],
+      "sap-export.csv",
+      { type: "text/csv" },
+    );
+    // jsdom File.text() polyfill safety
+    Object.defineProperty(csvFile, "text", {
+      value: async () => "gtin,lot,expiry,qty\n03760123456789,LOT-26A,270630,4\n",
+    });
+
+    fireEvent.change(fileInput, { target: { files: [csvFile] } });
+
+    expect(
+      await screen.findByText(/Detected Fields \(4\)/),
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Rule Name"), "SAP Shipping Drops");
+    await user.click(
+      screen.getByRole("button", { name: /Save & Activate Watched Folder Rule/i }),
+    );
+
+    expect(
+      await screen.findByText(
+        /Saved and activated Watched Folder rule "SAP Shipping Drops"/,
+      ),
+    ).toBeInTheDocument();
+    expect(client.createWatchedFolder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "SAP Shipping Drops",
+        file_format: "CSV",
+        field_mapping: expect.objectContaining({
+          mappings: expect.objectContaining({
+            gtin: "gtin",
+            lot: "lot",
+            expiry: "expiry",
+          }),
+        }),
+      }),
+    );
+  });
+
+  it("creates a scoped API key and displays its one-time plaintext secret", async () => {
+    const user = userEvent.setup();
+    const { client } = createMockClient();
+    render(<EdgeCockpitApp apiClient={client} />);
+
+    await screen.findByText("Dock 1");
+    await user.click(screen.getByTestId("tab-api-keys"));
+
+    await user.type(screen.getByLabelText("Key Name"), "erp-dock-1");
+    await user.click(screen.getByRole("button", { name: "Create API Key" }));
+
+    const secretBanner = await screen.findByTestId("issued-api-key-banner");
+    expect(secretBanner).toHaveTextContent("ztk_test_created_value");
+    expect(client.createApiKey).toHaveBeenCalledWith("erp-dock-1", "print");
+  });
+});

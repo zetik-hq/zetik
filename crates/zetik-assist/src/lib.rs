@@ -1,3 +1,26 @@
 //! Zero-SSH HTTPS 443 post-quantum support tunnel and Air-Gap diagnostics.
 
-// Rust guideline compliant 2026-10-09
+// Rust guideline compliant 2026-12-08
+
+pub mod error;
+pub mod proxy;
+pub mod rpc;
+pub mod session;
+pub mod transport;
+
+#[doc(inline)]
+pub use error::AssistError;
+#[doc(inline)]
+pub use proxy::HttpProxyConfig;
+#[doc(inline)]
+pub use rpc::{
+    AssistLevel, AssistRpcFuture, AssistRpcHandler, AssistRpcRequest, AssistRpcResponse,
+    DEFAULT_PRINTER_PORT, authorize_rpc,
+};
+#[doc(inline)]
+pub use session::{
+    AssistSessionSummary, EdgeAssistConfig, EdgeAssistSessionHandle, EncryptedPortForwardStream,
+    SupportAssistClient, TerminationReason, start_edge_assist_session,
+};
+#[doc(inline)]
+pub use transport::{AssistTlsConfig, RelayEndpoint};

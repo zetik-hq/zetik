@@ -1,0 +1,465 @@
+//! Versioned embedded SQL migrations and PostgreSQL 17+ structural DDL parity checks.
+
+// Rust guideline compliant 2026-12-08
+
+use rusqlite::Connection;
+
+use crate::error::EdgeError;
+
+/// One immutable embedded SQL schema migration step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Migration {
+    /// Strictly monotonic migration version starting at `1`.
+    pub version: u32,
+    /// Human-readable migration name stored in `schema_migrations`.
+    pub name: &'static str,
+    /// SQL statements executed atomically during migration.
+    pub sql: &'static str,
+}
+
+/// Canonical `00.1` tables and Epic 1.6 local operational tables.
+const EXPECTED_TABLES: &[&str] = &[
+    "schema_migrations",
+    // Canonical 00.1 domain tables (12)
+    "templates",
+    "template_commits",
+    "fragments",
+    "fragment_commits",
+    "fragment_dependencies",
+    "compliance_approvals",
+    "serial_pools",
+    "serial_leases",
+    "printer_pools",
+    "printer_endpoints",
+    "print_jobs",
+    "print_ledger",
+    // Epic 1.6 local operational tables (5)
+    "edge_api_keys",
+    "edge_admin_users",
+    "edge_admin_sessions",
+    "edge_watched_folder_rules",
+    "edge_mqtt_configs",
+];
+
+/// Migration v1: canonical `00.1` schema and append-only `print_ledger` triggers.
+const MIGRATION_001_CANONICAL_SCHEMA: &str = r"
+CREATE TABLE templates (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    active_commit_id TEXT,
+    status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'ACTIVE', 'ARCHIVED')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (tenant_id, slug)
+);
+
+CREATE TABLE template_commits (
+    id TEXT PRIMARY KEY,
+    template_id TEXT NOT NULL REFERENCES templates(id) ON DELETE RESTRICT,
+    parent_commit_id TEXT REFERENCES template_commits(id) ON DELETE RESTRICT,
+    content_hash BLOB NOT NULL CHECK (length(content_hash) = 32),
+    ir_payload BLOB NOT NULL,
+    author_id TEXT NOT NULL,
+    commit_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE (template_id, content_hash)
+);
+
+CREATE INDEX idx_template_commits_template_id ON template_commits(template_id);
+
+CREATE TABLE fragments (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    active_commit_id TEXT,
+    status TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'ACTIVE', 'ARCHIVED')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (tenant_id, slug)
+);
+
+CREATE TABLE fragment_commits (
+    id TEXT PRIMARY KEY,
+    fragment_id TEXT NOT NULL REFERENCES fragments(id) ON DELETE RESTRICT,
+    parent_commit_id TEXT REFERENCES fragment_commits(id) ON DELETE RESTRICT,
+    content_hash BLOB NOT NULL CHECK (length(content_hash) = 32),
+    ir_payload BLOB NOT NULL,
+    author_id TEXT NOT NULL,
+    commit_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE (fragment_id, content_hash)
+);
+
+CREATE INDEX idx_fragment_commits_fragment_id ON fragment_commits(fragment_id);
+
+CREATE TABLE fragment_dependencies (
+    template_commit_id TEXT NOT NULL REFERENCES template_commits(id) ON DELETE CASCADE,
+    fragment_commit_id TEXT NOT NULL REFERENCES fragment_commits(id) ON DELETE RESTRICT,
+    alias TEXT NOT NULL,
+    PRIMARY KEY (template_commit_id, fragment_commit_id, alias)
+);
+
+CREATE INDEX idx_fragment_dependencies_fragment_commit_id
+    ON fragment_dependencies(fragment_commit_id);
+
+CREATE TABLE compliance_approvals (
+    id TEXT PRIMARY KEY,
+    template_commit_id TEXT NOT NULL REFERENCES template_commits(id) ON DELETE RESTRICT,
+    approver_id TEXT NOT NULL,
+    approver_role TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('APPROVED', 'REJECTED', 'REVOKED')),
+    reason TEXT NOT NULL DEFAULT '',
+    suite_id INTEGER NOT NULL,
+    signature BLOB NOT NULL,
+    verifying_key BLOB NOT NULL,
+    signed_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_compliance_approvals_template_commit_id
+    ON compliance_approvals(template_commit_id);
+
+CREATE TABLE serial_pools (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    scheme TEXT NOT NULL,
+    prefix TEXT NOT NULL DEFAULT '',
+    next_value INTEGER NOT NULL DEFAULT 1,
+    max_value INTEGER NOT NULL,
+    step INTEGER NOT NULL DEFAULT 1 CHECK (step > 0),
+    low_watermark INTEGER NOT NULL DEFAULT 0 CHECK (low_watermark >= 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (tenant_id, name)
+);
+
+CREATE TABLE serial_leases (
+    id TEXT PRIMARY KEY,
+    pool_id TEXT NOT NULL REFERENCES serial_pools(id) ON DELETE RESTRICT,
+    edge_node_id TEXT NOT NULL,
+    range_start INTEGER NOT NULL,
+    range_end INTEGER NOT NULL CHECK (range_end >= range_start),
+    cursor INTEGER NOT NULL,
+    leased_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ACTIVE'
+        CHECK (status IN ('ACTIVE', 'EXHAUSTED', 'RELEASED', 'EXPIRED'))
+);
+
+CREATE INDEX idx_serial_leases_pool_id ON serial_leases(pool_id);
+
+CREATE TABLE printer_pools (
+    id TEXT PRIMARY KEY,
+    site_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    failover_policy TEXT NOT NULL DEFAULT 'ACTIVE_STANDBY'
+        CHECK (failover_policy IN ('ACTIVE_STANDBY', 'LOAD_BALANCED')),
+    max_in_flight INTEGER NOT NULL DEFAULT 1 CHECK (max_in_flight >= 1),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (site_id, name)
+);
+
+CREATE TABLE printer_endpoints (
+    id TEXT PRIMARY KEY,
+    pool_id TEXT NOT NULL REFERENCES printer_pools(id) ON DELETE RESTRICT,
+    name TEXT NOT NULL,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL DEFAULT 9100 CHECK (port BETWEEN 1 AND 65535),
+    protocol TEXT NOT NULL CHECK (protocol IN ('ZPL', 'ESC_LABEL', 'TSPL', 'SBPL', 'IPL', 'PDF', 'RAW')),
+    role TEXT NOT NULL DEFAULT 'PRIMARY'
+        CHECK (role IN ('PRIMARY', 'STANDBY_FAILOVER', 'LOAD_BALANCED')),
+    dpi INTEGER NOT NULL DEFAULT 203 CHECK (dpi > 0),
+    head_odometer_um INTEGER NOT NULL DEFAULT 0 CHECK (head_odometer_um >= 0),
+    head_max_um INTEGER NOT NULL DEFAULT 50000000000 CHECK (head_max_um > 0),
+    status TEXT NOT NULL DEFAULT 'ONLINE'
+        CHECK (status IN ('ONLINE', 'DEGRADED', 'OFFLINE', 'FAULT')),
+    last_seen_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (pool_id, name)
+);
+
+CREATE INDEX idx_printer_endpoints_pool_id ON printer_endpoints(pool_id);
+
+CREATE TABLE print_jobs (
+    id TEXT PRIMARY KEY,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    payload_hash BLOB NOT NULL CHECK (length(payload_hash) = 32),
+    template_commit_id TEXT REFERENCES template_commits(id) ON DELETE RESTRICT,
+    pool_id TEXT NOT NULL REFERENCES printer_pools(id) ON DELETE RESTRICT,
+    printer_endpoint_id TEXT REFERENCES printer_endpoints(id) ON DELETE RESTRICT,
+    quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity >= 1),
+    printed_count INTEGER NOT NULL DEFAULT 0 CHECK (printed_count >= 0),
+    status TEXT NOT NULL DEFAULT 'QUEUED'
+        CHECK (status IN ('QUEUED', 'DISPATCHING', 'COMPLETED', 'FAILED', 'CANCELLED')),
+    source TEXT NOT NULL DEFAULT 'REST'
+        CHECK (source IN ('REST', 'WATCHED_FOLDER', 'MQTT', 'CLI', 'UI')),
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_print_jobs_pool_status ON print_jobs(pool_id, status);
+
+CREATE TABLE print_ledger (
+    seq_no INTEGER PRIMARY KEY,
+    event_id TEXT NOT NULL UNIQUE,
+    event_type TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    job_id TEXT,
+    actor_id TEXT NOT NULL,
+    payload_cbor BLOB NOT NULL,
+    prev_entry_hash BLOB NOT NULL CHECK (length(prev_entry_hash) = 64),
+    entry_hash BLOB NOT NULL CHECK (length(entry_hash) = 64),
+    seal_suite_id INTEGER,
+    seal_signature BLOB,
+    seal_verifying_key BLOB
+);
+
+CREATE INDEX idx_print_ledger_job_id ON print_ledger(job_id);
+CREATE INDEX idx_print_ledger_event_type ON print_ledger(event_type);
+
+CREATE TRIGGER trg_print_ledger_no_update
+BEFORE UPDATE ON print_ledger
+BEGIN
+    SELECT RAISE(ABORT, 'print_ledger is strictly append-only: UPDATE is forbidden');
+END;
+
+CREATE TRIGGER trg_print_ledger_no_delete
+BEFORE DELETE ON print_ledger
+BEGIN
+    SELECT RAISE(ABORT, 'print_ledger is strictly append-only: DELETE is forbidden');
+END;
+";
+
+/// Migration v2: local Epic 1.6 operational tables for keys, sessions, watched folders, and MQTT.
+const MIGRATION_002_LOCAL_OPERATIONAL: &str = r"
+CREATE TABLE edge_api_keys (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    key_prefix TEXT NOT NULL,
+    key_hash BLOB NOT NULL UNIQUE CHECK (length(key_hash) = 32),
+    scope TEXT NOT NULL CHECK (scope IN ('print', 'supervise', 'admin')),
+    revoked_at TEXT,
+    expires_at TEXT,
+    last_used_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE edge_admin_sessions (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    token_hash BLOB NOT NULL UNIQUE CHECK (length(token_hash) = 32),
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    last_seen_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_edge_admin_sessions_username ON edge_admin_sessions(username);
+
+CREATE TABLE edge_watched_folder_rules (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    directory_path TEXT NOT NULL,
+    file_format TEXT NOT NULL CHECK (file_format IN ('CSV', 'XML', 'TXT')),
+    template_id TEXT NOT NULL,
+    pool_id TEXT NOT NULL REFERENCES printer_pools(id) ON DELETE RESTRICT,
+    field_mapping_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE edge_mqtt_configs (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    broker_host TEXT NOT NULL,
+    broker_port INTEGER NOT NULL DEFAULT 1883 CHECK (broker_port BETWEEN 1 AND 65535),
+    client_id TEXT NOT NULL,
+    use_tls INTEGER NOT NULL DEFAULT 0 CHECK (use_tls IN (0, 1)),
+    subscribe_topic TEXT NOT NULL,
+    telemetry_topic TEXT NOT NULL,
+    qos INTEGER NOT NULL DEFAULT 1 CHECK (qos IN (0, 1, 2)),
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+";
+
+/// Migration v3: local administrator credentials for initial bootstrap and session login.
+const MIGRATION_003_EDGE_ADMIN_USERS: &str = r"
+CREATE TABLE edge_admin_users (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    password_salt BLOB NOT NULL CHECK (length(password_salt) = 16),
+    password_hash BLOB NOT NULL CHECK (length(password_hash) = 32),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+";
+
+/// Migration v4: UNS site identifier and events topic template on `edge_mqtt_configs`.
+const MIGRATION_004_EDGE_MQTT_UNS_TOPICS: &str = r"
+ALTER TABLE edge_mqtt_configs
+    ADD COLUMN site_id TEXT NOT NULL DEFAULT 'site-local';
+
+ALTER TABLE edge_mqtt_configs
+    ADD COLUMN events_topic TEXT NOT NULL DEFAULT 'zetik/{site}/{pool}/events';
+";
+
+/// Migration v5: unique nullable `idempotency_key` column on `print_ledger`.
+const MIGRATION_005_PRINT_LEDGER_IDEMPOTENCY_KEY: &str = r"
+ALTER TABLE print_ledger
+    ADD COLUMN idempotency_key TEXT;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_print_ledger_idempotency_key
+    ON print_ledger(idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+";
+
+/// Ordered list of embedded schema migrations applied to `zetik-edge` SQLite databases.
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "001_canonical_00_1_schema",
+        sql: MIGRATION_001_CANONICAL_SCHEMA,
+    },
+    Migration {
+        version: 2,
+        name: "002_epic_1_6_local_operational",
+        sql: MIGRATION_002_LOCAL_OPERATIONAL,
+    },
+    Migration {
+        version: 3,
+        name: "003_edge_admin_users",
+        sql: MIGRATION_003_EDGE_ADMIN_USERS,
+    },
+    Migration {
+        version: 4,
+        name: "004_edge_mqtt_uns_topics",
+        sql: MIGRATION_004_EDGE_MQTT_UNS_TOPICS,
+    },
+    Migration {
+        version: 5,
+        name: "005_print_ledger_idempotency_key",
+        sql: MIGRATION_005_PRINT_LEDGER_IDEMPOTENCY_KEY,
+    },
+];
+
+/// Returns all canonical `00.1` and local Epic 1.6 table names.
+#[must_use]
+pub const fn expected_schema_tables() -> &'static [&'static str] {
+    EXPECTED_TABLES
+}
+
+/// Validates embedded migration DDL for PostgreSQL 17+ structural compatibility.
+///
+/// # Errors
+///
+/// Returns [`EdgeError::DdlParityViolation`] if migration versions are non-sequential,
+/// any canonical table is missing, or SQLite-only table clauses appear in the DDL.
+pub fn check_pg17_ddl_parity() -> Result<(), EdgeError> {
+    let mut combined = String::new();
+    for (idx, migration) in MIGRATIONS.iter().enumerate() {
+        let expected_version = u32::try_from(idx + 1)
+            .map_err(|_| EdgeError::DdlParityViolation("migration version overflow".to_owned()))?;
+        if migration.version != expected_version {
+            return Err(EdgeError::DdlParityViolation(format!(
+                "expected migration version {expected_version}, found {}",
+                migration.version
+            )));
+        }
+        combined.push_str(migration.sql);
+        combined.push('\n');
+    }
+
+    let upper = combined.to_ascii_uppercase();
+    for forbidden in ["AUTOINCREMENT", "WITHOUT ROWID", ") STRICT"] {
+        if upper.contains(forbidden) {
+            return Err(EdgeError::DdlParityViolation(format!(
+                "SQLite-only clause `{forbidden}` breaks PostgreSQL 17+ DDL parity"
+            )));
+        }
+    }
+
+    for &table in EXPECTED_TABLES {
+        if table == "schema_migrations" {
+            continue;
+        }
+        let needle = format!("CREATE TABLE {table}");
+        if !combined.contains(&needle) {
+            return Err(EdgeError::DdlParityViolation(format!(
+                "missing `{needle}` in embedded migrations"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+/// Applies all pending embedded migrations inside `BEGIN IMMEDIATE` transactions.
+///
+/// # Errors
+///
+/// Returns [`EdgeError::MigrationFailed`] or [`EdgeError::Storage`] if a migration fails.
+pub(crate) fn apply_migrations(conn: &mut Connection, now_unix_ms: i64) -> Result<u32, EdgeError> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at_ms INTEGER NOT NULL
+        );",
+    )
+    .map_err(|err| EdgeError::Storage(format!("failed to create schema_migrations: {err}")))?;
+
+    let mut current_version: u32 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|err| EdgeError::Storage(format!("failed to read schema_migrations: {err}")))?;
+
+    for migration in MIGRATIONS {
+        if migration.version <= current_version {
+            continue;
+        }
+
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|err| EdgeError::MigrationFailed {
+                version: migration.version,
+                message: format!("failed to begin immediate transaction: {err}"),
+            })?;
+
+        tx.execute_batch(migration.sql)
+            .map_err(|err| EdgeError::MigrationFailed {
+                version: migration.version,
+                message: err.to_string(),
+            })?;
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?1, ?2, ?3)",
+            rusqlite::params![migration.version, migration.name, now_unix_ms],
+        )
+        .map_err(|err| EdgeError::MigrationFailed {
+            version: migration.version,
+            message: format!("failed to record applied migration: {err}"),
+        })?;
+
+        tx.commit().map_err(|err| EdgeError::MigrationFailed {
+            version: migration.version,
+            message: format!("failed to commit migration: {err}"),
+        })?;
+
+        current_version = migration.version;
+    }
+
+    Ok(current_version)
+}
