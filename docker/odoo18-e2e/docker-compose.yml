@@ -1,0 +1,76 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: odoo
+      POSTGRES_PASSWORD: odoo_e2e_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U odoo -d postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  printer-sim:
+    image: python:3.12-slim
+    command: ["python3", "/app/printer_simulator.py"]
+    volumes:
+      - ./printer_simulator.py:/app/printer_simulator.py:ro
+    ports:
+      - "${PRINTER_SIM_HTTP_PORT:-19101}:9101"
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:9101/healthz', timeout=2)\""]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  zetik-edge:
+    image: ubuntu:24.04
+    command:
+      - /usr/local/bin/zetik-edge
+      - serve
+      - --bind
+      - 0.0.0.0:4175
+      - --db
+      - /data/zetik-edge.db
+      - --node-id
+      - edge-e2e-01
+      - --public-edge-url
+      - http://zetik-edge:4175
+    volumes:
+      - ${ZETIK_EDGE_BIN:-../../target/debug/zetik-edge}:/usr/local/bin/zetik-edge:ro
+      - edge_data:/data
+    ports:
+      - "${ZETIK_EDGE_HOST_PORT:-14175}:4175"
+    depends_on:
+      printer-sim:
+        condition: service_healthy
+
+  odoo:
+    image: odoo:18.0
+    environment:
+      HOST: postgres
+      USER: odoo
+      PASSWORD: odoo_e2e_password
+    command:
+      - odoo
+      - --db_host=postgres
+      - --db_user=odoo
+      - --db_password=odoo_e2e_password
+      - --database=zetik_e2e
+      - --addons-path=/usr/lib/python3/dist-packages/odoo/addons,/mnt/extra-addons
+      - --log-level=warn
+    volumes:
+      - ../../addons:/mnt/extra-addons:ro
+      - odoo_data:/var/lib/odoo
+    ports:
+      - "${ODOO_HOST_PORT:-18069}:8069"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      zetik-edge:
+        condition: service_started
+
+volumes:
+  edge_data:
+  odoo_data:

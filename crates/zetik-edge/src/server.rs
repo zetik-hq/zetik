@@ -2,18 +2,22 @@
 
 // Rust guideline compliant 2026-12-08
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path, Query, State};
-use axum::http::header::{AUTHORIZATION, COOKIE, SET_COOKIE};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::extract::{Path, Query, Request, State};
+use axum::http::header::{
+    ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
+    ACCESS_CONTROL_MAX_AGE, AUTHORIZATION, COOKIE, HOST, ORIGIN, SET_COOKIE, VARY,
+};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
@@ -40,8 +44,11 @@ use crate::auth::{
     extract_session_cookie, format_session_clear_cookie, format_session_set_cookie, generate_id,
     hash_api_key, hash_domain_32,
 };
-use crate::cbor::{CborValue, encode_deterministic_cbor};
+use crate::cbor::{CborValue, decode_deterministic_cbor, encode_deterministic_cbor};
 use crate::clock::{Clock, format_unix_ms_rfc3339};
+use crate::cloud_tunnel::{
+    CloudTunnelConfig, CloudTunnelHandle, CloudTunnelStatus, spawn_cloud_tunnel,
+};
 use crate::error::EdgeError;
 use crate::events::{EdgeEvent, OdometerEvent, PoolStateEvent};
 use crate::ledger::{LedgerEventInput, SealReason};
@@ -54,11 +61,25 @@ use crate::models::{
     WatchedFolderRuleRecord,
 };
 use crate::mqtt::{MqttBridgeConfig, MqttBridgeHandle};
+use crate::pairing::{
+    DEFAULT_PAIRING_KEY_TTL_MS, IssuedPairingKey, PairExchangeResponse, decode_pairing_key,
+};
+use crate::render_pipeline::{
+    PreviewResponse, TemplateSchemaResponse, compile_label_stream, decode_label_document,
+    extract_template_schema, render_preview,
+};
+use crate::scale::{ScaleWeightSnapshot, VirtualScaleReading, read_virtual_scale_weight};
+use crate::sscc::{SsccAllocateRequest, SsccAllocateResponse};
 use crate::store::EdgeStore;
 use crate::ui_assets::serve_spa_fallback;
 use crate::watched_folder::{
     SamplePreviewRequest, SamplePreviewResult, WatchedFolderConfig, WatchedFolderHandle,
     preview_sample_file, spawn_watched_folder_engine,
+};
+use crate::webhook::{
+    DEFAULT_WEBHOOK_MAX_ATTEMPTS, DEFAULT_WEBHOOK_RETRY_BACKOFF, DEFAULT_WEBHOOK_TIMEOUT,
+    OdooWebhookConfigResponse, UpsertOdooWebhookRequest, WebhookDeliveryConfig,
+    WebhookDispatcherHandle, spawn_webhook_dispatcher,
 };
 
 /// Broadcast channel capacity for live SSE events.
@@ -83,6 +104,24 @@ pub struct EdgeServerConfig {
     pub assist: Option<EdgeAssistRuntimeConfig>,
     /// Transactional Watched Folder scan interval and stability window configuration.
     pub watched_folder: WatchedFolderConfig,
+    /// Optional explicit edge node identifier embedded in issued pairing keys.
+    pub node_id: Option<String>,
+    /// Optional advertised LAN base URL embedded in issued pairing keys.
+    pub public_edge_url: Option<String>,
+    /// Optional outbound cloud relay URL embedded in issued pairing keys.
+    pub relay_url: Option<String>,
+    /// Optional deterministic weight overrides keyed by `scale_id` for virtual scales.
+    pub virtual_scales: BTreeMap<String, VirtualScaleReading>,
+    /// Per-attempt HTTP timeout for outbound signed Odoo webhook deliveries.
+    pub webhook_timeout: Duration,
+    /// Maximum delivery attempts per Odoo webhook event.
+    pub webhook_max_attempts: u32,
+    /// Base backoff duration between failed Odoo webhook delivery attempts.
+    pub webhook_retry_backoff: Duration,
+    /// Optional DER-encoded root CA certificates trusted for outbound HTTPS webhooks.
+    pub webhook_tls_root_certs_der: Vec<Vec<u8>>,
+    /// Optional persistent outbound Cloud tunnel configuration for Odoo.sh / Cloud mode.
+    pub cloud_tunnel: Option<CloudTunnelConfig>,
 }
 
 impl Default for EdgeServerConfig {
@@ -93,6 +132,15 @@ impl Default for EdgeServerConfig {
             spool_probe_timeout: DEFAULT_TCP_TIMEOUT,
             assist: None,
             watched_folder: WatchedFolderConfig::default(),
+            node_id: None,
+            public_edge_url: None,
+            relay_url: None,
+            virtual_scales: BTreeMap::new(),
+            webhook_timeout: DEFAULT_WEBHOOK_TIMEOUT,
+            webhook_max_attempts: DEFAULT_WEBHOOK_MAX_ATTEMPTS,
+            webhook_retry_backoff: DEFAULT_WEBHOOK_RETRY_BACKOFF,
+            webhook_tls_root_certs_der: Vec::new(),
+            cloud_tunnel: None,
         }
     }
 }
@@ -154,6 +202,8 @@ struct EdgeServerInner {
     active_assist: Mutex<Option<ActiveAssistSession>>,
     watched_folder_reload: RwLock<Option<mpsc::Sender<()>>>,
     mqtt_bridges: Mutex<BTreeMap<String, MqttBridgeHandle>>,
+    allowed_origins: RwLock<BTreeSet<String>>,
+    cloud_tunnel_status: Arc<std::sync::Mutex<CloudTunnelStatus>>,
 }
 
 impl std::fmt::Debug for EdgeServer {
@@ -171,6 +221,8 @@ pub struct EdgeServerHandle {
     shutdown_tx: Option<oneshot::Sender<()>>,
     join_handle: JoinHandle<()>,
     watched_folder_handle: Option<WatchedFolderHandle>,
+    webhook_handle: Option<WebhookDispatcherHandle>,
+    cloud_tunnel_handle: Option<CloudTunnelHandle>,
     server: EdgeServer,
 }
 
@@ -181,9 +233,15 @@ impl EdgeServerHandle {
         self.local_addr
     }
 
-    /// Gracefully stops the HTTP/SSE server, MQTT bridges, watched folder engine, and awaits completion.
+    /// Gracefully stops the HTTP/SSE server, cloud tunnel, bridges, and watched folder engine.
     pub async fn shutdown(mut self) {
+        if let Some(tunnel) = self.cloud_tunnel_handle.take() {
+            tunnel.shutdown().await;
+        }
         self.server.shutdown_mqtt_bridges().await;
+        if let Some(wh) = self.webhook_handle.take() {
+            wh.shutdown().await;
+        }
         if let Some(wf) = self.watched_folder_handle.take() {
             wf.shutdown().await;
         }
@@ -206,6 +264,7 @@ impl EdgeServer {
         config: EdgeServerConfig,
     ) -> Result<Self, EdgeError> {
         let (events_tx, _) = broadcast::channel(SSE_CHANNEL_CAPACITY);
+        let initial_origins = store.list_allowed_odoo_origins()?;
         let server = Self {
             inner: Arc::new(EdgeServerInner {
                 store,
@@ -217,10 +276,27 @@ impl EdgeServer {
                 active_assist: Mutex::new(None),
                 watched_folder_reload: RwLock::new(None),
                 mqtt_bridges: Mutex::new(BTreeMap::new()),
+                allowed_origins: RwLock::new(initial_origins),
+                cloud_tunnel_status: Arc::new(std::sync::Mutex::new(CloudTunnelStatus::default())),
             }),
         };
         server.hydrate_existing_pools_sync()?;
         Ok(server)
+    }
+
+    /// Broadcasts an operational [`EdgeEvent`] to SSE subscribers and outbound webhooks.
+    pub fn publish_event(&self, event: EdgeEvent) {
+        let _ = self.inner.events_tx.send(event);
+    }
+
+    /// Returns the current runtime snapshot of the persistent outbound Cloud tunnel.
+    #[must_use]
+    pub fn cloud_tunnel_status(&self) -> CloudTunnelStatus {
+        self.inner
+            .cloud_tunnel_status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Builds the Axum [`Router`] exposing all REST and SSE endpoints.
@@ -240,6 +316,11 @@ impl EdgeServer {
                 "/api/v1/auth/keys/{id}/rotate",
                 post(rotate_api_key_handler),
             )
+            .route(
+                "/api/v1/auth/pairing-keys",
+                post(create_pairing_key_handler),
+            )
+            .route("/api/v1/auth/pair", post(pair_exchange_handler))
             .route(
                 "/api/v1/pools",
                 post(create_pool_handler).get(list_pools_handler),
@@ -264,6 +345,20 @@ impl EdgeServer {
             .route(
                 "/api/v1/templates/{template_id}/commits",
                 post(create_template_commit_handler),
+            )
+            .route(
+                "/api/v1/templates/{template_id}/schema",
+                get(get_template_schema_handler),
+            )
+            .route("/api/v1/preview", post(preview_label_handler))
+            .route("/api/v1/sscc/allocate", post(allocate_sscc_handler))
+            .route(
+                "/api/v1/scales/{scale_id}/weight",
+                get(get_scale_weight_handler),
+            )
+            .route(
+                "/api/v1/webhooks/odoo",
+                put(upsert_odoo_webhook_handler).get(get_odoo_webhook_handler),
             )
             .route("/api/v1/print", post(print_single_handler))
             .route("/api/v1/print/batch", post(print_batch_handler))
@@ -299,6 +394,10 @@ impl EdgeServer {
             )
             .route("/api/v1/events", get(events_sse_handler))
             .fallback(serve_spa_fallback)
+            .layer(middleware::from_fn_with_state(
+                self.clone(),
+                cors_pna_middleware,
+            ))
             .with_state(self.clone())
     }
 
@@ -321,7 +420,30 @@ impl EdgeServer {
         let watched_folder_handle =
             spawn_watched_folder_engine(self.clone(), self.inner.config.watched_folder, reload_rx);
 
+        let webhook_handle = spawn_webhook_dispatcher(
+            self.inner.store.clone(),
+            Arc::clone(&self.inner.clock),
+            resolve_node_id(self),
+            self.inner.events_tx.subscribe(),
+            &WebhookDeliveryConfig {
+                timeout: self.inner.config.webhook_timeout,
+                max_attempts: self.inner.config.webhook_max_attempts,
+                retry_backoff: self.inner.config.webhook_retry_backoff,
+                tls_root_certs_der: self.inner.config.webhook_tls_root_certs_der.clone(),
+            },
+        );
+
         self.reload_mqtt_bridges().await;
+
+        let cloud_tunnel_handle = self.inner.config.cloud_tunnel.clone().map(|tunnel_cfg| {
+            let node_id = resolve_node_id(self);
+            spawn_cloud_tunnel(
+                node_id,
+                tunnel_cfg,
+                self.router(),
+                Arc::clone(&self.inner.cloud_tunnel_status),
+            )
+        });
 
         let join_handle = tokio::spawn(async move {
             let server = axum::serve(listener, router).with_graceful_shutdown(async {
@@ -337,6 +459,8 @@ impl EdgeServer {
             shutdown_tx: Some(shutdown_tx),
             join_handle,
             watched_folder_handle: Some(watched_folder_handle),
+            webhook_handle: Some(webhook_handle),
+            cloud_tunnel_handle,
             server: self.clone(),
         })
     }
@@ -506,6 +630,7 @@ impl EdgeServer {
             request.pool_id,
             request.quantity,
             labels,
+            ReprintMetadata::default(),
         )
         .await?;
 
@@ -580,6 +705,7 @@ impl EdgeServer {
             pool_id.to_owned(),
             quantity,
             labels,
+            ReprintMetadata::default(),
         )
         .await?;
         Ok(resp)
@@ -997,6 +1123,255 @@ async fn rotate_api_key_handler(
     Ok(Json(issued))
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct CreatePairingKeyRequest {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    edge_url: Option<String>,
+    #[serde(default)]
+    relay_url: Option<String>,
+    #[serde(default)]
+    ttl_seconds: Option<i64>,
+}
+
+fn resolve_node_id(server: &EdgeServer) -> String {
+    if let Some(configured) = server
+        .inner
+        .config
+        .node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return configured.to_owned();
+    }
+    let vk_bytes = server.inner.store.verifying_key().to_bytes();
+    let digest = compute_content_hash(&vk_bytes);
+    format!("edge-{}", encode_hex(&digest.as_bytes()[..8]))
+}
+
+async fn create_pairing_key_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    body: Option<Json<CreatePairingKeyRequest>>,
+) -> ApiResult<(StatusCode, Json<IssuedPairingKey>)> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let edge_url = req
+        .edge_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| server.inner.config.public_edge_url.clone())
+        .or_else(|| {
+            headers
+                .get(HOST)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|host| format!("http://{host}"))
+        })
+        .unwrap_or_else(|| "http://127.0.0.1:4175".to_owned());
+
+    let node_id = resolve_node_id(&server);
+    let relay_url = req
+        .relay_url
+        .or_else(|| server.inner.config.relay_url.clone())
+        .or_else(|| {
+            server
+                .inner
+                .config
+                .cloud_tunnel
+                .as_ref()
+                .map(|cfg| cfg.advertised_relay_url(&node_id))
+        });
+    let ttl_ms = match req.ttl_seconds {
+        Some(secs) => secs
+            .checked_mul(1_000)
+            .ok_or_else(|| EdgeError::BadRequest("ttl_seconds overflow".to_owned()))?,
+        None => DEFAULT_PAIRING_KEY_TTL_MS,
+    };
+    let name = req.name.unwrap_or_else(|| "odoo-connector".to_owned());
+
+    let issued = server.inner.store.create_pairing_token(
+        &name,
+        &edge_url,
+        relay_url.as_deref(),
+        &node_id,
+        ttl_ms,
+        &principal.actor_id,
+    )?;
+    Ok((StatusCode::CREATED, Json(issued)))
+}
+
+#[derive(Deserialize)]
+struct PairExchangeRequest {
+    #[serde(default)]
+    pairing_key: Option<String>,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    connector_name: Option<String>,
+}
+
+const HEADER_ALLOW_PRIVATE_NETWORK: HeaderName =
+    HeaderName::from_static("access-control-allow-private-network");
+
+async fn cors_pna_middleware(
+    State(server): State<EdgeServer>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let origin_raw = request
+        .headers()
+        .get(ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().trim_end_matches('/').to_ascii_lowercase());
+
+    let Some(origin) = origin_raw else {
+        return next.run(request).await;
+    };
+
+    let is_allowed = {
+        let guard = server.inner.allowed_origins.read().await;
+        guard.contains(&origin)
+    };
+
+    if request.method() == Method::OPTIONS {
+        if !is_allowed {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        attach_cors_pna_headers(resp.headers_mut(), &origin, true);
+        return resp;
+    }
+
+    let mut resp = next.run(request).await;
+    if is_allowed {
+        attach_cors_pna_headers(resp.headers_mut(), &origin, false);
+    }
+    resp
+}
+
+fn attach_cors_pna_headers(headers: &mut HeaderMap, origin: &str, is_preflight: bool) {
+    if let Ok(origin_val) = HeaderValue::from_str(origin) {
+        headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, origin_val);
+    }
+    headers.insert(
+        HEADER_ALLOW_PRIVATE_NETWORK,
+        HeaderValue::from_static("true"),
+    );
+    if is_preflight {
+        headers.insert(
+            ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
+        );
+        headers.insert(
+            ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("Authorization, Content-Type, Idempotency-Key"),
+        );
+        headers.insert(ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
+        headers.insert(
+            VARY,
+            HeaderValue::from_static(
+                "Origin, Access-Control-Request-Method, Access-Control-Request-Headers, Access-Control-Request-Private-Network",
+            ),
+        );
+    } else {
+        headers.insert(VARY, HeaderValue::from_static("Origin"));
+    }
+}
+
+async fn upsert_odoo_webhook_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Json(req): Json<UpsertOdooWebhookRequest>,
+) -> Result<Json<OdooWebhookConfigResponse>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Connector)?;
+    let record = server
+        .inner
+        .store
+        .upsert_odoo_webhook(principal.api_key_id.as_deref(), &req)?;
+    let refreshed_origins = server.inner.store.list_allowed_odoo_origins()?;
+    {
+        let mut guard = server.inner.allowed_origins.write().await;
+        *guard = refreshed_origins;
+    }
+    Ok(Json(record.to_response()))
+}
+
+async fn get_odoo_webhook_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+) -> Result<Json<OdooWebhookConfigResponse>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Connector)?;
+    let record = server
+        .inner
+        .store
+        .get_odoo_webhook(principal.api_key_id.as_deref())?
+        .ok_or_else(|| EdgeError::NotFound("no Odoo webhook registered".to_owned()))?;
+    Ok(Json(record.to_response()))
+}
+
+async fn get_scale_weight_handler(
+    State(server): State<EdgeServer>,
+    Path(scale_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ScaleWeightSnapshot>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Connector)?;
+    let now_ms = server.inner.clock.now_unix_ms();
+    let snapshot =
+        read_virtual_scale_weight(&scale_id, &server.inner.config.virtual_scales, now_ms)?;
+    Ok(Json(snapshot))
+}
+
+async fn allocate_sscc_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Json(req): Json<SsccAllocateRequest>,
+) -> Result<Json<SsccAllocateResponse>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Connector)?;
+    let node_id = resolve_node_id(&server);
+    let response = server.inner.store.allocate_sscc(&req, &node_id)?;
+    Ok(Json(response))
+}
+
+async fn pair_exchange_handler(
+    State(server): State<EdgeServer>,
+    Json(req): Json<PairExchangeRequest>,
+) -> ApiResult<Json<PairExchangeResponse>> {
+    let raw_token = if let Some(pairing_key) = req.pairing_key.as_deref() {
+        let payload = decode_pairing_key(pairing_key)?;
+        let expected_node_id = resolve_node_id(&server);
+        if payload.node_id != expected_node_id {
+            return Err(EdgeError::Unauthorized(format!(
+                "pairing key targets node `{}` rather than `{expected_node_id}`",
+                payload.node_id
+            ))
+            .into());
+        }
+        payload.token
+    } else if let Some(token) = req.token {
+        token
+    } else {
+        return Err(EdgeError::BadRequest("pairing_key or token is required".to_owned()).into());
+    };
+
+    let exchanged = server
+        .inner
+        .store
+        .consume_pairing_token(&raw_token, req.connector_name.as_deref())?;
+    Ok(Json(exchanged))
+}
+
 #[derive(Debug, Deserialize)]
 struct CreatePoolRequest {
     #[serde(default)]
@@ -1058,7 +1433,7 @@ async fn list_pools_handler(
     headers: HeaderMap,
 ) -> ApiResult<Json<Vec<PoolOverview>>> {
     let principal = server.authenticate(&headers)?;
-    principal.require_scope(ApiKeyScope::Supervise)?;
+    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
     let pools = server.inner.store.list_printer_pools()?;
     let spoolers = server.inner.spoolers.read().await;
     let mut out = Vec::with_capacity(pools.len());
@@ -1084,7 +1459,7 @@ async fn get_pool_handler(
     Path(pool_id): Path<String>,
 ) -> ApiResult<Json<PoolOverview>> {
     let principal = server.authenticate(&headers)?;
-    principal.require_scope(ApiKeyScope::Supervise)?;
+    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
     let Some(pool) = server.inner.store.get_printer_pool(&pool_id)? else {
         return Err(EdgeError::NotFound(format!("printer pool `{pool_id}` not found")).into());
     };
@@ -1345,7 +1720,7 @@ async fn list_templates_handler(
     headers: HeaderMap,
 ) -> ApiResult<Json<Vec<TemplateRecord>>> {
     let principal = server.authenticate(&headers)?;
-    principal.require_scope(ApiKeyScope::Supervise)?;
+    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
     let templates = server.inner.store.list_templates()?;
     Ok(Json(templates))
 }
@@ -1392,6 +1767,85 @@ async fn create_template_commit_handler(
     Ok((StatusCode::CREATED, Json(record)))
 }
 
+async fn get_template_schema_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Path(template_id): Path<String>,
+) -> ApiResult<Json<TemplateSchemaResponse>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
+
+    let Some(template) = server.inner.store.get_template(&template_id)? else {
+        return Err(EdgeError::NotFound(format!("template `{template_id}` not found")).into());
+    };
+    let Some(active_commit_id) = template.active_commit_id.as_deref() else {
+        return Err(
+            EdgeError::NotFound(format!("template `{template_id}` has no active commit")).into(),
+        );
+    };
+    let Some(ir_bytes) = server
+        .inner
+        .store
+        .get_template_commit_ir(active_commit_id)?
+    else {
+        return Err(EdgeError::NotFound(format!(
+            "active commit `{active_commit_id}` not found for template `{template_id}`"
+        ))
+        .into());
+    };
+    let doc = decode_label_document(&ir_bytes)?;
+    Ok(Json(extract_template_schema(
+        &template,
+        active_commit_id,
+        &doc,
+    )))
+}
+
+#[derive(Debug, Deserialize)]
+struct PreviewLabelRequest {
+    template_commit_id: String,
+    #[serde(default)]
+    variables: serde_json::Value,
+    #[serde(default = "default_dpi")]
+    dpi: u32,
+    #[serde(default)]
+    validation_profile: zetik_ir::ValidationProfile,
+}
+
+async fn preview_label_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Json(req): Json<PreviewLabelRequest>,
+) -> ApiResult<Json<PreviewResponse>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_any_scope(&[
+        ApiKeyScope::Print,
+        ApiKeyScope::Supervise,
+        ApiKeyScope::Connector,
+    ])?;
+
+    let Some(ir_bytes) = server
+        .inner
+        .store
+        .get_template_commit_ir(&req.template_commit_id)?
+    else {
+        return Err(EdgeError::NotFound(format!(
+            "template commit `{}` not found",
+            req.template_commit_id
+        ))
+        .into());
+    };
+    let doc = decode_label_document(&ir_bytes)?;
+    let resp = render_preview(
+        &req.template_commit_id,
+        &doc,
+        &req.variables,
+        req.dpi,
+        req.validation_profile,
+    )?;
+    Ok(Json(resp))
+}
+
 #[derive(Debug, Deserialize)]
 struct PrintSingleRequest {
     pool_id: String,
@@ -1411,6 +1865,29 @@ struct PrintSingleRequest {
     height_um: i64,
     #[serde(default = "default_gap_um")]
     gap_um: i64,
+    #[serde(default)]
+    reprint_reason: Option<String>,
+    #[serde(default)]
+    reprint_operator: Option<String>,
+}
+
+#[derive(Debug, Default, Clone)]
+struct ReprintMetadata {
+    reason: Option<String>,
+    operator: Option<String>,
+}
+
+impl ReprintMetadata {
+    fn from_raw(reason: Option<String>, operator: Option<String>) -> Self {
+        Self {
+            reason: reason
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
+            operator: operator
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1434,6 +1911,10 @@ struct PrintBatchRequest {
     height_um: i64,
     #[serde(default = "default_gap_um")]
     gap_um: i64,
+    #[serde(default)]
+    reprint_reason: Option<String>,
+    #[serde(default)]
+    reprint_operator: Option<String>,
     items: Vec<BatchPrintItem>,
 }
 
@@ -1497,6 +1978,9 @@ pub struct PrintJobResponse {
     pub failovers: Vec<FailoverRecord>,
     /// Preventive printhead wear alerts emitted during dispatch.
     pub wear_alerts: Vec<WearAlert>,
+    /// Optional `print_ledger` entry reference (`sha512:<hex>`) for audit traceability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_ref: Option<String>,
 }
 
 fn resolve_idempotency_key(
@@ -1556,6 +2040,74 @@ fn render_label_payload(
     format!("^XA^FO20,20^FD{commit}|{seq:06}|{vars_str}^FS^XZ").into_bytes()
 }
 
+fn resolve_pool_dpi(server: &EdgeServer, pool_id: &str) -> u32 {
+    let Ok(endpoints) = server.inner.store.list_printer_endpoints(Some(pool_id)) else {
+        return 203;
+    };
+    let dpi = endpoints
+        .iter()
+        .find(|ep| ep.role == PoolRole::Primary)
+        .or_else(|| endpoints.first())
+        .map_or(203, |ep| ep.dpi);
+    match dpi {
+        203 | 300 | 600 => dpi,
+        _ => 203,
+    }
+}
+
+fn load_compiled_template_doc(
+    server: &EdgeServer,
+    commit_id: Option<&str>,
+) -> Result<Option<zetik_ir::LabelDocument>, EdgeError> {
+    let Some(cid) = commit_id else {
+        return Ok(None);
+    };
+    let Some(ir_bytes) = server.inner.store.get_template_commit_ir(cid)? else {
+        return Ok(None);
+    };
+    Ok(decode_label_document(&ir_bytes).ok())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_label_unit(
+    doc: Option<&zetik_ir::LabelDocument>,
+    commit_id: Option<&str>,
+    seq: u64,
+    variables: &serde_json::Value,
+    raw_payload: Option<&str>,
+    format: PayloadFormat,
+    dpi: u32,
+    default_height_um: i64,
+    default_gap_um: i64,
+) -> Result<LabelUnit, EdgeError> {
+    if let Some(raw) = raw_payload {
+        return Ok(LabelUnit {
+            sequence: seq,
+            format,
+            payload: raw.as_bytes().to_vec(),
+            height_um: default_height_um,
+            gap_um: default_gap_um,
+        });
+    }
+    if let Some(label_doc) = doc {
+        let compiled = compile_label_stream(label_doc, variables, dpi, format)?;
+        return Ok(LabelUnit {
+            sequence: seq,
+            format,
+            payload: compiled.payload,
+            height_um: compiled.height_um,
+            gap_um: compiled.gap_um,
+        });
+    }
+    Ok(LabelUnit {
+        sequence: seq,
+        format,
+        payload: render_label_payload(commit_id, seq, variables, None),
+        height_um: default_height_um,
+        gap_um: default_gap_um,
+    })
+}
+
 async fn print_single_handler(
     State(server): State<EdgeServer>,
     headers: HeaderMap,
@@ -1582,21 +2134,29 @@ async fn print_single_handler(
         extra.as_bytes(),
     )?;
 
+    let pool_dpi = resolve_pool_dpi(&server, &req.pool_id);
+    let compiled_doc = if req.raw_payload.is_none() {
+        load_compiled_template_doc(&server, req.template_commit_id.as_deref())?
+    } else {
+        None
+    };
+
     let mut labels = Vec::with_capacity(usize::try_from(req.quantity).unwrap_or(1));
     for idx in 0..u64::from(req.quantity) {
-        labels.push(LabelUnit {
-            sequence: idx,
-            format: req.format,
-            payload: render_label_payload(
-                req.template_commit_id.as_deref(),
-                idx,
-                &req.variables,
-                req.raw_payload.as_deref(),
-            ),
-            height_um: req.height_um,
-            gap_um: req.gap_um,
-        });
+        labels.push(build_label_unit(
+            compiled_doc.as_ref(),
+            req.template_commit_id.as_deref(),
+            idx,
+            &req.variables,
+            req.raw_payload.as_deref(),
+            req.format,
+            pool_dpi,
+            req.height_um,
+            req.gap_um,
+        )?);
     }
+
+    let reprint = ReprintMetadata::from_raw(req.reprint_reason, req.reprint_operator);
 
     dispatch_reserved_print(
         &server,
@@ -1609,6 +2169,7 @@ async fn print_single_handler(
         req.pool_id,
         req.quantity,
         labels,
+        reprint,
     )
     .await
 }
@@ -1646,22 +2207,25 @@ async fn print_batch_handler(
 
     let quantity = u32::try_from(req.items.len())
         .map_err(|_| EdgeError::BadRequest("batch size exceeds u32::MAX".to_owned()))?;
+    let pool_dpi = resolve_pool_dpi(&server, &req.pool_id);
+    let compiled_doc = load_compiled_template_doc(&server, req.template_commit_id.as_deref())?;
     let mut labels = Vec::with_capacity(req.items.len());
     for (idx, item) in req.items.iter().enumerate() {
         let seq = u64::try_from(idx).unwrap_or(0);
-        labels.push(LabelUnit {
-            sequence: seq,
-            format: req.format,
-            payload: render_label_payload(
-                req.template_commit_id.as_deref(),
-                seq,
-                &item.variables,
-                item.raw_payload.as_deref(),
-            ),
-            height_um: req.height_um,
-            gap_um: req.gap_um,
-        });
+        labels.push(build_label_unit(
+            compiled_doc.as_ref(),
+            req.template_commit_id.as_deref(),
+            seq,
+            &item.variables,
+            item.raw_payload.as_deref(),
+            req.format,
+            pool_dpi,
+            req.height_um,
+            req.gap_um,
+        )?);
     }
+
+    let reprint = ReprintMetadata::from_raw(req.reprint_reason, req.reprint_operator);
 
     dispatch_reserved_print(
         &server,
@@ -1674,11 +2238,15 @@ async fn print_batch_handler(
         req.pool_id,
         quantity,
         labels,
+        reprint,
     )
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal REST print dispatch wrapper forwards validated request fields"
+)]
 async fn dispatch_reserved_print(
     server: &EdgeServer,
     principal: &AuthPrincipal,
@@ -1690,6 +2258,7 @@ async fn dispatch_reserved_print(
     pool_id: String,
     quantity: u32,
     labels: Vec<LabelUnit>,
+    reprint: ReprintMetadata,
 ) -> ApiResult<(StatusCode, Json<PrintJobResponse>)> {
     let (status, resp) = dispatch_reserved_print_with_source(
         server,
@@ -1702,12 +2271,16 @@ async fn dispatch_reserved_print(
         pool_id,
         quantity,
         labels,
+        reprint,
     )
     .await?;
     Ok((status, Json(resp)))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal print pipeline coordinates idempotency, spooling, and ledger commit"
+)]
 async fn dispatch_reserved_print_with_source(
     server: &EdgeServer,
     actor_id: &str,
@@ -1719,6 +2292,7 @@ async fn dispatch_reserved_print_with_source(
     pool_id: String,
     quantity: u32,
     labels: Vec<LabelUnit>,
+    reprint: ReprintMetadata,
 ) -> Result<(StatusCode, PrintJobResponse), EdgeError> {
     let spooler = {
         let guard = server.inner.spoolers.read().await;
@@ -1751,6 +2325,7 @@ async fn dispatch_reserved_print_with_source(
                     printed_by_printer: BTreeMap::new(),
                     failovers: Vec::new(),
                     wear_alerts: Vec::new(),
+                    ledger_ref: existing.ledger_ref,
                 },
             ));
         }
@@ -1770,7 +2345,7 @@ async fn dispatch_reserved_print_with_source(
         }
     };
 
-    record_burst_ledger_and_telemetry(
+    let ledger_ref = record_burst_ledger_and_telemetry(
         server,
         &spooler,
         actor_id,
@@ -1780,6 +2355,7 @@ async fn dispatch_reserved_print_with_source(
         template_commit_id,
         vars_sha512_hex,
         &report,
+        reprint,
     )
     .await?;
 
@@ -1793,6 +2369,7 @@ async fn dispatch_reserved_print_with_source(
             printed_by_printer: report.printed_by_printer,
             failovers: report.failovers,
             wear_alerts: report.wear_alerts,
+            ledger_ref: Some(ledger_ref),
         },
     ))
 }
@@ -1858,7 +2435,10 @@ fn record_spool_alerts_to_ledger(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal post-burst helper writes telemetry, job completion, and ledger entry"
+)]
 async fn record_burst_ledger_and_telemetry(
     server: &EdgeServer,
     spooler: &PrinterPoolSpooler,
@@ -1869,7 +2449,8 @@ async fn record_burst_ledger_and_telemetry(
     template_commit_id: Option<String>,
     vars_sha512_hex: String,
     report: &zetik_spool::BurstReport,
-) -> Result<(), EdgeError> {
+    reprint: ReprintMetadata,
+) -> Result<String, EdgeError> {
     record_spool_alerts_to_ledger(&server.inner.store, job_id, pool_id, report)?;
 
     let snapshots = spooler.snapshots().await;
@@ -1915,13 +2496,20 @@ async fn record_burst_ledger_and_telemetry(
         "printed_count".to_owned(),
         CborValue::Unsigned(u64::try_from(report.total_labels).unwrap_or(0)),
     );
-    let _ = server.inner.store.append_ledger_event(LedgerEventInput {
+    if let Some(reason) = reprint.reason {
+        print_payload.insert("reprint_reason".to_owned(), CborValue::Text(reason));
+    }
+    if let Some(operator) = reprint.operator {
+        print_payload.insert("reprint_operator".to_owned(), CborValue::Text(operator));
+    }
+    let entry = server.inner.store.append_ledger_event(LedgerEventInput {
         event_id: generate_id("evt")?,
         event_type: "PRINT_COMPLETED".to_owned(),
         job_id: Some(job_id.to_owned()),
         actor_id: actor_id.to_owned(),
         payload: print_payload,
     })?;
+    let ledger_ref = format!("sha512:{}", encode_hex(entry.entry_hash.as_bytes()));
 
     let _ = server.inner.events_tx.send(EdgeEvent::JobCompleted {
         job_id: job_id.to_owned(),
@@ -1934,7 +2522,7 @@ async fn record_burst_ledger_and_telemetry(
             printers: snapshots,
         }],
     });
-    Ok(())
+    Ok(ledger_ref)
 }
 
 async fn get_job_handler(
@@ -2024,6 +2612,27 @@ pub struct LedgerEntryView {
     pub entry_hash: String,
     /// `true` when this entry carries a composite PQC seal.
     pub sealed: bool,
+    /// Optional controlled reprint justification recorded in the CBOR payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reprint_reason: Option<String>,
+    /// Optional controlled reprint operator recorded in the CBOR payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reprint_operator: Option<String>,
+}
+
+fn extract_reprint_fields(payload_cbor: &[u8]) -> (Option<String>, Option<String>) {
+    let Ok(CborValue::Map(map)) = decode_deterministic_cbor(payload_cbor) else {
+        return (None, None);
+    };
+    let reason = match map.get("reprint_reason") {
+        Some(CborValue::Text(s)) => Some(s.clone()),
+        _ => None,
+    };
+    let operator = match map.get("reprint_operator") {
+        Some(CborValue::Text(s)) => Some(s.clone()),
+        _ => None,
+    };
+    (reason, operator)
 }
 
 async fn list_ledger_entries_handler(
@@ -2040,15 +2649,20 @@ async fn list_ledger_entries_handler(
         .read_ledger_entries(query.from_seq, bounded_limit)?;
     let views = entries
         .into_iter()
-        .map(|e| LedgerEntryView {
-            seq_no: e.seq_no,
-            event_id: e.event_id,
-            event_type: e.event_type,
-            occurred_at: e.occurred_at,
-            job_id: e.job_id,
-            actor_id: e.actor_id,
-            entry_hash: encode_hex(e.entry_hash.as_bytes()),
-            sealed: e.seal.is_some(),
+        .map(|e| {
+            let (reprint_reason, reprint_operator) = extract_reprint_fields(&e.payload_cbor);
+            LedgerEntryView {
+                seq_no: e.seq_no,
+                event_id: e.event_id,
+                event_type: e.event_type,
+                occurred_at: e.occurred_at,
+                job_id: e.job_id,
+                actor_id: e.actor_id,
+                entry_hash: encode_hex(e.entry_hash.as_bytes()),
+                sealed: e.seal.is_some(),
+                reprint_reason,
+                reprint_operator,
+            }
         })
         .collect();
     Ok(Json(views))
@@ -2334,7 +2948,7 @@ async fn events_sse_handler(
     headers: HeaderMap,
 ) -> ApiResult<Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>>> {
     let principal = server.authenticate(&headers)?;
-    principal.require_scope(ApiKeyScope::Supervise)?;
+    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
 
     let initial_pools = server.collect_pool_states().await?;
     let initial_event = EdgeEvent::PoolState {

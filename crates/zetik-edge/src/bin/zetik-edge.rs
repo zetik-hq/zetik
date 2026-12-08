@@ -20,9 +20,11 @@ use tokio::net::TcpStream;
 use zetik_assist::{AssistTlsConfig, HttpProxyConfig, RelayEndpoint};
 use zetik_crypto::{CompositeSigningKey, Ed25519TlsKey, SuiteId};
 use zetik_edge::{
-    ADMIN_SESSION_COOKIE_NAME, DEFAULT_ASSIST_SESSION_DURATION_MS, DEFAULT_FALLBACK_SCAN_INTERVAL,
-    DEFAULT_STABILITY_WINDOW, EdgeAssistRuntimeConfig, EdgeServer, EdgeServerConfig, EdgeStore,
-    EdgeStoreConfig, SystemClock, WatchedFolderConfig,
+    ADMIN_SESSION_COOKIE_NAME, CloudTunnelConfig, CloudTunnelTlsConfig,
+    DEFAULT_ASSIST_SESSION_DURATION_MS, DEFAULT_CLOUD_TUNNEL_INITIAL_BACKOFF,
+    DEFAULT_CLOUD_TUNNEL_MAX_BACKOFF, DEFAULT_FALLBACK_SCAN_INTERVAL, DEFAULT_STABILITY_WINDOW,
+    EdgeAssistRuntimeConfig, EdgeServer, EdgeServerConfig, EdgeStore, EdgeStoreConfig, SystemClock,
+    WatchedFolderConfig,
 };
 use zetik_relay::{RelayConfig, RelayServer, RelayServerHandle, RelayTlsConfig};
 
@@ -61,6 +63,11 @@ struct ServeOptions {
     relay_url: Option<String>,
     relay_ca_der: Option<PathBuf>,
     proxy_url: Option<String>,
+    node_id: Option<String>,
+    public_edge_url: Option<String>,
+    cloud_tunnel_url: Option<String>,
+    cloud_tunnel_token: Option<String>,
+    cloud_relay_public_url: Option<String>,
 }
 
 enum AssistAction {
@@ -125,6 +132,13 @@ impl Default for ServeOptions {
             relay_url: None,
             relay_ca_der: None,
             proxy_url: None,
+            node_id: None,
+            public_edge_url: None,
+            cloud_tunnel_url: None,
+            cloud_tunnel_token: std::env::var("ZETIK_CLOUD_TUNNEL_TOKEN")
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
+            cloud_relay_public_url: None,
         }
     }
 }
@@ -289,6 +303,36 @@ fn parse_serve_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, 
                         .ok_or_else(|| "missing value for --proxy-url".to_owned())?,
                 );
             }
+            "--node-id" => {
+                opts.node_id = Some(
+                    iter.next()
+                        .ok_or_else(|| "missing value for --node-id".to_owned())?,
+                );
+            }
+            "--public-edge-url" => {
+                opts.public_edge_url = Some(
+                    iter.next()
+                        .ok_or_else(|| "missing value for --public-edge-url".to_owned())?,
+                );
+            }
+            "--cloud-tunnel-url" => {
+                opts.cloud_tunnel_url = Some(
+                    iter.next()
+                        .ok_or_else(|| "missing value for --cloud-tunnel-url".to_owned())?,
+                );
+            }
+            "--cloud-tunnel-token" => {
+                opts.cloud_tunnel_token = Some(
+                    iter.next()
+                        .ok_or_else(|| "missing value for --cloud-tunnel-token".to_owned())?,
+                );
+            }
+            "--cloud-relay-public-url" => {
+                opts.cloud_relay_public_url = Some(
+                    iter.next()
+                        .ok_or_else(|| "missing value for --cloud-relay-public-url".to_owned())?,
+                );
+            }
             other => return Err(format!("unknown argument '{other}'")),
         }
     }
@@ -315,6 +359,11 @@ fn print_help() {
            --relay-url <URL>                   External zetik-relay WSS/HTTPS URL (e.g. wss://relay.zetik.io:443)\n\
            --relay-ca-der <PATH>               Optional DER root CA certificate for --relay-url\n\
            --proxy-url <URL>                   Optional corporate HTTP CONNECT proxy (e.g. http://127.0.0.1:8080)\n\
+           --node-id <ID>                      Stable edge node identifier for Pairing Keys and Cloud tunnel\n\
+           --public-edge-url <URL>             Advertised LAN base URL embedded in Pairing Keys\n\
+           --cloud-tunnel-url <URL>            Outbound Cloud relay URL (defaults to --relay-url when token is set)\n\
+           --cloud-tunnel-token <TOKEN>        Persistent node tunnel token (or set ZETIK_CLOUD_TUNNEL_TOKEN)\n\
+           --cloud-relay-public-url <URL>      Optional public HTTPS relay base URL advertised in Pairing Keys\n\
          \n\
          ASSIST OPTIONS:\n\
            --url <URL>                         Daemon base URL (default: http://127.0.0.1:4175)\n\
@@ -736,9 +785,87 @@ async fn run_serve(opts: ServeOptions) -> ExitCode {
             .map_or(DEFAULT_STABILITY_WINDOW, Duration::from_millis),
     };
 
+    let cloud_tunnel_cfg = match (
+        opts.cloud_tunnel_token.as_deref(),
+        opts.cloud_tunnel_url
+            .as_deref()
+            .or(opts.relay_url.as_deref()),
+    ) {
+        (Some(token), Some(url)) => {
+            let (host, port, tls_server_name) = match parse_relay_url(url) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    eprintln!("failed to parse cloud tunnel URL: {err}");
+                    if let Some(relay) = relay_handle {
+                        relay.shutdown().await;
+                    }
+                    return ExitCode::FAILURE;
+                }
+            };
+            let proxy = match opts.proxy_url.as_deref().map(parse_proxy_url).transpose() {
+                Ok(p) => p,
+                Err(err) => {
+                    eprintln!("failed to parse --proxy-url: {err}");
+                    if let Some(relay) = relay_handle {
+                        relay.shutdown().await;
+                    }
+                    return ExitCode::FAILURE;
+                }
+            };
+            let root_bytes = match opts.relay_ca_der.as_deref() {
+                Some(path) => match std::fs::read(path) {
+                    Ok(bytes) => vec![bytes],
+                    Err(err) => {
+                        eprintln!("failed to read --relay-ca-der {}: {err}", path.display());
+                        if let Some(relay) = relay_handle {
+                            relay.shutdown().await;
+                        }
+                        return ExitCode::FAILURE;
+                    }
+                },
+                None => Vec::new(),
+            };
+            let root_slices: Vec<&[u8]> = root_bytes.iter().map(Vec::as_slice).collect();
+            let tls_config = match CloudTunnelTlsConfig::from_root_certs_der(&root_slices) {
+                Ok(tls) => tls,
+                Err(err) => {
+                    eprintln!("failed to build cloud tunnel TLS config: {err}");
+                    if let Some(relay) = relay_handle {
+                        relay.shutdown().await;
+                    }
+                    return ExitCode::FAILURE;
+                }
+            };
+            Some(CloudTunnelConfig {
+                host,
+                port,
+                tls_server_name,
+                tls_config,
+                proxy,
+                tunnel_token: token.to_owned(),
+                public_relay_url: opts.cloud_relay_public_url.clone(),
+                initial_backoff: DEFAULT_CLOUD_TUNNEL_INITIAL_BACKOFF,
+                max_backoff: DEFAULT_CLOUD_TUNNEL_MAX_BACKOFF,
+            })
+        }
+        (Some(_), None) => {
+            eprintln!(
+                "error: --cloud-tunnel-token / ZETIK_CLOUD_TUNNEL_TOKEN requires --cloud-tunnel-url or --relay-url"
+            );
+            if let Some(relay) = relay_handle {
+                relay.shutdown().await;
+            }
+            return ExitCode::FAILURE;
+        }
+        (None, _) => None,
+    };
+
     let server_cfg = EdgeServerConfig {
         assist: assist_cfg,
         watched_folder,
+        node_id: opts.node_id,
+        public_edge_url: opts.public_edge_url,
+        cloud_tunnel: cloud_tunnel_cfg,
         ..EdgeServerConfig::default()
     };
 

@@ -44,17 +44,19 @@ impl SigningKey for DevEd25519Signer {
 
 fn print_usage() {
     println!(
-        "zetik-relay — Stateless blind HTTPS 443 relay for Zetik remote support tunnels\n\
+        "zetik-relay — Stateless blind HTTPS 443 relay for Zetik remote support & ERP cloud tunnels\n\
          \n\
          USAGE:\n\
-         \x20 zetik-relay [--bind <addr>] (--self-signed-dev | --cert-der <path> --key-der <path>)\n\
+         \x20 zetik-relay [--bind <addr>] (--self-signed-dev | --cert-der <path> --key-der <path>) [--node-token <node_id=token>]\n\
          \n\
          OPTIONS:\n\
-         \x20 --bind <addr>        TCP socket address to bind (default: {DEFAULT_BIND_ADDR})\n\
-         \x20 --cert-der <path>    Path to DER-encoded X.509 certificate\n\
-         \x20 --key-der <path>     Path to PKCS#8 DER-encoded private key\n\
-         \x20 --self-signed-dev    Generate an ephemeral self-signed localhost TLS 1.3 cert\n\
-         \x20 -h, --help           Show this help message"
+         \x20 --bind <addr>               TCP socket address to bind (default: {DEFAULT_BIND_ADDR})\n\
+         \x20 --cert-der <path>           Path to DER-encoded X.509 certificate\n\
+         \x20 --key-der <path>            Path to PKCS#8 DER-encoded private key\n\
+         \x20 --self-signed-dev           Generate an ephemeral self-signed localhost TLS 1.3 cert\n\
+         \x20 --node-token <id=token>     Register a persistent ERP node tunnel credential (repeatable;\n\
+         \x20                             also reads comma-separated entries from ZETIK_RELAY_NODE_TOKENS)\n\
+         \x20 -h, --help                  Show this help message"
     );
 }
 
@@ -63,7 +65,24 @@ struct CliArgs {
     cert_der: Option<PathBuf>,
     key_der: Option<PathBuf>,
     self_signed_dev: bool,
+    node_tokens: Vec<(String, String)>,
     show_help: bool,
+}
+
+fn parse_node_token_pair(raw: &str) -> Result<(String, String), String> {
+    let Some((node_id, token)) = raw.split_once('=') else {
+        return Err(format!(
+            "invalid --node-token `{raw}`: expected `<node_id>=<token>`"
+        ));
+    };
+    let node_id = node_id.trim();
+    let token = token.trim();
+    if node_id.is_empty() || token.is_empty() {
+        return Err(format!(
+            "invalid --node-token `{raw}`: both node_id and token must be non-empty"
+        ));
+    }
+    Ok((node_id.to_owned(), token.to_owned()))
 }
 
 fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliArgs, String> {
@@ -74,6 +93,17 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliArgs, String
     let mut cert_der = None;
     let mut key_der = None;
     let mut self_signed_dev = false;
+    let mut node_tokens = Vec::new();
+
+    if let Ok(env_tokens) = std::env::var("ZETIK_RELAY_NODE_TOKENS") {
+        for entry in env_tokens
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            node_tokens.push(parse_node_token_pair(entry)?);
+        }
+    }
 
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -83,6 +113,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliArgs, String
                     cert_der,
                     key_der,
                     self_signed_dev,
+                    node_tokens,
                     show_help: true,
                 });
             }
@@ -109,6 +140,12 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliArgs, String
             "--self-signed-dev" => {
                 self_signed_dev = true;
             }
+            "--node-token" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --node-token".to_owned())?;
+                node_tokens.push(parse_node_token_pair(&raw)?);
+            }
             other => {
                 return Err(format!("unknown argument `{other}`"));
             }
@@ -120,6 +157,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliArgs, String
         cert_der,
         key_der,
         self_signed_dev,
+        node_tokens,
         show_help: false,
     })
 }
@@ -180,6 +218,12 @@ async fn main() -> ExitCode {
     };
 
     let server = RelayServer::new(RelayConfig::default(), tls_config);
+    for (node_id, token) in &cli.node_tokens {
+        if let Err(err) = server.register_node_credential(node_id.clone(), token) {
+            eprintln!("failed to register node credential for `{node_id}`: {err}");
+            return ExitCode::FAILURE;
+        }
+    }
     let handle = match server.spawn(cli.bind).await {
         Ok(h) => h,
         Err(err) => {

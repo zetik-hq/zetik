@@ -39,6 +39,10 @@ const EXPECTED_TABLES: &[&str] = &[
     "edge_admin_sessions",
     "edge_watched_folder_rules",
     "edge_mqtt_configs",
+    // Epic 1.7 connector pairing & webhook tables (3)
+    "edge_pairing_tokens",
+    "edge_connector_secrets",
+    "edge_odoo_webhooks",
 ];
 
 /// Migration v1: canonical `00.1` schema and append-only `print_ledger` triggers.
@@ -323,6 +327,68 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_print_ledger_idempotency_key
     WHERE idempotency_key IS NOT NULL;
 ";
 
+/// Migration v6: `connector` API key scope and single-use `edge_pairing_tokens` table.
+const MIGRATION_006_CONNECTOR_SCOPE_AND_PAIRING: &str = r"
+ALTER TABLE edge_api_keys RENAME TO edge_api_keys_v2;
+
+CREATE TABLE edge_api_keys (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    key_prefix TEXT NOT NULL,
+    key_hash BLOB NOT NULL UNIQUE CHECK (length(key_hash) = 32),
+    scope TEXT NOT NULL CHECK (scope IN ('print', 'supervise', 'connector', 'admin')),
+    revoked_at TEXT,
+    expires_at TEXT,
+    last_used_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+INSERT INTO edge_api_keys (
+    id, name, key_prefix, key_hash, scope, revoked_at, expires_at, last_used_at, created_at
+)
+SELECT
+    id, name, key_prefix, key_hash, scope, revoked_at, expires_at, last_used_at, created_at
+FROM edge_api_keys_v2;
+
+DROP TABLE edge_api_keys_v2;
+
+CREATE TABLE edge_pairing_tokens (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    token_hash BLOB NOT NULL UNIQUE CHECK (length(token_hash) = 32),
+    edge_url TEXT NOT NULL,
+    relay_url TEXT,
+    node_id TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    consumed_at TEXT
+);
+
+CREATE INDEX idx_edge_pairing_tokens_expires ON edge_pairing_tokens(expires_at_ms);
+";
+
+/// Migration v7: persisted connector webhook secrets and Odoo webhook registrations.
+const MIGRATION_007_ODOO_WEBHOOKS: &str = r"
+CREATE TABLE edge_connector_secrets (
+    api_key_id TEXT PRIMARY KEY REFERENCES edge_api_keys(id) ON DELETE CASCADE,
+    webhook_secret TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE edge_odoo_webhooks (
+    id TEXT PRIMARY KEY,
+    api_key_id TEXT UNIQUE REFERENCES edge_api_keys(id) ON DELETE CASCADE,
+    callback_url TEXT NOT NULL,
+    allowed_origins_json TEXT NOT NULL DEFAULT '[]',
+    webhook_secret TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+";
+
 /// Ordered list of embedded schema migrations applied to `zetik-edge` SQLite databases.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -349,6 +415,16 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 5,
         name: "005_print_ledger_idempotency_key",
         sql: MIGRATION_005_PRINT_LEDGER_IDEMPOTENCY_KEY,
+    },
+    Migration {
+        version: 6,
+        name: "006_connector_scope_and_pairing",
+        sql: MIGRATION_006_CONNECTOR_SCOPE_AND_PAIRING,
+    },
+    Migration {
+        version: 7,
+        name: "007_odoo_webhooks_and_secrets",
+        sql: MIGRATION_007_ODOO_WEBHOOKS,
     },
 ];
 

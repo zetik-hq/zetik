@@ -163,3 +163,38 @@ jobs:
           name: playwright-report
           path: playwright-report/
           retention-days: 7
+
+  odoo-connector:
+    name: odoo-connector
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+      - name: Install Python test dependencies
+        run: python3 -m pip install --no-cache-dir pytest lxml requests
+      - name: Run Odoo Python unit, RelaxNG, and v16-v19 packaging tests
+        run: |
+          for addon in odoo_zetik_print odoo_zetik_print_delivery odoo_zetik_print_mrp odoo_zetik_print_barcode; do
+            python3 -m pytest -q "addons/${addon}/tests"/test_unit_*.py
+          done
+      - name: Run Odoo JS/OWL pure-logic tests
+        run: node --test addons/*/tests_js/*.mjs
+      - name: Build deterministic Odoo 16-19 Apps Store bundles
+        run: python3 scripts/package-odoo-addons.py --output dist/odoo-addons --versions 16,17,18,19
+
+  odoo-e2e:
+    name: odoo-e2e
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Validate Docker Compose configuration
+        run: docker compose -f docker/odoo18-e2e/docker-compose.yml config -q
+      - name: Run real Odoo 18 Docker Compose E2E DoD harness
+        run: bash scripts/test-odoo-e2e.sh

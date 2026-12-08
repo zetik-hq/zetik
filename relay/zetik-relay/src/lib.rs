@@ -5,6 +5,7 @@
 pub mod clock;
 pub mod code;
 pub mod error;
+pub mod node_tunnel;
 pub mod registry;
 pub mod server;
 
@@ -14,6 +15,8 @@ pub use clock::{ManualRelayClock, RelayClock, SystemRelayClock};
 pub use code::RendezvousCode;
 #[doc(inline)]
 pub use error::RelayError;
+#[doc(inline)]
+pub use node_tunnel::{DEFAULT_NODE_PROXY_TIMEOUT_MS, NODE_TUNNEL_TOKEN_HEADER, validate_node_id};
 #[doc(inline)]
 pub use registry::{
     DEFAULT_MAX_SESSION_DURATION_MS, HostRegistration, MAX_ATTEMPTS_PER_IP_PER_MINUTE,

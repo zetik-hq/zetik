@@ -89,6 +89,174 @@ impl CborValue {
             }
         }
     }
+
+    /// Converts this [`CborValue`] back into a [`serde_json::Value`].
+    #[must_use]
+    pub fn to_json(&self) -> JsonValue {
+        match self {
+            Self::Null => JsonValue::Null,
+            Self::Bool(b) => JsonValue::Bool(*b),
+            Self::Integer(i) => JsonValue::Number(serde_json::Number::from(*i)),
+            Self::Unsigned(u) => JsonValue::Number(serde_json::Number::from(*u)),
+            Self::Bytes(bytes) => JsonValue::Array(
+                bytes
+                    .iter()
+                    .map(|&b| JsonValue::Number(serde_json::Number::from(b)))
+                    .collect(),
+            ),
+            Self::Text(s) => JsonValue::String(s.clone()),
+            Self::Array(items) => JsonValue::Array(items.iter().map(Self::to_json).collect()),
+            Self::Map(entries) => {
+                let mut map = serde_json::Map::with_capacity(entries.len());
+                for (k, v) in entries {
+                    map.insert(k.clone(), v.to_json());
+                }
+                JsonValue::Object(map)
+            }
+        }
+    }
+}
+
+/// Maximum nesting depth permitted when decoding CBOR structures.
+///
+/// Prevents stack exhaustion from malformed or deeply nested CBOR payloads.
+const MAX_CBOR_DEPTH: usize = 64;
+
+/// Decodes an RFC 8949 CBOR payload into a [`CborValue`].
+///
+/// # Errors
+///
+/// Returns [`EdgeError::Cbor`] if the payload is truncated, malformed, exceeds
+/// maximum nesting depth, uses unsupported major/simple types, or has trailing bytes.
+pub fn decode_deterministic_cbor(bytes: &[u8]) -> Result<CborValue, EdgeError> {
+    let mut cursor = 0_usize;
+    let value = decode_value(bytes, &mut cursor, 0)?;
+    if cursor != bytes.len() {
+        return Err(EdgeError::Cbor(format!(
+            "unexpected trailing bytes in CBOR payload ({} remaining)",
+            bytes.len().saturating_sub(cursor)
+        )));
+    }
+    Ok(value)
+}
+
+fn decode_value(bytes: &[u8], cursor: &mut usize, depth: usize) -> Result<CborValue, EdgeError> {
+    if depth > MAX_CBOR_DEPTH {
+        return Err(EdgeError::Cbor(
+            "CBOR payload exceeds maximum nesting depth".to_owned(),
+        ));
+    }
+    let initial = *bytes
+        .get(*cursor)
+        .ok_or_else(|| EdgeError::Cbor("unexpected end of CBOR input".to_owned()))?;
+    *cursor += 1;
+
+    let major = initial & 0xe0;
+    let info = initial & 0x1f;
+
+    match major {
+        MAJOR_UNSIGNED => {
+            let val = decode_arg(bytes, cursor, info)?;
+            Ok(CborValue::Unsigned(val))
+        }
+        MAJOR_NEGATIVE => {
+            let arg = decode_arg(bytes, cursor, info)?;
+            let signed = -1_i128 - i128::from(arg);
+            let val = i64::try_from(signed).map_err(|_| {
+                EdgeError::Cbor(format!("negative CBOR integer {signed} overflows i64"))
+            })?;
+            Ok(CborValue::Integer(val))
+        }
+        MAJOR_BYTES => {
+            let len = decode_len(bytes, cursor, info)?;
+            let slice = take_slice(bytes, cursor, len)?;
+            Ok(CborValue::Bytes(slice.to_vec()))
+        }
+        MAJOR_TEXT => {
+            let len = decode_len(bytes, cursor, info)?;
+            let slice = take_slice(bytes, cursor, len)?;
+            let text = std::str::from_utf8(slice)
+                .map_err(|err| EdgeError::Cbor(format!("invalid UTF-8 in CBOR text: {err}")))?;
+            Ok(CborValue::Text(text.to_owned()))
+        }
+        MAJOR_ARRAY => {
+            let len = decode_len(bytes, cursor, info)?;
+            let mut items = Vec::with_capacity(len.min(1024));
+            for _ in 0..len {
+                items.push(decode_value(bytes, cursor, depth + 1)?);
+            }
+            Ok(CborValue::Array(items))
+        }
+        MAJOR_MAP => {
+            let len = decode_len(bytes, cursor, info)?;
+            let mut map = BTreeMap::new();
+            for _ in 0..len {
+                let key = match decode_value(bytes, cursor, depth + 1)? {
+                    CborValue::Text(s) => s,
+                    other => {
+                        return Err(EdgeError::Cbor(format!(
+                            "CBOR map keys must be UTF-8 text strings, got {other:?}"
+                        )));
+                    }
+                };
+                let val = decode_value(bytes, cursor, depth + 1)?;
+                map.insert(key, val);
+            }
+            Ok(CborValue::Map(map))
+        }
+        _ => match initial {
+            CBOR_FALSE => Ok(CborValue::Bool(false)),
+            CBOR_TRUE => Ok(CborValue::Bool(true)),
+            CBOR_NULL => Ok(CborValue::Null),
+            other => Err(EdgeError::Cbor(format!(
+                "unsupported CBOR initial byte 0x{other:02x}"
+            ))),
+        },
+    }
+}
+
+fn decode_arg(bytes: &[u8], cursor: &mut usize, info: u8) -> Result<u64, EdgeError> {
+    match info {
+        0..=23 => Ok(u64::from(info)),
+        0x18 => {
+            let b = take_slice(bytes, cursor, 1)?;
+            Ok(u64::from(b[0]))
+        }
+        0x19 => {
+            let b = take_slice(bytes, cursor, 2)?;
+            Ok(u64::from(u16::from_be_bytes([b[0], b[1]])))
+        }
+        0x1a => {
+            let b = take_slice(bytes, cursor, 4)?;
+            Ok(u64::from(u32::from_be_bytes([b[0], b[1], b[2], b[3]])))
+        }
+        0x1b => {
+            let b = take_slice(bytes, cursor, 8)?;
+            Ok(u64::from_be_bytes([
+                b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+            ]))
+        }
+        other => Err(EdgeError::Cbor(format!(
+            "unsupported CBOR additional info 0x{other:02x}"
+        ))),
+    }
+}
+
+fn decode_len(bytes: &[u8], cursor: &mut usize, info: u8) -> Result<usize, EdgeError> {
+    let raw = decode_arg(bytes, cursor, info)?;
+    usize::try_from(raw)
+        .map_err(|_| EdgeError::Cbor(format!("CBOR length {raw} overflows platform usize")))
+}
+
+fn take_slice<'a>(bytes: &'a [u8], cursor: &mut usize, len: usize) -> Result<&'a [u8], EdgeError> {
+    let end = cursor
+        .checked_add(len)
+        .ok_or_else(|| EdgeError::Cbor("CBOR slice offset overflow".to_owned()))?;
+    let slice = bytes
+        .get(*cursor..end)
+        .ok_or_else(|| EdgeError::Cbor("truncated CBOR payload".to_owned()))?;
+    *cursor = end;
+    Ok(slice)
 }
 
 /// Encodes `value` using RFC 8949 Section 4.2 core deterministic CBOR rules.

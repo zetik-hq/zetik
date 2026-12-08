@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Part of Zetik Print Connector for Odoo. License LGPL-3.0 or later. -->
+<odoo>
+    <record id="view_zetik_print_job_list" model="ir.ui.view">
+        <field name="name">zetik.print.job.list</field>
+        <field name="model">zetik.print.job</field>
+        <field name="arch" type="xml">
+            <list string="Zetik Print Jobs" create="0" delete="0">
+                <field name="create_date"/>
+                <field name="name"/>
+                <field name="res_model"/>
+                <field name="res_id"/>
+                <field name="pool_id"/>
+                <field name="routing_level"/>
+                <field name="total_labels"/>
+                <field name="has_failover"/>
+                <field name="is_reprint"/>
+                <field name="status" widget="badge" decoration-success="status == 'completed'" decoration-info="status == 'deduplicated'" decoration-danger="status == 'failed'"/>
+                <button name="action_retry" string="Retry" type="object" class="btn-link" invisible="status != 'failed'" groups="odoo_zetik_print.group_zetik_operator"/>
+                <button name="action_open_reprint_wizard" string="Reprint Identical" type="object" class="btn-link" invisible="status not in ('completed', 'deduplicated')" groups="odoo_zetik_print.group_zetik_supervisor"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_zetik_print_job_form" model="ir.ui.view">
+        <field name="name">zetik.print.job.form</field>
+        <field name="model">zetik.print.job</field>
+        <field name="arch" type="xml">
+            <form string="Zetik Print Job" create="0" edit="0" delete="0">
+                <header>
+                    <button name="action_retry" string="Retry (Same Idempotency-Key)" type="object" class="btn-primary" invisible="status != 'failed'" groups="odoo_zetik_print.group_zetik_operator"/>
+                    <button name="action_open_reprint_wizard" string="Reprint Identical" type="object" class="btn-secondary" invisible="status not in ('completed', 'deduplicated')" groups="odoo_zetik_print.group_zetik_supervisor"/>
+                    <field name="status" widget="statusbar" statusbar_visible="completed,deduplicated,failed"/>
+                </header>
+                <sheet>
+                    <group>
+                        <group string="Job Metadata">
+                            <field name="name"/>
+                            <field name="remote_job_id"/>
+                            <field name="idempotency_key"/>
+                            <field name="res_model"/>
+                            <field name="res_id"/>
+                            <field name="rule_id"/>
+                            <field name="requested_by_id"/>
+                        </group>
+                        <group string="Routing &amp; Execution">
+                            <field name="edge_node_id"/>
+                            <field name="pool_id"/>
+                            <field name="routing_level"/>
+                            <field name="template_id"/>
+                            <field name="template_commit_id"/>
+                            <field name="payload_format"/>
+                            <field name="total_labels"/>
+                            <field name="has_failover"/>
+                            <field name="ledger_ref"/>
+                        </group>
+                    </group>
+                    <group string="Controlled Reprint" invisible="not is_reprint">
+                        <field name="is_reprint"/>
+                        <field name="reprint_reason"/>
+                        <field name="reprint_note"/>
+                    </group>
+                    <group string="Error Details" invisible="not error_message">
+                        <field name="error_message" nolabel="1"/>
+                    </group>
+                    <group string="Failover Summary" invisible="not failover_summary">
+                        <field name="failover_summary" nolabel="1"/>
+                    </group>
+                    <group string="Printed by Printer" invisible="not printed_by_printer_json">
+                        <field name="printed_by_printer_json" nolabel="1"/>
+                    </group>
+                    <group string="Dispatched Payload">
+                        <field name="payload_json" nolabel="1"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_zetik_print_job" model="ir.actions.act_window">
+        <field name="name">Print Jobs</field>
+        <field name="res_model">zetik.print.job</field>
+        <field name="view_mode">list,form</field>
+    </record>
+</odoo>

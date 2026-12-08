@@ -10,6 +10,7 @@ import type {
   FailoverRecord,
   FieldMappingConfig,
   IssuedApiKey,
+  IssuedPairingKey,
   LedgerVerifyResponse,
   LoginAdminResponse,
   PoolOverview,
@@ -83,6 +84,7 @@ export interface EdgeApiClient {
   logoutAdmin(): Promise<void>;
   listApiKeys(): Promise<ApiKeyRecord[]>;
   createApiKey(name: string, scope: ApiKeyScope): Promise<IssuedApiKey>;
+  createPairingKey(name?: string): Promise<IssuedPairingKey>;
   rotateApiKey(id: string): Promise<IssuedApiKey>;
   revokeApiKey(id: string): Promise<void>;
   listPools(): Promise<PoolOverview[]>;
@@ -149,6 +151,11 @@ export function createEdgeApiClient(): EdgeApiClient {
       requestJson<IssuedApiKey>("/api/v1/auth/keys", {
         method: "POST",
         body: JSON.stringify({ name, scope }),
+      }),
+    createPairingKey: (name) =>
+      requestJson<IssuedPairingKey>("/api/v1/auth/pairing-keys", {
+        method: "POST",
+        body: JSON.stringify(name ? { name } : {}),
       }),
     rotateApiKey: (id) =>
       requestJson<IssuedApiKey>(`/api/v1/auth/keys/${encodeURIComponent(id)}/rotate`, {

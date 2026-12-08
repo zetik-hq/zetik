@@ -1,8 +1,8 @@
 # Zetik — Execution Progress
 
-- **Current Epic:** EPIC 1.7 — Official Odoo Connector (`odoo_zetik_print`)
-- **Last Validated Sub-task:** EPIC 1.6 — Autonomous Edge Factory Daemon (`crates/zetik-edge` SQLite WAL storage with `00.1` schema & PG 17 DDL parity, append-only chained `SHA-512` `print_ledger` with composite PQC periodic seals, Axum REST/SSE API with idempotency keys & scoped API keys, transactional Watched Folders for CSV/XML/TXT, MQTT UNS bridge, and `zetik-edge` CLI binary), HA Spooler & Virtual Thermal Printer Simulator (`crates/zetik-spool` TCP 9100 / Zebra `~HS` / SNMP simulator, < 1s automatic pool failover, `head_odometer_mm` Amber 80% / Red 95% wear tracking), Zero-SSH Tele-Maintenance (`crates/zetik-assist` + stateless `relay/zetik-relay` over TLS 1.3 `X25519MLKEM768` WSS/Yamux with `ZTK-XXX-YYY` ephemeral codes, Level 1/2 RPC & Kill Switch), embedded Fleet Supervision Cockpit (`apps/edge-ui` Screen 4 via `rust-embed`), and air-gap Playwright E2E suite (`pnpm test:e2e` green with 0 external requests)
-- **Immediate Next Action:** Begin EPIC 1.7 (`odoo_zetik_print` Python/OWL module for Odoo 17/18 with v16/v19 adapters, 1-click `zetik-edge` pairing, 5 warehouse/manufacturing workflows, and no-code visual field mapper)
+- **Current Epic:** EPIC 2.1 — Touch Application (`Zetik Station`) & Certified Scales (Milestone 1 Complete)
+- **Last Validated Sub-task:** EPIC 1.7 — Official Odoo Connector (`odoo_zetik_print` + optional `odoo_zetik_print_delivery`, `odoo_zetik_print_mrp`, `odoo_zetik_print_barcode` `LGPL-3` addons; `zetik-edge` connector API with real `zetik-render`/`zetik-backends` thermal rendering, 203/300/600 dpi PNG preview, schema introspection, 1-click Pairing Keys, SSCC-18 allocation, virtual scale contract, and HMAC-SHA256 webhooks; persistent outbound Cloud tunnel in `zetik-relay` + `zetik-edge`; OWL visual field mapper + LAN browser fallback; deterministic Odoo v16–v19 Apps Store packager with RelaxNG validation; and real Odoo 18 Docker Compose E2E DoD harness passing in 24s clean install with SSCC-18 pallet label dispatch, Chatter badge, controlled reprint, and verified `print_ledger`)
+- **Immediate Next Action:** Begin Milestone 2 / EPIC 2.1 (`apps/station` industrial dark-mode glove-friendly touch UI and certified scale drivers)
 
 ---
 
@@ -46,10 +46,10 @@
 - [x] Implement `zetik-assist` Level 1 & 2 + stateless `zetik-relay`: `ZTK-XXX-YYY` ephemeral code, outbound HTTPS 443 PQC WSS/Yamux tunnel, active banner, and Kill Switch.
 
 ### EPIC 1.7 — Official Odoo Connector (`odoo_zetik_print`)
-- [ ] Build Python/OWL module targeting Odoo 17/18 (with v16/v19 adapters) for Community & Enterprise.
-- [ ] Implement 1-click pairing with `zetik-edge` (LAN direct + outbound channel for Odoo.sh/Cloud).
-- [ ] Integrate 5 workflows: `stock.picking`, `stock_barcode`, `mrp.workorder`, `stock.quant.package` (SSCC + EDI), and real-time Chatter audit trail.
-- [ ] Build no-code visual field mapper with live thermal preview.
+- [x] Build Python/OWL module targeting Odoo 17/18 (with v16/v19 adapters) for Community & Enterprise.
+- [x] Implement 1-click pairing with `zetik-edge` (LAN direct + outbound channel for Odoo.sh/Cloud).
+- [x] Integrate 5 workflows: `stock.picking`, `stock_barcode`, `mrp.workorder`, `stock.quant.package` (SSCC + EDI), and real-time Chatter audit trail.
+- [x] Build no-code visual field mapper with live thermal preview.
 
 ---
 

@@ -10,6 +10,7 @@ mod audit;
 mod content_hash;
 mod envelope;
 mod error;
+mod hmac;
 mod password;
 mod signature;
 mod suite;
@@ -33,6 +34,8 @@ pub use envelope::{
 };
 #[doc(inline)]
 pub use error::CryptoError;
+#[doc(inline)]
+pub use hmac::{HMAC_SHA256_LEN, compute_hmac_sha256, verify_hmac_sha256};
 #[doc(inline)]
 pub use password::{hash_password, verify_password};
 #[doc(inline)]

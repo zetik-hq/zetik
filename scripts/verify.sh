@@ -106,7 +106,25 @@ else
   bash scripts/check-airgap-bundles.sh
 fi
 
-echo "==> 9/9 Workflow trigger & secret-scan guards"
+echo "==> 9/10 Odoo connector unit, JS/OWL, and v16-v19 packaging/RelaxNG checks"
+for addon in odoo_zetik_print odoo_zetik_print_delivery odoo_zetik_print_mrp odoo_zetik_print_barcode; do
+  if [ -d "addons/${addon}/tests" ]; then
+    echo "    Python unit tests: ${addon}"
+    if command -v pytest >/dev/null 2>&1; then
+      python3 -m pytest -q "addons/${addon}/tests"/test_unit_*.py
+    else
+      python3 -m unittest discover -s "addons/${addon}/tests" -p "test_unit_*.py" -v
+    fi
+  fi
+done
+if command -v node >/dev/null 2>&1; then
+  echo "    JS/OWL pure-logic tests (node --test)"
+  node --test addons/*/tests_js/*.mjs
+else
+  echo "    Note: node not installed; skipping addons/*/tests_js/*.mjs"
+fi
+
+echo "==> 10/10 Workflow trigger & secret-scan guards"
 if grep -rnE '^[[:space:]]*pull_request_target:' .github/workflows/; then
   echo "ERROR: pull_request_target trigger is disallowed in .github/workflows/" >&2
   exit 1

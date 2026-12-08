@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Part of Zetik Print Connector for Odoo. License LGPL-3.0 or later. -->
+<odoo>
+    <record id="view_zetik_edge_node_list" model="ir.ui.view">
+        <field name="name">zetik.edge.node.list</field>
+        <field name="model">zetik.edge.node</field>
+        <field name="arch" type="xml">
+            <list string="Zetik Edge Nodes">
+                <field name="name"/>
+                <field name="node_id"/>
+                <field name="connection_mode"/>
+                <field name="edge_url"/>
+                <field name="status" widget="badge" decoration-success="status == 'online'" decoration-warning="status == 'unpaired'" decoration-danger="status in ('offline', 'error')"/>
+                <field name="last_sync_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_zetik_edge_node_form" model="ir.ui.view">
+        <field name="name">zetik.edge.node.form</field>
+        <field name="model">zetik.edge.node</field>
+        <field name="arch" type="xml">
+            <form string="Zetik Edge Node">
+                <header>
+                    <button name="action_pair" string="Pair Edge Node (1-Click)" type="object" class="btn-primary" groups="odoo_zetik_print.group_zetik_admin"/>
+                    <button name="action_sync_all" string="Sync Pools &amp; Templates" type="object" class="btn-secondary" groups="odoo_zetik_print.group_zetik_admin" invisible="status == 'unpaired'"/>
+                    <button name="action_register_webhook" string="Register Odoo Webhook" type="object" class="btn-secondary" groups="odoo_zetik_print.group_zetik_admin" invisible="status == 'unpaired'"/>
+                    <field name="status" widget="statusbar" statusbar_visible="unpaired,online,offline,error"/>
+                </header>
+                <sheet>
+                    <div class="oe_title">
+                        <h1>
+                            <field name="name" placeholder="e.g., Warehouse North Dock Edge"/>
+                        </h1>
+                    </div>
+                    <group>
+                        <group string="1-Click Pairing" groups="odoo_zetik_print.group_zetik_admin">
+                            <field name="pairing_key_input" password="True" placeholder="Paste ztk_pair_... key from zetik-edge"/>
+                            <field name="api_key" password="True"/>
+                            <field name="api_key_id"/>
+                            <field name="webhook_secret" password="True"/>
+                        </group>
+                        <group string="Connection">
+                            <field name="node_id"/>
+                            <field name="connection_mode"/>
+                            <field name="edge_url" placeholder="http://192.168.10.25:4175"/>
+                            <field name="relay_url" invisible="connection_mode != 'cloud_relay'" placeholder="https://relay.zetik.example"/>
+                            <field name="station_url" placeholder="http://192.168.10.25:4175"/>
+                            <field name="verify_tls"/>
+                            <field name="sscc_pool_id"/>
+                            <field name="sscc_extension_digit"/>
+                            <field name="sscc_company_prefix"/>
+                            <field name="last_sync_at"/>
+                        </group>
+                    </group>
+                    <group string="Last Error" invisible="not last_error">
+                        <field name="last_error" nolabel="1"/>
+                    </group>
+                    <notebook>
+                        <page string="Printer Pools" name="pools">
+                            <field name="pool_ids" readonly="1">
+                                <list>
+                                    <field name="name"/>
+                                    <field name="pool_id"/>
+                                    <field name="health_status" widget="badge" decoration-success="health_status == 'ready'" decoration-warning="health_status == 'degraded'" decoration-danger="health_status == 'offline'"/>
+                                    <field name="primary_printer"/>
+                                    <field name="standby_printers"/>
+                                    <field name="wear_alert_active"/>
+                                </list>
+                            </field>
+                        </page>
+                        <page string="Approved Templates" name="templates">
+                            <field name="template_ids" readonly="1">
+                                <list>
+                                    <field name="name"/>
+                                    <field name="template_id"/>
+                                    <field name="active_commit_id"/>
+                                    <field name="default_dpi"/>
+                                    <field name="last_sync_at"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+                <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_zetik_edge_node" model="ir.actions.act_window">
+        <field name="name">Edge Nodes</field>
+        <field name="res_model">zetik.edge.node</field>
+        <field name="view_mode">list,form</field>
+    </record>
+</odoo>

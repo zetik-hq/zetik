@@ -6,6 +6,7 @@ pub mod assist;
 pub mod auth;
 pub mod cbor;
 pub mod clock;
+pub mod cloud_tunnel;
 pub mod entitlement;
 pub mod error;
 pub mod events;
@@ -13,11 +14,16 @@ pub mod ledger;
 pub mod migrations;
 pub mod models;
 pub mod mqtt;
+pub mod pairing;
+pub mod render_pipeline;
+pub mod scale;
 pub mod server;
+pub mod sscc;
 pub mod store;
 mod store_ops;
 mod ui_assets;
 pub mod watched_folder;
+pub mod webhook;
 
 #[doc(inline)]
 pub use assist::{
@@ -31,9 +37,14 @@ pub use auth::{
     CachedApiKey, DEFAULT_ADMIN_SESSION_TTL_MS,
 };
 #[doc(inline)]
-pub use cbor::{CborValue, encode_deterministic_cbor};
+pub use cbor::{CborValue, decode_deterministic_cbor, encode_deterministic_cbor};
 #[doc(inline)]
 pub use clock::{Clock, ManualClock, SystemClock, format_unix_ms_rfc3339};
+#[doc(inline)]
+pub use cloud_tunnel::{
+    CloudTunnelConfig, CloudTunnelStatus, CloudTunnelTlsConfig,
+    DEFAULT_CLOUD_TUNNEL_INITIAL_BACKOFF, DEFAULT_CLOUD_TUNNEL_MAX_BACKOFF,
+};
 #[doc(inline)]
 pub use entitlement::{CommunityEntitlementProvider, EdgeCapability, EntitlementProvider};
 #[doc(inline)]
@@ -67,10 +78,30 @@ pub use mqtt::{
     subscription_filter_from_template,
 };
 #[doc(inline)]
+pub use pairing::{
+    DEFAULT_PAIRING_KEY_TTL_MS, IssuedPairingKey, MAX_PAIRING_KEY_TTL_MS, PAIRING_KEY_PREFIX,
+    PairExchangeResponse, PairingPayload, WEBHOOK_SECRET_PREFIX, decode_pairing_key,
+    encode_pairing_key,
+};
+#[doc(inline)]
+pub use render_pipeline::{
+    PreviewDiagnostic, PreviewResponse, SUPPORTED_THERMAL_DPI, TemplateCanvasSchema,
+    TemplateSchemaResponse, TemplateVariableSchema, decode_label_document,
+};
+#[doc(inline)]
+pub use scale::{
+    SCALE_WEIGHT_UNIT, ScaleWeightSnapshot, VirtualScaleReading, read_virtual_scale_weight,
+};
+#[doc(inline)]
 pub use server::{
     AuthStatusResponse, EdgeEventSubscription, EdgePrintRequest, EdgeServer, EdgeServerConfig,
     EdgeServerHandle, EdgeSubscriptionError, LedgerEntryView, LedgerVerifyResponse, PoolOverview,
     PrintJobResponse,
+};
+#[doc(inline)]
+pub use sscc::{
+    DEFAULT_SSCC_COMPANY_PREFIX, DEFAULT_SSCC_LEASE_BLOCK_SIZE, DEFAULT_SSCC_POOL_ID,
+    MAX_SSCC_ALLOCATE_QUANTITY, SsccAllocateRequest, SsccAllocateResponse, validate_caller_sscc,
 };
 #[doc(inline)]
 pub use store::{EdgeStore, EdgeStoreConfig};
@@ -79,4 +110,11 @@ pub use watched_folder::{
     DEFAULT_FALLBACK_SCAN_INTERVAL, DEFAULT_STABILITY_WINDOW, SamplePreviewRequest,
     SamplePreviewResult, WatchedFolderConfig, WatchedFolderErrorSidecar, WatchedFolderHandle,
     derive_row_idempotency_key, preview_sample_file,
+};
+#[doc(inline)]
+pub use webhook::{
+    DEFAULT_WEBHOOK_MAX_ATTEMPTS, DEFAULT_WEBHOOK_RETRY_BACKOFF, DEFAULT_WEBHOOK_TIMEOUT,
+    OdooWebhookConfigResponse, OdooWebhookPayload, UpsertOdooWebhookRequest,
+    WEBHOOK_DELIVERY_HEADER, WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER,
+    WEBHOOK_SUBSCRIBED_EVENTS, WEBHOOK_TIMESTAMP_HEADER, sign_webhook_payload,
 };

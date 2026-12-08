@@ -167,6 +167,15 @@ function createMockClient(
       apiKeys.push(record);
       return { api_key: "ztk_test_created_value", record };
     }),
+    createPairingKey: vi.fn(async () => ({
+      id: "pair-1",
+      pairing_key: "ztk_pair_eyJlZGdlX3VybCI6Imh0dHA6Ly8xMjcuMC4wLjE6NDE3NSJ9",
+      node_id: "edge-test01",
+      edge_url: "http://127.0.0.1:4175",
+      relay_url: null,
+      expires_at: "2026-12-08T09:15:00Z",
+      expires_at_ms: 1_765_185_300_000,
+    })),
     rotateApiKey: vi.fn(async (id) => ({
       api_key: "ztk_rotated_secret",
       record: apiKeys[0] ?? {
@@ -488,5 +497,22 @@ describe("EdgeCockpitApp (Screen 4)", () => {
     const secretBanner = await screen.findByTestId("issued-api-key-banner");
     expect(secretBanner).toHaveTextContent("ztk_test_created_value");
     expect(client.createApiKey).toHaveBeenCalledWith("erp-dock-1", "print");
+  });
+
+  it("generates a 1-click single-use pairing key for Odoo connectors", async () => {
+    const user = userEvent.setup();
+    const { client } = createMockClient();
+    render(<EdgeCockpitApp apiClient={client} />);
+
+    await screen.findByText("Dock 1");
+    await user.click(screen.getByTestId("tab-api-keys"));
+
+    await user.click(screen.getByTestId("generate-pairing-key-btn"));
+
+    const pairingBanner = await screen.findByTestId("issued-pairing-key-banner");
+    expect(pairingBanner).toHaveTextContent(
+      "ztk_pair_eyJlZGdlX3VybCI6Imh0dHA6Ly8xMjcuMC4wLjE6NDE3NSJ9",
+    );
+    expect(client.createPairingKey).toHaveBeenCalledWith("odoo-connector");
   });
 });
