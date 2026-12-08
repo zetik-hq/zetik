@@ -13,6 +13,7 @@ use tracing::{Level, event};
 
 use crate::error::SpoolError;
 use crate::protocol::{FaultKind, HostStatus};
+use crate::sim_rfid::{RfidCommands, SimulatedTag, read_back_reply, simulated_tid};
 use crate::snmp::{
     OID_HR_PRINTER_ERROR_STATE, OID_HR_PRINTER_STATUS, OID_PRT_CONSOLE_DISPLAY,
     OID_PRT_MARKER_LIFE_COUNT, OID_SYS_DESCR, SnmpValue, decode_get_request, encode_get_response,
@@ -34,6 +35,12 @@ pub struct VirtualPrinterConfig {
     pub snmp_bind: SocketAddr,
     /// Optional socket address for the local HTTP fault-injection server.
     pub http_control_bind: Option<SocketAddr>,
+    /// Seed of the deterministic TIDs reported by the simulated RFID encoder.
+    ///
+    /// The `n`-th encoded tag (zero-based) reports TID `E2801160` followed by
+    /// `seed + n` as eight uppercase hex digits.
+    #[serde(default)]
+    pub rfid_tid_seed: u32,
 }
 
 impl VirtualPrinterConfig {
@@ -45,7 +52,15 @@ impl VirtualPrinterConfig {
             tcp_bind: DEFAULT_TCP_BIND,
             snmp_bind: DEFAULT_SNMP_BIND,
             http_control_bind: None,
+            rfid_tid_seed: 0,
         }
+    }
+
+    /// Sets the seed of the simulated RFID chip TIDs.
+    #[must_use]
+    pub const fn with_rfid_tid_seed(mut self, seed: u32) -> Self {
+        self.rfid_tid_seed = seed;
+        self
     }
 
     /// Overrides the TCP 9100 bind address.
@@ -77,17 +92,47 @@ struct PrinterState {
     scheduled_fault: Option<(u64, FaultKind)>,
     printed_labels: Vec<Vec<u8>>,
     unprinted_in_batch: u32,
+    rfid_tid_seed: u32,
+    encoded_tags: Vec<SimulatedTag>,
+}
+
+/// Result of processing one label payload on a TCP 9100 connection.
+#[derive(Debug, Default)]
+struct LabelOutcome {
+    /// Drop the TCP connection immediately (`Disconnect`).
+    drop_connection: bool,
+    /// Bytes sent back to the host, such as `^HV` read-back lines.
+    reply: Vec<u8>,
 }
 
 impl PrinterState {
-    fn new(name: String) -> Self {
+    fn new(name: String, rfid_tid_seed: u32) -> Self {
         Self {
             name,
             active_fault: None,
             scheduled_fault: None,
             printed_labels: Vec::new(),
             unprinted_in_batch: 0,
+            rfid_tid_seed,
+            encoded_tags: Vec::new(),
         }
+    }
+
+    /// Encodes the label's `^RFW` EPC into a new simulated tag and builds the `^HV` reply.
+    ///
+    /// Faults that will hit RFID encoding (dead chip, weak write, read mismatch)
+    /// hook in here once the matching [`FaultKind`] variants exist.
+    fn encode_rfid(&mut self, label: &[u8]) -> Vec<u8> {
+        let Some(commands) = RfidCommands::parse(label) else {
+            return Vec::new();
+        };
+        let tag = SimulatedTag {
+            epc_hex: commands.epc_hex.clone(),
+            tid_hex: simulated_tid(self.rfid_tid_seed, self.encoded_tags.len()),
+        };
+        let reply = read_back_reply(&commands, &tag);
+        self.encoded_tags.push(tag);
+        reply
     }
 
     fn host_status(&self) -> HostStatus {
@@ -132,8 +177,9 @@ impl PrinterState {
 
     /// Processes a single incoming label payload.
     ///
-    /// Returns `true` if the TCP connection should be dropped immediately (`Disconnect`).
-    fn process_label(&mut self, payload: Vec<u8>) -> bool {
+    /// A printed label carrying `^RFW` is encoded into a simulated tag; its
+    /// `^HV` read-back is returned as reply bytes.
+    fn process_label(&mut self, payload: Vec<u8>) -> LabelOutcome {
         let next_index = u64::try_from(self.printed_labels.len()).unwrap_or(u64::MAX);
 
         if let Some((target_index, fault)) = self.scheduled_fault
@@ -144,14 +190,21 @@ impl PrinterState {
         }
 
         match self.active_fault {
-            Some(FaultKind::Disconnect) => true,
+            Some(FaultKind::Disconnect) => LabelOutcome {
+                drop_connection: true,
+                reply: Vec::new(),
+            },
             Some(_) => {
                 self.unprinted_in_batch = self.unprinted_in_batch.saturating_add(1);
-                false
+                LabelOutcome::default()
             }
             None => {
+                let reply = self.encode_rfid(&payload);
                 self.printed_labels.push(payload);
-                false
+                LabelOutcome {
+                    drop_connection: false,
+                    reply,
+                }
             }
         }
     }
@@ -182,7 +235,10 @@ impl VirtualPrinter {
             None => None,
         };
 
-        let state = Arc::new(Mutex::new(PrinterState::new(config.name.clone())));
+        let state = Arc::new(Mutex::new(PrinterState::new(
+            config.name.clone(),
+            config.rfid_tid_seed,
+        )));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let tcp_state = Arc::clone(&state);
@@ -288,6 +344,12 @@ impl VirtualPrinterHandle {
     pub async fn printed_count(&self) -> u64 {
         let st = self.state.lock().await;
         u64::try_from(st.printed_labels.len()).unwrap_or(u64::MAX)
+    }
+
+    /// Returns every tag written by the simulated RFID encoder, in encoding order.
+    pub async fn encoded_tags(&self) -> Vec<SimulatedTag> {
+        let st = self.state.lock().await;
+        st.encoded_tags.clone()
     }
 
     /// Returns the current Zebra `~HS` host status snapshot.
@@ -412,11 +474,11 @@ async fn process_tcp_buffer(
                 return false; // Wait for remainder of ZPL format.
             };
             let label: Vec<u8> = pending.drain(..end_pos + 3).collect();
-            let should_drop = {
+            let outcome = {
                 let mut st = state.lock().await;
                 st.process_label(label)
             };
-            if should_drop {
+            if outcome.drop_connection || !write_reply(stream, &outcome.reply).await {
                 return true;
             }
             continue;
@@ -426,11 +488,11 @@ async fn process_tcp_buffer(
         if let Some(hs_pos) = find_subslice(pending, b"~HS") {
             let label: Vec<u8> = pending.drain(..hs_pos).collect();
             if !label.is_empty() {
-                let should_drop = {
+                let outcome = {
                     let mut st = state.lock().await;
                     st.process_label(label)
                 };
-                if should_drop {
+                if outcome.drop_connection || !write_reply(stream, &outcome.reply).await {
                     return true;
                 }
             }
@@ -440,6 +502,14 @@ async fn process_tcp_buffer(
         // Incomplete non-ZPL payload waiting for trailing `~HS` or more bytes.
         return false;
     }
+}
+
+/// Writes `reply` to the host; returns `false` when the socket failed.
+async fn write_reply(stream: &mut TcpStream, reply: &[u8]) -> bool {
+    if reply.is_empty() {
+        return true;
+    }
+    stream.write_all(reply).await.is_ok() && stream.flush().await.is_ok()
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -598,6 +668,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<Mutex<PrinterS
             st.scheduled_fault = None;
             st.unprinted_in_batch = 0;
             st.printed_labels.clear();
+            st.encoded_tags.clear();
             ("200 OK", serde_json::json!({ "ok": true }).to_string())
         }
         _ => (

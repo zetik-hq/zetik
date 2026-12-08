@@ -934,6 +934,7 @@ impl EdgeServer {
                 ),
                 height_um: request.height_um,
                 gap_um: request.gap_um,
+                rfid_read_back: false,
             });
         }
 
@@ -1003,6 +1004,7 @@ impl EdgeServer {
                 payload: render_label_payload(template_commit_id.as_deref(), idx, &variables, None),
                 height_um,
                 gap_um,
+                rfid_read_back: false,
             });
         }
 
@@ -2626,6 +2628,7 @@ fn build_label_unit(
             payload: raw.as_bytes().to_vec(),
             height_um: default_height_um,
             gap_um: default_gap_um,
+            rfid_read_back: false,
         });
     }
     if let Some(label_doc) = doc {
@@ -2636,6 +2639,7 @@ fn build_label_unit(
             payload: compiled.payload,
             height_um: compiled.height_um,
             gap_um: compiled.gap_um,
+            rfid_read_back: false,
         });
     }
     Ok(LabelUnit {
@@ -2644,6 +2648,7 @@ fn build_label_unit(
         payload: render_label_payload(commit_id, seq, variables, None),
         height_um: default_height_um,
         gap_um: default_gap_um,
+        rfid_read_back: false,
     })
 }
 

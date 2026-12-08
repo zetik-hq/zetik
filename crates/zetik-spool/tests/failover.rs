@@ -31,6 +31,7 @@ fn make_zpl_burst(count: usize, height_um: i64, gap_um: i64) -> Vec<LabelUnit> {
                 payload: format!("^XA^FO20,20^FDSSCC-{seq:06}^FS^XZ").into_bytes(),
                 height_um,
                 gap_um,
+                rfid_read_back: false,
             }
         })
         .collect()
@@ -297,6 +298,18 @@ async fn load_balanced_pool_distributes_and_fails_over_on_fault() {
     p2.shutdown().await;
 }
 
+/// Builds an 18 mm label with a 2 mm gap for the multi-format wear test.
+fn format_label(sequence: u64, format: PayloadFormat, payload: Vec<u8>) -> LabelUnit {
+    LabelUnit {
+        sequence,
+        format,
+        payload,
+        height_um: 18_000,
+        gap_um: 2_000,
+        rfid_read_back: false,
+    }
+}
+
 #[tokio::test]
 async fn supports_all_payload_formats_wear_alerts_and_transport_abstractions() {
     let p1 = VirtualPrinter::spawn(
@@ -321,41 +334,11 @@ async fn supports_all_payload_formats_wear_alerts_and_transport_abstractions() {
     let mut rx = spooler.subscribe();
 
     let labels = vec![
-        LabelUnit {
-            sequence: 0,
-            format: PayloadFormat::Zpl2,
-            payload: b"^XA^FDZPL^FS^XZ".to_vec(),
-            height_um: 18_000,
-            gap_um: 2_000,
-        },
-        LabelUnit {
-            sequence: 1,
-            format: PayloadFormat::Tspl2,
-            payload: b"SIZE 100 mm,50 mm\r\nCLS\r\nPRINT 1\r\n".to_vec(),
-            height_um: 18_000,
-            gap_um: 2_000,
-        },
-        LabelUnit {
-            sequence: 2,
-            format: PayloadFormat::Sbpl,
-            payload: b"\x1bA\x1bH0050\x1bV0050\x1bL0101\x1bXMHELLO\x1bQ1\x1bZ".to_vec(),
-            height_um: 18_000,
-            gap_um: 2_000,
-        },
-        LabelUnit {
-            sequence: 3,
-            format: PayloadFormat::Dpl,
-            payload: b"\x02L\r\nD11\r\n121100000100010HELLO\r\nE\r\n".to_vec(),
-            height_um: 18_000,
-            gap_um: 2_000,
-        },
-        LabelUnit {
-            sequence: 4,
-            format: PayloadFormat::Pdf,
-            payload: b"%PDF-1.7\n%%EOF\n".to_vec(),
-            height_um: 18_000,
-            gap_um: 2_000,
-        },
+        format_label(0, PayloadFormat::Zpl2, b"^XA^FDZPL^FS^XZ".to_vec()),
+        format_label(1, PayloadFormat::Tspl2, b"SIZE 100 mm,50 mm\r\nCLS\r\nPRINT 1\r\n".to_vec()),
+        format_label(2, PayloadFormat::Sbpl, b"\x1bA\x1bH0050\x1bV0050\x1bL0101\x1bXMHELLO\x1bQ1\x1bZ".to_vec()),
+        format_label(3, PayloadFormat::Dpl, b"\x02L\r\nD11\r\n121100000100010HELLO\r\nE\r\n".to_vec()),
+        format_label(4, PayloadFormat::Pdf, b"%PDF-1.7\n%%EOF\n".to_vec()),
     ];
 
     let report = spooler

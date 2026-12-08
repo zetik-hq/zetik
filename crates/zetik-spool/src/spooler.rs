@@ -14,7 +14,7 @@ use tracing::{Level, event};
 use crate::error::SpoolError;
 use crate::odometer::{HeadOdometer, WearAlertLevel, WearThresholds};
 use crate::snmp::{SnmpStatus, query_snmp_status};
-use crate::transport::{PayloadFormat, Tcp9100Connection, TransportKind};
+use crate::transport::{PayloadFormat, ProbeReply, Tcp9100Connection, TransportKind};
 
 /// Default `SNMPv2c` community string used for Printer-MIB health polling.
 const DEFAULT_SNMP_COMMUNITY: &str = "public";
@@ -207,7 +207,50 @@ pub struct LabelUnit {
     pub height_um: i64,
     /// Inter-label gap in integer micrometers (`canvas.gap_um`).
     pub gap_um: i64,
+    /// Whether `payload` asks the printer for an EPC/TID `^HV` read-back.
+    ///
+    /// Read-back lines are matched to such labels in print order and reported in
+    /// [`BurstReport::rfid_read_backs`].
+    #[serde(default)]
+    pub rfid_read_back: bool,
 }
+
+/// EPC and TID that a printer read back from an encoded UHF tag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RfidReadBack {
+    /// EPC bank contents read back after the write, as uppercase hex.
+    pub epc_hex: String,
+    /// Factory TID of the chip as uppercase hex, when the printer returned it.
+    pub tid_hex: Option<String>,
+}
+
+impl RfidReadBack {
+    /// Groups `EPC:` and `TID:` read-back lines into one entry per tag.
+    ///
+    /// Each `EPC:` line opens a tag; a following `TID:` line completes it.
+    /// Unrelated lines are ignored.
+    fn parse_lines(lines: &[String]) -> Vec<Self> {
+        let mut tags: Vec<Self> = Vec::new();
+        for line in lines {
+            if let Some(epc) = line.strip_prefix("EPC:") {
+                tags.push(Self {
+                    epc_hex: epc.trim().to_ascii_uppercase(),
+                    tid_hex: None,
+                });
+            } else if let Some(tid) = line.strip_prefix("TID:")
+                && let Some(last) = tags.last_mut()
+                && last.tid_hex.is_none()
+            {
+                last.tid_hex = Some(tid.trim().to_ascii_uppercase());
+            }
+        }
+        tags
+    }
+}
+
+/// Lines a printer sends back per RFID label: one `EPC:` and one `TID:` line.
+const READ_BACK_LINES_PER_LABEL: usize = 2;
 
 /// Record of an automatic failover transition executed during a burst.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -338,6 +381,10 @@ pub struct BurstReport {
     pub failovers: Vec<FailoverRecord>,
     /// Preventive wear alerts emitted during the burst.
     pub wear_alerts: Vec<WearAlert>,
+    /// RFID read-back per label sequence, for labels flagged `rfid_read_back`.
+    ///
+    /// A printed RFID label without an entry got no read-back from the printer.
+    pub rfid_read_backs: BTreeMap<u64, RfidReadBack>,
     /// End-to-end wall-clock duration of the burst.
     pub elapsed: Duration,
 }
@@ -645,6 +692,7 @@ impl PrinterPoolSpooler {
         let mut printed_by_printer: BTreeMap<String, usize> = BTreeMap::new();
         let mut failovers = Vec::new();
         let mut wear_alerts = Vec::new();
+        let mut rfid_read_backs: BTreeMap<u64, RfidReadBack> = BTreeMap::new();
         let mut cursor = 0usize;
         let mut pending_failover: Option<PendingFailover> = None;
 
@@ -691,13 +739,34 @@ impl PrinterPoolSpooler {
             }
 
             let wire = concat_window_payload(window);
+            let expected_read_back_lines = window
+                .iter()
+                .filter(|label| label.rfid_read_back)
+                .count()
+                .saturating_mul(READ_BACK_LINES_PER_LABEL);
             let probe_result = send_window(
                 &mut st.printers[printer_idx],
                 &wire,
+                expected_read_back_lines,
                 self.config.tcp_timeout,
                 self.config.probe_timeout,
             )
             .await;
+            let probe_result = probe_result.map(|reply| {
+                let printed = if reply.status.is_healthy() {
+                    window.len()
+                } else {
+                    window
+                        .len()
+                        .saturating_sub(unprinted_in_window(&reply.status, window.len()))
+                };
+                assign_read_backs(
+                    &window[..printed],
+                    &reply.read_back_lines,
+                    &mut rfid_read_backs,
+                );
+                reply.status
+            });
 
             match probe_result {
                 Ok(status) if status.is_healthy() => {
@@ -712,10 +781,9 @@ impl PrinterPoolSpooler {
                 }
                 Ok(status) => {
                     let reason = status.fault_reason().unwrap_or("hardware_fault").to_owned();
-                    let unprinted = usize::try_from(status.labels_remaining_in_batch)
-                        .unwrap_or(window.len())
-                        .clamp(1, window.len());
-                    let succeeded = window.len().saturating_sub(unprinted);
+                    let succeeded = window
+                        .len()
+                        .saturating_sub(unprinted_in_window(&status, window.len()));
 
                     if succeeded > 0 {
                         record_printed_labels(
@@ -757,6 +825,7 @@ impl PrinterPoolSpooler {
             printed_by_printer,
             failovers,
             wear_alerts,
+            rfid_read_backs,
             elapsed: burst_start.elapsed(),
         })
     }
@@ -806,14 +875,41 @@ async fn probe_snmp_fault(printer: &ManagedPrinter, timeout: Duration) -> Option
         .fault_reason()
 }
 
+/// Number of labels of a faulted window that the printer did not print (at least one).
+fn unprinted_in_window(status: &crate::protocol::HostStatus, window_len: usize) -> usize {
+    usize::try_from(status.labels_remaining_in_batch)
+        .unwrap_or(window_len)
+        .clamp(1, window_len)
+}
+
+/// Matches read-back lines, in order, to the printed labels flagged `rfid_read_back`.
+///
+/// The seam for per-label RFID outcomes: a flagged label left without a
+/// read-back stays absent from `read_backs`.
+fn assign_read_backs(
+    printed: &[LabelUnit],
+    lines: &[String],
+    read_backs: &mut BTreeMap<u64, RfidReadBack>,
+) {
+    let tags = RfidReadBack::parse_lines(lines);
+    let flagged = printed.iter().filter(|label| label.rfid_read_back);
+    for (label, tag) in flagged.zip(tags) {
+        read_backs.insert(label.sequence, tag);
+    }
+}
+
 async fn send_window(
     printer: &mut ManagedPrinter,
     wire: &[u8],
+    expected_read_back_lines: usize,
     tcp_timeout: Duration,
     probe_timeout: Duration,
-) -> Result<crate::protocol::HostStatus, SpoolError> {
+) -> Result<ProbeReply, SpoolError> {
     match printer.connection.as_mut() {
-        Some(conn) => conn.send_and_probe(wire, tcp_timeout, probe_timeout).await,
+        Some(conn) => {
+            conn.send_and_probe(wire, expected_read_back_lines, tcp_timeout, probe_timeout)
+                .await
+        }
         None => Err(SpoolError::Protocol(
             "missing active TCP connection".to_owned(),
         )),
