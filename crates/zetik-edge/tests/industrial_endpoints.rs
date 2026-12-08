@@ -1222,6 +1222,7 @@ fn edge_event_contract_fixtures_match_odoo_consumer() {
                 job_id: "job_01JCONTRACT".to_owned(),
                 pool_id: "pool-dock-a".to_owned(),
                 total_labels: 4,
+                void_count: 0,
                 rfid: Vec::new(),
             },
         ),
@@ -1231,6 +1232,7 @@ fn edge_event_contract_fixtures_match_odoo_consumer() {
                 job_id: "job_01JCONTRACTRFID".to_owned(),
                 pool_id: "pool-dock-a".to_owned(),
                 total_labels: 1,
+                void_count: 0,
                 rfid: vec![RfidTagRecord {
                     sequence: 0,
                     sscc: "006141410000000012".to_owned(),

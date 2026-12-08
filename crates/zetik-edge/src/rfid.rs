@@ -168,6 +168,32 @@ impl RfidPrintJob {
         store: &EdgeStore,
         edge_node_id: &str,
     ) -> Result<(Vec<LabelUnit>, Vec<RfidLabelPlan>), EdgeError> {
+        let ssccs = self.allocate_ssccs(store, edge_node_id)?;
+        let mut labels = Vec::with_capacity(self.items.len());
+        let mut plans = Vec::with_capacity(self.items.len());
+        for (sequence, sscc) in (0_u64..).zip(ssccs) {
+            let (label, plan) = self.compile_attempt(sequence, sequence, sscc)?;
+            labels.push(label);
+            plans.push(plan);
+        }
+        Ok((labels, plans))
+    }
+
+    /// Number of logical labels, one serial each, that the job must verify.
+    pub(crate) fn label_count(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Allocates one contiguous SSCC per logical label of the job.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError`] when the job is too large or serial allocation fails.
+    pub(crate) fn allocate_ssccs(
+        &self,
+        store: &EdgeStore,
+        edge_node_id: &str,
+    ) -> Result<Vec<String>, EdgeError> {
         let quantity = u32::try_from(self.items.len())
             .map_err(|_| EdgeError::BadRequest("RFID job exceeds u32::MAX labels".to_owned()))?;
         let allocation = store.allocate_sscc(
@@ -178,21 +204,40 @@ impl RfidPrintJob {
             },
             edge_node_id,
         )?;
+        Ok(allocation.ssccs)
+    }
 
-        let mut labels = Vec::with_capacity(self.items.len());
-        let mut plans = Vec::with_capacity(self.items.len());
-        for ((sequence, item), sscc) in (0_u64..).zip(&self.items).zip(allocation.ssccs) {
-            let epc = Sscc96::from_sscc(self.config.filter_value, &self.company_prefix, &sscc)
-                .map_err(|err| EdgeError::BadRequest(format!("SSCC-96 encoding failed: {err}")))?
-                .encode();
-            labels.push(self.compile_label(sequence, item, &sscc, epc)?);
-            plans.push(RfidLabelPlan {
+    /// Compiles one physical label that writes the EPC of `sscc`.
+    ///
+    /// `physical_sequence` numbers every label fed through the printer, voided
+    /// ones included, and keys the read-back. `sequence` is the logical label
+    /// whose variables and serial the attempt carries.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError`] when EPC encoding or label compilation fails.
+    pub(crate) fn compile_attempt(
+        &self,
+        physical_sequence: u64,
+        sequence: u64,
+        sscc: String,
+    ) -> Result<(LabelUnit, RfidLabelPlan), EdgeError> {
+        let item = usize::try_from(sequence)
+            .ok()
+            .and_then(|idx| self.items.get(idx))
+            .ok_or_else(|| EdgeError::BadRequest(format!("RFID label {sequence} out of range")))?;
+        let epc = Sscc96::from_sscc(self.config.filter_value, &self.company_prefix, &sscc)
+            .map_err(|err| EdgeError::BadRequest(format!("SSCC-96 encoding failed: {err}")))?
+            .encode();
+        let label = self.compile_label(physical_sequence, item, &sscc, epc)?;
+        Ok((
+            label,
+            RfidLabelPlan {
                 sequence,
                 sscc,
                 epc,
-            });
-        }
-        Ok((labels, plans))
+            },
+        ))
     }
 
     fn compile_label(
@@ -257,29 +302,70 @@ pub(crate) fn verify_read_backs(
     plans
         .iter()
         .map(|plan| {
-            let record = |tid_hex: Option<String>| RfidTagRecord {
-                sequence: plan.sequence,
-                sscc: plan.sscc.clone(),
-                epc_hex: plan.epc.to_hex(),
-                tid_hex,
-                attempts: 1,
-            };
-            if !verify {
-                return RfidTagOutcome::Verified(record(None));
-            }
-            let read_back = read_backs.get(&plan.sequence);
-            match read_back {
-                Some(tag) if read_back_matches(plan, &tag.epc_hex) => {
-                    RfidTagOutcome::Verified(record(tag.tid_hex.clone()))
-                }
-                _ => RfidTagOutcome::Unverified {
-                    sequence: plan.sequence,
-                    intended_epc_hex: plan.epc.to_hex(),
-                    read_back_epc_hex: read_back.map(|tag| tag.epc_hex.clone()),
-                },
+            if verify {
+                verify_tag(plan, read_backs.get(&plan.sequence), 1)
+            } else {
+                RfidTagOutcome::Verified(plan.record(None, 1))
             }
         })
         .collect()
+}
+
+/// Checks one encoded label against the tag the printer read back.
+///
+/// `attempt` is the one-based write attempt recorded on a verified tag.
+pub(crate) fn verify_tag(
+    plan: &RfidLabelPlan,
+    read_back: Option<&RfidReadBack>,
+    attempt: u32,
+) -> RfidTagOutcome {
+    let read_back = read_back.filter(|tag| !tag.epc_hex.is_empty());
+    match read_back {
+        Some(tag) if read_back_matches(plan, &tag.epc_hex) => {
+            RfidTagOutcome::Verified(plan.record(tag.tid_hex.clone(), attempt))
+        }
+        _ => RfidTagOutcome::Unverified {
+            sequence: plan.sequence,
+            intended_epc_hex: plan.epc.to_hex(),
+            read_back_epc_hex: read_back.map(|tag| tag.epc_hex.clone()),
+        },
+    }
+}
+
+impl RfidLabelPlan {
+    /// Zero-based logical label sequence within the job.
+    pub(crate) const fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    /// 18-digit SSCC this label carries.
+    pub(crate) fn sscc(&self) -> &str {
+        &self.sscc
+    }
+
+    fn record(&self, tid_hex: Option<String>, attempts: u32) -> RfidTagRecord {
+        RfidTagRecord {
+            sequence: self.sequence,
+            sscc: self.sscc.clone(),
+            epc_hex: self.epc.to_hex(),
+            tid_hex,
+            attempts,
+        }
+    }
+}
+
+/// Consecutive voided tags on one serial after which the job fails.
+///
+/// Automatic failover to a standby printer (#82) hooks in at this threshold.
+pub const MAX_CONSECUTIVE_VOIDS: u32 = 3;
+
+/// Ledger and event reason for an unverified tag: `no_read_back` or `epc_mismatch`.
+pub(crate) const fn void_reason(read_back_epc_hex: Option<&str>) -> &'static str {
+    if read_back_epc_hex.is_some() {
+        "epc_mismatch"
+    } else {
+        "no_read_back"
+    }
 }
 
 /// Whether `epc_hex` equals the planned EPC and decodes to the planned SSCC.

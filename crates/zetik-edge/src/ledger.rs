@@ -34,6 +34,11 @@ pub const SUPPORT_ASSIST_ACTION_EVENT_TYPE: &str = "SUPPORT_ASSIST_ACTION";
 /// Canonical event type for controlled reprint audit entries on Zetik Station.
 pub const LABEL_REPRINTED_EVENT_TYPE: &str = "LABEL_REPRINTED";
 
+/// Canonical event type for a label voided by an RFID read-after-write failure.
+///
+/// One row per dead attempt; the verified tag lands in the `PRINT_COMPLETED` row.
+pub const VOID_RFID_EVENT_TYPE: &str = "VOID_RFID";
+
 /// Actor identifier recorded on daemon-generated periodic PQC seal checkpoints.
 const SYSTEM_SEAL_ACTOR: &str = "system:zetik-edge";
 

@@ -760,6 +760,7 @@ async fn handle_edge_event_publish(
             publish_pool_alert_event(ctx, &pool_id, "wear_alert", ts, detail).await;
         }
         EdgeEvent::AssistSessionStarted { .. }
+        | EdgeEvent::RfidVoided { .. }
         | EdgeEvent::AssistSessionExtended { .. }
         | EdgeEvent::AssistSessionEnded { .. }
         | EdgeEvent::ScaleWeight(_)

@@ -2,6 +2,11 @@
 
 // Rust guideline compliant 2026-12-08
 
+#![expect(
+    clippy::expect_used,
+    reason = "integration tests panic via expect on setup and assertions"
+)]
+
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
@@ -75,8 +80,14 @@ fn voided_label_is_send_and_sync() {
 
 #[test]
 fn rfid_fault_kinds_parse_from_snake_and_kebab_case() {
-    assert_eq!(FaultKind::parse_str("dead_chip").ok(), Some(FaultKind::DeadChip));
-    assert_eq!(FaultKind::parse_str("weak-write").ok(), Some(FaultKind::WeakWrite));
+    assert_eq!(
+        FaultKind::parse_str("dead_chip").ok(),
+        Some(FaultKind::DeadChip)
+    );
+    assert_eq!(
+        FaultKind::parse_str("weak-write").ok(),
+        Some(FaultKind::WeakWrite)
+    );
     assert_eq!(
         FaultKind::parse_str("read_mismatch").ok(),
         Some(FaultKind::ReadMismatch)
@@ -89,9 +100,7 @@ fn rfid_fault_kinds_parse_from_snake_and_kebab_case() {
 #[tokio::test]
 async fn scheduled_dead_chip_voids_one_label_and_keeps_the_printer_ready() {
     let handle = spawn_printer("SIM-RFID-DEAD").await;
-    handle
-        .schedule_fault_at_label(1, FaultKind::DeadChip)
-        .await;
+    handle.schedule_fault_at_label(1, FaultKind::DeadChip).await;
 
     let read_back = print_three_labels(&handle).await;
 
@@ -100,7 +109,11 @@ async fn scheduled_dead_chip_voids_one_label_and_keeps_the_printer_ready() {
         "EPC:3174257BF4499602D2000000\r\nTID:E280116012345678\r\n\
          EPC:3174257BF4499602D4000000\r\nTID:E28011601234567A\r\n"
     );
-    assert_eq!(handle.printed_count().await, 3, "a voided label still feeds");
+    assert_eq!(
+        handle.printed_count().await,
+        3,
+        "a voided label still feeds"
+    );
     assert_eq!(
         handle.voided_labels().await,
         vec![VoidedLabel {

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use zetik_spool::{FailoverRecord, PrinterSnapshot, WearAlert};
 
 use crate::match_verify::{MatchVerifyClearedEvent, MatchVerifyLockedEvent};
+use crate::models::is_zero_u32;
 use crate::rfid::RfidTagRecord;
 use crate::scale::ScaleWeightSnapshot;
 use crate::station::StationStateSnapshot;
@@ -108,6 +109,35 @@ pub enum EdgeEvent {
         /// Empty, and omitted from JSON, when the template encodes no RFID tag.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         rfid: Vec<RfidTagRecord>,
+        /// Labels voided because their RFID tag failed read-after-write.
+        ///
+        /// Zero, and omitted from JSON, when no tag was voided.
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        void_count: u32,
+    },
+    /// A label was voided because its RFID tag failed read-after-write.
+    ///
+    /// The serial is re-issued on the next tag, so the job keeps a contiguous range.
+    RfidVoided {
+        /// Print job identifier.
+        job_id: String,
+        /// Target printer pool identifier.
+        pool_id: String,
+        /// Zero-based logical label sequence whose tag was voided.
+        sequence: u64,
+        /// 18-digit SSCC that the next tag re-uses.
+        sscc: String,
+        /// One-based write attempt for this serial.
+        attempt: u32,
+        /// Void reason: `no_read_back` or `epc_mismatch`.
+        reason: String,
+        /// EPC the edge asked the printer to write, as uppercase hex.
+        intended_epc: String,
+        /// EPC the printer read back, when it returned one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        read_back_epc: Option<String>,
+        /// Labels voided so far in this job, this one included.
+        void_count: u32,
     },
     /// A zero-SSH post-quantum tele-maintenance session became active (shows amber banner).
     AssistSessionStarted {
@@ -161,6 +191,7 @@ impl EdgeEvent {
             Self::OdometerUpdated(_) => "odometer_updated",
             Self::WearAlert { .. } => "wear_alert",
             Self::JobCompleted { .. } => "job_completed",
+            Self::RfidVoided { .. } => "rfid_voided",
             Self::AssistSessionStarted { .. } => "assist_session_started",
             Self::AssistSessionExtended { .. } => "assist_session_extended",
             Self::AssistSessionEnded { .. } => "assist_session_ended",

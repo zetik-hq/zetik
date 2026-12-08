@@ -279,6 +279,14 @@ pub struct ReservePrintJobInput {
     pub source: String,
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes the field by reference"
+)]
+pub(crate) const fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
 /// Persisted print job record stored in `print_jobs`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrintJobRecord {
@@ -294,8 +302,11 @@ pub struct PrintJobRecord {
     pub printer_endpoint_id: Option<String>,
     /// Requested label quantity.
     pub quantity: u32,
-    /// Number of labels successfully printed.
+    /// Number of labels successfully printed; RFID jobs count verified tags only.
     pub printed_count: u32,
+    /// Labels voided by RFID read-after-write failures, from `VOID_RFID` ledger rows.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub void_count: u32,
     /// Job lifecycle status (`QUEUED`, `DISPATCHING`, `COMPLETED`, `FAILED`, `CANCELLED`).
     pub status: String,
     /// Ingestion source (`REST`, `WATCHED_FOLDER`, `MQTT`, `CLI`, `UI`).
