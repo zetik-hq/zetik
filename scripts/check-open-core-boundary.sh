@@ -143,7 +143,7 @@ pub_sig_line_re = re.compile(r"^\s*pub\s+(?!\()")
 leaked_type_re = re.compile(r"\b(?:Zeroizing\s*<|rustls::|tokio::sync::|tokio_util::|tokio_tungstenite::|axum::Router\b)")
 derive_debug_re = re.compile(r"#\[derive\([^\]]*\bDebug\b[^\]]*\)\]")
 pub_struct_re = re.compile(r"^\s*pub\s+struct\s+([A-Za-z_][A-Za-z0-9_]*)\b")
-secret_field_re = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(token|api_key|secret|password|extend_token|basic_auth_header)\s*:")
+secret_field_re = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(token|api_key|secret|webhook_secret|pairing_key|password|extend_token|basic_auth_header)\s*:")
 
 for pkg_id in sorted(workspace_members):
     pkg = packages[pkg_id]

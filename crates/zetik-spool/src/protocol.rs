@@ -64,7 +64,10 @@ impl FaultKind {
 
 /// Parsed Zebra `~HS` three-line host status response.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Maps 1:1 to Zebra ~HS host-status boolean telemetry flags"
+)]
 pub struct HostStatus {
     /// True when label stock media is exhausted.
     pub paper_out: bool,

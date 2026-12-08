@@ -4,6 +4,7 @@
 import hashlib
 import hmac
 import json
+import os
 import unittest
 
 from addons.odoo_zetik_print.core.webhooks import (
@@ -217,6 +218,39 @@ class TestWebhookHmacVerification(unittest.TestCase):
         flat_msg = build_bus_notification_payload(flat_event)
         self.assertEqual(flat_msg["severity"], "danger")
         self.assertIn("96%", flat_msg["message"])
+
+    def test_parses_shared_rust_contract_fixture_file(self):
+        fixture_path = (
+            os.path.join(
+                os.path.dirname(__file__),
+                "fixtures",
+                "edge_contract_fixtures.json",
+            )
+        )
+        with open(fixture_path, "r", encoding="utf-8") as fh:
+            fixtures = json.load(fh)
+
+        fault = parse_webhook_event(json.dumps(fixtures["printer_faulted"]).encode("utf-8"))
+        self.assertEqual(fault.printer_id, "zebra-zt411-1")
+        self.assertEqual(fault.reason, "ribbon_out")
+
+        failover = parse_webhook_event(
+            json.dumps(fixtures["failover_triggered"]).encode("utf-8")
+        )
+        self.assertEqual(failover.from_printer_id, "zebra-zt411-1")
+        self.assertEqual(failover.to_printer_id, "zebra-zt411-2")
+        self.assertEqual(failover.reason, "ribbon_out")
+
+        wear = parse_webhook_event(json.dumps(fixtures["wear_alert"]).encode("utf-8"))
+        self.assertEqual(wear.printer_id, "zebra-zt411-1")
+        self.assertEqual(wear.wear_level, "AMBER")
+        self.assertEqual(wear.threshold_pct, 84)
+        wear_msg = build_bus_notification_payload(wear, pool_name="Dock A")
+        self.assertEqual(wear_msg["severity"], "warning")
+
+        job = parse_webhook_event(json.dumps(fixtures["job_completed"]).encode("utf-8"))
+        self.assertEqual(job.job_id, "job_01JCONTRACT")
+        self.assertEqual(job.pool_id, "pool-dock-a")
 
 
 if __name__ == "__main__":

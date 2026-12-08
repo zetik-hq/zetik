@@ -2,7 +2,11 @@
 
 // Rust guideline compliant 2026-12-08
 
-#![allow(clippy::expect_used, clippy::too_many_lines)]
+#![expect(
+    clippy::expect_used,
+    clippy::too_many_lines,
+    reason = "Integration tests panic via expect and exercise multi-step end-to-end scenarios"
+)]
 
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -1168,4 +1172,71 @@ async fn signed_https_webhook_delivers_over_tls_1_3() {
 
     let _ = receiver_task.await;
     handle.shutdown().await;
+}
+
+#[test]
+fn edge_event_contract_fixtures_match_odoo_consumer() {
+    let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../addons/odoo_zetik_print/tests/fixtures/edge_contract_fixtures.json");
+    let raw = std::fs::read_to_string(&fixture_path).expect("read shared Odoo contract fixtures");
+    let fixtures: serde_json::Value =
+        serde_json::from_str(&raw).expect("parse shared Odoo contract fixtures");
+
+    let cases: [(&str, EdgeEvent); 4] = [
+        (
+            "printer_faulted",
+            EdgeEvent::PrinterFaulted {
+                pool_id: "pool-dock-a".to_owned(),
+                printer_id: "zebra-zt411-1".to_owned(),
+                reason: "ribbon_out".to_owned(),
+            },
+        ),
+        (
+            "failover_triggered",
+            EdgeEvent::FailoverTriggered {
+                pool_id: "pool-dock-a".to_owned(),
+                record: FailoverRecord {
+                    from_printer_id: "zebra-zt411-1".to_owned(),
+                    to_printer_id: "zebra-zt411-2".to_owned(),
+                    reason: "ribbon_out".to_owned(),
+                    at_sequence: 1,
+                    failover_latency_ms: 142,
+                },
+            },
+        ),
+        (
+            "wear_alert",
+            EdgeEvent::WearAlert {
+                pool_id: "pool-dock-a".to_owned(),
+                alert: WearAlert {
+                    printer_id: "zebra-zt411-1".to_owned(),
+                    level: WearAlertLevel::Amber,
+                    head_odometer_mm: 42_000_000,
+                    head_limit_mm: 50_000_000,
+                },
+            },
+        ),
+        (
+            "job_completed",
+            EdgeEvent::JobCompleted {
+                job_id: "job_01JCONTRACT".to_owned(),
+                pool_id: "pool-dock-a".to_owned(),
+                total_labels: 4,
+            },
+        ),
+    ];
+
+    for (key, event) in cases {
+        let envelope = fixtures
+            .get(key)
+            .unwrap_or_else(|| panic!("missing contract fixture key `{key}`"));
+        let expected_data = envelope
+            .get("data")
+            .unwrap_or_else(|| panic!("missing `data` field in fixture `{key}`"));
+        let actual_data = serde_json::to_value(&event).expect("serialize EdgeEvent");
+        assert_eq!(
+            &actual_data, expected_data,
+            "Rust EdgeEvent::{key} serialization drifted from shared Odoo contract fixture"
+        );
+    }
 }
