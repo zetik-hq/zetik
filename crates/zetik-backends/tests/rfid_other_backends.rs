@@ -240,11 +240,7 @@ fn compile_without_rfid_reports_no_warning() {
     ] {
         let stream = compile_with_warnings(&blank_label(), target, &PrintJobConfig::default())
             .expect("compile");
-        assert!(
-            stream.warnings.is_empty(),
-            "{target:?}: {:?}",
-            stream.warnings
-        );
+        assert_eq!(stream.warnings, [] as [BackendWarning; 0], "{target:?}");
     }
 }
 
@@ -256,7 +252,7 @@ fn rfid_on_thermal_targets_reports_no_warning() {
         &rfid_config(RfidEncodeJob::new(SSCC96_EPC_HEX)),
     )
     .expect("ZPL RFID");
-    assert!(zpl.warnings.is_empty());
+    assert_eq!(zpl.warnings, [] as [BackendWarning; 0]);
     for target in [
         BackendTarget::Tspl2,
         BackendTarget::Sbpl,
@@ -265,11 +261,7 @@ fn rfid_on_thermal_targets_reports_no_warning() {
         let stream =
             compile_with_warnings(&blank_label(), target, &rfid_config(sscc96_write_only()))
                 .expect("write-only RFID");
-        assert!(
-            stream.warnings.is_empty(),
-            "{target:?}: {:?}",
-            stream.warnings
-        );
+        assert_eq!(stream.warnings, [] as [BackendWarning; 0], "{target:?}");
     }
 }
 
