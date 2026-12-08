@@ -21,15 +21,24 @@ class TestManifestSecurityAndXml(unittest.TestCase):
         for rel_path in manifest.get("data", []):
             target = ADDON_ROOT / rel_path
             self.assertTrue(target.is_file(), f"Missing manifest data file: {rel_path}")
+        for bundle_entries in manifest.get("assets", {}).values():
+            for entry in bundle_entries:
+                rel_asset = entry.removeprefix("odoo_zetik_print/")
+                target = ADDON_ROOT / rel_asset
+                self.assertTrue(target.is_file(), f"Missing manifest asset file: {entry}")
 
     def test_all_xml_files_are_well_formed(self):
         xml_files = sorted(ADDON_ROOT.rglob("*.xml"))
         self.assertGreaterEqual(len(xml_files), 6, "Expected security and view XML files")
         for xml_file in xml_files:
-            with self.subTest(file=xml_file.relative_to(ADDON_ROOT).as_posix()):
+            rel_posix = xml_file.relative_to(ADDON_ROOT).as_posix()
+            with self.subTest(file=rel_posix):
                 tree = ET.parse(xml_file)
                 root = tree.getroot()
-                self.assertEqual(root.tag, "odoo")
+                if rel_posix.startswith("static/"):
+                    self.assertEqual(root.tag, "templates")
+                else:
+                    self.assertEqual(root.tag, "odoo")
 
     def test_ir_model_access_csv_covers_core_models(self):
         csv_path = ADDON_ROOT / "security" / "ir.model.access.csv"

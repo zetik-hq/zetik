@@ -29,6 +29,16 @@
         "views/stock_routing_views.xml",
         "views/zetik_menus.xml",
     ],
+    "assets": {
+        "web.assets_backend": [
+            "odoo_zetik_print/static/src/core/mapper_logic.js",
+            "odoo_zetik_print/static/src/core/lan_fallback_logic.js",
+            "odoo_zetik_print/static/src/components/visual_mapper/visual_mapper.scss",
+            "odoo_zetik_print/static/src/components/visual_mapper/visual_mapper.xml",
+            "odoo_zetik_print/static/src/components/visual_mapper/visual_mapper.js",
+            "odoo_zetik_print/static/src/services/lan_print_service.js",
+        ],
+    },
     "installable": True,
     "application": True,
     "auto_install": False,
