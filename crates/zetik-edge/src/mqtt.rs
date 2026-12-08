@@ -761,8 +761,9 @@ async fn handle_edge_event_publish(
         }
         EdgeEvent::AssistSessionStarted { .. }
         | EdgeEvent::AssistSessionExtended { .. }
-        | EdgeEvent::AssistSessionEnded { .. } => {
-            // Assist session events and ephemeral codes remain strictly local to admin SSE.
+        | EdgeEvent::AssistSessionEnded { .. }
+        | EdgeEvent::StationState(_) => {
+            // Assist session and local station state events remain strictly local to SSE.
         }
     }
 }

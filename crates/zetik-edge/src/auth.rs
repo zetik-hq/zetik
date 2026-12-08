@@ -20,8 +20,14 @@ pub const API_KEY_PREFIX: &str = "ztk_";
 /// Name of the `HttpOnly` cookie carrying the local administrator session token.
 pub const ADMIN_SESSION_COOKIE_NAME: &str = "zetik_session";
 
+/// Name of the `HttpOnly` cookie carrying the shop-floor Zetik Station session token.
+pub const STATION_SESSION_COOKIE_NAME: &str = "zetik_station_session";
+
 /// Default administrator session lifetime (8 hours in milliseconds).
 pub const DEFAULT_ADMIN_SESSION_TTL_MS: i64 = 8 * 60 * 60 * 1_000;
+
+/// Default Zetik Station operator session lifetime (12 hours in milliseconds).
+pub const DEFAULT_STATION_SESSION_TTL_MS: i64 = 12 * 60 * 60 * 1_000;
 
 /// Least-privilege authorization scope bound to an edge API key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -33,6 +39,8 @@ pub enum ApiKeyScope {
     Supervise,
     /// Least-privilege ERP connector scope for printing, previews, and read-only discovery.
     Connector,
+    /// Least-privilege shop-floor Zetik Station kiosk runtime scope.
+    Station,
     /// Full administrative privileges across all REST and SSE endpoints.
     Admin,
 }
@@ -45,11 +53,12 @@ impl ApiKeyScope {
             Self::Print => "print",
             Self::Supervise => "supervise",
             Self::Connector => "connector",
+            Self::Station => "station",
             Self::Admin => "admin",
         }
     }
 
-    /// Parses a scope string (`"print"`, `"supervise"`, `"connector"`, `"admin"`).
+    /// Parses a scope string (`"print"`, `"supervise"`, `"connector"`, `"station"`, `"admin"`).
     ///
     /// # Errors
     ///
@@ -59,6 +68,7 @@ impl ApiKeyScope {
             "print" => Ok(Self::Print),
             "supervise" => Ok(Self::Supervise),
             "connector" => Ok(Self::Connector),
+            "station" => Ok(Self::Station),
             "admin" => Ok(Self::Admin),
             other => Err(EdgeError::BadRequest(format!(
                 "unsupported API key scope `{other}`"
@@ -73,8 +83,9 @@ impl ApiKeyScope {
             (Self::Admin, _)
             | (Self::Print, Self::Print)
             | (Self::Supervise, Self::Supervise)
-            | (Self::Connector, Self::Connector | Self::Print) => true,
-            (Self::Print | Self::Supervise | Self::Connector, _) => false,
+            | (Self::Connector, Self::Connector | Self::Print)
+            | (Self::Station, Self::Station) => true,
+            (Self::Print | Self::Supervise | Self::Connector | Self::Station, _) => false,
         }
     }
 }
@@ -305,12 +316,60 @@ pub(crate) fn format_session_clear_cookie() -> String {
     format!("{ADMIN_SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
 }
 
+/// Generates a new opaque station operator session token and its 32-byte digest.
+///
+/// # Errors
+///
+/// Returns [`EdgeError::Storage`] if the OS CSPRNG fails.
+pub(crate) fn generate_station_session_token() -> Result<(String, [u8; 32]), EdgeError> {
+    let secret = random_bytes::<32>()?;
+    let token = encode_hex(&secret);
+    let token_hash = hash_station_session_token(&token);
+    Ok((token, token_hash))
+}
+
+/// Computes the 32-byte domain-separated digest of a station session token via `zetik-crypto`.
+#[must_use]
+pub(crate) fn hash_station_session_token(token: &str) -> [u8; 32] {
+    hash_domain_32(b"zetik:edge:station-session:v1:", token.as_bytes())
+}
+
+/// Computes the 32-byte domain-separated digest of an operator RFID/barcode badge via `zetik-crypto`.
+#[must_use]
+pub(crate) fn hash_station_badge(raw_badge: &str) -> [u8; 32] {
+    hash_domain_32(b"zetik:edge:station-badge:v1:", raw_badge.trim().as_bytes())
+}
+
+/// Formats the `Set-Cookie` header for an authenticated Zetik Station operator session.
+#[must_use]
+pub(crate) fn format_station_session_set_cookie(token: &str, max_age_secs: i64) -> String {
+    format!(
+        "{STATION_SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age_secs}"
+    )
+}
+
+/// Formats the `Set-Cookie` header that clears the Zetik Station session cookie.
+#[must_use]
+pub(crate) fn format_station_session_clear_cookie() -> String {
+    format!("{STATION_SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+}
+
+/// Extracts the `zetik_station_session` cookie value from a raw `Cookie` header.
+#[must_use]
+pub(crate) fn extract_station_session_cookie(cookie_header: &str) -> Option<&str> {
+    extract_cookie_by_name(cookie_header, STATION_SESSION_COOKIE_NAME)
+}
+
 /// Extracts the `zetik_session` cookie value from a raw `Cookie` header.
 #[must_use]
 pub(crate) fn extract_session_cookie(cookie_header: &str) -> Option<&str> {
+    extract_cookie_by_name(cookie_header, ADMIN_SESSION_COOKIE_NAME)
+}
+
+fn extract_cookie_by_name<'a>(cookie_header: &'a str, name: &str) -> Option<&'a str> {
     for part in cookie_header.split(';') {
         let trimmed = part.trim();
-        if let Some(val) = trimmed.strip_prefix(ADMIN_SESSION_COOKIE_NAME)
+        if let Some(val) = trimmed.strip_prefix(name)
             && let Some(val) = val.strip_prefix('=')
             && !val.is_empty()
         {

@@ -1,0 +1,505 @@
+import {
+  CheckCircle2,
+  ImageOff,
+  Layers,
+  Minus,
+  Plus,
+  Printer,
+  RefreshCw,
+  Scale,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  type StationApiClient,
+  type StationKioskSummary,
+  type StationPreviewResponse,
+  type StationPrintResponse,
+  type StationProductRecord,
+  type StationStateSnapshot,
+  type StationWorkOrderView,
+  createHttpStationApiClient,
+} from "./api.js";
+import { OperatorAuthGate } from "./components/OperatorAuthGate.js";
+import { TopBar } from "./components/TopBar.js";
+import { WorkOrderPickerModal } from "./components/WorkOrderPickerModal.js";
+
+export interface StationAppProps {
+  apiClient?: StationApiClient;
+}
+
+function formatGrams(mg: number): string {
+  const wholeGrams = Math.trunc(mg / 1000);
+  const remMg = Math.abs(mg % 1000);
+  if (remMg === 0) {
+    return `${wholeGrams} g`;
+  }
+  return `${wholeGrams}.${String(remMg).padStart(3, "0")} g`;
+}
+
+export function StationApp({ apiClient }: StationAppProps) {
+  const client = useMemo(() => apiClient ?? createHttpStationApiClient(), [apiClient]);
+
+  const [kiosks, setKiosks] = useState<StationKioskSummary[]>([]);
+  const [selectedStationId, setSelectedStationId] = useState<string>("");
+  const [stationState, setStationState] = useState<StationStateSnapshot | null>(null);
+  const [workOrders, setWorkOrders] = useState<StationWorkOrderView[]>([]);
+  const [products, setProducts] = useState<StationProductRecord[]>([]);
+  const [preview, setPreview] = useState<StationPreviewResponse | null>(null);
+  const [quantity, setQuantity] = useState<number>(1);
+  const [lastPrint, setLastPrint] = useState<StationPrintResponse | null>(null);
+  const [pickerOpen, setPickerOpen] = useState<boolean>(false);
+  const [sseConnected, setSseConnected] = useState<boolean>(true);
+  const [busy, setBusy] = useState<boolean>(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Initial kiosk discovery
+  useEffect(() => {
+    let active = true;
+    void client
+      .listKiosks()
+      .then((list) => {
+        if (!active) {
+          return;
+        }
+        setKiosks(list);
+        const queryStation =
+          typeof window !== "undefined"
+            ? new URLSearchParams(window.location.search).get("station")
+            : null;
+        const initial =
+          list.find((k) => k.id === queryStation)?.id ?? list[0]?.id ?? "";
+        setSelectedStationId(initial);
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setErrorMessage(err instanceof Error ? err.message : "Failed to load stations");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [client]);
+
+  // Attempt session resume if cookie is already present
+  useEffect(() => {
+    if (!selectedStationId) {
+      return;
+    }
+    let active = true;
+    void client
+      .getState(selectedStationId)
+      .then((snapshot) => {
+        if (active && snapshot.active_operator) {
+          setStationState(snapshot);
+        }
+      })
+      .catch(() => {
+        // Not signed in yet; remain on OperatorAuthGate
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, selectedStationId]);
+
+  // Load catalog & subscribe to SSE when signed in
+  const activeOperatorId = stationState?.active_operator?.id ?? null;
+
+  useEffect(() => {
+    if (!activeOperatorId || !selectedStationId) {
+      return;
+    }
+    let active = true;
+    void Promise.all([client.listWorkOrders(), client.listProducts()])
+      .then(([woList, prodList]) => {
+        if (!active) {
+          return;
+        }
+        setWorkOrders(woList);
+        setProducts(prodList);
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setErrorMessage(err instanceof Error ? err.message : "Failed to load work orders");
+        }
+      });
+
+    const unsubscribe = client.subscribeEvents({
+      onStationState: (incoming) => {
+        if (incoming.station_id === selectedStationId) {
+          setStationState(incoming);
+        }
+      },
+      onConnectionChange: (connected) => {
+        setSseConnected(connected);
+      },
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [activeOperatorId, client, selectedStationId]);
+
+  // Refresh live 1-bit monochrome thermal preview when station/work order changes
+  const activeWorkOrderId = stationState?.active_work_order?.id ?? null;
+
+  const refreshPreview = useCallback(async () => {
+    if (!selectedStationId || !activeOperatorId) {
+      return;
+    }
+    try {
+      const rendered = await client.renderPreview(selectedStationId);
+      setPreview(rendered);
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to render thermal preview");
+    }
+  }, [activeOperatorId, client, selectedStationId]);
+
+  useEffect(() => {
+    if (activeOperatorId && selectedStationId) {
+      void refreshPreview();
+    }
+  }, [activeOperatorId, activeWorkOrderId, refreshPreview, selectedStationId]);
+
+  const handleLogin = async (creds: { badge?: string; pin?: string }) => {
+    if (!selectedStationId) {
+      setErrorMessage("No station profile configured on Zetik Edge.");
+      return;
+    }
+    setBusy(true);
+    setErrorMessage(null);
+    try {
+      const snapshot = await client.login(selectedStationId, creds);
+      setStationState(snapshot);
+      setLastPrint(null);
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Authentication failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    if (!selectedStationId) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await client.logout(selectedStationId);
+    } catch {
+      // Clear local session regardless
+    } finally {
+      setStationState(null);
+      setPreview(null);
+      setLastPrint(null);
+      setBusy(false);
+    }
+  };
+
+  const handleSelectWorkOrder = async (selector: {
+    work_order_id?: string;
+    of_number?: string;
+    product_id?: string;
+  }) => {
+    if (!selectedStationId) {
+      return;
+    }
+    setBusy(true);
+    setErrorMessage(null);
+    try {
+      const snapshot = await client.selectWorkOrder(selectedStationId, selector);
+      setStationState(snapshot);
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to select work order");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePrint = async () => {
+    if (!selectedStationId || busy) {
+      return;
+    }
+    setBusy(true);
+    setErrorMessage(null);
+    try {
+      const result = await client.printManual(selectedStationId, { quantity });
+      setLastPrint(result);
+      setStationState((prev) =>
+        prev
+          ? {
+              ...prev,
+              last_job_id: result.job_id,
+              active_work_order: prev.active_work_order
+                ? {
+                    ...prev.active_work_order,
+                    printed_quantity: prev.active_work_order.printed_quantity + result.total_labels,
+                  }
+                : null,
+            }
+          : prev,
+      );
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Print dispatch failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const currentStationName =
+    stationState?.station_name ??
+    kiosks.find((k) => k.id === selectedStationId)?.name ??
+    "Zetik Station";
+
+  const activeWorkOrder = stationState?.active_work_order ?? null;
+
+  return (
+    <div className="station-obsidian flex min-h-screen flex-col">
+      <TopBar
+        stationName={currentStationName}
+        operator={stationState?.active_operator ?? null}
+        sseConnected={sseConnected}
+        onLogout={() => {
+          void handleLogout();
+        }}
+      />
+
+      {!stationState?.active_operator ? (
+        <OperatorAuthGate
+          kiosks={kiosks}
+          selectedStationId={selectedStationId}
+          onSelectStation={setSelectedStationId}
+          onSubmitBadge={(badge) => handleLogin({ badge })}
+          onSubmitPin={(pin) => handleLogin({ pin })}
+          errorMessage={errorMessage}
+          busy={busy}
+        />
+      ) : (
+        <main className="grid flex-1 grid-cols-1 gap-5 p-5 lg:grid-cols-12">
+          {errorMessage && (
+            <div
+              role="status"
+              className="col-span-full rounded-[8px] border border-[#EF4444] bg-[#EF4444]/15 px-5 py-3 text-sm font-bold text-[#FEE2E2]"
+            >
+              {errorMessage}
+            </div>
+          )}
+
+          {/* Left Zone: Product Reference Photo, Active OF, Locked Lot, Switcher */}
+          <section className="station-card flex flex-col justify-between gap-4 p-5 lg:col-span-4">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
+                  Active Work Order
+                </span>
+                <span className="font-mono text-xs text-[#CBD5E1]">
+                  {activeWorkOrder ? activeWorkOrder.of_number : "NONE"}
+                </span>
+              </div>
+
+              {activeWorkOrder ? (
+                <>
+                  <div className="station-well overflow-hidden p-2">
+                    {activeWorkOrder.product.photo_url ? (
+                      <img
+                        src={activeWorkOrder.product.photo_url}
+                        alt={activeWorkOrder.product.name}
+                        className="h-44 w-full rounded-[6px] object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-44 w-full flex-col items-center justify-center gap-2 text-[#64748B]">
+                        <ImageOff className="h-8 w-8" aria-hidden="true" />
+                        <span className="text-xs">No local reference photo</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <h2 className="text-xl font-bold text-[#F1F5F9]">
+                      {activeWorkOrder.product.name}
+                    </h2>
+                    <div className="mt-1 font-mono text-sm text-[#94A3B8]">
+                      SKU {activeWorkOrder.product.sku}
+                      {activeWorkOrder.product.gtin ? ` · GTIN ${activeWorkOrder.product.gtin}` : ""}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="station-well p-3">
+                      <div className="text-[11px] font-semibold tracking-wider text-[#94A3B8] uppercase">
+                        Locked Lot
+                      </div>
+                      <div className="mt-1 font-mono text-lg font-bold text-[#F1F5F9]">
+                        {activeWorkOrder.locked_lot}
+                      </div>
+                    </div>
+                    <div className="station-well p-3">
+                      <div className="text-[11px] font-semibold tracking-wider text-[#94A3B8] uppercase">
+                        Printed / Target
+                      </div>
+                      <div className="mt-1 font-mono text-lg font-bold text-[#F1F5F9]">
+                        {activeWorkOrder.printed_quantity} / {activeWorkOrder.target_quantity}
+                      </div>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="station-well flex h-56 flex-col items-center justify-center gap-2 p-6 text-center text-[#94A3B8]">
+                  <Layers className="h-8 w-8 text-[#64748B]" aria-hidden="true" />
+                  <p className="text-sm font-semibold">No Work Order selected</p>
+                  <p className="text-xs">Scan an OF barcode or pick a product below.</p>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setPickerOpen(true)}
+              className="station-btn-touch w-full border border-[#374151] bg-[#0D0F13] px-5 text-base font-bold text-[#F1F5F9] hover:border-[#F97316]"
+            >
+              Change OF / Product
+            </button>
+          </section>
+
+          {/* Center Zone: Scale / Metrology Status & Ledger Confirmation */}
+          <section className="station-card flex flex-col justify-between gap-4 p-5 lg:col-span-4">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
+                  Station Mode
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#10B981]/40 bg-[#10B981]/10 px-2.5 py-1 font-mono text-xs font-semibold text-[#10B981]">
+                  <Scale className="h-3.5 w-3.5" aria-hidden="true" />
+                  {stationState.scale_id ? `SCALE ${stationState.scale_id}` : "MANUAL MODE"}
+                </span>
+              </div>
+
+              <div className="station-well flex flex-col items-center justify-center gap-2 px-4 py-10 text-center">
+                <div className="text-xs font-semibold tracking-widest text-[#94A3B8] uppercase">
+                  Net Weight Target
+                </div>
+                <div className="font-mono text-4xl font-black tracking-tight text-[#F1F5F9]">
+                  {activeWorkOrder?.product.min_target_mg != null &&
+                  activeWorkOrder.product.max_target_mg != null
+                    ? `${formatGrams(activeWorkOrder.product.min_target_mg)} – ${formatGrams(activeWorkOrder.product.max_target_mg)}`
+                    : "MANUAL"}
+                </div>
+                <div className="text-xs text-[#94A3B8]">
+                  Pool <span className="font-mono text-[#CBD5E1]">{stationState.pool_id}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="station-well space-y-2 p-4">
+              <div className="text-[11px] font-semibold tracking-wider text-[#94A3B8] uppercase">
+                Last Sealed Print Job
+              </div>
+              {lastPrint ? (
+                <div className="flex items-center gap-2.5 text-sm font-semibold text-[#10B981]">
+                  <CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden="true" />
+                  <span className="font-mono">
+                    {lastPrint.job_id} ({lastPrint.total_labels}x)
+                  </span>
+                </div>
+              ) : (
+                <div className="font-mono text-sm text-[#64748B]">
+                  {stationState.last_job_id ?? "Ready for dispatch"}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Right Zone: Live Monochrome Thermal Preview & Giant Thermal Orange IMPRIMER */}
+          <section className="station-card flex flex-col justify-between gap-4 p-5 lg:col-span-4">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
+                  Thermal Preview (1-Bit)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void refreshPreview();
+                  }}
+                  aria-label="Refresh preview"
+                  className="station-btn-touch flex items-center gap-2 border border-[#262C38] bg-[#0D0F13] px-4 text-xs font-semibold text-[#CBD5E1] hover:border-[#F97316]"
+                >
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                  <span>Refresh</span>
+                </button>
+              </div>
+
+              <div className="antigravity-canvas-paper flex min-h-[210px] items-center justify-center rounded-[8px] border border-[#374151] p-3">
+                {preview?.png_base64 ? (
+                  <img
+                    src={`data:image/png;base64,${preview.png_base64}`}
+                    alt="Thermal label preview"
+                    className="max-h-48 max-w-full object-contain"
+                  />
+                ) : (
+                  <span className="font-mono text-xs text-[#334155]">
+                    Rendering monochrome preview...
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
+                  Quantity
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label="Decrease quantity"
+                    onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                    className="station-btn-touch flex items-center justify-center border border-[#374151] bg-[#0D0F13] text-[#F1F5F9]"
+                  >
+                    <Minus className="h-6 w-6" aria-hidden="true" />
+                  </button>
+                  <span className="station-well flex min-h-[64px] min-w-[76px] items-center justify-center font-mono text-2xl font-bold text-[#F1F5F9]">
+                    {quantity}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Increase quantity"
+                    onClick={() => setQuantity((q) => Math.min(99, q + 1))}
+                    className="station-btn-touch flex items-center justify-center border border-[#374151] bg-[#0D0F13] text-[#F1F5F9]"
+                  >
+                    <Plus className="h-6 w-6" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  void handlePrint();
+                }}
+                className="station-btn-primary flex min-h-[88px] w-full items-center justify-center gap-3 text-2xl uppercase"
+              >
+                <Printer className="h-7 w-7" aria-hidden="true" />
+                <span>IMPRIMER</span>
+              </button>
+            </div>
+          </section>
+        </main>
+      )}
+
+      {pickerOpen && (
+        <WorkOrderPickerModal
+          workOrders={workOrders}
+          products={products}
+          activeWorkOrderId={activeWorkOrder?.id ?? null}
+          onSelectByOf={(ofNum) => handleSelectWorkOrder({ of_number: ofNum })}
+          onSelectByProduct={(prodId) => handleSelectWorkOrder({ product_id: prodId })}
+          onSelectByWorkOrder={(woId) => handleSelectWorkOrder({ work_order_id: woId })}
+          onClose={() => setPickerOpen(false)}
+          busy={busy}
+        />
+      )}
+    </div>
+  );
+}

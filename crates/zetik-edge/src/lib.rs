@@ -19,6 +19,9 @@ pub mod render_pipeline;
 pub mod scale;
 pub mod server;
 pub mod sscc;
+pub mod station;
+mod station_routes;
+mod station_store;
 pub mod store;
 mod store_ops;
 mod ui_assets;
@@ -34,7 +37,8 @@ pub use assist::{
 #[doc(inline)]
 pub use auth::{
     ADMIN_SESSION_COOKIE_NAME, API_KEY_PREFIX, ApiKeyCache, ApiKeyScope, AuthPrincipal,
-    CachedApiKey, DEFAULT_ADMIN_SESSION_TTL_MS,
+    CachedApiKey, DEFAULT_ADMIN_SESSION_TTL_MS, DEFAULT_STATION_SESSION_TTL_MS,
+    STATION_SESSION_COOKIE_NAME,
 };
 #[doc(inline)]
 pub use cbor::{CborValue, decode_deterministic_cbor, encode_deterministic_cbor};
@@ -102,6 +106,15 @@ pub use server::{
 pub use sscc::{
     DEFAULT_SSCC_COMPANY_PREFIX, DEFAULT_SSCC_LEASE_BLOCK_SIZE, DEFAULT_SSCC_POOL_ID,
     MAX_SSCC_ALLOCATE_QUANTITY, SsccAllocateRequest, SsccAllocateResponse, validate_caller_sscc,
+};
+#[doc(inline)]
+pub use station::{
+    CreateStationOperatorInput, DEFAULT_REPRINT_REASONS, MAX_STATION_PHOTO_BYTES,
+    StationKioskSummary, StationOperatorPublic, StationOperatorRecord, StationOperatorRole,
+    StationPhotoAsset, StationProductRecord, StationProfileRecord, StationStateSnapshot,
+    StationWorkOrderRecord, StationWorkOrderStatus, StationWorkOrderView,
+    UpdateStationOperatorInput, UpsertStationProductInput, UpsertStationProfileInput,
+    UpsertStationWorkOrderInput,
 };
 #[doc(inline)]
 pub use store::{EdgeStore, EdgeStoreConfig};

@@ -5,6 +5,8 @@
 use serde::{Deserialize, Serialize};
 use zetik_spool::{FailoverRecord, PrinterSnapshot, WearAlert};
 
+use crate::station::StationStateSnapshot;
+
 /// Live pool summary included in `pool_state` SSE broadcasts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PoolStateEvent {
@@ -101,6 +103,8 @@ pub enum EdgeEvent {
         /// Total session duration in milliseconds.
         duration_ms: i64,
     },
+    /// Live Zetik Station kiosk operational state changed.
+    StationState(Box<StationStateSnapshot>),
 }
 
 impl EdgeEvent {
@@ -117,6 +121,7 @@ impl EdgeEvent {
             Self::AssistSessionStarted { .. } => "assist_session_started",
             Self::AssistSessionExtended { .. } => "assist_session_extended",
             Self::AssistSessionEnded { .. } => "assist_session_ended",
+            Self::StationState(_) => "station_state",
         }
     }
 }

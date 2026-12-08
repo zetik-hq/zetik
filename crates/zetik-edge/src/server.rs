@@ -41,8 +41,8 @@ use crate::assist::{
 };
 use crate::auth::{
     ApiKeyCache, ApiKeyScope, AuthPrincipal, DEFAULT_ADMIN_SESSION_TTL_MS, encode_hex,
-    extract_session_cookie, format_session_clear_cookie, format_session_set_cookie, generate_id,
-    hash_api_key, hash_domain_32,
+    extract_session_cookie, extract_station_session_cookie, format_session_clear_cookie,
+    format_session_set_cookie, generate_id, hash_api_key, hash_domain_32,
 };
 use crate::cbor::{CborValue, decode_deterministic_cbor, encode_deterministic_cbor};
 use crate::clock::{Clock, format_unix_ms_rfc3339};
@@ -70,6 +70,8 @@ use crate::render_pipeline::{
 };
 use crate::scale::{ScaleWeightSnapshot, VirtualScaleReading, read_virtual_scale_weight};
 use crate::sscc::{SsccAllocateRequest, SsccAllocateResponse};
+use crate::station::{StationSessionManager, StationStateSnapshot};
+use crate::station_routes::with_station_routes;
 use crate::store::EdgeStore;
 use crate::ui_assets::serve_spa_fallback;
 use crate::watched_folder::{
@@ -204,6 +206,7 @@ struct EdgeServerInner {
     mqtt_bridges: Mutex<BTreeMap<String, MqttBridgeHandle>>,
     allowed_origins: RwLock<BTreeSet<String>>,
     cloud_tunnel_status: Arc<std::sync::Mutex<CloudTunnelStatus>>,
+    station_manager: StationSessionManager,
 }
 
 impl std::fmt::Debug for EdgeServer {
@@ -278,6 +281,7 @@ impl EdgeServer {
                 mqtt_bridges: Mutex::new(BTreeMap::new()),
                 allowed_origins: RwLock::new(initial_origins),
                 cloud_tunnel_status: Arc::new(std::sync::Mutex::new(CloudTunnelStatus::default())),
+                station_manager: StationSessionManager::new(),
             }),
         };
         server.hydrate_existing_pools_sync()?;
@@ -287,6 +291,102 @@ impl EdgeServer {
     /// Broadcasts an operational [`EdgeEvent`] to SSE subscribers and outbound webhooks.
     pub fn publish_event(&self, event: EdgeEvent) {
         let _ = self.inner.events_tx.send(event);
+    }
+
+    pub(crate) fn station_manager(&self) -> &StationSessionManager {
+        &self.inner.station_manager
+    }
+
+    pub(crate) fn authenticate_request(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<AuthPrincipal, EdgeError> {
+        self.authenticate(headers)
+    }
+
+    pub(crate) fn build_station_state_snapshot(
+        &self,
+        station_id: &str,
+    ) -> Result<StationStateSnapshot, EdgeError> {
+        let Some(profile) = self.inner.store.get_station_profile(station_id)? else {
+            return Err(EdgeError::NotFound(format!(
+                "station `{station_id}` not found"
+            )));
+        };
+        let runtime = self.inner.station_manager.get_runtime(station_id);
+        let active_work_order = if let Some(ref wo_id) = runtime.active_work_order_id {
+            self.inner.store.get_station_work_order(wo_id)?
+        } else {
+            None
+        };
+        let updated_at = if runtime.updated_at.is_empty() {
+            profile.updated_at.clone()
+        } else {
+            runtime.updated_at
+        };
+        Ok(StationStateSnapshot {
+            station_id: profile.id,
+            station_name: profile.name,
+            template_id: profile.template_id,
+            pool_id: profile.pool_id,
+            scale_id: profile.scale_id,
+            active_operator: runtime.active_operator,
+            active_work_order,
+            auto_print_enabled: runtime.auto_print_enabled,
+            match_verify_locked: runtime.match_verify_locked,
+            last_job_id: runtime.last_job_id,
+            updated_at,
+        })
+    }
+
+    pub(crate) async fn dispatch_station_print(
+        &self,
+        principal: &AuthPrincipal,
+        pool_id: String,
+        template_commit_id: Option<String>,
+        variables: serde_json::Value,
+        quantity: u32,
+        idempotency_key: String,
+    ) -> Result<(StatusCode, PrintJobResponse), EdgeError> {
+        let extra = format!("station|{quantity}|{DEFAULT_LABEL_HEIGHT_UM}|{DEFAULT_LABEL_GAP_UM}");
+        let (vars_sha512_hex, payload_hash) = compute_idempotency_hashes(
+            template_commit_id.as_deref(),
+            &pool_id,
+            &variables,
+            extra.as_bytes(),
+        )?;
+        let pool_dpi = resolve_pool_dpi(self, &pool_id);
+        let compiled_doc = load_compiled_template_doc(self, template_commit_id.as_deref())?;
+        let mut labels = Vec::with_capacity(usize::try_from(quantity).unwrap_or(1));
+        for idx in 0..u64::from(quantity) {
+            labels.push(build_label_unit(
+                compiled_doc.as_ref(),
+                template_commit_id.as_deref(),
+                idx,
+                &variables,
+                None,
+                PayloadFormat::Zpl2,
+                pool_dpi,
+                DEFAULT_LABEL_HEIGHT_UM,
+                DEFAULT_LABEL_GAP_UM,
+            )?);
+        }
+        let (status, Json(resp)) = dispatch_reserved_print(
+            self,
+            principal,
+            "UI",
+            idempotency_key,
+            payload_hash,
+            vars_sha512_hex,
+            template_commit_id,
+            pool_id,
+            quantity,
+            labels,
+            ReprintMetadata::default(),
+        )
+        .await
+        .map_err(|api_err| api_err.0)?;
+        Ok((status, resp))
     }
 
     /// Returns the current runtime snapshot of the persistent outbound Cloud tunnel.
@@ -301,7 +401,7 @@ impl EdgeServer {
 
     /// Builds the Axum [`Router`] exposing all REST and SSE endpoints.
     pub(crate) fn router(&self) -> Router {
-        Router::new()
+        let base = Router::new()
             .route("/healthz", get(healthz_handler))
             .route("/api/v1/auth/status", get(auth_status_handler))
             .route("/api/v1/auth/bootstrap", post(bootstrap_admin_handler))
@@ -392,7 +492,8 @@ impl EdgeServer {
                     .put(update_watched_folder_handler)
                     .delete(delete_watched_folder_handler),
             )
-            .route("/api/v1/events", get(events_sse_handler))
+            .route("/api/v1/events", get(events_sse_handler));
+        with_station_routes(base)
             .fallback(serve_spa_fallback)
             .layer(middleware::from_fn_with_state(
                 self.clone(),
@@ -812,20 +913,35 @@ impl EdgeServer {
             ));
         }
 
-        if let Some(cookie_hdr) = headers.get(COOKIE).and_then(|v| v.to_str().ok())
-            && let Some(token) = extract_session_cookie(cookie_hdr)
-            && let Some(session) = self.inner.store.validate_admin_session(token, now_ms)?
-        {
-            return Ok(AuthPrincipal {
-                actor_id: format!("admin:{}", session.username),
-                scope: ApiKeyScope::Admin,
-                api_key_id: None,
-                session_id: Some(session.id),
-            });
+        if let Some(cookie_hdr) = headers.get(COOKIE).and_then(|v| v.to_str().ok()) {
+            if let Some(token) = extract_session_cookie(cookie_hdr)
+                && let Some(session) = self.inner.store.validate_admin_session(token, now_ms)?
+            {
+                return Ok(AuthPrincipal {
+                    actor_id: format!("admin:{}", session.username),
+                    scope: ApiKeyScope::Admin,
+                    api_key_id: None,
+                    session_id: Some(session.id),
+                });
+            }
+
+            if let Some(station_token) = extract_station_session_cookie(cookie_hdr)
+                && let Some(session) = self
+                    .inner
+                    .station_manager
+                    .validate_session(station_token, now_ms)
+            {
+                return Ok(AuthPrincipal {
+                    actor_id: format!("operator:{}", session.operator.id),
+                    scope: ApiKeyScope::Station,
+                    api_key_id: None,
+                    session_id: Some(session.session_id),
+                });
+            }
         }
 
         Err(EdgeError::Unauthorized(
-            "missing valid Bearer API key or admin session cookie".to_owned(),
+            "missing valid Bearer API key or session cookie".to_owned(),
         ))
     }
 
@@ -885,7 +1001,7 @@ struct ApiErrorBody {
     message: String,
 }
 
-struct ApiError(EdgeError);
+pub(crate) struct ApiError(EdgeError);
 
 impl From<EdgeError> for ApiError {
     fn from(value: EdgeError) -> Self {
@@ -924,7 +1040,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-type ApiResult<T> = Result<T, ApiError>;
+pub(crate) type ApiResult<T> = Result<T, ApiError>;
 
 #[derive(Debug, Serialize)]
 struct HealthResponse {
@@ -1325,7 +1441,7 @@ async fn get_scale_weight_handler(
     headers: HeaderMap,
 ) -> Result<Json<ScaleWeightSnapshot>, ApiError> {
     let principal = server.authenticate(&headers)?;
-    principal.require_scope(ApiKeyScope::Connector)?;
+    principal.require_any_scope(&[ApiKeyScope::Connector, ApiKeyScope::Station])?;
     let now_ms = server.inner.clock.now_unix_ms();
     let snapshot =
         read_virtual_scale_weight(&scale_id, &server.inner.config.virtual_scales, now_ms)?;
@@ -1433,7 +1549,11 @@ async fn list_pools_handler(
     headers: HeaderMap,
 ) -> ApiResult<Json<Vec<PoolOverview>>> {
     let principal = server.authenticate(&headers)?;
-    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
+    principal.require_any_scope(&[
+        ApiKeyScope::Supervise,
+        ApiKeyScope::Connector,
+        ApiKeyScope::Station,
+    ])?;
     let pools = server.inner.store.list_printer_pools()?;
     let spoolers = server.inner.spoolers.read().await;
     let mut out = Vec::with_capacity(pools.len());
@@ -1459,7 +1579,11 @@ async fn get_pool_handler(
     Path(pool_id): Path<String>,
 ) -> ApiResult<Json<PoolOverview>> {
     let principal = server.authenticate(&headers)?;
-    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
+    principal.require_any_scope(&[
+        ApiKeyScope::Supervise,
+        ApiKeyScope::Connector,
+        ApiKeyScope::Station,
+    ])?;
     let Some(pool) = server.inner.store.get_printer_pool(&pool_id)? else {
         return Err(EdgeError::NotFound(format!("printer pool `{pool_id}` not found")).into());
     };
@@ -1720,7 +1844,11 @@ async fn list_templates_handler(
     headers: HeaderMap,
 ) -> ApiResult<Json<Vec<TemplateRecord>>> {
     let principal = server.authenticate(&headers)?;
-    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
+    principal.require_any_scope(&[
+        ApiKeyScope::Supervise,
+        ApiKeyScope::Connector,
+        ApiKeyScope::Station,
+    ])?;
     let templates = server.inner.store.list_templates()?;
     Ok(Json(templates))
 }
@@ -1773,7 +1901,11 @@ async fn get_template_schema_handler(
     Path(template_id): Path<String>,
 ) -> ApiResult<Json<TemplateSchemaResponse>> {
     let principal = server.authenticate(&headers)?;
-    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
+    principal.require_any_scope(&[
+        ApiKeyScope::Supervise,
+        ApiKeyScope::Connector,
+        ApiKeyScope::Station,
+    ])?;
 
     let Some(template) = server.inner.store.get_template(&template_id)? else {
         return Err(EdgeError::NotFound(format!("template `{template_id}` not found")).into());
@@ -1822,6 +1954,7 @@ async fn preview_label_handler(
         ApiKeyScope::Print,
         ApiKeyScope::Supervise,
         ApiKeyScope::Connector,
+        ApiKeyScope::Station,
     ])?;
 
     let Some(ir_bytes) = server
@@ -2951,7 +3084,11 @@ async fn events_sse_handler(
     headers: HeaderMap,
 ) -> ApiResult<Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>>> {
     let principal = server.authenticate(&headers)?;
-    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
+    principal.require_any_scope(&[
+        ApiKeyScope::Supervise,
+        ApiKeyScope::Connector,
+        ApiKeyScope::Station,
+    ])?;
 
     let initial_pools = server.collect_pool_states().await?;
     let initial_event = EdgeEvent::PoolState {
