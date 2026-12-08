@@ -65,8 +65,17 @@ class TestManifestSecurityAndXml(unittest.TestCase):
             "model_zetik_print_rule",
             "model_zetik_field_mapping",
             "model_zetik_print_job",
+            "model_zetik_reprint_wizard",
         ):
             self.assertIn(model_ref, models_covered)
+
+        reprint_groups = {
+            row["group_id:id"]
+            for row in rows
+            if row["model_id:id"] == "model_zetik_reprint_wizard"
+        }
+        self.assertNotIn("group_zetik_operator", reprint_groups)
+        self.assertIn("group_zetik_supervisor", reprint_groups)
 
     def test_python_files_compile_and_contain_no_eval_calls(self):
         py_files = sorted(ADDON_ROOT.rglob("*.py"))

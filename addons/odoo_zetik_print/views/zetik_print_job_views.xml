@@ -17,6 +17,7 @@
                 <field name="is_reprint"/>
                 <field name="status" widget="badge" decoration-success="status == 'completed'" decoration-info="status == 'deduplicated'" decoration-danger="status == 'failed'"/>
                 <button name="action_retry" string="Retry" type="object" class="btn-link" invisible="status != 'failed'" groups="odoo_zetik_print.group_zetik_operator"/>
+                <button name="action_open_reprint_wizard" string="Reprint Identical" type="object" class="btn-link" invisible="status not in ('completed', 'deduplicated')" groups="odoo_zetik_print.group_zetik_supervisor"/>
             </list>
         </field>
     </record>
@@ -28,6 +29,7 @@
             <form string="Zetik Print Job" create="0" edit="0" delete="0">
                 <header>
                     <button name="action_retry" string="Retry (Same Idempotency-Key)" type="object" class="btn-primary" invisible="status != 'failed'" groups="odoo_zetik_print.group_zetik_operator"/>
+                    <button name="action_open_reprint_wizard" string="Reprint Identical" type="object" class="btn-secondary" invisible="status not in ('completed', 'deduplicated')" groups="odoo_zetik_print.group_zetik_supervisor"/>
                     <field name="status" widget="statusbar" statusbar_visible="completed,deduplicated,failed"/>
                 </header>
                 <sheet>

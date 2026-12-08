@@ -112,6 +112,39 @@ def _make_handler(state: _StubEdgeState):
                 )
                 return
 
+            if self.path == "/api/v1/webhooks/odoo":
+                self._send_json(
+                    200,
+                    {
+                        "id": "wh-odoo",
+                        "callback_url": "https://odoo.example.com/zetik/webhook/event",
+                        "allowed_origins": ["https://odoo.example.com"],
+                        "enabled": True,
+                        "events": ["printer_faulted", "failover_triggered", "wear_alert", "job_completed"],
+                    },
+                )
+                return
+
+            self._send_json(404, {"error": "not found"})
+
+        def do_PUT(self):  # noqa: N802
+            body = self._read_json()
+            state.requests.append({"method": "PUT", "path": self.path, "body": body})
+            if not self._check_auth():
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            if self.path == "/api/v1/webhooks/odoo":
+                self._send_json(
+                    200,
+                    {
+                        "id": "wh-odoo",
+                        "callback_url": body.get("callback_url"),
+                        "allowed_origins": body.get("allowed_origins") or [],
+                        "enabled": bool(body.get("enabled", True)),
+                        "events": ["printer_faulted", "failover_triggered", "wear_alert", "job_completed"],
+                    },
+                )
+                return
             self._send_json(404, {"error": "not found"})
 
         def do_POST(self):  # noqa: N802
@@ -172,6 +205,37 @@ def _make_handler(state: _StubEdgeState):
                 }
                 state.printed_keys[idem] = resp
                 self._send_json(200, resp)
+                return
+
+            if self.path == "/api/v1/sscc/allocate":
+                if "sscc" in body:
+                    self._send_json(
+                        200,
+                        {
+                            "mode": "validated",
+                            "sscc": body["sscc"],
+                            "ssccs": [body["sscc"]],
+                            "extension_digit": int(body["sscc"][0]),
+                            "check_digit": int(body["sscc"][17]),
+                            "valid": True,
+                        },
+                    )
+                    return
+                self._send_json(
+                    200,
+                    {
+                        "mode": "allocated",
+                        "sscc": "306141411234567891",
+                        "ssccs": ["306141411234567891"],
+                        "pool_id": body.get("pool_id") or "sscc-default",
+                        "lease_id": "lease-99",
+                        "extension_digit": int(body.get("extension_digit", 3)),
+                        "company_prefix": body.get("company_prefix") or "0614141",
+                        "serial_reference": "123456789",
+                        "check_digit": 1,
+                        "valid": True,
+                    },
+                )
                 return
 
             self._send_json(404, {"error": "not found"})
@@ -273,6 +337,42 @@ class TestZetikEdgeClient(unittest.TestCase):
         good = ZetikEdgeClient(base_url=self.base_url, api_key=self.state.expected_api_key)
         with self.assertRaises(ZetikApiError):
             good.get_template_schema("nonexistent")
+
+    def test_sscc_webhook_and_presuffixed_relay_url(self):
+        client = ZetikEdgeClient(
+            base_url=self.base_url,
+            api_key=self.state.expected_api_key,
+            connection_mode="lan",
+            node_id="edge-lan-01",
+        )
+        allocated = client.allocate_sscc(pool_id="sscc-dock-a", extension_digit=3, company_prefix="0614141")
+        self.assertEqual(allocated["mode"], "allocated")
+        self.assertEqual(allocated["sscc"], "306141411234567891")
+
+        validated = client.validate_sscc("306141411234567891")
+        self.assertEqual(validated["mode"], "validated")
+        self.assertTrue(validated["valid"])
+
+        registered = client.register_odoo_webhook(
+            callback_url="https://odoo.example.com/zetik/webhook/event",
+            allowed_origins=["https://odoo.example.com"],
+            enabled=True,
+            webhook_secret="whsec_abc",
+        )
+        self.assertEqual(registered["callback_url"], "https://odoo.example.com/zetik/webhook/event")
+        fetched = client.get_odoo_webhook()
+        self.assertTrue(fetched["enabled"])
+
+        # Cloud relay_url that already ends with /nodes/{node_id} must not double-append.
+        presuffixed = ZetikEdgeClient(
+            base_url=self.base_url,
+            api_key=self.state.expected_api_key,
+            connection_mode="cloud_relay",
+            node_id="edge-cloud-1",
+            relay_url=f"{self.base_url}/nodes/edge-cloud-1",
+        )
+        self.assertEqual(presuffixed.endpoint_root, f"{self.base_url}/nodes/edge-cloud-1")
+        self.assertEqual(presuffixed.list_pools()[0]["pool"]["id"], "pool-dock-a")
 
 
 if __name__ == "__main__":

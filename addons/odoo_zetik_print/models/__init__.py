@@ -4,10 +4,12 @@
 from . import (
     res_users,
     stock_picking,
+    stock_quant_package,
     stock_routing,
     zetik_edge_node,
     zetik_print_job,
     zetik_print_rule,
     zetik_printer_pool,
+    zetik_reprint_wizard,
     zetik_template,
 )

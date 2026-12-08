@@ -5,7 +5,7 @@ import json
 
 from markupsafe import Markup
 from odoo import _, api, fields, models
-from odoo.exceptions import UserError
+from odoo.exceptions import AccessError, UserError
 
 from ..core.chatter import (
     render_failed_badge,
@@ -256,3 +256,26 @@ class ZetikPrintJob(models.Model):
                 "params": {"job_ids": fallback_job_ids},
             }
         return True
+
+    def action_open_reprint_wizard(self):
+        """Open the supervisor-only Controlled Reprint wizard for this print job."""
+        self.ensure_one()
+        if not self.env.user.has_group("odoo_zetik_print.group_zetik_supervisor"):
+            raise AccessError(
+                _("Only Zetik Supervisors can initiate a Controlled Reprint.")
+            )
+        if self.status not in ("completed", "deduplicated"):
+            raise UserError(
+                _("Controlled Reprint is only available for completed or deduplicated jobs. Use Retry for failed jobs.")
+            )
+        return {
+            "type": "ir.actions.act_window",
+            "name": _("Controlled Reprint"),
+            "res_model": "zetik.reprint.wizard",
+            "view_mode": "form",
+            "target": "new",
+            "context": {
+                "default_job_id": self.id,
+                "default_pool_id": self.pool_id.id,
+            },
+        }
