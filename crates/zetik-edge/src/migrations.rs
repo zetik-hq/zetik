@@ -609,7 +609,32 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "010_station_reprint_jobs",
         sql: MIGRATION_010_STATION_REPRINT_JOBS,
     },
+    Migration {
+        version: 11,
+        name: "011_printer_rfid_calibration",
+        sql: MIGRATION_011_PRINTER_RFID_CALIBRATION,
+    },
 ];
+
+/// Migration v11: per-printer RFID calibration; existing printers get the defaults.
+const MIGRATION_011_PRINTER_RFID_CALIBRATION: &str = r"
+ALTER TABLE printer_endpoints
+    ADD COLUMN rfid_capable INTEGER NOT NULL DEFAULT 0 CHECK (rfid_capable IN (0, 1));
+ALTER TABLE printer_endpoints
+    ADD COLUMN rfid_max_attempts INTEGER NOT NULL DEFAULT 3
+        CHECK (rfid_max_attempts BETWEEN 1 AND 10);
+ALTER TABLE printer_endpoints
+    ADD COLUMN rfid_void_length_dots INTEGER
+        CHECK (rfid_void_length_dots IS NULL OR rfid_void_length_dots > 0);
+ALTER TABLE printer_endpoints
+    ADD COLUMN rfid_write_power INTEGER
+        CHECK (rfid_write_power IS NULL OR rfid_write_power BETWEEN 0 AND 30);
+ALTER TABLE printer_endpoints
+    ADD COLUMN rfid_encode_position TEXT;
+ALTER TABLE printer_endpoints
+    ADD COLUMN rfid_max_consecutive_voids INTEGER NOT NULL DEFAULT 3
+        CHECK (rfid_max_consecutive_voids >= 1);
+";
 
 /// Migration v10: station print job snapshots for exact controlled reprint and cap enforcement.
 const MIGRATION_010_STATION_REPRINT_JOBS: &str = r"

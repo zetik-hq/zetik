@@ -17,6 +17,7 @@ use zetik_spool::{LabelUnit, PayloadFormat, RfidReadBack};
 
 use crate::cbor::CborValue;
 use crate::error::EdgeError;
+use crate::models::PrinterRfidCalibration;
 use crate::render_pipeline::compile_label_stream;
 use crate::sscc::SsccAllocateRequest;
 use crate::store::EdgeStore;
@@ -93,6 +94,7 @@ pub(crate) struct RfidPrintJob {
     items: Vec<serde_json::Value>,
     format: PayloadFormat,
     dpi: u32,
+    calibration: PrinterRfidCalibration,
 }
 
 /// What the edge expects to read back from one encoded label.
@@ -154,6 +156,7 @@ impl RfidPrintJob {
             items,
             format,
             dpi,
+            calibration: PrinterRfidCalibration::default(),
         }))
     }
 
@@ -250,6 +253,12 @@ impl RfidPrintJob {
         let variables = inject_serial(item, &self.config.serial_expr, sscc)?;
         let mut encode_job = RfidEncodeJob::new(epc.to_hex());
         encode_job.read_back = self.config.verify_after_write;
+        encode_job.max_attempts = self.calibration.max_attempts;
+        encode_job.void_length_dots = self.calibration.void_length_dots;
+        encode_job.write_power = self.calibration.write_power;
+        encode_job
+            .encode_position
+            .clone_from(&self.calibration.encode_position);
         let job_config = PrintJobConfig {
             rfid: Some(encode_job),
             ..PrintJobConfig::default()
@@ -269,6 +278,17 @@ impl RfidPrintJob {
     /// Whether the printer reads every tag back for verification.
     pub(crate) fn verifies(&self) -> bool {
         self.config.verify_after_write
+    }
+
+    /// Applies the calibration of the printer that will encode the job.
+    pub(crate) fn with_calibration(mut self, calibration: PrinterRfidCalibration) -> Self {
+        self.calibration = calibration;
+        self
+    }
+
+    /// Consecutive VOIDs on one serial after which the job stops.
+    pub(crate) const fn max_consecutive_voids(&self) -> u32 {
+        self.calibration.max_consecutive_voids
     }
 }
 
@@ -354,8 +374,9 @@ impl RfidLabelPlan {
     }
 }
 
-/// Consecutive voided tags on one serial after which the job fails.
+/// Default consecutive voided tags on one serial after which the job fails.
 ///
+/// Each printer overrides it with `PrinterRfidCalibration::max_consecutive_voids`.
 /// Automatic failover to a standby printer (#82) hooks in at this threshold.
 pub const MAX_CONSECUTIVE_VOIDS: u32 = 3;
 

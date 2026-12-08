@@ -12,7 +12,7 @@ use crate::auth::{
     ApiKeyScope, CachedApiKey, encode_hex, generate_api_key, generate_id, generate_session_token,
     hash_api_key, hash_password, hash_session_token, random_bytes, verify_password,
 };
-use crate::cbor::CborValue;
+use crate::cbor::{CborValue, decode_deterministic_cbor};
 use crate::clock::format_unix_ms_rfc3339;
 use crate::error::EdgeError;
 use crate::ledger::{LedgerEventInput, LedgerHeadState, append_entry_in_tx};
@@ -21,8 +21,9 @@ use crate::models::{
     CreatePrinterPoolInput, CreateTemplateCommitInput, CreateTemplateInput,
     CreateWatchedFolderRuleInput, FieldMappingConfig, IdempotencyReservation, IssuedAdminSession,
     IssuedApiKey, MqttConfigRecord, PrintJobRecord, PrinterEndpointRecord, PrinterPoolRecord,
-    ReservePrintJobInput, TemplateCommitRecord, TemplateRecord, UpdateWatchedFolderRuleInput,
-    UpsertMqttConfigInput, WatchedFileFormat, WatchedFolderRuleRecord,
+    PrinterRfidCalibration, PrinterVoidLogEntry, ReservePrintJobInput, TemplateCommitRecord,
+    TemplateRecord, UpdateWatchedFolderRuleInput, UpsertMqttConfigInput, WatchedFileFormat,
+    WatchedFolderRuleRecord,
 };
 use crate::pairing::{
     IssuedPairingKey, MAX_PAIRING_KEY_TTL_MS, PairExchangeResponse, PairingPayload,
@@ -45,6 +46,66 @@ fn map_sqlite_err(context: &str, err: &rusqlite::Error) -> EdgeError {
         return EdgeError::Conflict(format!("{context}: {err}"));
     }
     EdgeError::Storage(format!("{context}: {err}"))
+}
+
+/// Decodes the six `rfid_*` columns that start at column `first`.
+///
+/// The table CHECK constraints keep every value in range, so a value that
+/// does not fit its Rust type falls back to the calibration default.
+fn decode_rfid_calibration(
+    row: &rusqlite::Row<'_>,
+    first: usize,
+) -> rusqlite::Result<PrinterRfidCalibration> {
+    let defaults = PrinterRfidCalibration::default();
+    Ok(PrinterRfidCalibration {
+        rfid_capable: row.get::<_, bool>(first)?,
+        max_attempts: u8::try_from(row.get::<_, i64>(first + 1)?).unwrap_or(defaults.max_attempts),
+        void_length_dots: row
+            .get::<_, Option<i64>>(first + 2)?
+            .and_then(|dots| u32::try_from(dots).ok()),
+        write_power: row
+            .get::<_, Option<i64>>(first + 3)?
+            .and_then(|power| u8::try_from(power).ok()),
+        encode_position: row.get::<_, Option<String>>(first + 4)?,
+        max_consecutive_voids: u32::try_from(row.get::<_, i64>(first + 5)?)
+            .unwrap_or(defaults.max_consecutive_voids),
+    })
+}
+
+/// Decodes one `VOID_RFID` ledger row into `(pool_id, printer_id, entry)`.
+///
+/// Returns `None` for a row without a printer, job or the expected fields.
+fn decode_void_log_entry(
+    seq_no: i64,
+    occurred_at: String,
+    job_id: Option<String>,
+    payload: &[u8],
+) -> Option<(String, String, PrinterVoidLogEntry)> {
+    let CborValue::Map(map) = decode_deterministic_cbor(payload).ok()? else {
+        return None;
+    };
+    let text = |key: &str| match map.get(key) {
+        Some(CborValue::Text(value)) => Some(value.clone()),
+        _ => None,
+    };
+    let attempt = match map.get("attempt") {
+        Some(CborValue::Unsigned(value)) => *value,
+        _ => return None,
+    };
+    Some((
+        text("pool_id")?,
+        text("printer_id")?,
+        PrinterVoidLogEntry {
+            seq_no: u64::try_from(seq_no).ok()?,
+            occurred_at,
+            job_id: job_id?,
+            sscc: text("sscc")?,
+            attempt,
+            reason: text("reason")?,
+            intended_epc: text("intended_epc")?,
+            read_back_epc: text("read_back_epc"),
+        },
+    ))
 }
 
 fn parse_pool_role(raw: &str) -> Result<PoolRole, EdgeError> {
@@ -870,6 +931,7 @@ impl EdgeStore {
                 last_seen_at: Some(now_str.clone()),
                 created_at: now_str.clone(),
                 updated_at: now_str,
+                rfid: PrinterRfidCalibration::default(),
             })
         })
     }
@@ -887,11 +949,15 @@ impl EdgeStore {
         self.run_read(move |conn| {
             let sql = if pid.is_some() {
                 "SELECT id, pool_id, name, host, port, protocol, role, dpi,
-                        head_odometer_um, head_max_um, status, last_seen_at, created_at, updated_at
+                        head_odometer_um, head_max_um, status, last_seen_at, created_at, updated_at,
+                        rfid_capable, rfid_max_attempts, rfid_void_length_dots, rfid_write_power,
+                        rfid_encode_position, rfid_max_consecutive_voids
                  FROM printer_endpoints WHERE pool_id = ?1 ORDER BY created_at ASC, id ASC"
             } else {
                 "SELECT id, pool_id, name, host, port, protocol, role, dpi,
-                        head_odometer_um, head_max_um, status, last_seen_at, created_at, updated_at
+                        head_odometer_um, head_max_um, status, last_seen_at, created_at, updated_at,
+                        rfid_capable, rfid_max_attempts, rfid_void_length_dots, rfid_write_power,
+                        rfid_encode_position, rfid_max_consecutive_voids
                  FROM printer_endpoints ORDER BY created_at ASC, id ASC"
             };
             let mut stmt = conn
@@ -900,6 +966,7 @@ impl EdgeStore {
 
             let decode = |r: &rusqlite::Row<'_>| {
                 Ok((
+                    decode_rfid_calibration(r, 14)?,
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
@@ -927,6 +994,7 @@ impl EdgeStore {
             let mut out = Vec::new();
             for row_res in rows {
                 let (
+                    rfid,
                     id,
                     pool_id_val,
                     name,
@@ -958,7 +1026,134 @@ impl EdgeStore {
                     last_seen_at,
                     created_at,
                     updated_at,
+                    rfid,
                 });
+            }
+            Ok(out)
+        })
+    }
+
+    /// Replaces the RFID calibration of one printer endpoint.
+    ///
+    /// The new calibration applies to the next print job planned for the pool.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] when a field is out of range,
+    /// [`EdgeError::NotFound`] when the printer is not in the pool, or
+    /// [`EdgeError::Storage`] on SQLite failure.
+    pub fn update_printer_rfid_calibration(
+        &self,
+        pool_id: &str,
+        printer_id: &str,
+        calibration: PrinterRfidCalibration,
+    ) -> Result<PrinterEndpointRecord, EdgeError> {
+        calibration.validate()?;
+        let pid = pool_id.to_owned();
+        let eid = printer_id.to_owned();
+        let cal = calibration;
+        let changed = self.run_write(move |conn, _, now_ms, _, _, _| {
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin rfid calibration tx", &err))?;
+            let changed = tx
+                .execute(
+                    "UPDATE printer_endpoints
+                     SET rfid_capable = ?1, rfid_max_attempts = ?2, rfid_void_length_dots = ?3,
+                         rfid_write_power = ?4, rfid_encode_position = ?5,
+                         rfid_max_consecutive_voids = ?6, updated_at = ?7
+                     WHERE id = ?8 AND pool_id = ?9",
+                    params![
+                        cal.rfid_capable,
+                        i64::from(cal.max_attempts),
+                        cal.void_length_dots.map(i64::from),
+                        cal.write_power.map(i64::from),
+                        cal.encode_position,
+                        i64::from(cal.max_consecutive_voids),
+                        now_str,
+                        eid,
+                        pid
+                    ],
+                )
+                .map_err(|err| map_sqlite_err("failed to update rfid calibration", &err))?;
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit rfid calibration", &err))?;
+            Ok(changed)
+        })?;
+        if changed == 0 {
+            return Err(EdgeError::NotFound(format!(
+                "printer `{printer_id}` not found in pool `{pool_id}`"
+            )));
+        }
+        self.list_printer_endpoints(Some(pool_id))?
+            .into_iter()
+            .find(|endpoint| endpoint.id == printer_id)
+            .ok_or_else(|| {
+                EdgeError::NotFound(format!(
+                    "printer `{printer_id}` not found in pool `{pool_id}`"
+                ))
+            })
+    }
+
+    /// Lists the `VOID_RFID` ledger events of one printer, newest first.
+    ///
+    /// Returns at most `limit` entries. Events are attributed through the
+    /// `pool_id` and `printer_id` fields of their CBOR payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::NotFound`] when the printer is not in the pool, or
+    /// [`EdgeError::Storage`] on SQLite failure.
+    pub fn list_printer_void_log(
+        &self,
+        pool_id: &str,
+        printer_id: &str,
+        limit: usize,
+    ) -> Result<Vec<PrinterVoidLogEntry>, EdgeError> {
+        if !self
+            .list_printer_endpoints(Some(pool_id))?
+            .iter()
+            .any(|endpoint| endpoint.id == printer_id)
+        {
+            return Err(EdgeError::NotFound(format!(
+                "printer `{printer_id}` not found in pool `{pool_id}`"
+            )));
+        }
+        let pid = pool_id.to_owned();
+        let eid = printer_id.to_owned();
+        self.run_read(move |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT seq_no, occurred_at, job_id, payload_cbor FROM print_ledger
+                     WHERE event_type = 'VOID_RFID' ORDER BY seq_no DESC",
+                )
+                .map_err(|err| map_sqlite_err("failed to prepare void log query", &err))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Vec<u8>>(3)?,
+                    ))
+                })
+                .map_err(|err| map_sqlite_err("failed to query void log", &err))?;
+            let mut out = Vec::new();
+            for row in rows {
+                if out.len() >= limit {
+                    break;
+                }
+                let (seq_no, occurred_at, job_id, payload) =
+                    row.map_err(|err| map_sqlite_err("failed to decode void log row", &err))?;
+                let Some((void_pool, void_printer, entry)) =
+                    decode_void_log_entry(seq_no, occurred_at, job_id, &payload)
+                else {
+                    continue;
+                };
+                if void_pool == pid && void_printer == eid {
+                    out.push(entry);
+                }
             }
             Ok(out)
         })
