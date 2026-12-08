@@ -2,18 +2,22 @@
 
 // Rust guideline compliant 2026-12-08
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path, Query, State};
-use axum::http::header::{AUTHORIZATION, COOKIE, HOST, SET_COOKIE};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::extract::{Path, Query, Request, State};
+use axum::http::header::{
+    ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
+    ACCESS_CONTROL_MAX_AGE, AUTHORIZATION, COOKIE, HOST, ORIGIN, SET_COOKIE, VARY,
+};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
@@ -64,11 +68,18 @@ use crate::render_pipeline::{
     PreviewResponse, TemplateSchemaResponse, compile_label_stream, decode_label_document,
     extract_template_schema, render_preview,
 };
+use crate::scale::{ScaleWeightSnapshot, VirtualScaleReading, read_virtual_scale_weight};
+use crate::sscc::{SsccAllocateRequest, SsccAllocateResponse};
 use crate::store::EdgeStore;
 use crate::ui_assets::serve_spa_fallback;
 use crate::watched_folder::{
     SamplePreviewRequest, SamplePreviewResult, WatchedFolderConfig, WatchedFolderHandle,
     preview_sample_file, spawn_watched_folder_engine,
+};
+use crate::webhook::{
+    DEFAULT_WEBHOOK_MAX_ATTEMPTS, DEFAULT_WEBHOOK_RETRY_BACKOFF, DEFAULT_WEBHOOK_TIMEOUT,
+    OdooWebhookConfigResponse, UpsertOdooWebhookRequest, WebhookDeliveryConfig,
+    WebhookDispatcherHandle, spawn_webhook_dispatcher,
 };
 
 /// Broadcast channel capacity for live SSE events.
@@ -99,6 +110,14 @@ pub struct EdgeServerConfig {
     pub public_edge_url: Option<String>,
     /// Optional outbound cloud relay URL embedded in issued pairing keys.
     pub relay_url: Option<String>,
+    /// Optional deterministic weight overrides keyed by `scale_id` for virtual scales.
+    pub virtual_scales: BTreeMap<String, VirtualScaleReading>,
+    /// Per-attempt HTTP timeout for outbound signed Odoo webhook deliveries.
+    pub webhook_timeout: Duration,
+    /// Maximum delivery attempts per Odoo webhook event.
+    pub webhook_max_attempts: u32,
+    /// Base backoff duration between failed Odoo webhook delivery attempts.
+    pub webhook_retry_backoff: Duration,
     /// Optional persistent outbound Cloud tunnel configuration for Odoo.sh / Cloud mode.
     pub cloud_tunnel: Option<CloudTunnelConfig>,
 }
@@ -114,6 +133,10 @@ impl Default for EdgeServerConfig {
             node_id: None,
             public_edge_url: None,
             relay_url: None,
+            virtual_scales: BTreeMap::new(),
+            webhook_timeout: DEFAULT_WEBHOOK_TIMEOUT,
+            webhook_max_attempts: DEFAULT_WEBHOOK_MAX_ATTEMPTS,
+            webhook_retry_backoff: DEFAULT_WEBHOOK_RETRY_BACKOFF,
             cloud_tunnel: None,
         }
     }
@@ -176,6 +199,7 @@ struct EdgeServerInner {
     active_assist: Mutex<Option<ActiveAssistSession>>,
     watched_folder_reload: RwLock<Option<mpsc::Sender<()>>>,
     mqtt_bridges: Mutex<BTreeMap<String, MqttBridgeHandle>>,
+    allowed_origins: RwLock<BTreeSet<String>>,
     cloud_tunnel_status: Arc<std::sync::Mutex<CloudTunnelStatus>>,
 }
 
@@ -194,6 +218,7 @@ pub struct EdgeServerHandle {
     shutdown_tx: Option<oneshot::Sender<()>>,
     join_handle: JoinHandle<()>,
     watched_folder_handle: Option<WatchedFolderHandle>,
+    webhook_handle: Option<WebhookDispatcherHandle>,
     cloud_tunnel_handle: Option<CloudTunnelHandle>,
     server: EdgeServer,
 }
@@ -211,6 +236,9 @@ impl EdgeServerHandle {
             tunnel.shutdown().await;
         }
         self.server.shutdown_mqtt_bridges().await;
+        if let Some(wh) = self.webhook_handle.take() {
+            wh.shutdown().await;
+        }
         if let Some(wf) = self.watched_folder_handle.take() {
             wf.shutdown().await;
         }
@@ -233,6 +261,7 @@ impl EdgeServer {
         config: EdgeServerConfig,
     ) -> Result<Self, EdgeError> {
         let (events_tx, _) = broadcast::channel(SSE_CHANNEL_CAPACITY);
+        let initial_origins = store.list_allowed_odoo_origins()?;
         let server = Self {
             inner: Arc::new(EdgeServerInner {
                 store,
@@ -244,11 +273,17 @@ impl EdgeServer {
                 active_assist: Mutex::new(None),
                 watched_folder_reload: RwLock::new(None),
                 mqtt_bridges: Mutex::new(BTreeMap::new()),
+                allowed_origins: RwLock::new(initial_origins),
                 cloud_tunnel_status: Arc::new(std::sync::Mutex::new(CloudTunnelStatus::default())),
             }),
         };
         server.hydrate_existing_pools_sync()?;
         Ok(server)
+    }
+
+    /// Broadcasts an operational [`EdgeEvent`] to SSE subscribers and outbound webhooks.
+    pub fn publish_event(&self, event: EdgeEvent) {
+        let _ = self.inner.events_tx.send(event);
     }
 
     /// Returns the current runtime snapshot of the persistent outbound Cloud tunnel.
@@ -313,6 +348,15 @@ impl EdgeServer {
                 get(get_template_schema_handler),
             )
             .route("/api/v1/preview", post(preview_label_handler))
+            .route("/api/v1/sscc/allocate", post(allocate_sscc_handler))
+            .route(
+                "/api/v1/scales/{scale_id}/weight",
+                get(get_scale_weight_handler),
+            )
+            .route(
+                "/api/v1/webhooks/odoo",
+                put(upsert_odoo_webhook_handler).get(get_odoo_webhook_handler),
+            )
             .route("/api/v1/print", post(print_single_handler))
             .route("/api/v1/print/batch", post(print_batch_handler))
             .route("/api/v1/jobs/{job_id}", get(get_job_handler))
@@ -347,6 +391,10 @@ impl EdgeServer {
             )
             .route("/api/v1/events", get(events_sse_handler))
             .fallback(serve_spa_fallback)
+            .layer(middleware::from_fn_with_state(
+                self.clone(),
+                cors_pna_middleware,
+            ))
             .with_state(self.clone())
     }
 
@@ -368,6 +416,18 @@ impl EdgeServer {
         }
         let watched_folder_handle =
             spawn_watched_folder_engine(self.clone(), self.inner.config.watched_folder, reload_rx);
+
+        let webhook_handle = spawn_webhook_dispatcher(
+            self.inner.store.clone(),
+            Arc::clone(&self.inner.clock),
+            resolve_node_id(self),
+            self.inner.events_tx.subscribe(),
+            WebhookDeliveryConfig {
+                timeout: self.inner.config.webhook_timeout,
+                max_attempts: self.inner.config.webhook_max_attempts,
+                retry_backoff: self.inner.config.webhook_retry_backoff,
+            },
+        );
 
         self.reload_mqtt_bridges().await;
 
@@ -395,6 +455,7 @@ impl EdgeServer {
             shutdown_tx: Some(shutdown_tx),
             join_handle,
             watched_folder_handle: Some(watched_folder_handle),
+            webhook_handle: Some(webhook_handle),
             cloud_tunnel_handle,
             server: self.clone(),
         })
@@ -1149,6 +1210,132 @@ struct PairExchangeRequest {
     token: Option<String>,
     #[serde(default)]
     connector_name: Option<String>,
+}
+
+const HEADER_ALLOW_PRIVATE_NETWORK: HeaderName =
+    HeaderName::from_static("access-control-allow-private-network");
+
+async fn cors_pna_middleware(
+    State(server): State<EdgeServer>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let origin_raw = request
+        .headers()
+        .get(ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().trim_end_matches('/').to_ascii_lowercase());
+
+    let Some(origin) = origin_raw else {
+        return next.run(request).await;
+    };
+
+    let is_allowed = {
+        let guard = server.inner.allowed_origins.read().await;
+        guard.contains(&origin)
+    };
+
+    if request.method() == Method::OPTIONS {
+        if !is_allowed {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        attach_cors_pna_headers(resp.headers_mut(), &origin, true);
+        return resp;
+    }
+
+    let mut resp = next.run(request).await;
+    if is_allowed {
+        attach_cors_pna_headers(resp.headers_mut(), &origin, false);
+    }
+    resp
+}
+
+fn attach_cors_pna_headers(headers: &mut HeaderMap, origin: &str, is_preflight: bool) {
+    if let Ok(origin_val) = HeaderValue::from_str(origin) {
+        headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, origin_val);
+    }
+    headers.insert(
+        HEADER_ALLOW_PRIVATE_NETWORK,
+        HeaderValue::from_static("true"),
+    );
+    if is_preflight {
+        headers.insert(
+            ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
+        );
+        headers.insert(
+            ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("Authorization, Content-Type, Idempotency-Key"),
+        );
+        headers.insert(ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
+        headers.insert(
+            VARY,
+            HeaderValue::from_static(
+                "Origin, Access-Control-Request-Method, Access-Control-Request-Headers, Access-Control-Request-Private-Network",
+            ),
+        );
+    } else {
+        headers.insert(VARY, HeaderValue::from_static("Origin"));
+    }
+}
+
+async fn upsert_odoo_webhook_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Json(req): Json<UpsertOdooWebhookRequest>,
+) -> Result<Json<OdooWebhookConfigResponse>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Connector)?;
+    let record = server
+        .inner
+        .store
+        .upsert_odoo_webhook(principal.api_key_id.as_deref(), &req)?;
+    let refreshed_origins = server.inner.store.list_allowed_odoo_origins()?;
+    {
+        let mut guard = server.inner.allowed_origins.write().await;
+        *guard = refreshed_origins;
+    }
+    Ok(Json(record.to_response()))
+}
+
+async fn get_odoo_webhook_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+) -> Result<Json<OdooWebhookConfigResponse>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Connector)?;
+    let record = server
+        .inner
+        .store
+        .get_odoo_webhook(principal.api_key_id.as_deref())?
+        .ok_or_else(|| EdgeError::NotFound("no Odoo webhook registered".to_owned()))?;
+    Ok(Json(record.to_response()))
+}
+
+async fn get_scale_weight_handler(
+    State(server): State<EdgeServer>,
+    Path(scale_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ScaleWeightSnapshot>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Connector)?;
+    let now_ms = server.inner.clock.now_unix_ms();
+    let snapshot =
+        read_virtual_scale_weight(&scale_id, &server.inner.config.virtual_scales, now_ms)?;
+    Ok(Json(snapshot))
+}
+
+async fn allocate_sscc_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Json(req): Json<SsccAllocateRequest>,
+) -> Result<Json<SsccAllocateResponse>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Connector)?;
+    let node_id = resolve_node_id(&server);
+    let response = server.inner.store.allocate_sscc(&req, &node_id)?;
+    Ok(Json(response))
 }
 
 async fn pair_exchange_handler(

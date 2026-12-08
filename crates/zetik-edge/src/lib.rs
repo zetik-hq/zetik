@@ -16,11 +16,14 @@ pub mod models;
 pub mod mqtt;
 pub mod pairing;
 pub mod render_pipeline;
+pub mod scale;
 pub mod server;
+pub mod sscc;
 pub mod store;
 mod store_ops;
 mod ui_assets;
 pub mod watched_folder;
+pub mod webhook;
 
 #[doc(inline)]
 pub use assist::{
@@ -86,10 +89,19 @@ pub use render_pipeline::{
     TemplateSchemaResponse, TemplateVariableSchema, decode_label_document,
 };
 #[doc(inline)]
+pub use scale::{
+    SCALE_WEIGHT_UNIT, ScaleWeightSnapshot, VirtualScaleReading, read_virtual_scale_weight,
+};
+#[doc(inline)]
 pub use server::{
     AuthStatusResponse, EdgeEventSubscription, EdgePrintRequest, EdgeServer, EdgeServerConfig,
     EdgeServerHandle, EdgeSubscriptionError, LedgerEntryView, LedgerVerifyResponse, PoolOverview,
     PrintJobResponse,
+};
+#[doc(inline)]
+pub use sscc::{
+    DEFAULT_SSCC_COMPANY_PREFIX, DEFAULT_SSCC_LEASE_BLOCK_SIZE, DEFAULT_SSCC_POOL_ID,
+    MAX_SSCC_ALLOCATE_QUANTITY, SsccAllocateRequest, SsccAllocateResponse, validate_caller_sscc,
 };
 #[doc(inline)]
 pub use store::{EdgeStore, EdgeStoreConfig};
@@ -98,4 +110,11 @@ pub use watched_folder::{
     DEFAULT_FALLBACK_SCAN_INTERVAL, DEFAULT_STABILITY_WINDOW, SamplePreviewRequest,
     SamplePreviewResult, WatchedFolderConfig, WatchedFolderErrorSidecar, WatchedFolderHandle,
     derive_row_idempotency_key, preview_sample_file,
+};
+#[doc(inline)]
+pub use webhook::{
+    DEFAULT_WEBHOOK_MAX_ATTEMPTS, DEFAULT_WEBHOOK_RETRY_BACKOFF, DEFAULT_WEBHOOK_TIMEOUT,
+    OdooWebhookConfigResponse, OdooWebhookPayload, UpsertOdooWebhookRequest,
+    WEBHOOK_DELIVERY_HEADER, WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER,
+    WEBHOOK_SUBSCRIBED_EVENTS, WEBHOOK_TIMESTAMP_HEADER, sign_webhook_payload,
 };

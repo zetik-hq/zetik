@@ -2,7 +2,7 @@
 
 // Rust guideline compliant 2026-12-08
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 use zetik_crypto::{CompositeSigningKey, compute_content_hash};
@@ -28,7 +28,15 @@ use crate::pairing::{
     IssuedPairingKey, MAX_PAIRING_KEY_TTL_MS, PairExchangeResponse, PairingPayload,
     WEBHOOK_SECRET_PREFIX, encode_pairing_key, hash_pairing_token,
 };
+use crate::sscc::{
+    DEFAULT_SSCC_COMPANY_PREFIX, DEFAULT_SSCC_LEASE_BLOCK_SIZE, DEFAULT_SSCC_POOL_ID,
+    MAX_SSCC_ALLOCATE_QUANTITY, SsccAllocateRequest, SsccAllocateResponse, format_verified_sscc18,
+    validate_caller_sscc, validate_company_prefix_and_max_serial,
+};
 use crate::store::EdgeStore;
+use crate::webhook::{
+    OdooWebhookRecord, UpsertOdooWebhookRequest, collect_normalized_origins, parse_callback_url,
+};
 
 fn map_sqlite_err(context: &str, err: &rusqlite::Error) -> EdgeError {
     if let rusqlite::Error::SqliteFailure(code, _) = err
@@ -1983,6 +1991,13 @@ impl EdgeStore {
             let wh_secret_bytes = random_bytes::<32>()?;
             let webhook_secret = format!("{WEBHOOK_SECRET_PREFIX}{}", encode_hex(&wh_secret_bytes));
 
+            tx.execute(
+                "INSERT INTO edge_connector_secrets (api_key_id, webhook_secret, created_at)
+                 VALUES (?1, ?2, ?3)",
+                params![api_key_id, webhook_secret, now_str],
+            )
+            .map_err(|err| map_sqlite_err("failed to persist connector webhook secret", &err))?;
+
             let mut payload = BTreeMap::new();
             payload.insert("pairing_id".to_owned(), CborValue::Text(row.id.clone()));
             payload.insert("api_key_id".to_owned(), CborValue::Text(api_key_id.clone()));
@@ -2021,6 +2036,554 @@ impl EdgeStore {
             })
         })
     }
+    /// Allocates monotonic GS1 SSCC-18 identifiers or validates a caller-supplied SSCC-18.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] for invalid inputs or check digits,
+    /// [`EdgeError::Conflict`] if the serial pool is exhausted, or [`EdgeError::Storage`]
+    /// on SQLite failures.
+    pub fn allocate_sscc(
+        &self,
+        req: &SsccAllocateRequest,
+        edge_node_id: &str,
+    ) -> Result<SsccAllocateResponse, EdgeError> {
+        if let Some(candidate) = req.sscc.as_deref() {
+            return validate_caller_sscc(candidate);
+        }
+
+        let extension_digit = req.extension_digit.unwrap_or(0);
+        if extension_digit > 9 {
+            return Err(EdgeError::BadRequest(format!(
+                "extension_digit must be between 0 and 9, got {extension_digit}"
+            )));
+        }
+
+        let quantity = req.quantity.unwrap_or(1);
+        if quantity == 0 || quantity > MAX_SSCC_ALLOCATE_QUANTITY {
+            return Err(EdgeError::BadRequest(format!(
+                "quantity must be between 1 and {MAX_SSCC_ALLOCATE_QUANTITY}"
+            )));
+        }
+        let qty_i64 = i64::from(quantity);
+
+        let pool_id = req
+            .pool_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_SSCC_POOL_ID)
+            .to_owned();
+
+        let requested_prefix = req
+            .company_prefix
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_owned);
+        if let Some(prefix) = requested_prefix.as_deref() {
+            let _ = validate_company_prefix_and_max_serial(prefix)?;
+        }
+        let edge_node_id = edge_node_id.to_owned();
+
+        self.run_write(move |conn, _head, now_ms, _, _, _signing_key| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin allocate_sscc tx", &err))?;
+
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            // Lease validity window: 30 days in milliseconds for local offline autonomy.
+            let lease_expires_str = format_unix_ms_rfc3339(now_ms + 30 * 24 * 60 * 60 * 1_000);
+
+            let (company_prefix, mut pool_next, max_value) =
+                ensure_sscc_pool_in_tx(&tx, &pool_id, requested_prefix.as_deref(), &now_str)?;
+            let (lease_id, start_serial) = reserve_sscc_range_in_tx(
+                &tx,
+                &pool_id,
+                &edge_node_id,
+                &mut pool_next,
+                max_value,
+                qty_i64,
+                &now_str,
+                &lease_expires_str,
+            )?;
+
+            let mut ssccs = Vec::with_capacity(usize::try_from(quantity).unwrap_or(1));
+            let mut primary_serial_ref = String::new();
+            let mut primary_check_digit = 0_u8;
+
+            for offset in 0..qty_i64 {
+                let serial = start_serial + offset;
+                let (sscc, serial_ref, check_digit) =
+                    format_verified_sscc18(extension_digit, &company_prefix, serial)?;
+                if offset == 0 {
+                    primary_serial_ref = serial_ref;
+                    primary_check_digit = check_digit;
+                }
+                ssccs.push(sscc);
+            }
+
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit allocate_sscc", &err))?;
+
+            let primary_sscc = ssccs.first().cloned().unwrap_or_default();
+            Ok(SsccAllocateResponse {
+                mode: "allocated".to_owned(),
+                sscc: primary_sscc,
+                ssccs,
+                pool_id: Some(pool_id),
+                lease_id: Some(lease_id),
+                extension_digit,
+                company_prefix: Some(company_prefix),
+                serial_reference: Some(primary_serial_ref),
+                check_digit: primary_check_digit,
+                valid: true,
+            })
+        })
+    }
+
+    /// Registers or updates an Odoo webhook callback target and allowed browser origins.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] if the callback URL or origins are invalid, or
+    /// [`EdgeError::Storage`] on SQLite failures.
+    pub(crate) fn upsert_odoo_webhook(
+        &self,
+        api_key_id: Option<&str>,
+        req: &UpsertOdooWebhookRequest,
+    ) -> Result<OdooWebhookRecord, EdgeError> {
+        let callback_url = req.callback_url.trim().to_owned();
+        let _ = parse_callback_url(&callback_url)?;
+        let allowed_origins = collect_normalized_origins(req)?;
+        let origins_json = serde_json::to_string(&allowed_origins).map_err(|err| {
+            EdgeError::BadRequest(format!("failed to encode allowed_origins: {err}"))
+        })?;
+        let enabled = req.enabled.unwrap_or(true);
+        let requested_secret = req
+            .webhook_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let api_key_id = api_key_id.map(str::to_owned);
+
+        self.run_write(move |conn, _head, now_ms, _, _, _signing_key| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin upsert_odoo_webhook tx", &err))?;
+
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let (record_id, webhook_secret) = resolve_webhook_record_and_secret(
+                &tx,
+                api_key_id.as_deref(),
+                requested_secret.as_deref(),
+            )?;
+
+            let enabled_int: i64 = i64::from(enabled);
+            let updated = tx
+                .execute(
+                    "UPDATE edge_odoo_webhooks
+                     SET callback_url = ?1, allowed_origins_json = ?2, webhook_secret = ?3,
+                         enabled = ?4, updated_at = ?5
+                     WHERE id = ?6",
+                    params![
+                        callback_url,
+                        origins_json,
+                        webhook_secret,
+                        enabled_int,
+                        now_str,
+                        record_id,
+                    ],
+                )
+                .map_err(|err| map_sqlite_err("failed to update edge_odoo_webhooks", &err))?;
+
+            if updated == 0 {
+                tx.execute(
+                    "INSERT INTO edge_odoo_webhooks (
+                        id, api_key_id, callback_url, allowed_origins_json, webhook_secret,
+                        enabled, created_at, updated_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                    params![
+                        record_id,
+                        api_key_id,
+                        callback_url,
+                        origins_json,
+                        webhook_secret,
+                        enabled_int,
+                        now_str,
+                    ],
+                )
+                .map_err(|err| map_sqlite_err("failed to insert edge_odoo_webhooks", &err))?;
+            }
+
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit upsert_odoo_webhook", &err))?;
+
+            Ok(OdooWebhookRecord {
+                id: record_id,
+                callback_url,
+                allowed_origins,
+                webhook_secret,
+                enabled,
+                updated_at: now_str,
+            })
+        })
+    }
+
+    /// Loads the Odoo webhook registration bound to `api_key_id` (or the default admin registration).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite failures.
+    pub(crate) fn get_odoo_webhook(
+        &self,
+        api_key_id: Option<&str>,
+    ) -> Result<Option<OdooWebhookRecord>, EdgeError> {
+        let api_key_id = api_key_id.map(str::to_owned);
+        self.run_read(move |conn| {
+            let row: Option<(String, String, String, String, i64, String)> =
+                if let Some(ref kid) = api_key_id {
+                    conn.query_row(
+                        "SELECT id, callback_url, allowed_origins_json, webhook_secret, enabled, updated_at
+                         FROM edge_odoo_webhooks WHERE api_key_id = ?1",
+                        params![kid],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .map_err(|err| map_sqlite_err("failed to read edge_odoo_webhooks", &err))?
+                } else {
+                    conn.query_row(
+                        "SELECT id, callback_url, allowed_origins_json, webhook_secret, enabled, updated_at
+                         FROM edge_odoo_webhooks ORDER BY updated_at DESC LIMIT 1",
+                        [],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .map_err(|err| map_sqlite_err("failed to read edge_odoo_webhooks", &err))?
+                };
+
+            row.map(decode_odoo_webhook_row).transpose()
+        })
+    }
+
+    /// Lists all enabled Odoo webhook registrations for outbound event delivery.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite failures.
+    pub(crate) fn list_enabled_odoo_webhooks(&self) -> Result<Vec<OdooWebhookRecord>, EdgeError> {
+        self.run_read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, callback_url, allowed_origins_json, webhook_secret, enabled, updated_at
+                     FROM edge_odoo_webhooks WHERE enabled = 1 ORDER BY created_at ASC",
+                )
+                .map_err(|err| map_sqlite_err("failed to prepare list_enabled_odoo_webhooks", &err))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                })
+                .map_err(|err| map_sqlite_err("failed to query list_enabled_odoo_webhooks", &err))?;
+            let mut out = Vec::new();
+            for item in rows {
+                let raw = item.map_err(|err| map_sqlite_err("failed to read webhook row", &err))?;
+                out.push(decode_odoo_webhook_row(raw)?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Collects the deduplicated set of all registered Odoo browser origins for CORS/PNA.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite failures.
+    pub(crate) fn list_allowed_odoo_origins(&self) -> Result<BTreeSet<String>, EdgeError> {
+        self.run_read(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT allowed_origins_json FROM edge_odoo_webhooks WHERE enabled = 1")
+                .map_err(|err| {
+                    map_sqlite_err("failed to prepare list_allowed_odoo_origins", &err)
+                })?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|err| map_sqlite_err("failed to query list_allowed_odoo_origins", &err))?;
+            let mut origins = BTreeSet::new();
+            for item in rows {
+                let json =
+                    item.map_err(|err| map_sqlite_err("failed to read origin json", &err))?;
+                let parsed: Vec<String> = serde_json::from_str(&json).unwrap_or_default();
+                for origin in parsed {
+                    origins.insert(origin);
+                }
+            }
+            Ok(origins)
+        })
+    }
+}
+
+fn ensure_sscc_pool_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    pool_id: &str,
+    requested_prefix: Option<&str>,
+    now_str: &str,
+) -> Result<(String, i64, i64), EdgeError> {
+    let pool_row: Option<(String, i64, i64)> = tx
+        .query_row(
+            "SELECT prefix, next_value, max_value FROM serial_pools WHERE id = ?1",
+            params![pool_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|err| map_sqlite_err("failed to query serial_pools", &err))?;
+
+    if let Some((existing_prefix, next_val, max_val)) = pool_row {
+        if let Some(req_pref) = requested_prefix
+            && req_pref != existing_prefix
+        {
+            return Err(EdgeError::Conflict(format!(
+                "serial pool `{pool_id}` is locked to company_prefix `{existing_prefix}`, cannot switch to `{req_pref}`"
+            )));
+        }
+        Ok((existing_prefix, next_val, max_val))
+    } else {
+        let prefix = requested_prefix
+            .unwrap_or(DEFAULT_SSCC_COMPANY_PREFIX)
+            .to_owned();
+        let (_width, max_serial) = validate_company_prefix_and_max_serial(&prefix)?;
+        tx.execute(
+            "INSERT INTO serial_pools (
+                id, tenant_id, name, scheme, prefix, next_value, max_value, step, low_watermark, created_at, updated_at
+            ) VALUES (?1, 'local', ?2, 'SSCC18', ?3, 1, ?4, 1, 100, ?5, ?5)",
+            params![pool_id, pool_id, prefix, max_serial, now_str],
+        )
+        .map_err(|err| map_sqlite_err("failed to create SSCC serial_pool", &err))?;
+        Ok((prefix, 1_i64, max_serial))
+    }
+}
+
+fn resolve_webhook_record_and_secret(
+    tx: &rusqlite::Transaction<'_>,
+    api_key_id: Option<&str>,
+    requested_secret: Option<&str>,
+) -> Result<(String, String), EdgeError> {
+    let pairing_secret: Option<String> = if let Some(kid) = api_key_id {
+        tx.query_row(
+            "SELECT webhook_secret FROM edge_connector_secrets WHERE api_key_id = ?1",
+            params![kid],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|err| map_sqlite_err("failed to load connector webhook secret", &err))?
+    } else {
+        None
+    };
+
+    let existing: Option<(String, String)> = if let Some(kid) = api_key_id {
+        tx.query_row(
+            "SELECT id, webhook_secret FROM edge_odoo_webhooks WHERE api_key_id = ?1",
+            params![kid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|err| map_sqlite_err("failed to query edge_odoo_webhooks", &err))?
+    } else {
+        tx.query_row(
+            "SELECT id, webhook_secret FROM edge_odoo_webhooks WHERE api_key_id IS NULL LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|err| map_sqlite_err("failed to query edge_odoo_webhooks", &err))?
+    };
+
+    let (record_id, existing_secret) = match existing {
+        Some((id, sec)) => (id, Some(sec)),
+        None => (generate_id("whcfg")?, None),
+    };
+
+    let webhook_secret = if let Some(sec) = pairing_secret {
+        sec
+    } else if let Some(sec) = requested_secret {
+        sec.to_owned()
+    } else if let Some(sec) = existing_secret {
+        sec
+    } else {
+        let bytes = random_bytes::<32>()?;
+        format!("{WEBHOOK_SECRET_PREFIX}{}", encode_hex(&bytes))
+    };
+
+    Ok((record_id, webhook_secret))
+}
+
+fn decode_odoo_webhook_row(
+    raw: (String, String, String, String, i64, String),
+) -> Result<OdooWebhookRecord, EdgeError> {
+    let (id, callback_url, origins_json, webhook_secret, enabled_int, updated_at) = raw;
+    let allowed_origins: Vec<String> = serde_json::from_str(&origins_json)
+        .map_err(|err| EdgeError::Storage(format!("corrupt allowed_origins_json: {err}")))?;
+    Ok(OdooWebhookRecord {
+        id,
+        callback_url,
+        allowed_origins,
+        webhook_secret,
+        enabled: enabled_int != 0,
+        updated_at,
+    })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal SQLite transaction helper sharing lease state"
+)]
+fn reserve_sscc_range_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    pool_id: &str,
+    edge_node_id: &str,
+    pool_next: &mut i64,
+    max_value: i64,
+    qty_i64: i64,
+    now_str: &str,
+    lease_expires_str: &str,
+) -> Result<(String, i64), EdgeError> {
+    let active_lease: Option<(String, i64, i64)> = tx
+        .query_row(
+            "SELECT id, range_end, cursor FROM serial_leases
+             WHERE pool_id = ?1 AND edge_node_id = ?2 AND status = 'ACTIVE'
+             ORDER BY range_start ASC LIMIT 1",
+            params![pool_id, edge_node_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|err| map_sqlite_err("failed to query serial_leases", &err))?;
+
+    match active_lease {
+        Some((lid, range_end, cursor)) if cursor + qty_i64 - 1 <= range_end => {
+            let new_cursor = cursor + qty_i64;
+            let new_status = if new_cursor > range_end {
+                "EXHAUSTED"
+            } else {
+                "ACTIVE"
+            };
+            tx.execute(
+                "UPDATE serial_leases SET cursor = ?1, status = ?2 WHERE id = ?3",
+                params![new_cursor, new_status, lid],
+            )
+            .map_err(|err| map_sqlite_err("failed to advance serial_lease", &err))?;
+            Ok((lid, cursor))
+        }
+        Some((old_lid, _range_end, _cursor)) => {
+            tx.execute(
+                "UPDATE serial_leases SET status = 'EXHAUSTED' WHERE id = ?1",
+                params![old_lid],
+            )
+            .map_err(|err| map_sqlite_err("failed to exhaust old serial_lease", &err))?;
+            allocate_new_sscc_lease(
+                tx,
+                pool_id,
+                edge_node_id,
+                pool_next,
+                max_value,
+                qty_i64,
+                now_str,
+                lease_expires_str,
+            )
+        }
+        None => allocate_new_sscc_lease(
+            tx,
+            pool_id,
+            edge_node_id,
+            pool_next,
+            max_value,
+            qty_i64,
+            now_str,
+            lease_expires_str,
+        ),
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal SQLite transaction helper creating a lease block"
+)]
+fn allocate_new_sscc_lease(
+    tx: &rusqlite::Transaction<'_>,
+    pool_id: &str,
+    edge_node_id: &str,
+    pool_next: &mut i64,
+    max_value: i64,
+    qty_i64: i64,
+    now_str: &str,
+    lease_expires_str: &str,
+) -> Result<(String, i64), EdgeError> {
+    if *pool_next > max_value || *pool_next + qty_i64 - 1 > max_value {
+        return Err(EdgeError::Conflict(format!(
+            "SSCC serial pool `{pool_id}` is exhausted"
+        )));
+    }
+    let block_size = DEFAULT_SSCC_LEASE_BLOCK_SIZE.max(qty_i64);
+    let range_start = *pool_next;
+    let range_end = (range_start + block_size - 1).min(max_value);
+    let new_pool_next = range_end + 1;
+    let new_cursor = range_start + qty_i64;
+    let status = if new_cursor > range_end {
+        "EXHAUSTED"
+    } else {
+        "ACTIVE"
+    };
+
+    tx.execute(
+        "UPDATE serial_pools SET next_value = ?1, updated_at = ?2 WHERE id = ?3",
+        params![new_pool_next, now_str, pool_id],
+    )
+    .map_err(|err| map_sqlite_err("failed to update serial_pools next_value", &err))?;
+
+    let lease_id = generate_id("lease")?;
+    tx.execute(
+        "INSERT INTO serial_leases (
+            id, pool_id, edge_node_id, range_start, range_end, cursor, leased_at, expires_at, status
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            lease_id,
+            pool_id,
+            edge_node_id,
+            range_start,
+            range_end,
+            new_cursor,
+            now_str,
+            lease_expires_str,
+            status,
+        ],
+    )
+    .map_err(|err| map_sqlite_err("failed to insert serial_lease", &err))?;
+
+    *pool_next = new_pool_next;
+    Ok((lease_id, range_start))
 }
 
 struct PairingTokenRow {
