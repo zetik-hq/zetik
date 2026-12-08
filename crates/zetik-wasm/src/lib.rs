@@ -10,6 +10,7 @@ mod compile;
 mod error;
 mod options;
 mod preview;
+mod rfid;
 
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
 
@@ -28,6 +29,8 @@ pub use options::{
 };
 #[doc(inline)]
 pub use preview::{PreviewFrame, render_preview_rgba_inner};
+#[doc(inline)]
+pub use rfid::{decode_epc_inner, preview_rfid_epc_inner};
 
 /// Audits a label document for GS1 compliance, Dot-Snapping, and ISO grade.
 ///
@@ -80,4 +83,24 @@ pub fn render_preview_rgba(
 #[wasm_bindgen]
 pub fn audit_gs1_string(raw_input: &str, options_json: &str) -> Result<String, JsError> {
     audit_gs1_string_inner(raw_input, options_json).map_err(|err| JsError::new(&err.to_string()))
+}
+
+/// Previews the EPC a label's RFID block encodes, as a JSON outcome.
+///
+/// Invalid RFID input yields `{"status":"invalid","code",...}`, not an error.
+///
+/// # Errors
+/// Returns a JavaScript `Error` if `doc_json` or `data_json` is malformed.
+#[wasm_bindgen]
+pub fn preview_rfid_epc(doc_json: &str, data_json: &str) -> Result<String, JsError> {
+    preview_rfid_epc_inner(doc_json, data_json).map_err(|err| JsError::new(&err.to_string()))
+}
+
+/// Decodes EPC bank hex into its GS1 identity or raw EPC URI, as JSON.
+///
+/// # Errors
+/// Returns a JavaScript `Error` if the outcome cannot be serialized.
+#[wasm_bindgen]
+pub fn decode_epc(hex: &str) -> Result<String, JsError> {
+    decode_epc_inner(hex).map_err(|err| JsError::new(&err.to_string()))
 }
