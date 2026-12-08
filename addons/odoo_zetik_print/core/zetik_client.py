@@ -5,12 +5,15 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from urllib.parse import quote, urlparse
 
 import requests
 
 from .pairing import PairingPayload, decode_pairing_key
+
+_SCALE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
 class ZetikClientError(Exception):
@@ -274,6 +277,40 @@ class ZetikEdgeClient:
         """Call `GET /api/v1/jobs/{job_id}`."""
         encoded = quote(job_id.strip(), safe="")
         return self._request("GET", f"/api/v1/jobs/{encoded}")
+
+    def read_scale_weight(self, scale_id: str) -> dict[str, Any]:
+        """Call `GET /api/v1/scales/{scale_id}/weight` and validate exact integer milligrams."""
+        cleaned = (scale_id or "").strip() if isinstance(scale_id, str) else ""
+        if not _SCALE_ID_RE.match(cleaned):
+            raise ZetikClientError(
+                "scale_id must be 1..64 ASCII characters matching [A-Za-z0-9._-]"
+            )
+        encoded = quote(cleaned, safe="")
+        payload = self._request("GET", f"/api/v1/scales/{encoded}/weight")
+        if not isinstance(payload, dict):
+            raise ZetikClientError("Scale response must be a JSON object")
+
+        weight_mg = payload.get("weight_mg")
+        tare_mg = payload.get("tare_mg", 0)
+        if type(weight_mg) is not int or type(tare_mg) is not int:
+            raise ZetikClientError(
+                "Scale weight_mg and tare_mg must be exact integers (zero float drift)"
+            )
+        if weight_mg < 0 or tare_mg < 0:
+            raise ZetikClientError("Scale weight_mg and tare_mg must be non-negative integers")
+
+        unit = str(payload.get("unit") or "mg")
+        if unit != "mg":
+            raise ZetikClientError(f"Unsupported scale unit `{unit}` (expected `mg`)")
+
+        return {
+            "scale_id": str(payload.get("scale_id") or cleaned),
+            "weight_mg": weight_mg,
+            "tare_mg": tare_mg,
+            "unit": "mg",
+            "stable": bool(payload.get("stable")),
+            "timestamp_utc": str(payload.get("timestamp_utc") or ""),
+        }
 
     def allocate_sscc(
         self,
