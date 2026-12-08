@@ -96,8 +96,10 @@ crypto_crates = {
     "ml-kem",
     "sha2",
     "slh-dsa",
+    "subtle",
     "tiny-keccak",
     "x25519-dalek",
+    "zeroize",
 }
 
 for pkg_id in sorted(workspace_members):
@@ -137,6 +139,11 @@ hashmap_re = re.compile(r"\bHashMap\b")
 glob_reexport_re = re.compile(r"^\s*pub\s+use\s+[^;]*::\*\s*;", re.MULTILINE)
 compliance_header_re = re.compile(r"^// Rust guideline compliant \d{4}-\d{2}-\d{2}$", re.MULTILINE)
 pub_item_re = re.compile(r"^\s*pub\s+(?:const\s+|async\s+|unsafe\s+|extern\s+)*(?:fn|struct|enum|trait|type|const|static|mod)\b")
+pub_sig_line_re = re.compile(r"^\s*pub\s+(?!\()")
+leaked_type_re = re.compile(r"\b(?:Zeroizing\s*<|rustls::|tokio::sync::|tokio_util::|tokio_tungstenite::|axum::Router\b)")
+derive_debug_re = re.compile(r"#\[derive\([^\]]*\bDebug\b[^\]]*\)\]")
+pub_struct_re = re.compile(r"^\s*pub\s+struct\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+secret_field_re = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(token|api_key|secret|password|extend_token|basic_auth_header)\s*:")
 
 for pkg_id in sorted(workspace_members):
     pkg = packages[pkg_id]
@@ -164,9 +171,51 @@ for pkg_id in sorted(workspace_members):
                     f"{rel_f} is missing `// Rust guideline compliant YYYY-MM-DD` header"
                 )
             lines = text.splitlines()
+            is_bin_file = "/src/bin/" in rel_f or rel_f.endswith("/src/main.rs")
+            if not is_bin_file:
+                for line_no, raw_line in enumerate(lines, start=1):
+                    code_part = raw_line.split("//", 1)[0]
+                    stripped_code = code_part.lstrip()
+                    if (
+                        pub_sig_line_re.match(code_part)
+                        and not stripped_code.startswith("pub use ")
+                        and not (
+                            stripped_code.startswith("pub struct ")
+                            and "(" in stripped_code
+                            and "(pub " not in stripped_code
+                        )
+                    ):
+                        m = leaked_type_re.search(code_part)
+                        if m:
+                            errors.append(
+                                f"{rel_f}:{line_no} leaks third-party type `{m.group(0).strip()}` in a public signature (M-DONT-LEAK-TYPES)"
+                            )
             idx = 0
             while idx < len(lines):
                 stripped = lines[idx].lstrip()
+                if derive_debug_re.search(stripped):
+                    j = idx + 1
+                    while j < len(lines) and (
+                        lines[j].lstrip().startswith("#[")
+                        or lines[j].lstrip().startswith("///")
+                        or not lines[j].strip()
+                    ):
+                        j += 1
+                    if j < len(lines):
+                        sm = pub_struct_re.match(lines[j])
+                        if sm and "{" in lines[j]:
+                            struct_name = sm.group(1)
+                            brace_depth = lines[j].count("{") - lines[j].count("}")
+                            k = j + 1
+                            while k < len(lines) and brace_depth > 0:
+                                field_line = lines[k].split("//", 1)[0]
+                                fm = secret_field_re.match(field_line)
+                                if fm:
+                                    errors.append(
+                                        f"{rel_f}:{k + 1} `pub struct {struct_name}` derives `Debug` while holding secret field `{fm.group(1)}` (M-PUBLIC-DEBUG)"
+                                    )
+                                brace_depth += field_line.count("{") - field_line.count("}")
+                                k += 1
                 if stripped.startswith("///"):
                     doc_start = idx
                     summary_lines = []

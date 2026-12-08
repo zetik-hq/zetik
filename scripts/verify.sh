@@ -103,14 +103,7 @@ else
   pnpm test
   pnpm build
   echo "    Checking air-gap bundle hygiene (zero external CDN/font/script links)"
-  if grep -rnE '(fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com|esm\.sh|googletagmanager\.com)' apps/studio/dist apps/web-portal/dist apps/edge-ui/dist; then
-    echo "ERROR: external CDN/font URL detected in built frontend bundles" >&2
-    exit 1
-  fi
-  if grep -rnE '<(script|link)[^>]+(src|href)=["'\'']https?://' apps/studio/dist apps/web-portal/dist apps/edge-ui/dist --include='*.html'; then
-    echo "ERROR: external script or stylesheet tag detected in built HTML" >&2
-    exit 1
-  fi
+  bash scripts/check-airgap-bundles.sh
 fi
 
 echo "==> 9/9 Workflow trigger & secret-scan guards"
@@ -118,8 +111,12 @@ if grep -rnE '^[[:space:]]*pull_request_target:' .github/workflows/; then
   echo "ERROR: pull_request_target trigger is disallowed in .github/workflows/" >&2
   exit 1
 fi
-if command -v gitleaks >/dev/null 2>&1; then
-  gitleaks git --redact --log-opts="origin/main..HEAD"
+GITLEAKS_BIN="$(command -v gitleaks || true)"
+if [ -z "$GITLEAKS_BIN" ] && [ -x "$HOME/.local/bin/gitleaks" ]; then
+  GITLEAKS_BIN="$HOME/.local/bin/gitleaks"
+fi
+if [ -n "$GITLEAKS_BIN" ]; then
+  "$GITLEAKS_BIN" git --redact --log-opts="origin/main..HEAD"
 else
   echo "    Note: gitleaks not installed locally; PR Hygiene CI runs gitleaks on pull requests."
 fi

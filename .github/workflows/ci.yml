@@ -125,8 +125,10 @@ jobs:
         run: pnpm typecheck
       - name: Run Vitest behavioral tests
         run: pnpm test
-      - name: Build static Studio and Web Portal bundles
+      - name: Build static Studio, Web Portal, and Edge UI bundles
         run: pnpm build
+      - name: Verify air-gap bundle hygiene
+        run: bash scripts/check-airgap-bundles.sh
 
   e2e:
     name: e2e
