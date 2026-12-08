@@ -20,6 +20,7 @@ import {
   type ExportFormValues,
 } from "../../lib/exporters.js";
 import { useStudioStore } from "../../store/StudioStoreProvider.js";
+import { isRfidEpcBlocking } from "../../store/studio-store.js";
 
 const DPI_OPTIONS: readonly SupportedDpi[] = [203, 300, 600];
 
@@ -42,6 +43,7 @@ export function ExportDialog({
   const sampleData = useStudioStore((s) => s.sampleData);
   const documentName = useStudioStore((s) => s.documentName);
   const studioDpi = useStudioStore((s) => s.dpi);
+  const rfidBlocking = useStudioStore(isRfidEpcBlocking);
 
   const [form, setForm] = useState<ExportFormValues>(() => createDefaultExportForm(studioDpi));
   const [isCompiling, setIsCompiling] = useState(false);
@@ -428,7 +430,7 @@ export function ExportDialog({
               variant="primary"
               size="sm"
               data-testid="export-submit-button"
-              disabled={isCompiling}
+              disabled={isCompiling || rfidBlocking}
               onClick={() => void handleCompile()}
             >
               <Download className="h-3.5 w-3.5" strokeWidth={1.75} />

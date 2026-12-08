@@ -32,13 +32,37 @@ export interface FragmentInclusion {
   bindings?: Record<string, string>;
 }
 
+export type RfidScheme = "sscc_96" | "sgtin_96" | "raw_hex";
+
 export interface RfidSpec {
-  scheme: "sscc_96" | "sgtin_96" | "raw_hex";
+  scheme: RfidScheme;
   gs1_company_prefix?: string;
   serial_expr: string;
   verify_after_write?: boolean;
   void_pattern_on_fail?: boolean;
+  /** EPC filter value, 0 to 7. A non-zero value requires `ir_version` "1.1". */
+  filter_value?: number;
 }
+
+/**
+ * Outcome of resolving or decoding an EPC.
+ *
+ * `invalid.code` is a stable identifier such as `serial_leading_zero`,
+ * `serial_too_large`, `serial_non_numeric`, `missing_company_prefix` or `invalid_epc`.
+ */
+export type EpcOutcome =
+  | {
+      status: "ok";
+      scheme: RfidScheme;
+      epc_hex: string;
+      pure_identity_uri: string | null;
+      tag_uri: string | null;
+    }
+  | {
+      status: "invalid";
+      code: string;
+      message: string;
+    };
 
 export type IncoLanguage = "fr" | "en" | "de" | "es" | "it" | "nl";
 export type IncoEmphasis = "bold" | "underline" | "bold_underline" | "uppercase";
@@ -170,7 +194,7 @@ export type LabelLayer =
   | DynamicTableLayer;
 
 export interface LabelDocument {
-  ir_version: "1.0";
+  ir_version: "1.0" | "1.1";
   id: string;
   canvas: CanvasSpec;
   variables?: Record<string, VariableSpec>;
@@ -359,6 +383,10 @@ export interface WasmClient {
   ): Promise<LabelAuditReport>;
   auditGs1String(rawInput: string, options?: AuditStringOptions): Promise<Gs1AuditReport>;
   compile(docJson: string, dataJson: string, options: CompileOptions): Promise<Uint8Array>;
+  /** Resolves the EPC the document's RFID block encodes for one data record. */
+  previewRfidEpc(docJson: string, dataJson?: string): Promise<EpcOutcome>;
+  /** Decodes an EPC bank hex string (SSCC-96, SGTIN-96 or raw). */
+  decodeEpc(hex: string): Promise<EpcOutcome>;
   dispose(): void;
 }
 
@@ -386,6 +414,8 @@ export interface ZetikWasmModule {
     data_json: string,
     options_json: string,
   ): Uint8Array;
+  preview_rfid_epc(doc_json: string, data_json: string): string;
+  decode_epc(hex: string): string;
 }
 
 export type WorkerRequest =
@@ -415,6 +445,17 @@ export type WorkerRequest =
       docJson: string;
       dataJson: string;
       optionsJson: string;
+    }
+  | {
+      id: number;
+      method: "previewRfidEpc";
+      docJson: string;
+      dataJson: string;
+    }
+  | {
+      id: number;
+      method: "decodeEpc";
+      hex: string;
     };
 
 export interface TransferablePreviewPayload {
@@ -449,6 +490,12 @@ export type WorkerResponse =
       ok: true;
       method: "compile";
       result: ArrayBuffer;
+    }
+  | {
+      id: number;
+      ok: true;
+      method: "previewRfidEpc" | "decodeEpc";
+      result: EpcOutcome;
     }
   | {
       id: number;

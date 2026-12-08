@@ -150,9 +150,10 @@ fn rejects_out_of_range_inputs() {
 
 #[test]
 fn decode_rejects_foreign_header_and_bad_partition() {
-    let sgtin: Epc96 = "3074257BF7194E4000001A85".parse().expect("valid hex");
+    // Header 0x35 (GID-96) is not a supported scheme.
+    let gid: Epc96 = "3574257BF7194E4000001A85".parse().expect("valid hex");
     assert!(matches!(
-        decode_epc96(sgtin),
+        decode_epc96(gid),
         Err(Gs1Error::InvalidEpc { .. })
     ));
 

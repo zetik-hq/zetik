@@ -261,7 +261,7 @@ async fn sscc96_labels_are_verified_and_sealed_with_rfid_block() {
             seen.extend(rfid);
         }
     }
-    let seen_ssccs: Vec<&str> = seen.iter().map(|t| t.sscc.as_str()).collect();
+    let seen_ssccs: Vec<&str> = seen.iter().filter_map(|t| t.sscc.as_deref()).collect();
     assert_eq!(seen_ssccs, EXPECTED_SSCCS);
     assert!(seen.iter().all(|t| t.attempts == 1 && t.tid_hex.is_some()));
 

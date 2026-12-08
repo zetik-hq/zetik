@@ -330,7 +330,7 @@ async fn dead_chip_is_voided_and_its_serial_reissued_on_the_next_tag() {
             _ => {}
         }
     }
-    assert_eq!(voided, [(EXPECTED_SSCCS[1].to_owned(), 1)]);
+    assert_eq!(voided, [(Some(EXPECTED_SSCCS[1].to_owned()), 1)]);
 
     handle.shutdown().await;
 }

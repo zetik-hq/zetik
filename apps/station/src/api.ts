@@ -193,7 +193,8 @@ export interface RfidVoidedEvent {
   job_id: string;
   pool_id: string;
   sequence: number;
-  sscc: string;
+  /** Re-issued SSCC; absent for SGTIN-96 and raw hex labels. */
+  sscc?: string;
   attempt: number;
   reason: RfidVoidReason | string;
   intended_epc: string;
