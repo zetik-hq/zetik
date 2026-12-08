@@ -6,6 +6,7 @@ pub mod assist;
 pub mod auth;
 pub mod cbor;
 pub mod clock;
+pub mod cloud_tunnel;
 pub mod entitlement;
 pub mod error;
 pub mod events;
@@ -36,6 +37,11 @@ pub use auth::{
 pub use cbor::{CborValue, decode_deterministic_cbor, encode_deterministic_cbor};
 #[doc(inline)]
 pub use clock::{Clock, ManualClock, SystemClock, format_unix_ms_rfc3339};
+#[doc(inline)]
+pub use cloud_tunnel::{
+    CloudTunnelConfig, CloudTunnelStatus, CloudTunnelTlsConfig,
+    DEFAULT_CLOUD_TUNNEL_INITIAL_BACKOFF, DEFAULT_CLOUD_TUNNEL_MAX_BACKOFF,
+};
 #[doc(inline)]
 pub use entitlement::{CommunityEntitlementProvider, EdgeCapability, EntitlementProvider};
 #[doc(inline)]
