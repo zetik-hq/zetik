@@ -20,6 +20,7 @@ use crate::auth::{
     hash_station_session_token,
 };
 use crate::error::EdgeError;
+use crate::match_verify::{MatchVerifyLockInfo, MatchVerifyStatus, PostPrintExpected};
 
 /// Maximum local Air-Gap product reference photo size (512 KiB).
 ///
@@ -460,6 +461,9 @@ pub struct StationStateSnapshot {
     pub auto_print_enabled: bool,
     /// Whether the station is locked by a Match & Verify mismatch.
     pub match_verify_locked: bool,
+    /// Detailed Match & Verify Pre-Print, Post-Print, and lock state.
+    #[serde(default)]
+    pub match_verify: MatchVerifyStatus,
     /// Identifier of the most recently dispatched print job on this station.
     pub last_job_id: Option<String>,
     /// UTC RFC 3339 timestamp of the last runtime state update.
@@ -552,11 +556,19 @@ pub(crate) struct StationSession {
 
 /// In-memory per-station runtime state owned by `zetik-edge`.
 #[derive(Debug, Clone, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Runtime state tracks independent Auto-Print and Match & Verify gate flags"
+)]
 pub(crate) struct StationRuntimeEntry {
     pub(crate) active_operator: Option<StationOperatorPublic>,
     pub(crate) active_work_order_id: Option<String>,
     pub(crate) auto_print_enabled: bool,
     pub(crate) match_verify_locked: bool,
+    pub(crate) pre_print_verified: bool,
+    pub(crate) post_print_pending: bool,
+    pub(crate) post_print_expected: Option<PostPrintExpected>,
+    pub(crate) match_verify_lock_info: Option<MatchVerifyLockInfo>,
     pub(crate) last_job_id: Option<String>,
     pub(crate) updated_at: String,
 }
@@ -645,7 +657,7 @@ impl StationSessionManager {
         }
     }
 
-    /// Sets the active Work Order identifier on `station_id`.
+    /// Sets the active Work Order identifier on `station_id` and resets Pre/Post-Print flags.
     pub(crate) fn set_active_work_order(
         &self,
         station_id: &str,
@@ -655,8 +667,79 @@ impl StationSessionManager {
         if let Ok(mut guard) = self.runtimes.write() {
             let entry = guard.entry(station_id.to_owned()).or_default();
             entry.active_work_order_id = work_order_id;
+            entry.pre_print_verified = false;
+            entry.post_print_pending = false;
+            entry.post_print_expected = None;
             entry.updated_at = updated_at;
         }
+    }
+
+    /// Marks Pre-Print Match & Verify as satisfied for the active Work Order.
+    pub(crate) fn mark_pre_print_verified(&self, station_id: &str, updated_at: String) {
+        if let Ok(mut guard) = self.runtimes.write() {
+            let entry = guard.entry(station_id.to_owned()).or_default();
+            entry.pre_print_verified = true;
+            entry.updated_at = updated_at;
+        }
+    }
+
+    /// Arms Post-Print verification for a freshly dispatched print job.
+    pub(crate) fn arm_post_print(
+        &self,
+        station_id: &str,
+        expected: PostPrintExpected,
+        updated_at: String,
+    ) {
+        if let Ok(mut guard) = self.runtimes.write() {
+            let entry = guard.entry(station_id.to_owned()).or_default();
+            entry.post_print_pending = true;
+            entry.post_print_expected = Some(expected);
+            entry.updated_at = updated_at;
+        }
+    }
+
+    /// Clears a pending Post-Print verification gate after a matching carton scan.
+    pub(crate) fn clear_post_print_pending(&self, station_id: &str, updated_at: String) {
+        if let Ok(mut guard) = self.runtimes.write() {
+            let entry = guard.entry(station_id.to_owned()).or_default();
+            entry.post_print_pending = false;
+            entry.post_print_expected = None;
+            entry.updated_at = updated_at;
+        }
+    }
+
+    /// Locks the station server-side following a Match & Verify mismatch.
+    pub(crate) fn lock_match_verify(
+        &self,
+        station_id: &str,
+        lock_info: MatchVerifyLockInfo,
+        updated_at: String,
+    ) {
+        if let Ok(mut guard) = self.runtimes.write() {
+            let entry = guard.entry(station_id.to_owned()).or_default();
+            entry.match_verify_locked = true;
+            entry.pre_print_verified = false;
+            entry.match_verify_lock_info = Some(lock_info);
+            entry.updated_at = updated_at;
+        }
+    }
+
+    /// Clears an active Match & Verify lock following supervisor authorization.
+    pub(crate) fn unlock_match_verify(
+        &self,
+        station_id: &str,
+        updated_at: String,
+    ) -> Option<MatchVerifyLockInfo> {
+        if let Ok(mut guard) = self.runtimes.write() {
+            let entry = guard.entry(station_id.to_owned()).or_default();
+            entry.match_verify_locked = false;
+            entry.pre_print_verified = false;
+            entry.post_print_pending = false;
+            entry.post_print_expected = None;
+            entry.updated_at = updated_at;
+            return entry.match_verify_lock_info.take();
+        }
+        None
     }
 
     /// Records the most recent dispatched print job on `station_id`.

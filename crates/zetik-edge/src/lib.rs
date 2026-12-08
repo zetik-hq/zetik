@@ -11,6 +11,8 @@ pub mod entitlement;
 pub mod error;
 pub mod events;
 pub mod ledger;
+pub mod match_verify;
+mod match_verify_routes;
 pub mod migrations;
 pub mod models;
 pub mod mqtt;
@@ -61,6 +63,13 @@ pub use ledger::{
     DEFAULT_SEAL_EVERY_ENTRIES, DEFAULT_SEAL_INTERVAL_MS, LABEL_REPRINTED_EVENT_TYPE, LedgerEntry,
     LedgerEventInput, LedgerSeal, LedgerVerificationReport, SEAL_CHECKPOINT_EVENT_TYPE,
     SUPPORT_ASSIST_ACTION_EVENT_TYPE, SealReason,
+};
+#[doc(inline)]
+pub use match_verify::{
+    MATCH_VERIFY_FAILED_EVENT_TYPE, MATCH_VERIFY_UNLOCKED_EVENT_TYPE, MatchVerifyClearedEvent,
+    MatchVerifyConfig, MatchVerifyLockInfo, MatchVerifyLockedEvent, MatchVerifyPhase,
+    MatchVerifyScanRequest, MatchVerifyScanResponse, MatchVerifyStatus, MatchVerifyUnlockRequest,
+    MatchVerifyUnlockResponse, evaluate_match_verify_scan, format_expected_payload,
 };
 #[doc(inline)]
 pub use migrations::{MIGRATIONS, Migration, check_pg17_ddl_parity, expected_schema_tables};

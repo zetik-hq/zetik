@@ -20,6 +20,8 @@ use crate::auth::{
 use crate::clock::format_unix_ms_rfc3339;
 use crate::error::EdgeError;
 use crate::events::EdgeEvent;
+use crate::match_verify::{MatchVerifyConfig, PostPrintExpected};
+use crate::match_verify_routes::with_match_verify_routes;
 use crate::render_pipeline::{PreviewResponse, decode_label_document, render_preview};
 use crate::server::{ApiResult, EdgeServer, PrintJobResponse};
 use crate::station::{
@@ -88,7 +90,7 @@ const fn default_station_print_quantity() -> u32 {
 
 /// Attaches all Zetik Station REST routes to the `zetik-edge` Axum router.
 pub(crate) fn with_station_routes(router: Router<EdgeServer>) -> Router<EdgeServer> {
-    let router = router
+    let router = with_match_verify_routes(router)
         .route("/api/v1/stations/kiosk", get(list_station_kiosks_handler))
         .route(
             "/api/v1/stations/assets/{product_id}",
@@ -541,13 +543,8 @@ pub(crate) async fn station_print_handler(
         return Err(EdgeError::BadRequest("quantity must be at least 1".to_owned()).into());
     }
 
+    server.check_match_verify_print_gate(&station_id)?;
     let snapshot = server.build_station_state_snapshot(&station_id)?;
-    if snapshot.match_verify_locked {
-        return Err(EdgeError::Conflict(
-            "station is locked by Match & Verify until supervisor unlock".to_owned(),
-        )
-        .into());
-    }
 
     let Some(template) = server.store().get_template(&snapshot.template_id)? else {
         return Err(
@@ -587,7 +584,7 @@ pub(crate) async fn station_print_handler(
                 station_id: station_id.clone(),
                 pool_id: snapshot.pool_id.clone(),
                 template_commit_id: Some(commit_id),
-                variables,
+                variables: variables.clone(),
                 quantity: req.quantity,
                 work_order_id: snapshot
                     .active_work_order
@@ -614,14 +611,76 @@ pub(crate) async fn station_print_handler(
                 .increment_work_order_printed_quantity(&wo.work_order.id, delta)?;
         }
         let updated_at = format_unix_ms_rfc3339(server.now_unix_ms());
-        server
-            .station_manager()
-            .record_last_job(&station_id, job_resp.job_id.clone(), updated_at);
+        server.station_manager().record_last_job(
+            &station_id,
+            job_resp.job_id.clone(),
+            updated_at.clone(),
+        );
+        arm_post_print_if_enabled(
+            &server,
+            &station_id,
+            &snapshot,
+            &variables,
+            &job_resp.job_id,
+            updated_at,
+        )?;
         let updated_snapshot = server.build_station_state_snapshot(&station_id)?;
         server.publish_event(EdgeEvent::StationState(Box::new(updated_snapshot)));
     }
 
     Ok((status, Json(job_resp)))
+}
+
+fn arm_post_print_if_enabled(
+    server: &EdgeServer,
+    station_id: &str,
+    snapshot: &StationStateSnapshot,
+    variables: &serde_json::Value,
+    job_id: &str,
+    updated_at: String,
+) -> Result<(), EdgeError> {
+    if let Some(profile) = server.store().get_station_profile(station_id)? {
+        let mv_config = MatchVerifyConfig::from_profile_json(&profile.match_verify_config);
+        if mv_config.post_print_enabled {
+            let gtin = snapshot
+                .active_work_order
+                .as_ref()
+                .map(|wo| wo.product.gtin.clone())
+                .or_else(|| {
+                    variables
+                        .get("gtin")
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToOwned::to_owned)
+                })
+                .unwrap_or_default();
+            let lot = snapshot
+                .active_work_order
+                .as_ref()
+                .map(|wo| wo.work_order.locked_lot.clone())
+                .or_else(|| {
+                    variables
+                        .get("lot")
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToOwned::to_owned)
+                })
+                .unwrap_or_default();
+            let sscc = variables
+                .get("sscc")
+                .and_then(serde_json::Value::as_str)
+                .map(ToOwned::to_owned);
+            server.station_manager().arm_post_print(
+                station_id,
+                PostPrintExpected {
+                    job_id: job_id.to_owned(),
+                    gtin,
+                    lot,
+                    sscc,
+                },
+                updated_at,
+            );
+        }
+    }
+    Ok(())
 }
 
 // --- Operators CRUD ---

@@ -337,6 +337,20 @@ impl EdgeServer {
         } else {
             runtime.updated_at
         };
+        let mv_config =
+            crate::match_verify::MatchVerifyConfig::from_profile_json(&profile.match_verify_config);
+        let match_verify = crate::match_verify::MatchVerifyStatus {
+            pre_print_enabled: mv_config.pre_print_enabled,
+            post_print_enabled: mv_config.post_print_enabled,
+            pre_print_verified: runtime.pre_print_verified,
+            post_print_pending: runtime.post_print_pending,
+            post_print_job_id: runtime
+                .post_print_expected
+                .as_ref()
+                .map(|exp| exp.job_id.clone()),
+            locked: runtime.match_verify_locked,
+            lock_info: runtime.match_verify_lock_info,
+        };
         Ok(StationStateSnapshot {
             station_id: profile.id,
             station_name: profile.name,
@@ -347,9 +361,42 @@ impl EdgeServer {
             active_work_order,
             auto_print_enabled: runtime.auto_print_enabled,
             match_verify_locked: runtime.match_verify_locked,
+            match_verify,
             last_job_id: runtime.last_job_id,
             updated_at,
         })
+    }
+
+    /// Validates that Match & Verify gates allow printing on `station_id`.
+    ///
+    /// Shared by manual print and Auto-Print on Stable Weight so both paths enforce
+    /// mismatch locks, Pre-Print verification, and pending Post-Print checks identically.
+    pub(crate) fn check_match_verify_print_gate(&self, station_id: &str) -> Result<(), EdgeError> {
+        let Some(profile) = self.inner.store.get_station_profile(station_id)? else {
+            return Err(EdgeError::NotFound(format!(
+                "station `{station_id}` not found"
+            )));
+        };
+        let runtime = self.inner.station_manager.get_runtime(station_id);
+        if runtime.match_verify_locked {
+            return Err(EdgeError::Conflict(
+                "station is locked by Match & Verify until supervisor unlock".to_owned(),
+            ));
+        }
+        let mv_config =
+            crate::match_verify::MatchVerifyConfig::from_profile_json(&profile.match_verify_config);
+        if mv_config.pre_print_enabled && !runtime.pre_print_verified {
+            return Err(EdgeError::Conflict(
+                "Pre-Print Match & Verify scan required before printing".to_owned(),
+            ));
+        }
+        if mv_config.post_print_enabled && runtime.post_print_pending {
+            return Err(EdgeError::Conflict(
+                "Post-Print Match & Verify scan required for previous job before printing"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) async fn dispatch_station_print(

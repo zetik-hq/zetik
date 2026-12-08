@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   type ControlledReprintRequest,
   type ControlledReprintResponse,
+  type MatchVerifyLockInfo,
   type StationApiClient,
   type StationKioskSummary,
   type StationPreviewResponse,
@@ -24,10 +25,14 @@ import {
   type StationWorkOrderView,
   createHttpStationApiClient,
 } from "./api.js";
+import { playMismatchAlarm, playVerifySuccess } from "./audioFeedback.js";
 import { ControlledReprintModal } from "./components/ControlledReprintModal.js";
+import { MatchVerifyLockOverlay } from "./components/MatchVerifyLockOverlay.js";
+import { MatchVerifyStatusCard } from "./components/MatchVerifyStatusCard.js";
 import { OperatorAuthGate } from "./components/OperatorAuthGate.js";
 import { TopBar } from "./components/TopBar.js";
 import { WorkOrderPickerModal } from "./components/WorkOrderPickerModal.js";
+import { useGlobalHidScanner } from "./hidScanner.js";
 
 export interface StationAppProps {
   apiClient?: StationApiClient;
@@ -61,6 +66,10 @@ export function StationApp({ apiClient }: StationAppProps) {
   const [sseConnected, setSseConnected] = useState<boolean>(true);
   const [busy, setBusy] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [lastScannedPayload, setLastScannedPayload] = useState<string | null>(null);
+  const [liveLockInfo, setLiveLockInfo] = useState<MatchVerifyLockInfo | null>(null);
+  const [muted, setMuted] = useState<boolean>(false);
 
   // Initial kiosk discovery
   useEffect(() => {
@@ -142,6 +151,55 @@ export function StationApp({ apiClient }: StationAppProps) {
       onStationState: (incoming) => {
         if (incoming.station_id === selectedStationId) {
           setStationState(incoming);
+          if (incoming.match_verify?.lock_info) {
+            setLiveLockInfo(incoming.match_verify.lock_info);
+          } else if (!incoming.match_verify_locked) {
+            setLiveLockInfo(null);
+          }
+        }
+      },
+      onMatchVerifyLocked: (event) => {
+        if (event.station_id === selectedStationId) {
+          setLiveLockInfo({
+            phase: event.phase,
+            expected: event.expected,
+            scanned: event.scanned,
+            reason: event.reason,
+            operator_id: event.operator_id,
+            work_order_id: event.work_order_id,
+            locked_at: event.locked_at,
+            ledger_ref: event.ledger_ref,
+          });
+          setStationState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  match_verify_locked: true,
+                  ...(prev.match_verify
+                    ? { match_verify: { ...prev.match_verify, locked: true } }
+                    : {}),
+                }
+              : prev,
+          );
+          playMismatchAlarm(muted);
+        }
+      },
+      onMatchVerifyCleared: (event) => {
+        if (event.station_id === selectedStationId) {
+          setLiveLockInfo(null);
+          setUnlockError(null);
+          setStationState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  match_verify_locked: false,
+                  ...(prev.match_verify
+                    ? { match_verify: { ...prev.match_verify, locked: false, lock_info: null } }
+                    : {}),
+                }
+              : prev,
+          );
+          playVerifySuccess(muted);
         }
       },
       onConnectionChange: (connected) => {
@@ -153,7 +211,7 @@ export function StationApp({ apiClient }: StationAppProps) {
       active = false;
       unsubscribe();
     };
-  }, [activeOperatorId, client, selectedStationId]);
+  }, [activeOperatorId, client, muted, selectedStationId]);
 
   // Refresh live 1-bit monochrome thermal preview when station/work order changes
   const activeWorkOrderId = stationState?.active_work_order?.id ?? null;
@@ -298,6 +356,88 @@ export function StationApp({ apiClient }: StationAppProps) {
     return resp;
   };
 
+  const handleMatchVerifyScan = useCallback(
+    async (payload: string) => {
+      if (!selectedStationId || !client.verifyMatchScan || busy) {
+        return;
+      }
+      setBusy(true);
+      setErrorMessage(null);
+      try {
+        const result = await client.verifyMatchScan(selectedStationId, { payload });
+        setLastScannedPayload(result.scanned);
+        setStationState(result.station_state);
+        if (result.matched) {
+          playVerifySuccess(muted);
+        } else {
+          setLiveLockInfo(
+            result.station_state.match_verify?.lock_info ?? {
+              phase: result.phase,
+              expected: result.expected,
+              scanned: result.scanned,
+              reason: result.message,
+              operator_id: stationState?.active_operator?.id ?? null,
+              work_order_id: stationState?.active_work_order?.id ?? null,
+              locked_at: result.station_state.updated_at,
+              ledger_ref: result.ledger_ref,
+            },
+          );
+          playMismatchAlarm(muted);
+        }
+      } catch (err: unknown) {
+        setErrorMessage(err instanceof Error ? err.message : "Match & Verify scan failed");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [busy, client, muted, selectedStationId, stationState?.active_operator?.id, stationState?.active_work_order?.id],
+  );
+
+  const handleSupervisorUnlock = useCallback(
+    async (credentials: { badge?: string; pin?: string; note?: string }) => {
+      if (!selectedStationId || !client.unlockMatchVerify || busy) {
+        return;
+      }
+      setBusy(true);
+      setUnlockError(null);
+      try {
+        const result = await client.unlockMatchVerify(selectedStationId, credentials);
+        setLiveLockInfo(null);
+        setStationState(result.station_state);
+        playVerifySuccess(muted);
+      } catch (err: unknown) {
+        setUnlockError(
+          err instanceof Error ? err.message : "Supervisor unlock rejected",
+        );
+      } finally {
+        setBusy(false);
+      }
+    },
+    [busy, client, muted, selectedStationId],
+  );
+
+  const matchVerifyStatus = stationState?.match_verify;
+  const isLocked = Boolean(stationState?.match_verify_locked || matchVerifyStatus?.locked);
+  const matchVerifyEnabled = Boolean(
+    matchVerifyStatus?.pre_print_enabled || matchVerifyStatus?.post_print_enabled,
+  );
+  const printBlockedByMatchVerify =
+    isLocked ||
+    Boolean(matchVerifyStatus?.pre_print_enabled && !matchVerifyStatus.pre_print_verified) ||
+    Boolean(matchVerifyStatus?.post_print_enabled && matchVerifyStatus.post_print_pending);
+
+  // Global focus-free USB HID keyboard-wedge capture for Match & Verify scans & Supervisor badge unlock
+  useGlobalHidScanner({
+    enabled: Boolean(activeOperatorId) && !pickerOpen && !reprintOpen && (matchVerifyEnabled || isLocked),
+    onScan: (payload) => {
+      if (isLocked) {
+        void handleSupervisorUnlock({ badge: payload });
+      } else {
+        void handleMatchVerifyScan(payload);
+      }
+    },
+  });
+
   const currentStationName =
     stationState?.station_name ??
     kiosks.find((k) => k.id === selectedStationId)?.name ??
@@ -311,6 +451,8 @@ export function StationApp({ apiClient }: StationAppProps) {
         stationName={currentStationName}
         operator={stationState?.active_operator ?? null}
         sseConnected={sseConnected}
+        muted={muted}
+        onToggleMute={() => setMuted((m) => !m)}
         onLogout={() => {
           void handleLogout();
         }}
@@ -497,6 +639,11 @@ export function StationApp({ apiClient }: StationAppProps) {
             </div>
 
             <div className="space-y-3">
+              <MatchVerifyStatusCard
+                status={matchVerifyStatus}
+                lastScannedPayload={lastScannedPayload}
+              />
+
               <div className="flex items-center justify-between gap-3">
                 <span className="text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
                   Quantity
@@ -526,7 +673,7 @@ export function StationApp({ apiClient }: StationAppProps) {
 
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || printBlockedByMatchVerify}
                 onClick={() => {
                   void handlePrint();
                 }}
@@ -574,6 +721,15 @@ export function StationApp({ apiClient }: StationAppProps) {
           onSelectByWorkOrder={(woId) => handleSelectWorkOrder({ work_order_id: woId })}
           onClose={() => setPickerOpen(false)}
           busy={busy}
+        />
+      )}
+
+      {isLocked && stationState?.active_operator && (
+        <MatchVerifyLockOverlay
+          lockInfo={liveLockInfo ?? matchVerifyStatus?.lock_info ?? null}
+          errorMessage={unlockError}
+          busy={busy}
+          onUnlock={handleSupervisorUnlock}
         />
       )}
     </div>
