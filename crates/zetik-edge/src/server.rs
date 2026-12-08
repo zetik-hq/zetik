@@ -444,7 +444,11 @@ impl EdgeServer {
             vec![params.variables.clone(); label_count],
         )?;
         if let Some(job) = rfid_job {
-            return Ok((vars_sha512_hex, payload_hash, JobLabels::Rfid(Box::new(job))));
+            return Ok((
+                vars_sha512_hex,
+                payload_hash,
+                JobLabels::Rfid(Box::new(job)),
+            ));
         }
         let mut labels = Vec::with_capacity(label_count);
         for idx in 0..u64::from(params.quantity) {
