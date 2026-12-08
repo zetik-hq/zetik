@@ -374,6 +374,7 @@ impl EdgeServer {
             match_verify_locked: runtime.match_verify_locked,
             match_verify,
             last_job_id: runtime.last_job_id,
+            visible_fields: profile.visible_fields,
             updated_at,
         })
     }
@@ -418,36 +419,26 @@ impl EdgeServer {
         self.inner.scale_manager.latest_snapshot(scale_id).await
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Station print dispatch forwards actor, pool, template, variables, and optional scale metrology"
-    )]
-    pub(crate) async fn dispatch_station_print_with_scale(
+    fn prepare_station_labels(
         &self,
-        actor_id: &str,
-        pool_id: String,
-        template_commit_id: Option<String>,
-        variables: serde_json::Value,
-        quantity: u32,
-        idempotency_key: String,
-        scale_meta: Option<ScaleLedgerMetadata>,
-    ) -> Result<(StatusCode, PrintJobResponse), EdgeError> {
-        let extra = format!("station|{quantity}|{DEFAULT_LABEL_HEIGHT_UM}|{DEFAULT_LABEL_GAP_UM}");
+        params: &StationDispatchParams,
+        idempotency_extra: &str,
+    ) -> Result<(String, [u8; 32], Vec<LabelUnit>), EdgeError> {
         let (vars_sha512_hex, payload_hash) = compute_idempotency_hashes(
-            template_commit_id.as_deref(),
-            &pool_id,
-            &variables,
-            extra.as_bytes(),
+            params.template_commit_id.as_deref(),
+            &params.pool_id,
+            &params.variables,
+            idempotency_extra.as_bytes(),
         )?;
-        let pool_dpi = resolve_pool_dpi(self, &pool_id);
-        let compiled_doc = load_compiled_template_doc(self, template_commit_id.as_deref())?;
-        let mut labels = Vec::with_capacity(usize::try_from(quantity).unwrap_or(1));
-        for idx in 0..u64::from(quantity) {
+        let pool_dpi = resolve_pool_dpi(self, &params.pool_id);
+        let compiled_doc = load_compiled_template_doc(self, params.template_commit_id.as_deref())?;
+        let mut labels = Vec::with_capacity(usize::try_from(params.quantity).unwrap_or(1));
+        for idx in 0..u64::from(params.quantity) {
             labels.push(build_label_unit(
                 compiled_doc.as_ref(),
-                template_commit_id.as_deref(),
+                params.template_commit_id.as_deref(),
                 idx,
-                &variables,
+                &params.variables,
                 None,
                 PayloadFormat::Zpl2,
                 pool_dpi,
@@ -455,16 +446,31 @@ impl EdgeServer {
                 DEFAULT_LABEL_GAP_UM,
             )?);
         }
+        Ok((vars_sha512_hex, payload_hash, labels))
+    }
+
+    pub(crate) async fn dispatch_station_print_with_scale(
+        &self,
+        actor_id: &str,
+        params: StationDispatchParams,
+        scale_meta: Option<ScaleLedgerMetadata>,
+    ) -> Result<(StatusCode, PrintJobResponse), EdgeError> {
+        let extra = format!(
+            "station|{}|{DEFAULT_LABEL_HEIGHT_UM}|{DEFAULT_LABEL_GAP_UM}",
+            params.quantity
+        );
+        let (vars_sha512_hex, payload_hash, labels) =
+            self.prepare_station_labels(&params, &extra)?;
         dispatch_reserved_print_with_source(
             self,
             actor_id,
             "UI",
-            idempotency_key,
+            params.idempotency_key,
             payload_hash,
             vars_sha512_hex,
-            template_commit_id,
-            pool_id,
-            quantity,
+            params.template_commit_id,
+            params.pool_id,
+            params.quantity,
             labels,
             ReprintMetadata {
                 scale: scale_meta,
@@ -474,70 +480,38 @@ impl EdgeServer {
         .await
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal controlled reprint dispatch forwards exact original job snapshot and audit metadata"
-    )]
     pub(crate) async fn dispatch_station_reprint(
         &self,
         principal: &AuthPrincipal,
-        station_id: String,
-        original_job_id: String,
-        pool_id: String,
-        template_commit_id: Option<String>,
-        variables: serde_json::Value,
-        quantity: u32,
-        idempotency_key: String,
-        reprint_reason: String,
-        reprint_note: Option<String>,
-        reprint_operator: String,
-        approver_operator: Option<String>,
+        params: StationDispatchParams,
+        audit: StationReprintAudit,
     ) -> Result<(StatusCode, PrintJobResponse), EdgeError> {
         let extra = format!(
-            "station-reprint|{station_id}|{original_job_id}|{quantity}|{DEFAULT_LABEL_HEIGHT_UM}|{DEFAULT_LABEL_GAP_UM}"
+            "station-reprint|{}|{}|{}|{DEFAULT_LABEL_HEIGHT_UM}|{DEFAULT_LABEL_GAP_UM}",
+            audit.station_id, audit.original_job_id, params.quantity
         );
-        let (vars_sha512_hex, payload_hash) = compute_idempotency_hashes(
-            template_commit_id.as_deref(),
-            &pool_id,
-            &variables,
-            extra.as_bytes(),
-        )?;
-        let pool_dpi = resolve_pool_dpi(self, &pool_id);
-        let compiled_doc = load_compiled_template_doc(self, template_commit_id.as_deref())?;
-        let mut labels = Vec::with_capacity(usize::try_from(quantity).unwrap_or(1));
-        for idx in 0..u64::from(quantity) {
-            labels.push(build_label_unit(
-                compiled_doc.as_ref(),
-                template_commit_id.as_deref(),
-                idx,
-                &variables,
-                None,
-                PayloadFormat::Zpl2,
-                pool_dpi,
-                DEFAULT_LABEL_HEIGHT_UM,
-                DEFAULT_LABEL_GAP_UM,
-            )?);
-        }
+        let (vars_sha512_hex, payload_hash, labels) =
+            self.prepare_station_labels(&params, &extra)?;
         let reprint = ReprintMetadata {
             event_type: Some(LABEL_REPRINTED_EVENT_TYPE),
-            station_id: Some(station_id),
-            original_job_id: Some(original_job_id),
-            reason: Some(reprint_reason),
-            note: reprint_note,
-            operator: Some(reprint_operator),
-            approver: approver_operator,
+            station_id: Some(audit.station_id),
+            original_job_id: Some(audit.original_job_id),
+            reason: Some(audit.reprint_reason),
+            note: audit.reprint_note,
+            operator: Some(audit.reprint_operator),
+            approver: audit.approver_operator,
             scale: None,
         };
         let (status, Json(resp)) = dispatch_reserved_print(
             self,
             principal,
             "UI",
-            idempotency_key,
+            params.idempotency_key,
             payload_hash,
             vars_sha512_hex,
-            template_commit_id,
-            pool_id,
-            quantity,
+            params.template_commit_id,
+            params.pool_id,
+            params.quantity,
             labels,
             reprint,
         )
@@ -814,6 +788,13 @@ impl EdgeServer {
 
     /// Dispatches an active Tare (`T`) or Zero (`Z`) command when opt-in is enabled.
     ///
+    /// When `station_profile_allows` is `Some(flag)` (invoked from a station kiosk
+    /// endpoint), the station profile opt-in is strictly authoritative: `Some(false)`
+    /// always rejects with `403 Forbidden` even if the underlying scale enables remote
+    /// Tare/Zero. When `None` (invoked from the admin scale endpoint), the command is
+    /// permitted if the scale itself enables `allow_remote_tare_zero` or any station
+    /// profile bound to `scale_id` opts in.
+    ///
     /// # Errors
     ///
     /// Returns [`EdgeError::NotFound`] if the scale does not exist,
@@ -823,16 +804,25 @@ impl EdgeServer {
         &self,
         scale_id: &str,
         command: ScaleCommand,
-        station_profile_allows: bool,
+        station_profile_allows: Option<bool>,
     ) -> Result<(), EdgeError> {
         let record = self
             .inner
             .store
             .get_scale(scale_id)?
             .ok_or_else(|| EdgeError::NotFound(format!("scale `{scale_id}` not found")))?;
-        if !record.allow_remote_tare_zero && !station_profile_allows {
+        let allowed = match station_profile_allows {
+            Some(profile_flag) => profile_flag,
+            None => {
+                record.allow_remote_tare_zero
+                    || self.inner.store.list_station_profiles()?.iter().any(|p| {
+                        p.scale_id.as_deref() == Some(scale_id) && p.allow_remote_tare_zero
+                    })
+            }
+        };
+        if !allowed {
             return Err(EdgeError::Forbidden(
-                "remote Tare/Zero commands are disabled by default for legal-for-trade OIML/MID compliance; enable opt-in on the scale or bound station profile".to_owned(),
+                "remote Tare/Zero commands are disabled by default for legal-for-trade OIML/MID compliance; enable opt-in on the station profile or scale".to_owned(),
             ));
         }
         self.inner
@@ -1791,7 +1781,7 @@ async fn scale_tare_handler(
     let principal = server.authenticate(&headers)?;
     principal.require_any_scope(&[ApiKeyScope::Connector, ApiKeyScope::Supervise])?;
     server
-        .send_scale_command(&scale_id, ScaleCommand::Tare, false)
+        .send_scale_command(&scale_id, ScaleCommand::Tare, None)
         .await?;
     let now_ms = server.inner.clock.now_unix_ms();
     let snap = server
@@ -1811,7 +1801,7 @@ async fn scale_zero_handler(
     let principal = server.authenticate(&headers)?;
     principal.require_any_scope(&[ApiKeyScope::Connector, ApiKeyScope::Supervise])?;
     server
-        .send_scale_command(&scale_id, ScaleCommand::Zero, false)
+        .send_scale_command(&scale_id, ScaleCommand::Zero, None)
         .await?;
     let now_ms = server.inner.clock.now_unix_ms();
     let snap = server
@@ -2384,6 +2374,25 @@ pub(crate) struct ScaleLedgerMetadata {
     pub(crate) scale_id: String,
     pub(crate) weight_mg: i64,
     pub(crate) tare_mg: i64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StationDispatchParams {
+    pub(crate) pool_id: String,
+    pub(crate) template_commit_id: Option<String>,
+    pub(crate) variables: serde_json::Value,
+    pub(crate) quantity: u32,
+    pub(crate) idempotency_key: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StationReprintAudit {
+    pub(crate) station_id: String,
+    pub(crate) original_job_id: String,
+    pub(crate) reprint_reason: String,
+    pub(crate) reprint_note: Option<String>,
+    pub(crate) reprint_operator: String,
+    pub(crate) approver_operator: Option<String>,
 }
 
 #[derive(Debug, Default, Clone)]

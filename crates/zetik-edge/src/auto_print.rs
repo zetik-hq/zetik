@@ -22,7 +22,9 @@ use crate::clock::format_unix_ms_rfc3339;
 use crate::error::EdgeError;
 use crate::events::{AutoPrintTriggeredEvent, EdgeEvent};
 use crate::scale::{ScaleStatus, ScaleWeightSnapshot};
-use crate::server::{EdgeServer, EdgeSubscriptionError, ScaleLedgerMetadata};
+use crate::server::{
+    EdgeServer, EdgeSubscriptionError, ScaleLedgerMetadata, StationDispatchParams,
+};
 use crate::station::{StationProfileRecord, StationStateSnapshot};
 use crate::station_reprint::RecordStationPrintJobInput;
 use crate::station_routes::{arm_post_print_if_enabled, build_station_label_variables};
@@ -867,11 +869,13 @@ async fn dispatch_auto_print_job(
     match server
         .dispatch_station_print_with_scale(
             &actor_id,
-            profile.pool_id.clone(),
-            Some(commit_id.clone()),
-            variables.clone(),
-            1,
-            trigger.idempotency_key,
+            StationDispatchParams {
+                pool_id: profile.pool_id.clone(),
+                template_commit_id: Some(commit_id.clone()),
+                variables: variables.clone(),
+                quantity: 1,
+                idempotency_key: trigger.idempotency_key,
+            },
             Some(scale_meta),
         )
         .await

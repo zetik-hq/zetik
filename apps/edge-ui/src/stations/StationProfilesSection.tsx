@@ -18,7 +18,7 @@ import type {
   TemplateRecord,
   UpsertStationProfileInput,
 } from "../types.js";
-import { buildStationKioskUrl, DEFAULT_REPRINT_REASONS } from "./scanner.js";
+import { buildStationKioskUrl, DEFAULT_REPRINT_REASONS } from "./constants.js";
 
 export interface StationProfilesSectionProps {
   profiles: StationProfileRecord[];

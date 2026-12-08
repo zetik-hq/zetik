@@ -16,13 +16,15 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use zetik_crypto::{CompositeSigningKey, SuiteId};
 use zetik_edge::{
-    ApiKeyScope, CreatePrinterEndpointInput, CreatePrinterPoolInput, CreateStationOperatorInput,
-    CreateTemplateCommitInput, CreateTemplateInput, EdgeEvent, EdgeServer, EdgeServerConfig,
-    EdgeStore, EdgeStoreConfig, MAX_STATION_PHOTO_BYTES, StationKioskSummary,
-    StationOperatorPublic, StationOperatorRecord, StationOperatorRole, StationProductRecord,
+    ApiKeyScope, CreatePrinterEndpointInput, CreatePrinterPoolInput, CreateScaleInput,
+    CreateStationOperatorInput, CreateTemplateCommitInput, CreateTemplateInput, EdgeEvent,
+    EdgeServer, EdgeServerConfig, EdgeStore, EdgeStoreConfig, MAX_STATION_PHOTO_BYTES,
+    ScaleProtocol, ScaleTransportType, StationKioskSummary, StationOperatorPublic,
+    StationOperatorRecord, StationOperatorRole, StationPhotoAsset, StationProductRecord,
     StationProfileRecord, StationStateSnapshot, StationWorkOrderRecord, StationWorkOrderStatus,
-    StationWorkOrderView, SystemClock, UpsertStationProductInput, UpsertStationProfileInput,
-    UpsertStationWorkOrderInput, check_pg17_ddl_parity, expected_schema_tables,
+    StationWorkOrderView, SystemClock, UpdateStationOperatorInput, UpsertStationProductInput,
+    UpsertStationProfileInput, UpsertStationWorkOrderInput, check_pg17_ddl_parity,
+    expected_schema_tables,
 };
 use zetik_spool::{PoolRole, VirtualPrinter, VirtualPrinterConfig};
 
@@ -34,8 +36,10 @@ fn station_public_types_are_send_and_sync_and_redact_secrets() {
     assert_send_sync::<StationOperatorRecord>();
     assert_send_sync::<StationOperatorPublic>();
     assert_send_sync::<CreateStationOperatorInput>();
+    assert_send_sync::<UpdateStationOperatorInput>();
     assert_send_sync::<StationProductRecord>();
     assert_send_sync::<UpsertStationProductInput>();
+    assert_send_sync::<StationPhotoAsset>();
     assert_send_sync::<StationWorkOrderStatus>();
     assert_send_sync::<StationWorkOrderRecord>();
     assert_send_sync::<StationWorkOrderView>();
@@ -61,6 +65,23 @@ fn station_public_types_are_send_and_sync_and_redact_secrets() {
     assert!(
         !debug_str.contains("4829"),
         "PIN must be redacted in Debug output: {debug_str}"
+    );
+
+    let update_input = UpdateStationOperatorInput {
+        display_name: "Alice Martin".to_owned(),
+        badge: Some("BADGE-UPDATE-SECRET-7777".to_owned()),
+        pin: Some("9182".to_owned()),
+        role: StationOperatorRole::Supervisor,
+        active: true,
+    };
+    let update_debug = format!("{update_input:?}");
+    assert!(
+        !update_debug.contains("BADGE-UPDATE-SECRET-7777"),
+        "UpdateStationOperatorInput badge must be redacted in Debug output: {update_debug}"
+    );
+    assert!(
+        !update_debug.contains("9182"),
+        "UpdateStationOperatorInput PIN must be redacted in Debug output: {update_debug}"
     );
 }
 
@@ -686,6 +707,10 @@ async fn station_end_to_end_tracer_bullet_and_embedded_routes() {
         state_resp.json()["active_work_order"]["printed_quantity"],
         2
     );
+    assert_eq!(
+        state_resp.json()["visible_fields"],
+        serde_json::json!(["product_name", "lot", "of_number"])
+    );
 
     // Confirm print_ledger integrity via /api/v1/ledger/verify.
     let verify_resp = send_http(
@@ -724,4 +749,110 @@ async fn station_end_to_end_tracer_bullet_and_embedded_routes() {
 
     handle.shutdown().await;
     printer.shutdown().await;
+}
+
+#[tokio::test]
+async fn station_profile_tare_zero_opt_in_is_strictly_authoritative() {
+    let dir = tempdir().expect("tempdir");
+    let clock = Arc::new(SystemClock);
+    let key = CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &[43_u8; 64]).expect("key");
+    let store = EdgeStore::open(
+        &EdgeStoreConfig::new(dir.path().join("edge.db")),
+        key,
+        clock.clone(),
+    )
+    .expect("store");
+
+    let admin_key = store
+        .create_api_key(
+            "admin-tare-test",
+            ApiKeyScope::Admin,
+            None,
+            "test-bootstrap",
+        )
+        .expect("admin key");
+    let admin_auth = format!("Bearer {}", admin_key.api_key);
+
+    store
+        .create_printer_pool(CreatePrinterPoolInput {
+            id: Some("pool-tare".to_owned()),
+            name: "Tare Pool".to_owned(),
+            site_id: "site-local".to_owned(),
+            failover_policy: "ACTIVE_STANDBY".to_owned(),
+            max_in_flight: 2,
+        })
+        .expect("create pool");
+    store
+        .create_template(CreateTemplateInput {
+            id: Some("tpl-tare".to_owned()),
+            tenant_id: "local".to_owned(),
+            slug: "tare-label".to_owned(),
+            name: "Tare Label".to_owned(),
+            description: "Tare gate test".to_owned(),
+        })
+        .expect("create template");
+
+    // Underlying scale has allow_remote_tare_zero = true.
+    store
+        .create_scale(&CreateScaleInput {
+            id: Some("scale-opt-in".to_owned()),
+            name: "Scale Opt-In".to_owned(),
+            protocol: ScaleProtocol::MettlerToledoSics,
+            transport_type: ScaleTransportType::Tcp,
+            host: Some("127.0.0.1".to_owned()),
+            port: Some(49999),
+            device_path: None,
+            baud_rate: None,
+            data_bits: None,
+            parity: None,
+            stop_bits: None,
+            poll_interval_ms: Some(200),
+            allow_remote_tare_zero: Some(true),
+            enabled: Some(true),
+        })
+        .expect("create scale");
+
+    // Station profile explicitly has allow_remote_tare_zero = false.
+    store
+        .create_station_profile(UpsertStationProfileInput {
+            id: Some("station-no-tare".to_owned()),
+            name: "Station No Tare".to_owned(),
+            template_id: "tpl-tare".to_owned(),
+            pool_id: "pool-tare".to_owned(),
+            scale_id: Some("scale-opt-in".to_owned()),
+            auto_print_config: serde_json::json!({}),
+            match_verify_config: serde_json::json!({}),
+            allow_remote_tare_zero: false,
+            reprint_reasons: vec!["DAMAGED_LABEL".to_owned()],
+            max_reprints_per_job: None,
+            visible_fields: vec![],
+        })
+        .expect("create station profile");
+
+    let server = EdgeServer::new(store, clock, EdgeServerConfig::default()).expect("server");
+    let handle = server
+        .spawn(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .await
+        .expect("spawn");
+    let addr = handle.local_addr();
+
+    // Station endpoint MUST reject Tare/Zero with 403 Forbidden even though edge_scales allows it.
+    for cmd in ["tare", "zero"] {
+        let resp = send_http(
+            addr,
+            "POST",
+            &format!("/api/v1/stations/station-no-tare/scale/{cmd}"),
+            &[("Authorization", &admin_auth)],
+            Some("{}"),
+        )
+        .await;
+        assert_eq!(
+            resp.status,
+            403,
+            "station profile allow_remote_tare_zero=false must strictly reject {cmd}: {}",
+            resp.body_str()
+        );
+    }
+
+    handle.shutdown().await;
 }

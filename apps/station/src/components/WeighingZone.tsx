@@ -181,9 +181,9 @@ export function WeighingZone({
                 aria-pressed={stationState.auto_print_enabled}
                 disabled={busy}
                 onClick={() => onToggleAutoPrint(!stationState.auto_print_enabled)}
-                className={`min-h-[40px] rounded-[6px] border px-3 text-xs font-bold uppercase transition-colors ${
+                className={`min-h-[64px] rounded-[6px] border px-4 text-xs font-bold uppercase transition-colors ${
                   stationState.auto_print_enabled
-                    ? "border-[#10B981] bg-[#10B981]/15 text-[#10B981]"
+                    ? "border-[#F97316] bg-[#14171D] text-[#F1F5F9]"
                     : "border-[#374151] bg-[#0D0F13] text-[#94A3B8]"
                 }`}
               >

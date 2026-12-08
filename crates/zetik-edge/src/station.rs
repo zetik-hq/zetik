@@ -480,6 +480,9 @@ pub struct StationStateSnapshot {
     pub match_verify: MatchVerifyStatus,
     /// Identifier of the most recently dispatched print job on this station.
     pub last_job_id: Option<String>,
+    /// Allowed operator-visible template fields configured on this station profile.
+    #[serde(default)]
+    pub visible_fields: Vec<String>,
     /// UTC RFC 3339 timestamp of the last runtime state update.
     pub updated_at: String,
 }

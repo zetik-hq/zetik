@@ -23,8 +23,9 @@ use serde::{Deserialize, Serialize};
 use crate::auth::{ApiKeyScope, extract_station_session_cookie, generate_id};
 use crate::clock::format_unix_ms_rfc3339;
 use crate::error::EdgeError;
-use crate::server::{ApiResult, EdgeServer};
+use crate::server::{ApiResult, EdgeServer, StationDispatchParams, StationReprintAudit};
 use crate::station::{StationOperatorPublic, StationOperatorRole, StationProfileRecord};
+use crate::station_routes::authenticate_supervisor_override;
 use crate::store::EdgeStore;
 
 /// Default number of recent station jobs returned when no limit is specified.
@@ -573,39 +574,19 @@ fn authorize_reprint_actor(
     match operator_role {
         StationOperatorRole::OperatorReprint | StationOperatorRole::Supervisor => Ok(None),
         StationOperatorRole::Operator => {
-            let supervisor = if let Some(ref badge) = req.supervisor_badge
-                && !badge.trim().is_empty()
-            {
-                server
-                    .store()
-                    .authenticate_station_operator_by_badge(badge)?
-            } else if let Some(ref pin) = req.supervisor_pin
-                && !pin.trim().is_empty()
-            {
-                server.store().authenticate_station_operator_by_pin(
-                    pin,
-                    req.supervisor_operator_id.as_deref(),
-                )?
-            } else {
-                return Err(EdgeError::Forbidden(
+            let supervisor = authenticate_supervisor_override(
+                server,
+                req.supervisor_badge.as_deref(),
+                req.supervisor_pin.as_deref(),
+                req.supervisor_operator_id.as_deref(),
+                EdgeError::Forbidden(
                     "operator role `OPERATOR` requires inline SUPERVISOR badge or PIN override to reprint"
                         .to_owned(),
-                ));
-            };
+                ),
+                |_| "override credentials must belong to an active SUPERVISOR".to_owned(),
+            )?;
 
-            let Some(sup_record) = supervisor else {
-                return Err(EdgeError::Unauthorized(
-                    "invalid supervisor badge or PIN".to_owned(),
-                ));
-            };
-
-            if sup_record.role != StationOperatorRole::Supervisor {
-                return Err(EdgeError::Forbidden(
-                    "override credentials must belong to an active SUPERVISOR".to_owned(),
-                ));
-            }
-
-            Ok(Some(sup_record.id))
+            Ok(Some(supervisor.id))
         }
     }
 }
@@ -696,17 +677,21 @@ async fn station_controlled_reprint_handler(
     let dispatch_result = server
         .dispatch_station_reprint(
             &principal,
-            station_id.clone(),
-            original_job_id.clone(),
-            original_job.pool_id,
-            original_job.template_commit_id,
-            original_job.variables,
-            original_job.quantity,
-            idem_key,
-            reprint_reason.clone(),
-            reprint_note.clone(),
-            reprint_operator.clone(),
-            approver_operator.clone(),
+            StationDispatchParams {
+                pool_id: original_job.pool_id,
+                template_commit_id: original_job.template_commit_id,
+                variables: original_job.variables,
+                quantity: original_job.quantity,
+                idempotency_key: idem_key,
+            },
+            StationReprintAudit {
+                station_id: station_id.clone(),
+                original_job_id: original_job_id.clone(),
+                reprint_reason: reprint_reason.clone(),
+                reprint_note: reprint_note.clone(),
+                reprint_operator: reprint_operator.clone(),
+                approver_operator: approver_operator.clone(),
+            },
         )
         .await;
 

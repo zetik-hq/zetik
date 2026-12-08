@@ -40,6 +40,18 @@ export interface StationAppProps {
   audioFeedback?: StationAudioFeedback;
 }
 
+/** Read-only/automatic station fields never rendered as editable operator inputs. */
+const READ_ONLY_STATION_FIELDS = new Set([
+  "weight",
+  "tare",
+  "gross",
+  "net_weight",
+  "sku",
+  "gtin",
+  "photo",
+  "photo_url",
+]);
+
 export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
   const client = useMemo(() => apiClient ?? createHttpStationApiClient(), [apiClient]);
   const audio = useMemo(() => audioFeedback ?? createStationAudioFeedback(), [audioFeedback]);
@@ -66,6 +78,7 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [lastScannedPayload, setLastScannedPayload] = useState<string | null>(null);
   const [liveLockInfo, setLiveLockInfo] = useState<MatchVerifyLockInfo | null>(null);
+  const [operatorFieldValues, setOperatorFieldValues] = useState<Record<string, string>>({});
 
   const prevStableRef = useRef<boolean>(false);
   const boundScaleIdRef = useRef<string | null>(null);
@@ -147,6 +160,7 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
         }
       });
 
+    let prevSseConnected: boolean | null = null;
     const unsubscribe = client.subscribeEvents({
       onStationState: (incoming) => {
         if (incoming.station_id === selectedStationId) {
@@ -228,7 +242,30 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
         }
       },
       onConnectionChange: (connected) => {
+        const reconnectedFromDrop = prevSseConnected === false && connected;
+        prevSseConnected = connected;
         setSseConnected(connected);
+        if (reconnectedFromDrop) {
+          void client
+            .getState(selectedStationId)
+            .then((fresh) => {
+              if (!active) {
+                return;
+              }
+              setStationState(fresh);
+              if (fresh.match_verify?.lock_info) {
+                setLiveLockInfo(fresh.match_verify.lock_info);
+              } else if (!fresh.match_verify_locked) {
+                setLiveLockInfo(null);
+              }
+              if (fresh.last_weight) {
+                setLiveWeight(fresh.last_weight);
+              }
+            })
+            .catch(() => {
+              // Retain last known snapshot if re-sync fails transiently
+            });
+        }
       },
     });
 
@@ -238,6 +275,26 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
     };
   }, [activeOperatorId, audio, client, selectedStationId]);
 
+  // Operator-editable fields explicitly allowed by station profile `visible_fields`
+  const editableFields = useMemo(() => {
+    const configured = stationState?.visible_fields ?? stationProfile?.visible_fields ?? [];
+    return configured.filter((field) => {
+      const normalized = field.trim().toLowerCase();
+      return normalized.length > 0 && !READ_ONLY_STATION_FIELDS.has(normalized);
+    });
+  }, [stationProfile?.visible_fields, stationState?.visible_fields]);
+
+  const activeOperatorVariables = useMemo(() => {
+    const vars: Record<string, string> = {};
+    for (const field of editableFields) {
+      const val = operatorFieldValues[field];
+      if (val !== undefined && val !== "") {
+        vars[field] = val;
+      }
+    }
+    return Object.keys(vars).length > 0 ? vars : undefined;
+  }, [editableFields, operatorFieldValues]);
+
   // Refresh live 1-bit monochrome thermal preview when station/work order changes
   const activeWorkOrderId = stationState?.active_work_order?.id ?? null;
 
@@ -246,12 +303,12 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
       return;
     }
     try {
-      const rendered = await client.renderPreview(selectedStationId);
+      const rendered = await client.renderPreview(selectedStationId, activeOperatorVariables);
       setPreview(rendered);
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : "Failed to render thermal preview");
     }
-  }, [activeOperatorId, client, selectedStationId]);
+  }, [activeOperatorId, activeOperatorVariables, client, selectedStationId]);
 
   useEffect(() => {
     if (activeOperatorId && selectedStationId) {
@@ -321,7 +378,10 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
     setBusy(true);
     setErrorMessage(null);
     try {
-      const result = await client.printManual(selectedStationId, { quantity });
+      const printPayload = activeOperatorVariables
+        ? { quantity, variables: activeOperatorVariables }
+        : { quantity };
+      const result = await client.printManual(selectedStationId, printPayload);
       setLastPrint(result);
       setLastAutoPrint(null);
       audio.playPrintChime();
@@ -623,6 +683,33 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
                   <Layers className="h-8 w-8 text-[#64748B]" aria-hidden="true" />
                   <p className="text-sm font-semibold">No Work Order selected</p>
                   <p className="text-xs">Scan an OF barcode or pick a product below.</p>
+                </div>
+              )}
+
+              {editableFields.length > 0 && (
+                <div data-testid="station-visible-fields" className="space-y-3 pt-1">
+                  <div className="text-[11px] font-semibold tracking-wider text-[#94A3B8] uppercase">
+                    Operator Fields
+                  </div>
+                  {editableFields.map((field) => (
+                    <label key={field} className="block space-y-1">
+                      <span className="font-mono text-xs font-semibold text-[#CBD5E1]">
+                        {field}
+                      </span>
+                      <input
+                        type="text"
+                        aria-label={field}
+                        value={operatorFieldValues[field] ?? ""}
+                        onChange={(e) =>
+                          setOperatorFieldValues((prev) => ({
+                            ...prev,
+                            [field]: e.target.value,
+                          }))
+                        }
+                        className="min-h-[64px] w-full rounded-[8px] border border-[#374151] bg-[#0D0F13] px-4 font-mono text-base text-[#F1F5F9] focus:border-[#F97316] focus:outline-none"
+                      />
+                    </label>
+                  ))}
                 </div>
               )}
             </div>

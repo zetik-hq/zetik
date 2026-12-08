@@ -157,6 +157,7 @@ export interface StationStateSnapshot {
   match_verify_locked: boolean;
   match_verify?: MatchVerifyStatus;
   last_job_id: string | null;
+  visible_fields?: string[];
   updated_at: string;
 }
 

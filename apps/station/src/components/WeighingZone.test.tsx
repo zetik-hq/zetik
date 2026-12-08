@@ -181,6 +181,30 @@ describe("WeighingZone & Local Audio Feedback (Issue #70)", () => {
     expect(screen.getByTestId("weighing-status-banner")).toHaveTextContent(/Retirez le plateau/i);
   });
 
+  it("renders Auto-Print toggle as a >=64px gloved target without Optical Green #10B981", async () => {
+    const user = userEvent.setup();
+    const onToggleAutoPrint = vi.fn();
+
+    render(
+      <WeighingZone
+        stationState={baseState({ auto_print_enabled: true })}
+        liveWeight={makeWeight()}
+        lastPrint={null}
+        lastAutoPrint={null}
+        busy={false}
+        onToggleAutoPrint={onToggleAutoPrint}
+      />,
+    );
+
+    const toggleBtn = screen.getByRole("button", { name: /Auto: ON/i });
+    expect(toggleBtn.className).toContain("min-h-[64px]");
+    expect(toggleBtn.className).toContain("#F97316");
+    expect(toggleBtn.className).not.toContain("#10B981");
+
+    await user.click(toggleBtn);
+    expect(onToggleAutoPrint).toHaveBeenCalledWith(false);
+  });
+
   it("shows Tare and Zero buttons only when opt-in allow_remote_tare_zero is enabled", async () => {
     const user = userEvent.setup();
     const onTare = vi.fn();

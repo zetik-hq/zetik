@@ -239,4 +239,109 @@ describe("Zetik Station kiosk (Issue #68)", () => {
       product_id: "prod-salmon-250",
     });
   });
+
+  it("re-fetches station state on SSE reconnect to recover missed locks or Work Order changes", async () => {
+    const user = userEvent.setup();
+    const { client, emitConnectionChange } = createMockClient();
+
+    render(<StationApp apiClient={client} />);
+    const badgeInput = await screen.findByLabelText(/Badge scan/i);
+    await user.type(badgeInput, "RFID-ALICE-001{Enter}");
+    expect(await screen.findByText("Alice Martin")).toBeInTheDocument();
+
+    const freshSnapshot: StationStateSnapshot = {
+      station_id: "station-line-1",
+      station_name: "Packaging Line 1",
+      template_id: "tpl-salmon",
+      pool_id: "pool-line-1",
+      scale_id: null,
+      active_operator: {
+        id: "op-alice",
+        display_name: "Alice Martin",
+        role: "OPERATOR",
+      },
+      active_work_order: {
+        ...SAMPLE_WORK_ORDER,
+        of_number: "OF-2026-9999",
+        locked_lot: "LOT-RECOVERED",
+      },
+      auto_print_enabled: false,
+      match_verify_locked: false,
+      last_job_id: "job_missed_1",
+      visible_fields: [],
+      updated_at: "2026-12-08T10:05:00Z",
+    };
+    vi.mocked(client.getState).mockResolvedValueOnce(freshSnapshot);
+    const callsBeforeDisconnect = vi.mocked(client.getState).mock.calls.length;
+
+    act(() => {
+      emitConnectionChange(false);
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Disconnected from Zetik Edge/i);
+
+    act(() => {
+      emitConnectionChange(true);
+    });
+
+    await waitFor(() => {
+      expect(vi.mocked(client.getState).mock.calls.length).toBe(callsBeforeDisconnect + 1);
+    });
+    expect(await screen.findByText("OF-2026-9999")).toBeInTheDocument();
+    expect(screen.getByText("LOT-RECOVERED")).toBeInTheDocument();
+  });
+
+  it("renders gloved inputs only for operator-editable visible_fields and sends them on print", async () => {
+    const user = userEvent.setup();
+    const { client } = createMockClient();
+
+    vi.mocked(client.login).mockResolvedValueOnce({
+      station_id: "station-line-1",
+      station_name: "Packaging Line 1",
+      template_id: "tpl-salmon",
+      pool_id: "pool-line-1",
+      scale_id: null,
+      active_operator: {
+        id: "op-alice",
+        display_name: "Alice Martin",
+        role: "OPERATOR",
+      },
+      active_work_order: SAMPLE_WORK_ORDER,
+      auto_print_enabled: false,
+      match_verify_locked: false,
+      last_job_id: null,
+      visible_fields: ["weight", "tare", "sku", "gtin", "photo", "batch_note", "best_before"],
+      updated_at: "2026-12-08T10:00:00Z",
+    });
+
+    render(<StationApp apiClient={client} />);
+    const badgeInput = await screen.findByLabelText(/Badge scan/i);
+    await user.type(badgeInput, "RFID-ALICE-001{Enter}");
+    expect(await screen.findByText("Alice Martin")).toBeInTheDocument();
+
+    const batchInput = await screen.findByLabelText("batch_note");
+    const bestBeforeInput = screen.getByLabelText("best_before");
+    expect(batchInput.className).toContain("min-h-[64px]");
+    expect(bestBeforeInput.className).toContain("min-h-[64px]");
+
+    // Read-only/automatic fields and unlisted fields must NOT be rendered as inputs
+    expect(screen.queryByLabelText("weight")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("tare")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("sku")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("gtin")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("photo")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("secret_internal")).not.toBeInTheDocument();
+
+    await user.type(batchInput, "LINE-A-SHIFT-2");
+    await user.type(bestBeforeInput, "2027-06-30");
+
+    await user.click(screen.getByRole("button", { name: /IMPRIMER/i }));
+
+    expect(client.printManual).toHaveBeenCalledWith("station-line-1", {
+      quantity: 1,
+      variables: {
+        batch_note: "LINE-A-SHIFT-2",
+        best_before: "2027-06-30",
+      },
+    });
+  });
 });

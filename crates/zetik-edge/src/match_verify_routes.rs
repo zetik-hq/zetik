@@ -22,7 +22,8 @@ use crate::match_verify::{
     MatchVerifyUnlockResponse, evaluate_match_verify_scan, format_expected_payload,
 };
 use crate::server::{ApiResult, EdgeServer};
-use crate::station::{StationOperatorRole, StationRuntimeEntry, StationStateSnapshot};
+use crate::station::{StationRuntimeEntry, StationStateSnapshot};
+use crate::station_routes::authenticate_supervisor_override;
 
 /// Attaches Match & Verify REST routes to the station router.
 pub(crate) fn with_match_verify_routes(router: Router<EdgeServer>) -> Router<EdgeServer> {
@@ -321,36 +322,21 @@ pub(crate) async fn match_verify_unlock_handler(
         );
     }
 
-    let candidate = if let Some(ref badge) = req.badge
-        && !badge.trim().is_empty()
-    {
-        server
-            .store()
-            .authenticate_station_operator_by_badge(badge)?
-    } else if let Some(ref pin) = req.pin
-        && !pin.trim().is_empty()
-    {
-        server
-            .store()
-            .authenticate_station_operator_by_pin(pin, req.operator_id.as_deref())?
-    } else {
-        return Err(EdgeError::BadRequest(
+    let supervisor = authenticate_supervisor_override(
+        &server,
+        req.badge.as_deref(),
+        req.pin.as_deref(),
+        req.operator_id.as_deref(),
+        EdgeError::BadRequest(
             "provide supervisor `badge` or `pin` to unlock Match & Verify".to_owned(),
-        )
-        .into());
-    };
-
-    let Some(supervisor) = candidate else {
-        return Err(EdgeError::Unauthorized("invalid supervisor badge or PIN".to_owned()).into());
-    };
-
-    if supervisor.role != StationOperatorRole::Supervisor {
-        return Err(EdgeError::Forbidden(format!(
-            "operator `{}` ({}) lacks SUPERVISOR role required to unlock Match & Verify",
-            supervisor.id, supervisor.role
-        ))
-        .into());
-    }
+        ),
+        |op| {
+            format!(
+                "operator `{}` ({}) lacks SUPERVISOR role required to unlock Match & Verify",
+                op.id, op.role
+            )
+        },
+    )?;
 
     let now_str = format_unix_ms_rfc3339(server.now_unix_ms());
     let previous_lock = server

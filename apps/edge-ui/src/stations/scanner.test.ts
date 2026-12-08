@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { MAX_STATION_PHOTO_BYTES, buildStationKioskUrl } from "./constants.js";
 import {
-  MAX_STATION_PHOTO_BYTES,
-  buildStationKioskUrl,
   formatMilligrams,
   normalizeHidScanPayload,
   validateProductPhoto,

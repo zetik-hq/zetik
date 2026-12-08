@@ -1,74 +1,11 @@
+import {
+  normalizeKeyboardWedgePayload,
+  type NormalizeHidScanOptions,
+} from "@zetik/ui";
 import { useEffect, useRef } from "react";
 
-/**
- * Unshifted top-row character map produced when a US-QWERTY USB HID barcode
- * scanner types digits `1234567890` into a French AZERTY OS keyboard layout.
- */
-const AZERTY_TOP_ROW_TO_DIGITS: Record<string, string> = {
-  "&": "1",
-  "é": "2",
-  '"': "3",
-  "'": "4",
-  "(": "5",
-  "-": "6",
-  "è": "7",
-  "_": "8",
-  "ç": "9",
-  "à": "0",
-};
-
-/** Characters that strongly indicate French AZERTY unshifted top-row drift. */
-const AZERTY_ARTIFACT_RE = /[éèçà&"']/;
-
-/** ISO/IEC 15424 symbology identifier prefixes emitted by industrial scanners. */
-const SYMBOLOGY_PREFIXES = ["]C1", "]d2", "]Q3", "]e0", "]E0"] as const;
-
-export interface NormalizeWedgeOptions {
-  /** Force AZERTY top-row digit recovery even when no accented artifact is present. */
-  forceAzertyDigits?: boolean;
-}
-
-/**
- * Normalizes raw USB HID keyboard-wedge barcode payloads.
- *
- * Strips ISO/IEC 15424 symbology prefixes (`]C1`, `]d2`, etc.), normalizes GS1
- * FNC1 group separators (`<GS>`, `~1`) to ASCII `0x1D`, and repairs common
- * US-QWERTY-to-French-AZERTY top-row digit shifts without corrupting clean
- * parenthesized GS1 payloads such as `(01)03760123456789(10)LOT-26-441A`.
- */
-export function normalizeKeyboardWedgePayload(
-  raw: string,
-  options?: NormalizeWedgeOptions,
-): string {
-  let text = raw.replace(/\r|\n/g, "").trim();
-  if (!text) {
-    return "";
-  }
-
-  for (const prefix of SYMBOLOGY_PREFIXES) {
-    if (text.startsWith(prefix)) {
-      text = text.slice(prefix.length);
-      break;
-    }
-  }
-
-  text = text.replace(/<GS>/g, "\x1d").replace(/~1/g, "\x1d");
-
-  const hasAzertyDrift =
-    options?.forceAzertyDigits === true ||
-    (!text.startsWith("(") && AZERTY_ARTIFACT_RE.test(text));
-
-  if (hasAzertyDrift) {
-    let recovered = "";
-    for (const ch of text) {
-      const mapped = AZERTY_TOP_ROW_TO_DIGITS[ch];
-      recovered += mapped ?? ch;
-    }
-    text = recovered;
-  }
-
-  return text;
-}
+export { normalizeKeyboardWedgePayload };
+export type NormalizeWedgeOptions = Pick<NormalizeHidScanOptions, "forceAzertyDigits">;
 
 export interface UseGlobalHidScannerOptions {
   /** Whether global keyboard-wedge capture is active. */

@@ -41,6 +41,12 @@ export {
 } from "./i18n/index.js";
 export { cn } from "./lib/cn.js";
 export {
+  normalizeHidScanPayload,
+  normalizeKeyboardWedgePayload,
+  type HidScanNormalizationResult,
+  type NormalizeHidScanOptions,
+} from "./hidScanner.js";
+export {
   ThemeProvider,
   ThemeToggle,
   useTheme,

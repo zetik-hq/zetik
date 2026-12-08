@@ -14,9 +14,9 @@ use std::sync::Arc;
 use tempfile::tempdir;
 use zetik_crypto::{CompositeSigningKey, SuiteId};
 use zetik_edge::scale::{
-    CreateScaleInput, EdgeScaleRecord, ParsedScaleFrame, ScaleCommand, ScaleProtocol, ScaleStatus,
-    ScaleTransportType, ScaleWeightSnapshot, SerialParity, UpdateScaleInput, parse_decimal_to_mg,
-    parse_scale_frame,
+    CreateScaleInput, EdgeScaleRecord, ParsedScaleFrame, ScaleCommand, ScaleHealthDiagnostic,
+    ScaleProtocol, ScaleStatus, ScaleTransportType, ScaleWeightSnapshot, ScaleWithHealth,
+    SerialParity, UpdateScaleInput, parse_decimal_to_mg, parse_scale_frame,
 };
 use zetik_edge::{
     EdgeStore, EdgeStoreConfig, ManualClock, check_pg17_ddl_parity, expected_schema_tables,
@@ -36,6 +36,8 @@ fn scale_public_types_are_send_and_sync() {
     assert_send_sync::<EdgeScaleRecord>();
     assert_send_sync::<CreateScaleInput>();
     assert_send_sync::<UpdateScaleInput>();
+    assert_send_sync::<ScaleHealthDiagnostic>();
+    assert_send_sync::<ScaleWithHealth>();
 }
 
 #[test]
@@ -281,7 +283,6 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
-use zetik_edge::scale::{ScaleHealthDiagnostic, ScaleWithHealth};
 use zetik_edge::{ApiKeyScope, EdgeEvent, EdgeServer, EdgeServerConfig};
 
 #[derive(Debug, Clone)]

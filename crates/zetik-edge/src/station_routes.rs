@@ -25,11 +25,14 @@ use crate::match_verify::{MatchVerifyConfig, PostPrintExpected};
 use crate::match_verify_routes::with_match_verify_routes;
 use crate::render_pipeline::{PreviewResponse, decode_label_document, render_preview};
 use crate::scale::{ScaleCommand, ScaleStatus, ScaleWeightSnapshot};
-use crate::server::{ApiResult, EdgeServer, PrintJobResponse, ScaleLedgerMetadata};
+use crate::server::{
+    ApiResult, EdgeServer, PrintJobResponse, ScaleLedgerMetadata, StationDispatchParams,
+};
 use crate::station::{
-    CreateStationOperatorInput, StationKioskSummary, StationOperatorRecord, StationProductRecord,
-    StationProfileRecord, StationStateSnapshot, StationWorkOrderView, UpdateStationOperatorInput,
-    UpsertStationProductInput, UpsertStationProfileInput, UpsertStationWorkOrderInput,
+    CreateStationOperatorInput, StationKioskSummary, StationOperatorRecord, StationOperatorRole,
+    StationProductRecord, StationProfileRecord, StationStateSnapshot, StationWorkOrderView,
+    UpdateStationOperatorInput, UpsertStationProductInput, UpsertStationProfileInput,
+    UpsertStationWorkOrderInput,
 };
 use crate::station_reprint::{RecordStationPrintJobInput, with_station_reprint_routes};
 use crate::ui_assets::{serve_station_redirect, serve_station_spa};
@@ -88,6 +91,46 @@ pub(crate) struct StationPrintRequest {
 
 const fn default_station_print_quantity() -> u32 {
     1
+}
+
+/// Authenticates a supervisor badge or keypad PIN and enforces the `SUPERVISOR` role.
+///
+/// Shared by Match & Verify supervisor unlock and Controlled Reprint inline overrides.
+pub(crate) fn authenticate_supervisor_override(
+    server: &EdgeServer,
+    badge: Option<&str>,
+    pin: Option<&str>,
+    operator_id: Option<&str>,
+    missing_credentials_err: EdgeError,
+    non_supervisor_message: impl FnOnce(&StationOperatorRecord) -> String,
+) -> Result<StationOperatorRecord, EdgeError> {
+    let candidate = if let Some(badge) = badge
+        && !badge.trim().is_empty()
+    {
+        server
+            .store()
+            .authenticate_station_operator_by_badge(badge)?
+    } else if let Some(pin) = pin
+        && !pin.trim().is_empty()
+    {
+        server
+            .store()
+            .authenticate_station_operator_by_pin(pin, operator_id)?
+    } else {
+        return Err(missing_credentials_err);
+    };
+
+    let Some(supervisor) = candidate else {
+        return Err(EdgeError::Unauthorized(
+            "invalid supervisor badge or PIN".to_owned(),
+        ));
+    };
+
+    if supervisor.role != StationOperatorRole::Supervisor {
+        return Err(EdgeError::Forbidden(non_supervisor_message(&supervisor)));
+    }
+
+    Ok(supervisor)
 }
 
 /// Attaches all Zetik Station REST routes to the `zetik-edge` Axum router.
@@ -609,11 +652,13 @@ pub(crate) async fn station_print_handler(
     let (status, job_resp) = server
         .dispatch_station_print_with_scale(
             &principal.actor_id,
-            snapshot.pool_id.clone(),
-            Some(commit_id.clone()),
-            variables.clone(),
-            req.quantity,
-            idem_key,
+            StationDispatchParams {
+                pool_id: snapshot.pool_id.clone(),
+                template_commit_id: Some(commit_id.clone()),
+                variables: variables.clone(),
+                quantity: req.quantity,
+                idempotency_key: idem_key,
+            },
             scale_meta,
         )
         .await?;
@@ -783,7 +828,7 @@ async fn station_scale_command(
         );
     };
     server
-        .send_scale_command(&scale_id, command, profile.allow_remote_tare_zero)
+        .send_scale_command(&scale_id, command, Some(profile.allow_remote_tare_zero))
         .await?;
     let now_ms = server.now_unix_ms();
     let snap = server
