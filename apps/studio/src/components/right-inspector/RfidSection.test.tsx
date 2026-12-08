@@ -1,0 +1,97 @@
+import "@testing-library/jest-dom/vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { createFakeWasmClient } from "@zetik/wasm-client/testing";
+import {
+  SAMPLE_LABEL_DATA,
+  SAMPLE_LABEL_DOCUMENT,
+  type LabelDocument,
+} from "@zetik/wasm-client";
+import { StudioApp } from "../../App.js";
+import { createStudioStore } from "../../store/studio-store.js";
+
+/** Sample document carrying an SGTIN-96 RFID block for the GS1 TDS 2.3 reference GTIN. */
+function sgtinDocument(): LabelDocument {
+  const doc = structuredClone(SAMPLE_LABEL_DOCUMENT);
+  return {
+    ...doc,
+    variables: { ...doc.variables, rfid_serial: { type: "string", max_length: 12 } },
+    rfid: {
+      scheme: "sgtin_96",
+      gs1_company_prefix: "0614141",
+      serial_expr: "rfid_serial",
+      verify_after_write: true,
+      void_pattern_on_fail: true,
+    },
+  };
+}
+
+function renderStudio() {
+  const store = createStudioStore({
+    document: sgtinDocument(),
+    sampleData: { ...SAMPLE_LABEL_DATA, gtin: "80614141123458", rfid_serial: "6789" },
+  });
+  render(
+    <StudioApp
+      wasmClient={createFakeWasmClient()}
+      store={store}
+      initialLocale="en"
+      initialTheme="light"
+    />,
+  );
+  return store;
+}
+
+describe("@zetik/studio RFID panel (#79)", () => {
+  it("previews the SGTIN-96 EPC hex and pure identity URI live as the filter value changes", async () => {
+    const user = userEvent.setup();
+    const store = renderStudio();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("rfid-epc-pure-uri")).toHaveTextContent(
+        "urn:epc:id:sgtin:0614141.812345.6789",
+      );
+    });
+
+    await user.selectOptions(screen.getByLabelText("Filter value"), "3");
+
+    await waitFor(() => {
+      expect(screen.getByTestId("rfid-epc-hex")).toHaveTextContent("3074257BF7194E4000001A85");
+    });
+    expect(store.getState().document.rfid?.filter_value).toBe(3);
+    expect(store.getState().document.ir_version).toBe("1.1");
+    expect(screen.getByTestId("studio-export-button")).toBeEnabled();
+  });
+
+  it("shows a typed serial error inline and blocks export until it is fixed", async () => {
+    const user = userEvent.setup();
+    const store = renderStudio();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("rfid-epc-hex")).toBeInTheDocument();
+    });
+
+    const serialInput = screen.getByLabelText("Serial expression (DSL)");
+    await user.clear(serialInput);
+    await user.type(serialInput, '"06789"');
+    fireEvent.blur(serialInput);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("rfid-epc-error")).toHaveTextContent(
+        "SGTIN-96 serial must not start with a zero",
+      );
+    });
+    expect(store.getState().document.rfid?.serial_expr).toBe('"06789"');
+    expect(screen.queryByTestId("rfid-epc-hex")).not.toBeInTheDocument();
+    expect(screen.getByTestId("studio-export-button")).toBeDisabled();
+
+    await user.clear(serialInput);
+    await user.type(serialInput, "rfid_serial");
+    fireEvent.blur(serialInput);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("studio-export-button")).toBeEnabled();
+    });
+  });
+});

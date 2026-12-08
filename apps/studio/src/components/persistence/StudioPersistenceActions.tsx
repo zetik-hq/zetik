@@ -6,6 +6,8 @@ import type { StudioPersistenceController } from "../../hooks/use-studio-persist
 import { PERSISTENCE_DICTIONARY } from "../../i18n/persistence-dictionary.js";
 import type { BinaryDownloader } from "../../lib/exporters.js";
 import { readFileAsText } from "../../lib/zetik-file.js";
+import { useStudioStore } from "../../store/StudioStoreProvider.js";
+import { isRfidEpcBlocking } from "../../store/studio-store.js";
 import { DraftsDialog } from "./DraftsDialog.js";
 import { ExportDialog } from "./ExportDialog.js";
 
@@ -24,6 +26,7 @@ export function StudioPersistenceActions({
   const { t } = useI18n(PERSISTENCE_DICTIONARY);
   const [exportOpen, setExportOpen] = useState(false);
   const [draftsOpen, setDraftsOpen] = useState(false);
+  const rfidBlocking = useStudioStore(isRfidEpcBlocking);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -87,6 +90,8 @@ export function StudioPersistenceActions({
         variant="primary"
         size="sm"
         data-testid="studio-export-button"
+        disabled={rfidBlocking}
+        title={rfidBlocking ? t("exportBlockedRfid") : undefined}
         onClick={() => setExportOpen(true)}
         className="h-7 px-3"
       >

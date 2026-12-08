@@ -311,7 +311,9 @@ function previewEpc(doc: LabelDocument, data: Record<string, unknown>): EpcOutco
   if (!rfid) {
     return invalidEpc("missing_rfid", "document has no rfid block");
   }
-  const raw = data[rfid.serial_expr];
+  // The fake evaluates only a bare variable name or a double-quoted string literal.
+  const literal = /^"([^"\\]*)"$/.exec(rfid.serial_expr.trim());
+  const raw = literal ? literal[1] : data[rfid.serial_expr.trim()];
   if (raw === undefined || raw === null) {
     return invalidEpc("serial_expression", `rfid.serial_expr failed: unknown variable ${rfid.serial_expr}`);
   }

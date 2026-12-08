@@ -4,6 +4,7 @@ export const PERSISTENCE_DICTIONARY = {
     importButton: "Import",
     saveJsonButton: ".zetik.json",
     exportButton: "Export",
+    exportBlockedRfid: "Export is blocked: the RFID EPC is invalid.",
     exportTitle: "Export to Printer / PDF/A-2b",
     exportDescription:
       "Compile the active Zetik IR label locally via zetik-wasm with zero cloud round-trips.",
@@ -55,6 +56,7 @@ export const PERSISTENCE_DICTIONARY = {
     importButton: "Importer",
     saveJsonButton: ".zetik.json",
     exportButton: "Exporter",
+    exportBlockedRfid: "Export bloque : l'EPC RFID est invalide.",
     exportTitle: "Exporter vers imprimante / PDF/A-2b",
     exportDescription:
       "Compile l'etiquette Zetik IR localement via zetik-wasm sans aucun appel reseau.",

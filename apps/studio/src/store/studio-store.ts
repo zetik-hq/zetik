@@ -3,6 +3,7 @@ import {
   SAMPLE_LABEL_DATA,
   SAMPLE_LABEL_DOCUMENT,
   type CanvasSpec,
+  type EpcOutcome,
   type LabelAuditReport,
   type LabelDocument,
   type LabelLayer,
@@ -70,6 +71,8 @@ export interface StudioState {
   engineError: string | null;
   isRendering: boolean;
   diagnosticsOpen: boolean;
+  /** Live EPC resolved from `document.rfid`; `null` when the document has no RFID block. */
+  rfidEpc: EpcOutcome | null;
 
   // Bounded immutable Undo/Redo stack + gesture coalescing
   past: LabelDocument[];
@@ -146,6 +149,12 @@ export interface StudioState {
   setEngineRendering: (isRendering: boolean) => void;
   setEngineResult: (frame: PreviewFrameResult, audit: LabelAuditReport) => void;
   setEngineError: (message: string | null, audit?: LabelAuditReport) => void;
+  setRfidEpc: (outcome: EpcOutcome | null) => void;
+}
+
+/** True when the document's RFID block cannot resolve to an EPC, which blocks export. */
+export function isRfidEpcBlocking(state: Pick<StudioState, "rfidEpc">): boolean {
+  return state.rfidEpc?.status === "invalid";
 }
 
 export type StudioStore = StoreApi<StudioState>;
@@ -254,6 +263,7 @@ export function createStudioStore(initial: StudioInitialState = {}): StudioStore
     engineError: null,
     isRendering: false,
     diagnosticsOpen: false,
+    rfidEpc: null,
 
     past: [],
     future: [],
@@ -722,5 +732,6 @@ export function createStudioStore(initial: StudioInitialState = {}): StudioStore
         ...(auditReport !== undefined ? { auditReport } : {}),
         isRendering: false,
       }),
+    setRfidEpc: (rfidEpc) => set({ rfidEpc }),
   }));
 }

@@ -395,13 +395,25 @@ export function buildDomainComponentInsertion(
 
     case "rfid_zone": {
       const box = place(32_000, 14_000);
+      // SGTIN-96 reads the GTIN from the document's single gs1_gtin14 variable: reuse it when
+      // present and derive a 7-digit company prefix from its sample value.
+      const existingGtin = Object.entries(document.variables ?? {}).find(
+        ([, spec]) => spec.type === "gs1_gtin14",
+      )?.[0];
+      const gtinName = existingGtin ?? "gtin";
+      const gtinSample = existingGtin === undefined ? undefined : sampleData[existingGtin];
+      const companyPrefix =
+        typeof gtinSample === "string" && /^\d{14}$/.test(gtinSample)
+          ? gtinSample.slice(1, 8)
+          : "3760123";
       requiredVars = [
-        { name: "lot", spec: { type: "string", max_length: 20 }, sample: "LOT2026A" },
+        { name: gtinName, spec: { type: "gs1_gtin14" }, sample: "13760123450208" },
+        { name: "rfid_serial", spec: { type: "string", max_length: 12 }, sample: "1001" },
       ];
       nextRfid = document.rfid ?? {
         scheme: "sgtin_96",
-        gs1_company_prefix: "3760123",
-        serial_expr: "lot",
+        gs1_company_prefix: companyPrefix,
+        serial_expr: "rfid_serial",
         verify_after_write: true,
         void_pattern_on_fail: true,
       };
