@@ -43,6 +43,8 @@ const EXPECTED_TABLES: &[&str] = &[
     "edge_pairing_tokens",
     "edge_connector_secrets",
     "edge_odoo_webhooks",
+    // Epic 2.1 certified industrial scales (1)
+    "edge_scales",
 ];
 
 /// Migration v1: canonical `00.1` schema and append-only `print_ledger` triggers.
@@ -426,7 +428,36 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "007_odoo_webhooks_and_secrets",
         sql: MIGRATION_007_ODOO_WEBHOOKS,
     },
+    Migration {
+        version: 8,
+        name: "008_edge_scales",
+        sql: MIGRATION_008_EDGE_SCALES,
+    },
 ];
+
+/// Migration v8: certified industrial scale configurations for TCP, RS-232/USB-Serial, and Virtual drivers.
+const MIGRATION_008_EDGE_SCALES: &str = r"
+CREATE TABLE edge_scales (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    protocol TEXT NOT NULL CHECK (protocol IN ('METTLER_TOLEDO_SICS', 'OHAUS', 'SARTORIUS', 'PRECIA_MOLEN', 'VIRTUAL')),
+    transport_type TEXT NOT NULL CHECK (transport_type IN ('TCP', 'SERIAL', 'VIRTUAL')),
+    host TEXT,
+    port INTEGER CHECK (port IS NULL OR (port BETWEEN 1 AND 65535)),
+    device_path TEXT,
+    baud_rate INTEGER NOT NULL DEFAULT 9600 CHECK (baud_rate > 0),
+    data_bits INTEGER NOT NULL DEFAULT 8 CHECK (data_bits IN (5, 6, 7, 8)),
+    parity TEXT NOT NULL DEFAULT 'NONE' CHECK (parity IN ('NONE', 'EVEN', 'ODD')),
+    stop_bits INTEGER NOT NULL DEFAULT 1 CHECK (stop_bits IN (1, 2)),
+    poll_interval_ms INTEGER NOT NULL DEFAULT 250 CHECK (poll_interval_ms BETWEEN 20 AND 60000),
+    allow_remote_tare_zero INTEGER NOT NULL DEFAULT 0 CHECK (allow_remote_tare_zero IN (0, 1)),
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_edge_scales_enabled ON edge_scales(enabled);
+";
 
 /// Returns all canonical `00.1` and local Epic 1.6 table names.
 #[must_use]

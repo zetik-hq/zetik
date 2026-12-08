@@ -46,5 +46,11 @@ zetik-spool = { workspace = true }
 tempfile = "3.20.0"
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["event", "fs", "std", "termios"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["event", "fs", "pty", "std", "termios"] }
+
 [lints]
 workspace = true

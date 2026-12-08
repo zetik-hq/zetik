@@ -35,6 +35,10 @@ pub enum EdgeError {
     #[error("conflict: {0}")]
     Conflict(String),
 
+    /// Dependent hardware or background service is temporarily unavailable.
+    #[error("service unavailable: {0}")]
+    ServiceUnavailable(String),
+
     /// SQLite storage operation failed.
     #[error("sqlite storage error: {0}")]
     Storage(String),
