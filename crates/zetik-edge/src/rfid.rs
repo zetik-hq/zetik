@@ -55,6 +55,27 @@ pub struct RfidTagRecord {
     pub tid_hex: Option<String>,
     /// Write attempts the label consumed, `1` when the first tag verified.
     pub attempts: u32,
+    /// Set when the tag was confirmed without a read-back, from `~RV` counters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_back: Option<RfidReadBackStatus>,
+}
+
+/// Read-back state of a tag confirmed by other means than its own read-back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RfidReadBackStatus {
+    /// The printer lost the read-back but its `~RV` counters show a valid tag.
+    Missing,
+}
+
+impl RfidReadBackStatus {
+    /// Wire name used in events and ledger payloads.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+        }
+    }
 }
 
 impl RfidTagRecord {
@@ -73,6 +94,12 @@ impl RfidTagRecord {
             "attempts".to_owned(),
             CborValue::Unsigned(u64::from(self.attempts)),
         );
+        if let Some(read_back) = self.read_back {
+            map.insert(
+                "read_back".to_owned(),
+                CborValue::Text(read_back.as_str().to_owned()),
+            );
+        }
         CborValue::Map(map)
     }
 }
@@ -416,6 +443,19 @@ impl RfidLabelPlan {
         self.sscc.as_deref()
     }
 
+    /// EPC this label intends to encode, as uppercase hex.
+    pub(crate) fn epc_hex(&self) -> &str {
+        &self.epc_hex
+    }
+
+    /// Records a tag the `~RV` counters confirmed without a read-back.
+    pub(crate) fn record_missing(&self, attempts: u32) -> RfidTagRecord {
+        RfidTagRecord {
+            read_back: Some(RfidReadBackStatus::Missing),
+            ..self.record(None, attempts)
+        }
+    }
+
     fn record(&self, tid_hex: Option<String>, attempts: u32) -> RfidTagRecord {
         RfidTagRecord {
             sequence: self.sequence,
@@ -423,6 +463,7 @@ impl RfidLabelPlan {
             epc_hex: self.epc_hex.clone(),
             tid_hex,
             attempts,
+            read_back: None,
         }
     }
 }

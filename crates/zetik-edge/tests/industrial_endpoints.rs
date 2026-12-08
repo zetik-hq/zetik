@@ -1239,6 +1239,7 @@ fn edge_event_contract_fixtures_match_odoo_consumer() {
                     epc_hex: "3154257BF400000001000000".to_owned(),
                     tid_hex: Some("E280116012345678".to_owned()),
                     attempts: 1,
+                    read_back: None,
                 }],
             },
         ),

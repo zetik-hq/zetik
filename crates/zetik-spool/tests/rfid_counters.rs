@@ -46,13 +46,19 @@ async fn exchange(stream: &mut TcpStream, request: &[u8], frames: usize) -> Stri
     stream.write_all(request).await.expect("write request");
     stream.flush().await.expect("flush");
     let mut raw = Vec::new();
+    let mut etx_seen = 0_usize;
     let mut buf = [0u8; 512];
-    while raw.iter().filter(|&&b| b == 0x03).count() < frames {
+    while etx_seen < frames {
         let n = tokio::time::timeout(Duration::from_secs(1), stream.read(&mut buf))
             .await
             .expect("read timeout")
             .expect("read reply");
         assert_ne!(n, 0, "printer closed the socket");
+        for &byte in &buf[..n] {
+            if byte == 0x03 {
+                etx_seen += 1;
+            }
+        }
         raw.extend_from_slice(&buf[..n]);
     }
     String::from_utf8(raw).expect("ASCII reply")
@@ -149,7 +155,7 @@ async fn read_back_lost_encodes_the_tag_but_answers_nothing() {
     let tags = handle.encoded_tags().await;
     assert_eq!(tags.len(), 3, "the lost read-back tag is still encoded");
     assert_eq!(tags[1].epc_hex, EPCS[1]);
-    assert!(handle.voided_labels().await.is_empty());
+    assert_eq!(handle.voided_labels().await.len(), 0);
     assert_eq!(
         query_counters(&mut stream).await,
         RfidCounters { valid: 3, void: 0 }

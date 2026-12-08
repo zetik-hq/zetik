@@ -72,6 +72,7 @@ use crate::render_pipeline::{
 };
 use crate::rfid::{JobLabels, RfidPrintJob, RfidTagRecord};
 use crate::rfid_dispatch::{RfidDispatchContext, RfidDispatchOutcome, dispatch_rfid_job};
+use crate::rfid_reconcile::RfidReconciler;
 use crate::scale::manager::ScaleManager;
 use crate::scale::{
     CreateScaleInput, EdgeScaleRecord, ScaleCommand, ScaleHealthDiagnostic, ScaleWeightSnapshot,
@@ -217,6 +218,7 @@ struct EdgeServerInner {
     allowed_origins: RwLock<BTreeSet<String>>,
     cloud_tunnel_status: Arc<std::sync::Mutex<CloudTunnelStatus>>,
     station_manager: StationSessionManager,
+    rfid_reconciler: RfidReconciler,
 }
 
 impl std::fmt::Debug for EdgeServer {
@@ -303,6 +305,7 @@ impl EdgeServer {
                 allowed_origins: RwLock::new(initial_origins),
                 cloud_tunnel_status: Arc::new(std::sync::Mutex::new(CloudTunnelStatus::default())),
                 station_manager: StationSessionManager::new(),
+                rfid_reconciler: RfidReconciler::default(),
             }),
         };
         server.hydrate_existing_pools_sync()?;
@@ -316,6 +319,10 @@ impl EdgeServer {
 
     pub(crate) fn station_manager(&self) -> &StationSessionManager {
         &self.inner.station_manager
+    }
+
+    pub(crate) fn rfid_reconciler(&self) -> &RfidReconciler {
+        &self.inner.rfid_reconciler
     }
 
     pub(crate) fn authenticate_request(
@@ -2907,6 +2914,7 @@ async fn dispatch_job_labels(
                 job_id,
                 pool_id,
                 edge_node_id: &edge_node_id,
+                reconciler: &server.inner.rfid_reconciler,
             };
             dispatch_rfid_job(&ctx, &rfid_job).await
         }
