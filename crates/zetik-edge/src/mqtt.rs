@@ -762,8 +762,9 @@ async fn handle_edge_event_publish(
         EdgeEvent::AssistSessionStarted { .. }
         | EdgeEvent::AssistSessionExtended { .. }
         | EdgeEvent::AssistSessionEnded { .. }
-        | EdgeEvent::ScaleWeight(_) => {
-            // Assist session events and ephemeral codes remain strictly local to admin SSE.
+        | EdgeEvent::ScaleWeight(_)
+        | EdgeEvent::StationState(_) => {
+            // Assist session, scale telemetry, and local station state events remain strictly local to SSE.
         }
     }
 }

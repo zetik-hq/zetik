@@ -8,6 +8,7 @@ BUNDLES=(
   "apps/studio/dist"
   "apps/web-portal/dist"
   "apps/edge-ui/dist"
+  "apps/station/dist"
 )
 
 for dir in "${BUNDLES[@]}"; do

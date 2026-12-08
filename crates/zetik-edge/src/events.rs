@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use zetik_spool::{FailoverRecord, PrinterSnapshot, WearAlert};
 
 use crate::scale::ScaleWeightSnapshot;
+use crate::station::StationStateSnapshot;
 
 /// Live pool summary included in `pool_state` SSE broadcasts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +106,8 @@ pub enum EdgeEvent {
     },
     /// Live metrological weight telemetry reading from an industrial scale.
     ScaleWeight(ScaleWeightSnapshot),
+    /// Live Zetik Station kiosk operational state changed.
+    StationState(Box<StationStateSnapshot>),
 }
 
 impl EdgeEvent {
@@ -122,6 +125,7 @@ impl EdgeEvent {
             Self::AssistSessionExtended { .. } => "assist_session_extended",
             Self::AssistSessionEnded { .. } => "assist_session_ended",
             Self::ScaleWeight(_) => "scale_weight",
+            Self::StationState(_) => "station_state",
         }
     }
 }
