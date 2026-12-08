@@ -39,8 +39,10 @@ const EXPECTED_TABLES: &[&str] = &[
     "edge_admin_sessions",
     "edge_watched_folder_rules",
     "edge_mqtt_configs",
-    // Epic 1.7 connector pairing table (1)
+    // Epic 1.7 connector pairing & webhook tables (3)
     "edge_pairing_tokens",
+    "edge_connector_secrets",
+    "edge_odoo_webhooks",
 ];
 
 /// Migration v1: canonical `00.1` schema and append-only `print_ledger` triggers.
@@ -367,6 +369,26 @@ CREATE TABLE edge_pairing_tokens (
 CREATE INDEX idx_edge_pairing_tokens_expires ON edge_pairing_tokens(expires_at_ms);
 ";
 
+/// Migration v7: persisted connector webhook secrets and Odoo webhook registrations.
+const MIGRATION_007_ODOO_WEBHOOKS: &str = r"
+CREATE TABLE edge_connector_secrets (
+    api_key_id TEXT PRIMARY KEY REFERENCES edge_api_keys(id) ON DELETE CASCADE,
+    webhook_secret TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE edge_odoo_webhooks (
+    id TEXT PRIMARY KEY,
+    api_key_id TEXT UNIQUE REFERENCES edge_api_keys(id) ON DELETE CASCADE,
+    callback_url TEXT NOT NULL,
+    allowed_origins_json TEXT NOT NULL DEFAULT '[]',
+    webhook_secret TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+";
+
 /// Ordered list of embedded schema migrations applied to `zetik-edge` SQLite databases.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -398,6 +420,11 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 6,
         name: "006_connector_scope_and_pairing",
         sql: MIGRATION_006_CONNECTOR_SCOPE_AND_PAIRING,
+    },
+    Migration {
+        version: 7,
+        name: "007_odoo_webhooks_and_secrets",
+        sql: MIGRATION_007_ODOO_WEBHOOKS,
     },
 ];
 
