@@ -399,6 +399,7 @@ fn rfid_changes_are_detected() {
         serial_expr: "serial_var".to_owned(),
         verify_after_write: true,
         void_pattern_on_fail: false,
+        filter_value: 0,
     });
 
     let mut new = old.clone();
@@ -408,6 +409,7 @@ fn rfid_changes_are_detected() {
         serial_expr: "serial_var_2".to_owned(),
         verify_after_write: true,
         void_pattern_on_fail: true,
+        filter_value: 0,
     });
 
     let diff = structural_diff(&old, &new);

@@ -13,6 +13,9 @@ use crate::error::IrError;
 /// Canonical string literal for `LabelDocument` schema version 1.0.
 pub const IR_VERSION_V1_0: &str = "1.0";
 
+/// Canonical string literal for `LabelDocument` schema version 1.1 (RFID `filter_value`).
+pub const IR_VERSION_V1_1: &str = "1.1";
+
 /// Byte length of a 128-bit UUID value.
 const UUID_BYTE_LEN: usize = 16;
 
@@ -25,9 +28,11 @@ const COMMIT_HEX_LEN: usize = CONTENT_HASH_LEN * 2;
 /// Supported `LabelDocument` intermediate representation schema versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum IrVersion {
-    /// Canonical `LabelDocument` schema version `"1.0"`.
-    #[default]
+    /// Original `LabelDocument` schema version `"1.0"`.
     V1_0,
+    /// Current `LabelDocument` schema version `"1.1"`, adding RFID `filter_value`.
+    #[default]
+    V1_1,
 }
 
 impl IrVersion {
@@ -36,6 +41,7 @@ impl IrVersion {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::V1_0 => IR_VERSION_V1_0,
+            Self::V1_1 => IR_VERSION_V1_1,
         }
     }
 }
@@ -52,6 +58,7 @@ impl FromStr for IrVersion {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             IR_VERSION_V1_0 => Ok(Self::V1_0),
+            IR_VERSION_V1_1 => Ok(Self::V1_1),
             other => Err(IrError::UnsupportedIrVersion {
                 version: other.to_owned(),
             }),

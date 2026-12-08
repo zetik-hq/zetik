@@ -67,7 +67,7 @@ pub use error::IrError;
 #[doc(inline)]
 pub use fragment::{FragmentDocument, FragmentInclusion, FragmentResolver, MAX_FRAGMENT_DEPTH};
 #[doc(inline)]
-pub use id::{CommitId, DocumentId, FragmentRef, IR_VERSION_V1_0, IrVersion};
+pub use id::{CommitId, DocumentId, FragmentRef, IR_VERSION_V1_0, IR_VERSION_V1_1, IrVersion};
 #[doc(inline)]
 pub use layer::{
     AllergenEmphasis, Barcode1dLayer, Barcode1dSymbology, Barcode2dLayer, Barcode2dSymbology,
@@ -75,7 +75,7 @@ pub use layer::{
     MonochromeGraphicLayer, RichTextLayer, ShapeBoxLayer, TableColumn, TextAlign,
 };
 #[doc(inline)]
-pub use rfid::{RfidConfig, RfidScheme};
+pub use rfid::{MAX_RFID_FILTER_VALUE, RfidConfig, RfidScheme};
 #[doc(inline)]
 pub use validate::{
     INCO_SMALL_PACKAGE_MAX_AREA_UM2, INCO_SMALL_PACKAGE_MIN_FONT_UM, INCO_STANDARD_MIN_FONT_UM,

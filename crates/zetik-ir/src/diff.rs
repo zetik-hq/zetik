@@ -471,6 +471,15 @@ fn diff_rfid(entries: &mut Vec<DiffEntry>, old: Option<&RfidConfig>, new: Option
                 &new_rfid.void_pattern_on_fail,
                 ToString::to_string,
             );
+            diff_field_eq(
+                entries,
+                s,
+                "rfid",
+                "filter_value",
+                &old_rfid.filter_value,
+                &new_rfid.filter_value,
+                ToString::to_string,
+            );
         }
     }
 }
