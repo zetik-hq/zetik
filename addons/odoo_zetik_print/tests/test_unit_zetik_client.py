@@ -11,6 +11,7 @@ from addons.odoo_zetik_print.core.pairing import PAIRING_KEY_PREFIX
 from addons.odoo_zetik_print.core.zetik_client import (
     ZetikApiError,
     ZetikAuthError,
+    ZetikClientError,
     ZetikEdgeClient,
     ZetikTransportError,
 )
@@ -108,6 +109,37 @@ def _make_handler(state: _StubEdgeState):
                         "supported_dpi": [203, 300, 600],
                         "variables": [{"name": "sku", "type": "string", "required": True}],
                         "computed": [],
+                    },
+                )
+                return
+
+            if self.path in (
+                "/api/v1/scales/scale-line-1/weight",
+                "/nodes/edge-cloud-1/api/v1/scales/scale-line-1/weight",
+            ):
+                self._send_json(
+                    200,
+                    {
+                        "scale_id": "scale-line-1",
+                        "weight_mg": 1250500,
+                        "unit": "mg",
+                        "stable": True,
+                        "tare_mg": 250000,
+                        "timestamp_utc": "2026-12-08T12:00:00Z",
+                    },
+                )
+                return
+
+            if self.path == "/api/v1/scales/scale-float-bug/weight":
+                self._send_json(
+                    200,
+                    {
+                        "scale_id": "scale-float-bug",
+                        "weight_mg": 1250.5,
+                        "unit": "mg",
+                        "stable": True,
+                        "tare_mg": 0,
+                        "timestamp_utc": "2026-12-08T12:00:00Z",
                     },
                 )
                 return
@@ -273,6 +305,40 @@ class TestZetikEdgeClient(unittest.TestCase):
         good = ZetikEdgeClient(base_url=self.base_url, api_key=self.state.expected_api_key)
         with self.assertRaises(ZetikApiError):
             good.get_template_schema("nonexistent")
+
+    def test_read_scale_weight_enforces_integer_mg_and_validates_scale_id(self):
+        client = ZetikEdgeClient(
+            base_url=self.base_url,
+            api_key=self.state.expected_api_key,
+            connection_mode="lan",
+            node_id="edge-lan-01",
+        )
+        reading = client.read_scale_weight("scale-line-1")
+        self.assertEqual(reading["scale_id"], "scale-line-1")
+        self.assertIs(type(reading["weight_mg"]), int)
+        self.assertEqual(reading["weight_mg"], 1250500)
+        self.assertIs(type(reading["tare_mg"]), int)
+        self.assertEqual(reading["tare_mg"], 250000)
+        self.assertTrue(reading["stable"])
+        self.assertEqual(reading["unit"], "mg")
+
+        relay_client = ZetikEdgeClient(
+            base_url=self.base_url,
+            api_key=self.state.expected_api_key,
+            connection_mode="cloud_relay",
+            node_id="edge-cloud-1",
+            relay_url=self.base_url,
+        )
+        relay_reading = relay_client.read_scale_weight("scale-line-1")
+        self.assertEqual(relay_reading["weight_mg"], 1250500)
+
+        for bad_id in ("", "   ", "../etc/passwd", "scale with spaces", "a" * 65):
+            with self.subTest(scale_id=bad_id):
+                with self.assertRaises(ZetikClientError):
+                    client.read_scale_weight(bad_id)
+
+        with self.assertRaises(ZetikClientError):
+            client.read_scale_weight("scale-float-bug")
 
 
 if __name__ == "__main__":
