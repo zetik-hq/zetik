@@ -66,6 +66,12 @@ impl RfidEncodeJob {
         self.epc_hex.len() / 2
     }
 
+    /// Number of bits in the EPC payload.
+    #[must_use]
+    pub fn epc_len_bits(&self) -> usize {
+        self.epc_len_bytes().saturating_mul(8)
+    }
+
     /// Validates the EPC payload and the retry parameters.
     ///
     /// # Errors
