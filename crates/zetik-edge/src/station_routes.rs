@@ -27,6 +27,7 @@ use crate::station::{
     StationProfileRecord, StationStateSnapshot, StationWorkOrderView, UpdateStationOperatorInput,
     UpsertStationProductInput, UpsertStationProfileInput, UpsertStationWorkOrderInput,
 };
+use crate::station_reprint::{RecordStationPrintJobInput, with_station_reprint_routes};
 use crate::ui_assets::{serve_station_redirect, serve_station_spa};
 
 /// Operator sign-in payload accepting either a scanned badge or a gloved keypad PIN.
@@ -87,7 +88,7 @@ const fn default_station_print_quantity() -> u32 {
 
 /// Attaches all Zetik Station REST routes to the `zetik-edge` Axum router.
 pub(crate) fn with_station_routes(router: Router<EdgeServer>) -> Router<EdgeServer> {
-    router
+    let router = router
         .route("/api/v1/stations/kiosk", get(list_station_kiosks_handler))
         .route(
             "/api/v1/stations/assets/{product_id}",
@@ -153,7 +154,8 @@ pub(crate) fn with_station_routes(router: Router<EdgeServer>) -> Router<EdgeServ
         )
         .route("/station", get(serve_station_redirect))
         .route("/station/", get(serve_station_spa))
-        .route("/station/{*path}", get(serve_station_spa))
+        .route("/station/{*path}", get(serve_station_spa));
+    with_station_reprint_routes(router)
 }
 
 /// Public minimal kiosk listing for the pre-login station selector.
@@ -570,14 +572,41 @@ pub(crate) async fn station_print_handler(
         .dispatch_station_print(
             &principal,
             snapshot.pool_id.clone(),
-            Some(commit_id),
-            variables,
+            Some(commit_id.clone()),
+            variables.clone(),
             req.quantity,
             idem_key,
         )
         .await?;
 
     if !job_resp.deduplicated {
+        server
+            .store()
+            .record_station_print_job(RecordStationPrintJobInput {
+                job_id: job_resp.job_id.clone(),
+                station_id: station_id.clone(),
+                pool_id: snapshot.pool_id.clone(),
+                template_commit_id: Some(commit_id),
+                variables,
+                quantity: req.quantity,
+                work_order_id: snapshot
+                    .active_work_order
+                    .as_ref()
+                    .map(|wo| wo.work_order.id.clone()),
+                of_number: snapshot
+                    .active_work_order
+                    .as_ref()
+                    .map(|wo| wo.work_order.of_number.clone()),
+                sku: snapshot
+                    .active_work_order
+                    .as_ref()
+                    .map(|wo| wo.product.sku.clone()),
+                locked_lot: snapshot
+                    .active_work_order
+                    .as_ref()
+                    .map(|wo| wo.work_order.locked_lot.clone()),
+                operator_id: snapshot.active_operator.as_ref().map(|op| op.id.clone()),
+            })?;
         if let Some(ref wo) = snapshot.active_work_order {
             let delta = i64::from(req.quantity);
             server
