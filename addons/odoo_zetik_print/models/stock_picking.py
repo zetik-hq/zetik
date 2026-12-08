@@ -73,6 +73,13 @@ class StockPicking(models.Model):
                 )
             for rule in rules:
                 jobs |= rule.dispatch_for_record(picking, raise_on_error=False)
+        fallback_jobs = jobs.filtered(lambda j: j.status == "failed" and j.lan_fallback_eligible)
+        if fallback_jobs:
+            return {
+                "type": "ir.actions.client",
+                "tag": "zetik_lan_fallback_dispatch",
+                "params": {"job_ids": fallback_jobs.ids},
+            }
         return True
 
     def action_zetik_relabel_gs1_datamatrix(self):
@@ -92,6 +99,13 @@ class StockPicking(models.Model):
                     extra_variables={"relabel_mode": "gs1_datamatrix"},
                     raise_on_error=False,
                 )
+        fallback_jobs = jobs.filtered(lambda j: j.status == "failed" and j.lan_fallback_eligible)
+        if fallback_jobs:
+            return {
+                "type": "ir.actions.client",
+                "tag": "zetik_lan_fallback_dispatch",
+                "params": {"job_ids": fallback_jobs.ids},
+            }
         return True
 
     def action_view_zetik_print_jobs(self):

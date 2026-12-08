@@ -12,7 +12,12 @@ from ..core.chatter import (
     render_failover_badge,
     render_printed_badge,
 )
-from ..core.zetik_client import ZetikClientError
+from ..core.preview import (
+    PreviewPayloadError,
+    build_lan_fallback_descriptor,
+    is_relay_fallback_eligible,
+)
+from ..core.zetik_client import ZetikClientError, ZetikTransportError
 
 
 class ZetikPrintJob(models.Model):
@@ -57,6 +62,12 @@ class ZetikPrintJob(models.Model):
         default=lambda self: self.env.user,
         readonly=True,
     )
+    lan_fallback_eligible = fields.Boolean(
+        string="LAN Browser Fallback Eligible",
+        default=False,
+        readonly=True,
+        help="True when a Cloud Relay print failed with 502/timeout and can be retried directly from the operator browser over LAN.",
+    )
 
     @api.depends("remote_job_id", "idempotency_key")
     def _compute_name(self):
@@ -69,8 +80,107 @@ class ZetikPrintJob(models.Model):
             return self.env[self.res_model].browse(self.res_id).exists()
         return None
 
+    def _apply_edge_print_response(self, response, item_count):
+        """Record a completed/deduplicated `zetik-edge` print response and post the Chatter badge."""
+        self.ensure_one()
+        failovers = response.get("failovers") or []
+        deduplicated = bool(response.get("deduplicated"))
+        printed_by_printer = response.get("printed_by_printer") or {}
+        total_labels = int(response.get("total_labels") or item_count)
+        remote_job_id = str(response.get("job_id") or "")
+        ledger_ref = str(response.get("ledger_ref") or response.get("ledger_hash") or "")
+
+        self.sudo().write(
+            {
+                "remote_job_id": remote_job_id,
+                "status": "deduplicated" if deduplicated else "completed",
+                "total_labels": total_labels,
+                "printed_by_printer_json": json.dumps(printed_by_printer, sort_keys=True),
+                "has_failover": bool(failovers),
+                "failover_summary": json.dumps(failovers, sort_keys=True) if failovers else False,
+                "ledger_ref": ledger_ref or False,
+                "error_message": False,
+                "lan_fallback_eligible": False,
+            }
+        )
+
+        source_record = self._get_source_record()
+        pool = self.pool_id
+        if source_record and hasattr(source_record, "message_post"):
+            if failovers:
+                badge_html = render_failover_badge(
+                    job_id=remote_job_id,
+                    pool_name=pool.name,
+                    total_labels=total_labels,
+                    printed_by_printer=printed_by_printer,
+                    failovers=failovers,
+                    ledger_ref=ledger_ref or None,
+                )
+            else:
+                badge_html = render_printed_badge(
+                    job_id=remote_job_id,
+                    pool_name=pool.name,
+                    total_labels=total_labels,
+                    printed_by_printer=printed_by_printer,
+                    deduplicated=deduplicated,
+                    ledger_ref=ledger_ref or None,
+                )
+            source_record.message_post(
+                body=Markup(badge_html),
+                subtype_xmlid="mail.mt_note",
+            )
+
+    def action_get_lan_fallback_descriptor(self):
+        """Return a direct LAN dispatch descriptor for a Cloud Relay 502/timeout failed job."""
+        self.ensure_one()
+        if self.status != "failed" or not self.lan_fallback_eligible:
+            return False
+        node_sudo = self.edge_node_id.sudo()
+        if node_sudo.connection_mode != "cloud_relay" or not node_sudo.edge_url or not node_sudo.api_key:
+            return False
+        if not self.payload_json:
+            return False
+
+        items = json.loads(self.payload_json)
+        try:
+            descriptor = build_lan_fallback_descriptor(
+                job_id=self.id,
+                edge_url=node_sudo.edge_url,
+                pool_id=self.pool_id.pool_id,
+                idempotency_key=self.idempotency_key,
+                items=items,
+                api_key=node_sudo.api_key,
+                template_commit_id=self.template_commit_id or None,
+                payload_format=self.payload_format or "ZPL2",
+                height_um=self.template_id.height_um if self.template_id and self.template_id.height_um else None,
+                gap_um=self.template_id.gap_um if self.template_id and self.template_id.gap_um else None,
+            )
+        except PreviewPayloadError:
+            return False
+        descriptor["pool_name"] = self.pool_id.name
+        descriptor["station_url"] = node_sudo._effective_station_url()
+        return descriptor
+
+    def action_report_lan_fallback_result(self, response_payload):
+        """Record a successful browser-side direct LAN print fallback and update Chatter."""
+        self.ensure_one()
+        if self.status != "failed":
+            return {"status": self.status, "job_id": self.id, "updated": False}
+        if not isinstance(response_payload, dict):
+            raise UserError(_("Invalid LAN fallback response payload."))
+        items = json.loads(self.payload_json) if self.payload_json else []
+        self._apply_edge_print_response(response_payload, len(items) or 1)
+        return {
+            "status": self.status,
+            "job_id": self.id,
+            "remote_job_id": self.remote_job_id,
+            "total_labels": self.total_labels,
+            "updated": True,
+        }
+
     def action_retry(self):
         """Retry a FAILED print job using its exact original `Idempotency-Key` and payload."""
+        fallback_job_ids = []
         for job in self:
             if job.status != "failed":
                 raise UserError(_("Only FAILED print jobs can be retried."))
@@ -110,7 +220,20 @@ class ZetikPrintJob(models.Model):
                     )
             except (ZetikClientError, UserError) as err:
                 error_text = str(err)
-                job.sudo().write({"error_message": error_text})
+                fallback_eligible = is_relay_fallback_eligible(
+                    node.connection_mode,
+                    node.edge_url,
+                    status_code=getattr(err, "status_code", None),
+                    is_transport_error=isinstance(err, ZetikTransportError),
+                )
+                job.sudo().write(
+                    {
+                        "error_message": error_text,
+                        "lan_fallback_eligible": fallback_eligible,
+                    }
+                )
+                if fallback_eligible:
+                    fallback_job_ids.append(job.id)
                 if source_record and hasattr(source_record, "message_post"):
                     source_record.message_post(
                         body=Markup(
@@ -125,47 +248,11 @@ class ZetikPrintJob(models.Model):
                     )
                 continue
 
-            failovers = response.get("failovers") or []
-            deduplicated = bool(response.get("deduplicated"))
-            printed_by_printer = response.get("printed_by_printer") or {}
-            total_labels = int(response.get("total_labels") or len(items))
-            remote_job_id = str(response.get("job_id") or "")
-            ledger_ref = str(response.get("ledger_ref") or response.get("ledger_hash") or "")
-
-            job.sudo().write(
-                {
-                    "remote_job_id": remote_job_id,
-                    "status": "deduplicated" if deduplicated else "completed",
-                    "total_labels": total_labels,
-                    "printed_by_printer_json": json.dumps(printed_by_printer, sort_keys=True),
-                    "has_failover": bool(failovers),
-                    "failover_summary": json.dumps(failovers, sort_keys=True) if failovers else False,
-                    "ledger_ref": ledger_ref or False,
-                    "error_message": False,
-                }
-            )
-
-            if source_record and hasattr(source_record, "message_post"):
-                if failovers:
-                    badge_html = render_failover_badge(
-                        job_id=remote_job_id,
-                        pool_name=pool.name,
-                        total_labels=total_labels,
-                        printed_by_printer=printed_by_printer,
-                        failovers=failovers,
-                        ledger_ref=ledger_ref or None,
-                    )
-                else:
-                    badge_html = render_printed_badge(
-                        job_id=remote_job_id,
-                        pool_name=pool.name,
-                        total_labels=total_labels,
-                        printed_by_printer=printed_by_printer,
-                        deduplicated=deduplicated,
-                        ledger_ref=ledger_ref or None,
-                    )
-                source_record.message_post(
-                    body=Markup(badge_html),
-                    subtype_xmlid="mail.mt_note",
-                )
+            job._apply_edge_print_response(response, len(items))
+        if fallback_job_ids:
+            return {
+                "type": "ir.actions.client",
+                "tag": "zetik_lan_fallback_dispatch",
+                "params": {"job_ids": fallback_job_ids},
+            }
         return True

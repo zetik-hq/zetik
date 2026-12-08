@@ -53,6 +53,9 @@
                         </group>
                     </group>
                     <notebook>
+                        <page string="Visual Mapper &amp; Live Preview" name="visual_mapper">
+                            <widget name="zetik_visual_mapper"/>
+                        </page>
                         <page string="Field Mappings" name="mappings">
                             <field name="mapping_ids">
                                 <list editable="bottom">
