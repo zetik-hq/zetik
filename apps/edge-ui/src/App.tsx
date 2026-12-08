@@ -560,6 +560,7 @@ function EdgeCockpitInner({ api }: { api: EdgeApiClient }) {
             <ApiKeysPanel
               keys={apiKeys}
               onCreateKey={handleCreateApiKey}
+              onCreatePairingKey={() => api.createPairingKey("odoo-connector")}
               onRotateKey={handleRotateApiKey}
               onRevokeKey={handleRevokeApiKey}
             />

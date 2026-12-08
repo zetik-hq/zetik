@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
-use axum::http::header::{AUTHORIZATION, COOKIE, SET_COOKIE};
+use axum::http::header::{AUTHORIZATION, COOKIE, HOST, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -54,6 +54,13 @@ use crate::models::{
     WatchedFolderRuleRecord,
 };
 use crate::mqtt::{MqttBridgeConfig, MqttBridgeHandle};
+use crate::pairing::{
+    DEFAULT_PAIRING_KEY_TTL_MS, IssuedPairingKey, PairExchangeResponse, decode_pairing_key,
+};
+use crate::render_pipeline::{
+    PreviewResponse, TemplateSchemaResponse, compile_label_stream, decode_label_document,
+    extract_template_schema, render_preview,
+};
 use crate::store::EdgeStore;
 use crate::ui_assets::serve_spa_fallback;
 use crate::watched_folder::{
@@ -83,6 +90,12 @@ pub struct EdgeServerConfig {
     pub assist: Option<EdgeAssistRuntimeConfig>,
     /// Transactional Watched Folder scan interval and stability window configuration.
     pub watched_folder: WatchedFolderConfig,
+    /// Optional explicit edge node identifier embedded in issued pairing keys.
+    pub node_id: Option<String>,
+    /// Optional advertised LAN base URL embedded in issued pairing keys.
+    pub public_edge_url: Option<String>,
+    /// Optional outbound cloud relay URL embedded in issued pairing keys.
+    pub relay_url: Option<String>,
 }
 
 impl Default for EdgeServerConfig {
@@ -93,6 +106,9 @@ impl Default for EdgeServerConfig {
             spool_probe_timeout: DEFAULT_TCP_TIMEOUT,
             assist: None,
             watched_folder: WatchedFolderConfig::default(),
+            node_id: None,
+            public_edge_url: None,
+            relay_url: None,
         }
     }
 }
@@ -241,6 +257,11 @@ impl EdgeServer {
                 post(rotate_api_key_handler),
             )
             .route(
+                "/api/v1/auth/pairing-keys",
+                post(create_pairing_key_handler),
+            )
+            .route("/api/v1/auth/pair", post(pair_exchange_handler))
+            .route(
                 "/api/v1/pools",
                 post(create_pool_handler).get(list_pools_handler),
             )
@@ -265,6 +286,11 @@ impl EdgeServer {
                 "/api/v1/templates/{template_id}/commits",
                 post(create_template_commit_handler),
             )
+            .route(
+                "/api/v1/templates/{template_id}/schema",
+                get(get_template_schema_handler),
+            )
+            .route("/api/v1/preview", post(preview_label_handler))
             .route("/api/v1/print", post(print_single_handler))
             .route("/api/v1/print/batch", post(print_batch_handler))
             .route("/api/v1/jobs/{job_id}", get(get_job_handler))
@@ -997,6 +1023,121 @@ async fn rotate_api_key_handler(
     Ok(Json(issued))
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct CreatePairingKeyRequest {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    edge_url: Option<String>,
+    #[serde(default)]
+    relay_url: Option<String>,
+    #[serde(default)]
+    ttl_seconds: Option<i64>,
+}
+
+fn resolve_node_id(server: &EdgeServer) -> String {
+    if let Some(configured) = server
+        .inner
+        .config
+        .node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return configured.to_owned();
+    }
+    let vk_bytes = server.inner.store.verifying_key().to_bytes();
+    let digest = compute_content_hash(&vk_bytes);
+    format!("edge-{}", encode_hex(&digest.as_bytes()[..8]))
+}
+
+async fn create_pairing_key_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    body: Option<Json<CreatePairingKeyRequest>>,
+) -> ApiResult<(StatusCode, Json<IssuedPairingKey>)> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let edge_url = req
+        .edge_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| server.inner.config.public_edge_url.clone())
+        .or_else(|| {
+            headers
+                .get(HOST)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|host| format!("http://{host}"))
+        })
+        .unwrap_or_else(|| "http://127.0.0.1:4175".to_owned());
+
+    let relay_url = req
+        .relay_url
+        .or_else(|| server.inner.config.relay_url.clone());
+    let ttl_ms = match req.ttl_seconds {
+        Some(secs) => secs
+            .checked_mul(1_000)
+            .ok_or_else(|| EdgeError::BadRequest("ttl_seconds overflow".to_owned()))?,
+        None => DEFAULT_PAIRING_KEY_TTL_MS,
+    };
+    let node_id = resolve_node_id(&server);
+    let name = req.name.unwrap_or_else(|| "odoo-connector".to_owned());
+
+    let issued = server.inner.store.create_pairing_token(
+        &name,
+        &edge_url,
+        relay_url.as_deref(),
+        &node_id,
+        ttl_ms,
+        &principal.actor_id,
+    )?;
+    Ok((StatusCode::CREATED, Json(issued)))
+}
+
+#[derive(Deserialize)]
+struct PairExchangeRequest {
+    #[serde(default)]
+    pairing_key: Option<String>,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    connector_name: Option<String>,
+}
+
+async fn pair_exchange_handler(
+    State(server): State<EdgeServer>,
+    Json(req): Json<PairExchangeRequest>,
+) -> ApiResult<Json<PairExchangeResponse>> {
+    let raw_token = if let Some(pairing_key) = req.pairing_key.as_deref() {
+        let payload = decode_pairing_key(pairing_key)?;
+        let expected_node_id = resolve_node_id(&server);
+        if payload.node_id != expected_node_id {
+            return Err(EdgeError::Unauthorized(format!(
+                "pairing key targets node `{}` rather than `{expected_node_id}`",
+                payload.node_id
+            ))
+            .into());
+        }
+        payload.token
+    } else if let Some(token) = req.token {
+        token
+    } else {
+        return Err(EdgeError::BadRequest("pairing_key or token is required".to_owned()).into());
+    };
+
+    let exchanged = server
+        .inner
+        .store
+        .consume_pairing_token(&raw_token, req.connector_name.as_deref())?;
+    Ok(Json(exchanged))
+}
+
 #[derive(Debug, Deserialize)]
 struct CreatePoolRequest {
     #[serde(default)]
@@ -1058,7 +1199,7 @@ async fn list_pools_handler(
     headers: HeaderMap,
 ) -> ApiResult<Json<Vec<PoolOverview>>> {
     let principal = server.authenticate(&headers)?;
-    principal.require_scope(ApiKeyScope::Supervise)?;
+    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
     let pools = server.inner.store.list_printer_pools()?;
     let spoolers = server.inner.spoolers.read().await;
     let mut out = Vec::with_capacity(pools.len());
@@ -1084,7 +1225,7 @@ async fn get_pool_handler(
     Path(pool_id): Path<String>,
 ) -> ApiResult<Json<PoolOverview>> {
     let principal = server.authenticate(&headers)?;
-    principal.require_scope(ApiKeyScope::Supervise)?;
+    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
     let Some(pool) = server.inner.store.get_printer_pool(&pool_id)? else {
         return Err(EdgeError::NotFound(format!("printer pool `{pool_id}` not found")).into());
     };
@@ -1345,7 +1486,7 @@ async fn list_templates_handler(
     headers: HeaderMap,
 ) -> ApiResult<Json<Vec<TemplateRecord>>> {
     let principal = server.authenticate(&headers)?;
-    principal.require_scope(ApiKeyScope::Supervise)?;
+    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
     let templates = server.inner.store.list_templates()?;
     Ok(Json(templates))
 }
@@ -1390,6 +1531,85 @@ async fn create_template_commit_handler(
             activate: req.activate,
         })?;
     Ok((StatusCode::CREATED, Json(record)))
+}
+
+async fn get_template_schema_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Path(template_id): Path<String>,
+) -> ApiResult<Json<TemplateSchemaResponse>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
+
+    let Some(template) = server.inner.store.get_template(&template_id)? else {
+        return Err(EdgeError::NotFound(format!("template `{template_id}` not found")).into());
+    };
+    let Some(active_commit_id) = template.active_commit_id.as_deref() else {
+        return Err(
+            EdgeError::NotFound(format!("template `{template_id}` has no active commit")).into(),
+        );
+    };
+    let Some(ir_bytes) = server
+        .inner
+        .store
+        .get_template_commit_ir(active_commit_id)?
+    else {
+        return Err(EdgeError::NotFound(format!(
+            "active commit `{active_commit_id}` not found for template `{template_id}`"
+        ))
+        .into());
+    };
+    let doc = decode_label_document(&ir_bytes)?;
+    Ok(Json(extract_template_schema(
+        &template,
+        active_commit_id,
+        &doc,
+    )))
+}
+
+#[derive(Debug, Deserialize)]
+struct PreviewLabelRequest {
+    template_commit_id: String,
+    #[serde(default)]
+    variables: serde_json::Value,
+    #[serde(default = "default_dpi")]
+    dpi: u32,
+    #[serde(default)]
+    validation_profile: zetik_ir::ValidationProfile,
+}
+
+async fn preview_label_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Json(req): Json<PreviewLabelRequest>,
+) -> ApiResult<Json<PreviewResponse>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_any_scope(&[
+        ApiKeyScope::Print,
+        ApiKeyScope::Supervise,
+        ApiKeyScope::Connector,
+    ])?;
+
+    let Some(ir_bytes) = server
+        .inner
+        .store
+        .get_template_commit_ir(&req.template_commit_id)?
+    else {
+        return Err(EdgeError::NotFound(format!(
+            "template commit `{}` not found",
+            req.template_commit_id
+        ))
+        .into());
+    };
+    let doc = decode_label_document(&ir_bytes)?;
+    let resp = render_preview(
+        &req.template_commit_id,
+        &doc,
+        &req.variables,
+        req.dpi,
+        req.validation_profile,
+    )?;
+    Ok(Json(resp))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1556,6 +1776,74 @@ fn render_label_payload(
     format!("^XA^FO20,20^FD{commit}|{seq:06}|{vars_str}^FS^XZ").into_bytes()
 }
 
+fn resolve_pool_dpi(server: &EdgeServer, pool_id: &str) -> u32 {
+    let Ok(endpoints) = server.inner.store.list_printer_endpoints(Some(pool_id)) else {
+        return 203;
+    };
+    let dpi = endpoints
+        .iter()
+        .find(|ep| ep.role == PoolRole::Primary)
+        .or_else(|| endpoints.first())
+        .map_or(203, |ep| ep.dpi);
+    match dpi {
+        203 | 300 | 600 => dpi,
+        _ => 203,
+    }
+}
+
+fn load_compiled_template_doc(
+    server: &EdgeServer,
+    commit_id: Option<&str>,
+) -> Result<Option<zetik_ir::LabelDocument>, EdgeError> {
+    let Some(cid) = commit_id else {
+        return Ok(None);
+    };
+    let Some(ir_bytes) = server.inner.store.get_template_commit_ir(cid)? else {
+        return Ok(None);
+    };
+    Ok(decode_label_document(&ir_bytes).ok())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_label_unit(
+    doc: Option<&zetik_ir::LabelDocument>,
+    commit_id: Option<&str>,
+    seq: u64,
+    variables: &serde_json::Value,
+    raw_payload: Option<&str>,
+    format: PayloadFormat,
+    dpi: u32,
+    default_height_um: i64,
+    default_gap_um: i64,
+) -> Result<LabelUnit, EdgeError> {
+    if let Some(raw) = raw_payload {
+        return Ok(LabelUnit {
+            sequence: seq,
+            format,
+            payload: raw.as_bytes().to_vec(),
+            height_um: default_height_um,
+            gap_um: default_gap_um,
+        });
+    }
+    if let Some(label_doc) = doc {
+        let compiled = compile_label_stream(label_doc, variables, dpi, format)?;
+        return Ok(LabelUnit {
+            sequence: seq,
+            format,
+            payload: compiled.payload,
+            height_um: compiled.height_um,
+            gap_um: compiled.gap_um,
+        });
+    }
+    Ok(LabelUnit {
+        sequence: seq,
+        format,
+        payload: render_label_payload(commit_id, seq, variables, None),
+        height_um: default_height_um,
+        gap_um: default_gap_um,
+    })
+}
+
 async fn print_single_handler(
     State(server): State<EdgeServer>,
     headers: HeaderMap,
@@ -1582,20 +1870,26 @@ async fn print_single_handler(
         extra.as_bytes(),
     )?;
 
+    let pool_dpi = resolve_pool_dpi(&server, &req.pool_id);
+    let compiled_doc = if req.raw_payload.is_none() {
+        load_compiled_template_doc(&server, req.template_commit_id.as_deref())?
+    } else {
+        None
+    };
+
     let mut labels = Vec::with_capacity(usize::try_from(req.quantity).unwrap_or(1));
     for idx in 0..u64::from(req.quantity) {
-        labels.push(LabelUnit {
-            sequence: idx,
-            format: req.format,
-            payload: render_label_payload(
-                req.template_commit_id.as_deref(),
-                idx,
-                &req.variables,
-                req.raw_payload.as_deref(),
-            ),
-            height_um: req.height_um,
-            gap_um: req.gap_um,
-        });
+        labels.push(build_label_unit(
+            compiled_doc.as_ref(),
+            req.template_commit_id.as_deref(),
+            idx,
+            &req.variables,
+            req.raw_payload.as_deref(),
+            req.format,
+            pool_dpi,
+            req.height_um,
+            req.gap_um,
+        )?);
     }
 
     dispatch_reserved_print(
@@ -1646,21 +1940,22 @@ async fn print_batch_handler(
 
     let quantity = u32::try_from(req.items.len())
         .map_err(|_| EdgeError::BadRequest("batch size exceeds u32::MAX".to_owned()))?;
+    let pool_dpi = resolve_pool_dpi(&server, &req.pool_id);
+    let compiled_doc = load_compiled_template_doc(&server, req.template_commit_id.as_deref())?;
     let mut labels = Vec::with_capacity(req.items.len());
     for (idx, item) in req.items.iter().enumerate() {
         let seq = u64::try_from(idx).unwrap_or(0);
-        labels.push(LabelUnit {
-            sequence: seq,
-            format: req.format,
-            payload: render_label_payload(
-                req.template_commit_id.as_deref(),
-                seq,
-                &item.variables,
-                item.raw_payload.as_deref(),
-            ),
-            height_um: req.height_um,
-            gap_um: req.gap_um,
-        });
+        labels.push(build_label_unit(
+            compiled_doc.as_ref(),
+            req.template_commit_id.as_deref(),
+            seq,
+            &item.variables,
+            item.raw_payload.as_deref(),
+            req.format,
+            pool_dpi,
+            req.height_um,
+            req.gap_um,
+        )?);
     }
 
     dispatch_reserved_print(
@@ -2334,7 +2629,7 @@ async fn events_sse_handler(
     headers: HeaderMap,
 ) -> ApiResult<Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>>> {
     let principal = server.authenticate(&headers)?;
-    principal.require_scope(ApiKeyScope::Supervise)?;
+    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
 
     let initial_pools = server.collect_pool_states().await?;
     let initial_event = EdgeEvent::PoolState {

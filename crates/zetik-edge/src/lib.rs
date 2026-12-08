@@ -13,6 +13,8 @@ pub mod ledger;
 pub mod migrations;
 pub mod models;
 pub mod mqtt;
+pub mod pairing;
+pub mod render_pipeline;
 pub mod server;
 pub mod store;
 mod store_ops;
@@ -31,7 +33,7 @@ pub use auth::{
     CachedApiKey, DEFAULT_ADMIN_SESSION_TTL_MS,
 };
 #[doc(inline)]
-pub use cbor::{CborValue, encode_deterministic_cbor};
+pub use cbor::{CborValue, decode_deterministic_cbor, encode_deterministic_cbor};
 #[doc(inline)]
 pub use clock::{Clock, ManualClock, SystemClock, format_unix_ms_rfc3339};
 #[doc(inline)]
@@ -65,6 +67,17 @@ pub use mqtt::{
     MqttBridgeConfig, MqttBridgeHandle, MqttBridgeMetrics, MqttPoolEventPayload, MqttPoolTelemetry,
     MqttPrintRequest, MqttPrinterWearSnapshot, extract_pool_from_topic, resolve_topic_template,
     subscription_filter_from_template,
+};
+#[doc(inline)]
+pub use pairing::{
+    DEFAULT_PAIRING_KEY_TTL_MS, IssuedPairingKey, MAX_PAIRING_KEY_TTL_MS, PAIRING_KEY_PREFIX,
+    PairExchangeResponse, PairingPayload, WEBHOOK_SECRET_PREFIX, decode_pairing_key,
+    encode_pairing_key,
+};
+#[doc(inline)]
+pub use render_pipeline::{
+    PreviewDiagnostic, PreviewResponse, SUPPORTED_THERMAL_DPI, TemplateCanvasSchema,
+    TemplateSchemaResponse, TemplateVariableSchema, decode_label_document,
 };
 #[doc(inline)]
 pub use server::{

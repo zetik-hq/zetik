@@ -1,4 +1,4 @@
-export type ApiKeyScope = "print" | "supervise" | "admin";
+export type ApiKeyScope = "print" | "supervise" | "connector" | "admin";
 
 export type PoolRole = "PRIMARY" | "STANDBY_FAILOVER" | "LOAD_BALANCED";
 
@@ -37,6 +37,16 @@ export interface ApiKeyRecord {
 export interface IssuedApiKey {
   api_key: string;
   record: ApiKeyRecord;
+}
+
+export interface IssuedPairingKey {
+  id: string;
+  pairing_key: string;
+  node_id: string;
+  edge_url: string;
+  relay_url?: string | null;
+  expires_at: string;
+  expires_at_ms: number;
 }
 
 export interface PrinterPoolRecord {

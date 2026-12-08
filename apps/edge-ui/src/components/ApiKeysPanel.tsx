@@ -1,27 +1,51 @@
 import { useState } from "react";
-import { KeyRound, Plus, RotateCw, Trash2 } from "lucide-react";
+import { KeyRound, Link2, Plus, RotateCw, Trash2 } from "lucide-react";
 import { Badge, Button, SurfaceCard } from "@zetik/ui";
-import type { ApiKeyRecord, ApiKeyScope, IssuedApiKey } from "../types.js";
+import type {
+  ApiKeyRecord,
+  ApiKeyScope,
+  IssuedApiKey,
+  IssuedPairingKey,
+} from "../types.js";
 
 export interface ApiKeysPanelProps {
   keys: ApiKeyRecord[];
   onCreateKey: (name: string, scope: ApiKeyScope) => Promise<IssuedApiKey>;
+  onCreatePairingKey?: () => Promise<IssuedPairingKey>;
   onRotateKey: (id: string) => Promise<IssuedApiKey>;
   onRevokeKey: (id: string) => Promise<void>;
 }
 
-/** Local API key issuance, rotation, and revocation panel for print, supervise, and admin scopes. */
+/** Local API key issuance, 1-click connector pairing, rotation, and revocation panel. */
 export function ApiKeysPanel({
   keys,
   onCreateKey,
+  onCreatePairingKey,
   onRotateKey,
   onRevokeKey,
 }: ApiKeysPanelProps) {
   const [name, setName] = useState("");
   const [scope, setScope] = useState<ApiKeyScope>("print");
   const [issuedSecret, setIssuedSecret] = useState<IssuedApiKey | null>(null);
+  const [issuedPairing, setIssuedPairing] = useState<IssuedPairingKey | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const handleGeneratePairing = async () => {
+    if (!onCreatePairingKey) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const pairing = await onCreatePairingKey();
+      setIssuedPairing(pairing);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to generate pairing key",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -66,6 +90,55 @@ export function ApiKeysPanel({
 
   return (
     <div className="space-y-4">
+      {onCreatePairingKey && (
+        <SurfaceCard elevation={1} className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
+                <Link2 className="h-4 w-4 text-[var(--color-thermal-orange)]" />
+                1-Click Odoo / ERP Pairing
+              </h2>
+              <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                Generate a single-use, 15-minute self-describing Pairing Key (
+                <code>ztk_pair_…</code>) to pair an external connector with
+                least-privilege <code>connector</code> scope.
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              disabled={busy}
+              data-testid="generate-pairing-key-btn"
+              onClick={() => void handleGeneratePairing()}
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              Generate Pairing Key
+            </Button>
+          </div>
+
+          {issuedPairing && (
+            <div
+              role="status"
+              data-testid="issued-pairing-key-banner"
+              className="rounded-[var(--radius-inner)] border border-[#10B981]/50 bg-[#10B981]/10 p-3 text-xs"
+            >
+              <div className="font-semibold text-[#047857] dark:text-[#34d399]">
+                Single-Use Pairing Key ({issuedPairing.node_id} · expires{" "}
+                {issuedPairing.expires_at})
+              </div>
+              <p className="mt-1 text-[var(--text-secondary)]">
+                Paste this key in Odoo Settings &rarr; Zetik Print. It burns
+                atomically on first use.
+              </p>
+              <div className="mt-2 break-all rounded-[var(--radius-control)] bg-[var(--surface-1)] px-2.5 py-1.5 font-mono text-xs font-semibold text-[var(--text-primary)]">
+                {issuedPairing.pairing_key}
+              </div>
+            </div>
+          )}
+        </SurfaceCard>
+      )}
+
       <SurfaceCard elevation={1} className="space-y-4">
         <div className="border-b border-[var(--border-subtle)] pb-3">
           <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
@@ -115,6 +188,7 @@ export function ApiKeysPanel({
             >
               <option value="print">print</option>
               <option value="supervise">supervise</option>
+              <option value="connector">connector</option>
               <option value="admin">admin</option>
             </select>
           </div>
