@@ -13,7 +13,7 @@ use tokio::sync::{Mutex, watch};
 use tracing::{Level, event};
 
 use crate::error::SpoolError;
-use crate::protocol::{FaultKind, HostStatus};
+use crate::protocol::{FaultKind, HostStatus, RfidCounters};
 use crate::sim_rfid::{
     RfidCommands, SimulatedTag, VoidedLabel, faulted_read_back_epc, read_back_reply, simulated_tid,
 };
@@ -104,6 +104,8 @@ struct PrinterState {
     chips_seen: usize,
     encoded_tags: Vec<SimulatedTag>,
     voided_labels: Vec<VoidedLabel>,
+    /// Cumulative `~RV` counters of valid tags and voided labels.
+    rfid_counters: RfidCounters,
 }
 
 /// Result of processing one label payload on a TCP 9100 connection.
@@ -129,6 +131,7 @@ impl PrinterState {
             chips_seen: 0,
             encoded_tags: Vec::new(),
             voided_labels: Vec::new(),
+            rfid_counters: RfidCounters::default(),
         }
     }
 
@@ -157,7 +160,8 @@ impl PrinterState {
     ///
     /// An RFID fault scheduled at `label_index` (or a sticky one) voids the
     /// label instead: the voided chip is not added to the encoded tags and
-    /// answers with a corrupted EPC or nothing at all.
+    /// answers with a corrupted EPC or nothing at all. A `ReadBackLost` fault
+    /// encodes the tag normally but drops its `^HV` reply.
     fn encode_rfid(&mut self, label_index: u64, label: &[u8]) -> Vec<u8> {
         let scheduled = self.scheduled_rfid_faults.remove(&label_index);
         let Some(commands) = RfidCommands::parse(label) else {
@@ -168,18 +172,33 @@ impl PrinterState {
         if fault != Some(FaultKind::NoTag) {
             self.chips_seen = self.chips_seen.saturating_add(1);
         }
-        let Some(fault) = fault else {
-            let tag = SimulatedTag {
-                epc_hex: commands.epc_hex.clone(),
-                tid_hex,
-            };
-            let reply = read_back_reply(&commands, &tag);
-            self.encoded_tags.push(tag);
-            return reply;
+        let read_back_lost = match fault {
+            None => false,
+            Some(FaultKind::ReadBackLost) => true,
+            Some(fault) => return self.void_rfid(label_index, fault, &commands, tid_hex),
         };
+        let tag = SimulatedTag {
+            epc_hex: commands.epc_hex.clone(),
+            tid_hex,
+        };
+        let reply = read_back_reply(&commands, &tag);
+        self.encoded_tags.push(tag);
+        self.rfid_counters.valid = self.rfid_counters.valid.saturating_add(1);
+        if read_back_lost { Vec::new() } else { reply }
+    }
+
+    /// Voids the label for `fault` and builds the faulted `^HV` reply, if any.
+    fn void_rfid(
+        &mut self,
+        label_index: u64,
+        fault: FaultKind,
+        commands: &RfidCommands,
+        tid_hex: String,
+    ) -> Vec<u8> {
+        self.rfid_counters.void = self.rfid_counters.void.saturating_add(1);
         self.voided_labels.push(VoidedLabel { label_index, fault });
         match faulted_read_back_epc(fault, &commands.epc_hex) {
-            Some(epc_hex) => read_back_reply(&commands, &SimulatedTag { epc_hex, tid_hex }),
+            Some(epc_hex) => read_back_reply(commands, &SimulatedTag { epc_hex, tid_hex }),
             None => Vec::new(),
         }
     }
@@ -197,7 +216,8 @@ impl PrinterState {
                 | FaultKind::DeadChip
                 | FaultKind::WeakWrite
                 | FaultKind::ReadMismatch
-                | FaultKind::NoTag,
+                | FaultKind::NoTag
+                | FaultKind::ReadBackLost,
             )
             | None => {}
         }
@@ -219,7 +239,8 @@ impl PrinterState {
                 FaultKind::DeadChip
                 | FaultKind::WeakWrite
                 | FaultKind::ReadMismatch
-                | FaultKind::NoTag,
+                | FaultKind::NoTag
+                | FaultKind::ReadBackLost,
             ) => 0x00,
             Some(FaultKind::PaperOut) => 0x40,  // bit 1: noPaper
             Some(FaultKind::RibbonOut) => 0x10, // bit 3: noToner / ribbon
@@ -422,6 +443,12 @@ impl VirtualPrinterHandle {
         st.encoded_tags.clone()
     }
 
+    /// Returns the cumulative RFID counters that `~RV` reports.
+    pub async fn rfid_counters(&self) -> RfidCounters {
+        let st = self.state.lock().await;
+        st.rfid_counters
+    }
+
     /// Returns the current Zebra `~HS` host status snapshot.
     pub async fn host_status(&self) -> HostStatus {
         let st = self.state.lock().await;
@@ -533,6 +560,22 @@ async fn process_tcp_buffer(
                 return true;
             }
             if stream.flush().await.is_err() {
+                return true;
+            }
+            continue;
+        }
+
+        // Case 1b: Leading `~RV` cumulative RFID counter query.
+        if pending.starts_with(b"~RV") {
+            pending.drain(..3);
+            let response = {
+                let st = state.lock().await;
+                if st.active_fault == Some(FaultKind::Disconnect) {
+                    return true;
+                }
+                st.rfid_counters.to_zpl_rv()
+            };
+            if !write_reply(stream, response.as_bytes()).await {
                 return true;
             }
             continue;
@@ -698,6 +741,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<Mutex<PrinterS
                 "active_rfid_fault": st.active_rfid_fault,
                 "scheduled_rfid_faults": st.scheduled_rfid_faults,
                 "voided_labels": st.voided_labels,
+                "rfid_counters": st.rfid_counters,
                 "host_status": st.host_status(),
             });
             ("200 OK", payload.to_string())
@@ -736,6 +780,7 @@ async fn handle_http_connection(mut stream: TcpStream, state: Arc<Mutex<PrinterS
             st.chips_seen = 0;
             st.encoded_tags.clear();
             st.voided_labels.clear();
+            st.rfid_counters = RfidCounters::default();
             ("200 OK", serde_json::json!({ "ok": true }).to_string())
         }
         _ => (

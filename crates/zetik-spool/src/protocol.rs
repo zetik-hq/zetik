@@ -35,6 +35,11 @@ pub enum FaultKind {
     ReadMismatch,
     /// RFID inlay missing from the label; the label is voided with no read-back.
     NoTag,
+    /// RFID tag encoded correctly but its `^HV` read-back never reaches the host.
+    ///
+    /// The printer still counts the tag as valid in its `~RV` counters, which
+    /// lets the host reconcile the lost answer.
+    ReadBackLost,
 }
 
 impl FaultKind {
@@ -49,6 +54,7 @@ impl FaultKind {
             Self::Jammed => "MEDIA JAM",
             Self::Disconnect => "OFFLINE",
             Self::DeadChip | Self::WeakWrite | Self::ReadMismatch | Self::NoTag => "RFID VOID",
+            Self::ReadBackLost => "RFID READ LOST",
         }
     }
 
@@ -60,7 +66,11 @@ impl FaultKind {
     pub const fn is_rfid(self) -> bool {
         matches!(
             self,
-            Self::DeadChip | Self::WeakWrite | Self::ReadMismatch | Self::NoTag
+            Self::DeadChip
+                | Self::WeakWrite
+                | Self::ReadMismatch
+                | Self::NoTag
+                | Self::ReadBackLost
         )
     }
 
@@ -80,6 +90,7 @@ impl FaultKind {
             "weak_write" | "weak-write" => Ok(Self::WeakWrite),
             "read_mismatch" | "read-mismatch" => Ok(Self::ReadMismatch),
             "no_tag" | "no-tag" => Ok(Self::NoTag),
+            "read_back_lost" | "read-back-lost" => Ok(Self::ReadBackLost),
             other => Err(SpoolError::InvalidConfig(format!(
                 "unknown fault kind '{other}'"
             ))),
@@ -210,6 +221,58 @@ impl HostStatus {
             labels_remaining_in_batch: parse_u32(f2[8], "labels_remaining_in_batch")?,
         })
     }
+}
+
+/// Cumulative RFID encoding counters reported by a Zebra printer through `~RV`.
+///
+/// The printer counts every tag it encoded and verified (`valid`) and every
+/// label it voided (`void`) since power-up. The host compares two readings to
+/// learn what happened to a label whose `^HV` read-back was lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct RfidCounters {
+    /// Number of tags encoded and verified by the printer.
+    pub valid: u64,
+    /// Number of labels the printer voided after a failed encode.
+    pub void: u64,
+}
+
+impl RfidCounters {
+    /// Formats the counters as one `~RV` STX..ETX reply frame.
+    #[must_use]
+    pub fn to_zpl_rv(&self) -> String {
+        format!("{STX}RV,{:08},{:08}{ETX}\r\n", self.valid, self.void)
+    }
+
+    /// Parses a `~RV` reply frame.
+    ///
+    /// Bytes outside the first STX..ETX frame are ignored.
+    ///
+    /// # Errors
+    /// Returns [`SpoolError::Protocol`] when no `RV` frame is present or a
+    /// counter is not a non-negative integer.
+    pub fn parse_zpl_rv(raw: &str) -> Result<Self, SpoolError> {
+        let frame = raw
+            .split(STX)
+            .skip(1)
+            .find_map(|part| part.split_once(ETX).map(|(frame, _)| frame))
+            .ok_or_else(|| SpoolError::Protocol("missing ~RV STX..ETX frame".to_owned()))?;
+        let mut fields = frame.split(',');
+        if fields.next().map(str::trim) != Some("RV") {
+            return Err(SpoolError::Protocol(format!(
+                "unexpected ~RV frame '{frame}'"
+            )));
+        }
+        let valid = parse_u64(fields.next().unwrap_or_default(), "rfid valid counter")?;
+        let void = parse_u64(fields.next().unwrap_or_default(), "rfid void counter")?;
+        Ok(Self { valid, void })
+    }
+}
+
+fn parse_u64(token: &str, name: &str) -> Result<u64, SpoolError> {
+    token
+        .trim()
+        .parse::<u64>()
+        .map_err(|err| SpoolError::Protocol(format!("invalid integer '{token}' for {name}: {err}")))
 }
 
 fn parse_flag(token: &str, name: &str) -> Result<bool, SpoolError> {

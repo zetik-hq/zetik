@@ -10,7 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::error::SpoolError;
-use crate::protocol::HostStatus;
+use crate::protocol::{HostStatus, RfidCounters};
 
 /// Supported native thermal and document printer payload formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -138,6 +138,45 @@ impl Tcp9100Connection {
             status,
             read_back_lines: reply.lines(),
         })
+    }
+
+    /// Writes `~RV` and reads the cumulative [`RfidCounters`] reply frame.
+    ///
+    /// Stray `^HV` lines that arrive before the frame are discarded.
+    pub(crate) async fn query_rfid_counters(
+        &mut self,
+        write_timeout: Duration,
+        probe_timeout: Duration,
+    ) -> Result<RfidCounters, SpoolError> {
+        let write_ms = duration_ms(write_timeout);
+        tokio::time::timeout(write_timeout, async {
+            self.stream.write_all(b"~RV").await?;
+            self.stream.flush().await
+        })
+        .await
+        .map_err(|_| SpoolError::Timeout {
+            timeout_ms: write_ms,
+        })??;
+
+        let probe_ms = duration_ms(probe_timeout);
+        let deadline = tokio::time::Instant::now() + probe_timeout;
+        let mut reply = ReplySplitter::default();
+        let mut buf = [0u8; 256];
+        while reply.etx_count < 1 {
+            let n = tokio::time::timeout_at(deadline, self.stream.read(&mut buf))
+                .await
+                .map_err(|_| SpoolError::Timeout {
+                    timeout_ms: probe_ms,
+                })??;
+            if n == 0 {
+                return Err(SpoolError::Io(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "printer closed TCP socket during ~RV query",
+                )));
+            }
+            reply.push(&buf[..n])?;
+        }
+        RfidCounters::parse_zpl_rv(&reply.frames_text()?)
     }
 }
 
