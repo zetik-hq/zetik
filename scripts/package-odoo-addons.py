@@ -212,6 +212,33 @@ def stamp_owl_version_adapter(source: str, major: int) -> str:
     return out
 
 
+def _camel_to_snake(name: str) -> str:
+    s1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", name)
+    return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s1).lower()
+
+
+def transform_js_for_version(source: str, rel_posix: str, addon_name: str, major: int) -> str:
+    """Adapt OWL JS modules for the target Odoo major version."""
+    out = source
+    if rel_posix == "static/src/core/odoo_version_adapter.js":
+        out = stamp_owl_version_adapter(out, major)
+
+    if major == 16:
+        # Odoo 16 uses 3-arg `patch(target, "patch_name", { ... })` instead of Odoo 17+ 2-arg `patch(target, { ... })`.
+        def _rewrite_patch(match: re.Match[str]) -> str:
+            target = match.group(1).strip()
+            base = target.split(".")[0]
+            patch_name = f"{addon_name}.{_camel_to_snake(base)}"
+            return f'patch({target}, "{patch_name}", {{'
+
+        out = re.sub(
+            r"\bpatch\(\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*,\s*\{",
+            _rewrite_patch,
+            out,
+        )
+    return out
+
+
 def _bridge_index_html(addon_name: str, manifest: dict) -> str:
     title = manifest.get("name", addon_name)
     summary = manifest.get("summary", "")
@@ -308,9 +335,12 @@ def package_addon_for_version(addon_name: str, major: int, output_root: Path) ->
         elif src_file.suffix == ".py":
             raw = src_file.read_text(encoding="utf-8")
             dst_file.write_text(transform_python_for_version(raw, major), encoding="utf-8")
-        elif rel.as_posix() == "static/src/core/odoo_version_adapter.js":
+        elif src_file.suffix == ".js":
             raw = src_file.read_text(encoding="utf-8")
-            dst_file.write_text(stamp_owl_version_adapter(raw, major), encoding="utf-8")
+            dst_file.write_text(
+                transform_js_for_version(raw, rel.as_posix(), addon_name, major),
+                encoding="utf-8",
+            )
         else:
             shutil.copyfile(src_file, dst_file)
 

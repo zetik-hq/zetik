@@ -123,6 +123,9 @@ class ZetikReprintWizard(models.TransientModel):
             "requested_by_id": self.env.user.id,
         }
 
+        reprint_reason_audit = (
+            f"{plan.reason_label}: {plan.note}" if plan.note else plan.reason_label
+        )
         source_record = job._get_source_record()
         try:
             client = node._build_client()
@@ -136,6 +139,8 @@ class ZetikReprintWizard(models.TransientModel):
                     quantity=1,
                     height_um=height_um or None,
                     gap_um=gap_um or None,
+                    reprint_reason=reprint_reason_audit,
+                    reprint_operator=plan.operator_name,
                 )
             else:
                 response = client.print_batch(
@@ -146,6 +151,8 @@ class ZetikReprintWizard(models.TransientModel):
                     format=job.payload_format or "ZPL2",
                     height_um=height_um or None,
                     gap_um=gap_um or None,
+                    reprint_reason=reprint_reason_audit,
+                    reprint_operator=plan.operator_name,
                 )
         except (ZetikClientError, UserError) as err:
             error_text = str(err)

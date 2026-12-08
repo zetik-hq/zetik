@@ -187,6 +187,14 @@ class TestWeighAndLabelCore(unittest.TestCase):
         self.assertEqual(d2.pool, "pool-wc-02")
         self.assertEqual(d2.level, "operation")
 
+    def test_mrp_scale_fallback_searches_online_edge_node_status(self):
+        from pathlib import Path
+
+        mrp_wo_path = Path(__file__).resolve().parents[1] / "models" / "mrp_workorder.py"
+        source = mrp_wo_path.read_text(encoding="utf-8")
+        self.assertIn('search([("status", "=", "online")], limit=1)', source)
+        self.assertNotIn('("status", "=", "connected")', source)
+
 
 if __name__ == "__main__":
     unittest.main()

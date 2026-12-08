@@ -302,6 +302,9 @@ pub struct PrintJobRecord {
     pub source: String,
     /// Optional error message if the job failed.
     pub error_message: Option<String>,
+    /// Optional `print_ledger` entry reference (`sha512:<hex>`) for completed jobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_ref: Option<String>,
     /// UTC RFC 3339 creation timestamp.
     pub created_at: String,
     /// UTC RFC 3339 last update timestamp.

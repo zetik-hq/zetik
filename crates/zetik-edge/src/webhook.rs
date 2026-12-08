@@ -4,14 +4,18 @@
 
 use std::collections::BTreeSet;
 use std::fmt::{Debug, Formatter};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::{ClientConfig, RootCertStore};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, broadcast, oneshot};
 use tokio::task::JoinHandle;
+use tokio_rustls::TlsConnector;
 use tracing::{Level, event};
 use zetik_crypto::compute_hmac_sha256;
 
@@ -365,11 +369,12 @@ pub(crate) const fn is_webhook_event(event: &EdgeEvent) -> bool {
 }
 
 /// Runtime parameters controlling outbound Odoo webhook delivery timeouts and retries.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct WebhookDeliveryConfig {
     pub(crate) timeout: Duration,
     pub(crate) max_attempts: u32,
     pub(crate) retry_backoff: Duration,
+    pub(crate) tls_root_certs_der: Vec<Vec<u8>>,
 }
 
 /// Handle to the background outbound Odoo webhook dispatcher task.
@@ -395,10 +400,14 @@ pub(crate) fn spawn_webhook_dispatcher(
     clock: Arc<dyn Clock>,
     node_id: String,
     mut events_rx: broadcast::Receiver<EdgeEvent>,
-    config: WebhookDeliveryConfig,
+    config: &WebhookDeliveryConfig,
 ) -> WebhookDispatcherHandle {
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
     let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_DELIVERIES));
+    let tls_config = Arc::new(build_webhook_tls_config(&config.tls_root_certs_der));
+    let timeout = config.timeout;
+    let max_attempts = config.max_attempts;
+    let retry_backoff = config.retry_backoff;
 
     let join_handle = tokio::spawn(async move {
         loop {
@@ -457,6 +466,7 @@ pub(crate) fn spawn_webhook_dispatcher(
                                 let body_ref = Arc::clone(&body);
                                 let ev_id = event_id.clone();
                                 let ev_type = event_type.clone();
+                                let tls_cfg = Arc::clone(&tls_config);
                                 tokio::spawn(async move {
                                     let Ok(_permit) = sem.acquire_owned().await else {
                                         return;
@@ -467,7 +477,10 @@ pub(crate) fn spawn_webhook_dispatcher(
                                         &ev_type,
                                         timestamp_unix,
                                         &body_ref,
-                                        config,
+                                        timeout,
+                                        max_attempts,
+                                        retry_backoff,
+                                        &tls_cfg,
                                     )
                                     .await;
                                 });
@@ -493,13 +506,20 @@ pub(crate) fn spawn_webhook_dispatcher(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal webhook delivery helper passes decomposed retry settings and shared TLS config"
+)]
 async fn deliver_with_retries(
     target: &OdooWebhookRecord,
     event_id: &str,
     event_type: &str,
     timestamp_unix: i64,
     body: &[u8],
-    config: WebhookDeliveryConfig,
+    timeout: Duration,
+    max_attempts: u32,
+    retry_backoff: Duration,
+    tls_config: &Result<Arc<ClientConfig>, String>,
 ) {
     let parsed = match parse_callback_url(&target.callback_url) {
         Ok(t) => t,
@@ -515,11 +535,11 @@ async fn deliver_with_retries(
     };
 
     let signature = sign_webhook_payload(&target.webhook_secret, timestamp_unix, body);
-    let max_attempts = config.max_attempts.max(1);
+    let max_attempts = max_attempts.max(1);
 
     for attempt in 1..=max_attempts {
         let outcome = tokio::time::timeout(
-            config.timeout,
+            timeout,
             send_webhook_http_post(
                 &parsed,
                 event_id,
@@ -527,6 +547,7 @@ async fn deliver_with_retries(
                 timestamp_unix,
                 &signature,
                 body,
+                tls_config,
             ),
         )
         .await;
@@ -579,9 +600,123 @@ async fn deliver_with_retries(
 
         if attempt < max_attempts {
             let multiplier = u32::from(1_u8 << (attempt - 1).min(4));
-            tokio::time::sleep(config.retry_backoff.saturating_mul(multiplier)).await;
+            tokio::time::sleep(retry_backoff.saturating_mul(multiplier)).await;
         }
     }
+}
+
+/// Standard system CA bundle locations checked when no explicit DER root certs are supplied.
+const SYSTEM_CA_BUNDLE_PATHS: &[&str] = &[
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+];
+
+fn build_webhook_tls_config(extra_roots_der: &[Vec<u8>]) -> Result<Arc<ClientConfig>, String> {
+    let mut root_certs = RootCertStore::empty();
+    for der in extra_roots_der {
+        root_certs
+            .add(CertificateDer::from(der.clone()))
+            .map_err(|err| format!("invalid webhook root certificate DER: {err}"))?;
+    }
+
+    if root_certs.is_empty() {
+        load_system_pem_roots(&mut root_certs);
+    }
+
+    let provider = Arc::new(rustls_pure::provider());
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|err| format!("webhook TLS 1.3 setup failed: {err}"))?
+        .with_root_certificates(root_certs)
+        .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
+fn load_system_pem_roots(store: &mut RootCertStore) {
+    if let Ok(env_path) = std::env::var("SSL_CERT_FILE")
+        && load_pem_file_into_store(Path::new(&env_path), store)
+    {
+        return;
+    }
+    for candidate in SYSTEM_CA_BUNDLE_PATHS {
+        if load_pem_file_into_store(Path::new(candidate), store) {
+            return;
+        }
+    }
+}
+
+fn load_pem_file_into_store(path: &Path, store: &mut RootCertStore) -> bool {
+    let Ok(pem) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let mut added = 0_usize;
+    let mut in_cert = false;
+    let mut b64_buf = String::new();
+    for line in pem.lines() {
+        let trimmed = line.trim();
+        if trimmed == "-----BEGIN CERTIFICATE-----" {
+            in_cert = true;
+            b64_buf.clear();
+        } else if trimmed == "-----END CERTIFICATE-----" {
+            if in_cert
+                && let Some(der) = decode_standard_base64(&b64_buf)
+                && store.add(CertificateDer::from(der)).is_ok()
+            {
+                added = added.saturating_add(1);
+            }
+            in_cert = false;
+            b64_buf.clear();
+        } else if in_cert {
+            b64_buf.push_str(trimmed);
+        }
+    }
+    added > 0
+}
+
+fn decode_standard_base64(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity((input.len() / 4) * 3);
+    let mut vals = [0_u8; 4];
+    let mut count = 0_usize;
+    let mut pad = 0_usize;
+
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            vals[count] = 0;
+            count += 1;
+            pad += 1;
+        } else {
+            let v = match b {
+                b'A'..=b'Z' => b - b'A',
+                b'a'..=b'z' => b - b'a' + 26,
+                b'0'..=b'9' => b - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return None,
+            };
+            vals[count] = v;
+            count += 1;
+        }
+        if count == 4 {
+            out.push((vals[0] << 2) | (vals[1] >> 4));
+            if pad < 2 {
+                out.push((vals[1] << 4) | (vals[2] >> 2));
+            }
+            if pad < 1 {
+                out.push((vals[2] << 6) | vals[3]);
+            }
+            count = 0;
+            pad = 0;
+        }
+    }
+    if count != 0 {
+        return None;
+    }
+    Some(out)
 }
 
 async fn send_webhook_http_post(
@@ -591,22 +726,13 @@ async fn send_webhook_http_post(
     timestamp_unix: i64,
     signature: &str,
     body: &[u8],
+    tls_config: &Result<Arc<ClientConfig>, String>,
 ) -> Result<u16, String> {
-    if target.is_https {
-        return Err(
-            "HTTPS webhook delivery requires TLS client transport; configure local HTTP/relay target"
-                .to_owned(),
-        );
-    }
-
     let connect_host = target
         .host
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(&target.host);
-    let mut stream = TcpStream::connect((connect_host, target.port))
-        .await
-        .map_err(|err| format!("TCP connect failed: {err}"))?;
 
     let mut req = format!(
         "POST {} HTTP/1.1\r\n\
@@ -626,20 +752,44 @@ async fn send_webhook_http_post(
     .into_bytes();
     req.extend_from_slice(body);
 
-    stream
-        .write_all(&req)
+    let tcp = TcpStream::connect((connect_host, target.port))
         .await
-        .map_err(|err| format!("TCP write failed: {err}"))?;
+        .map_err(|err| format!("TCP connect failed: {err}"))?;
+
+    if target.is_https {
+        let client_cfg = tls_config.as_ref().map(Arc::clone).map_err(Clone::clone)?;
+        let server_name = ServerName::try_from(connect_host.to_owned())
+            .map_err(|err| format!("invalid HTTPS webhook TLS SNI `{connect_host}`: {err}"))?;
+        let connector = TlsConnector::from(client_cfg);
+        let mut tls_stream = connector
+            .connect(server_name, tcp)
+            .await
+            .map_err(|err| format!("TLS 1.3 webhook handshake failed: {err}"))?;
+        send_http_request_over_stream(&mut tls_stream, &req).await
+    } else {
+        let mut stream = tcp;
+        send_http_request_over_stream(&mut stream, &req).await
+    }
+}
+
+async fn send_http_request_over_stream<S>(stream: &mut S, req: &[u8]) -> Result<u16, String>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    stream
+        .write_all(req)
+        .await
+        .map_err(|err| format!("HTTP write failed: {err}"))?;
     stream
         .flush()
         .await
-        .map_err(|err| format!("TCP flush failed: {err}"))?;
+        .map_err(|err| format!("HTTP flush failed: {err}"))?;
 
     let mut buf = [0_u8; MAX_WEBHOOK_RESPONSE_READ];
     let n = stream
         .read(&mut buf)
         .await
-        .map_err(|err| format!("TCP read failed: {err}"))?;
+        .map_err(|err| format!("HTTP read failed: {err}"))?;
     let head = String::from_utf8_lossy(&buf[..n]);
     let status_line = head
         .lines()

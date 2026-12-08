@@ -273,6 +273,9 @@ def main() -> int:
         {"fields": ["id", "status", "ledger_ref", "idempotency_key"]},
     )
     assert len(jobs) == 1 and jobs[0]["status"] == "completed", f"Unexpected initial job state: {jobs}"
+    assert (jobs[0].get("ledger_ref") or "").startswith("sha512:"), (
+        f"Expected initial job ledger_ref with sha512: prefix, got: {jobs[0].get('ledger_ref')!r}"
+    )
     initial_job_id = jobs[0]["id"]
 
     wizard_id = execute(
@@ -300,6 +303,9 @@ def main() -> int:
     assert ":reprint:1" in reprint_jobs[0]["idempotency_key"], f"Unexpected reprint key: {reprint_jobs}"
     assert "damaged" in (reprint_jobs[0]["reprint_reason"] or "").lower(), (
         f"Unexpected reprint_reason: {reprint_jobs[0]['reprint_reason']!r}"
+    )
+    assert (reprint_jobs[0].get("ledger_ref") or "").startswith("sha512:"), (
+        f"Expected reprint job ledger_ref with sha512: prefix, got: {reprint_jobs[0].get('ledger_ref')!r}"
     )
 
     sim_after_reprint = fetch_json(f"{PRINTER_SIM_HTTP_URL}/labels")

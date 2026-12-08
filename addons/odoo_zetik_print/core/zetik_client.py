@@ -220,6 +220,8 @@ class ZetikEdgeClient:
         raw_payload: str | None = None,
         height_um: int | None = None,
         gap_um: int | None = None,
+        reprint_reason: str | None = None,
+        reprint_operator: str | None = None,
     ) -> dict[str, Any]:
         """Call `POST /api/v1/print` with an explicit `Idempotency-Key` header."""
         body: dict[str, Any] = {
@@ -236,6 +238,10 @@ class ZetikEdgeClient:
             body["height_um"] = height_um
         if gap_um is not None:
             body["gap_um"] = gap_um
+        if reprint_reason and reprint_reason.strip():
+            body["reprint_reason"] = reprint_reason.strip()
+        if reprint_operator and reprint_operator.strip():
+            body["reprint_operator"] = reprint_operator.strip()
         return self._request(
             "POST",
             "/api/v1/print",
@@ -253,6 +259,8 @@ class ZetikEdgeClient:
         format: str = "ZPL2",  # noqa: A002
         height_um: int | None = None,
         gap_um: int | None = None,
+        reprint_reason: str | None = None,
+        reprint_operator: str | None = None,
     ) -> dict[str, Any]:
         """Call `POST /api/v1/print/batch` with an explicit `Idempotency-Key` header."""
         body: dict[str, Any] = {
@@ -266,6 +274,10 @@ class ZetikEdgeClient:
             body["height_um"] = height_um
         if gap_um is not None:
             body["gap_um"] = gap_um
+        if reprint_reason and reprint_reason.strip():
+            body["reprint_reason"] = reprint_reason.strip()
+        if reprint_operator and reprint_operator.strip():
+            body["reprint_operator"] = reprint_operator.strip()
         return self._request(
             "POST",
             "/api/v1/print/batch",

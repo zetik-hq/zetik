@@ -80,6 +80,54 @@ class ZetikPrintJob(models.Model):
             return self.env[self.res_model].browse(self.res_id).exists()
         return None
 
+    def _render_chatter_badge(self, *, identifier_label=None):
+        """Render the HTML Chatter audit badge for this print job's current state."""
+        self.ensure_one()
+        pool_name = self.pool_id.name if self.pool_id else "n/a"
+        if self.status == "failed":
+            station_url = self.edge_node_id._effective_station_url() if self.edge_node_id else None
+            return render_failed_badge(
+                pool_name=pool_name,
+                idempotency_key=self.idempotency_key,
+                error_message=self.error_message or "Unknown error",
+                station_url=station_url,
+            )
+
+        printed_map = {}
+        if self.printed_by_printer_json:
+            try:
+                printed_map = json.loads(self.printed_by_printer_json)
+            except ValueError:
+                printed_map = {}
+
+        failovers = []
+        if self.failover_summary:
+            try:
+                failovers = json.loads(self.failover_summary)
+            except ValueError:
+                failovers = []
+
+        if self.has_failover:
+            return render_failover_badge(
+                job_id=self.remote_job_id or str(self.id),
+                pool_name=pool_name,
+                total_labels=self.total_labels,
+                printed_by_printer=printed_map,
+                failovers=failovers,
+                ledger_ref=self.ledger_ref or None,
+                identifier_label=identifier_label,
+            )
+
+        return render_printed_badge(
+            job_id=self.remote_job_id or str(self.id),
+            pool_name=pool_name,
+            total_labels=self.total_labels,
+            printed_by_printer=printed_map,
+            deduplicated=(self.status == "deduplicated"),
+            ledger_ref=self.ledger_ref or None,
+            identifier_label=identifier_label,
+        )
+
     def _apply_edge_print_response(self, response, item_count):
         """Record a completed/deduplicated `zetik-edge` print response and post the Chatter badge."""
         self.ensure_one()
@@ -105,28 +153,9 @@ class ZetikPrintJob(models.Model):
         )
 
         source_record = self._get_source_record()
-        pool = self.pool_id
         if source_record and hasattr(source_record, "message_post"):
-            if failovers:
-                badge_html = render_failover_badge(
-                    job_id=remote_job_id,
-                    pool_name=pool.name,
-                    total_labels=total_labels,
-                    printed_by_printer=printed_by_printer,
-                    failovers=failovers,
-                    ledger_ref=ledger_ref or None,
-                )
-            else:
-                badge_html = render_printed_badge(
-                    job_id=remote_job_id,
-                    pool_name=pool.name,
-                    total_labels=total_labels,
-                    printed_by_printer=printed_by_printer,
-                    deduplicated=deduplicated,
-                    ledger_ref=ledger_ref or None,
-                )
             source_record.message_post(
-                body=Markup(badge_html),
+                body=Markup(self._render_chatter_badge()),
                 subtype_xmlid="mail.mt_note",
             )
 
@@ -236,14 +265,7 @@ class ZetikPrintJob(models.Model):
                     fallback_job_ids.append(job.id)
                 if source_record and hasattr(source_record, "message_post"):
                     source_record.message_post(
-                        body=Markup(
-                            render_failed_badge(
-                                pool_name=pool.name,
-                                idempotency_key=job.idempotency_key,
-                                error_message=error_text,
-                                station_url=node._effective_station_url(),
-                            )
-                        ),
+                        body=Markup(job._render_chatter_badge()),
                         subtype_xmlid="mail.mt_note",
                     )
                 continue

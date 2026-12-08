@@ -13,10 +13,11 @@ use tokio::net::TcpStream;
 use zetik_crypto::{CompositeSigningKey, SuiteId};
 use zetik_edge::{
     ApiKeyScope, CborValue, DEFAULT_PAIRING_KEY_TTL_MS, EdgeServer, EdgeServerConfig, EdgeStore,
-    EdgeStoreConfig, IssuedPairingKey, ManualClock, PAIRING_KEY_PREFIX, PairExchangeResponse,
-    PairingPayload, PreviewDiagnostic, PreviewResponse, PrintJobResponse, SystemClock,
-    TemplateCanvasSchema, TemplateSchemaResponse, TemplateVariableSchema,
-    decode_deterministic_cbor, decode_pairing_key, encode_deterministic_cbor,
+    EdgeStoreConfig, IssuedPairingKey, LedgerEntryView, ManualClock, PAIRING_KEY_PREFIX,
+    PairExchangeResponse, PairingPayload, PreviewDiagnostic, PreviewResponse, PrintJobRecord,
+    PrintJobResponse, SystemClock, TemplateCanvasSchema, TemplateSchemaResponse,
+    TemplateVariableSchema, decode_deterministic_cbor, decode_pairing_key,
+    encode_deterministic_cbor,
 };
 use zetik_spool::{VirtualPrinter, VirtualPrinterConfig};
 
@@ -695,8 +696,34 @@ async fn print_and_batch_compile_real_zpl2_and_tspl2_streams_and_record_verifiab
         serde_json::from_str(&single_resp.body).expect("parse PrintJobResponse");
     assert_eq!(single_job.status, "COMPLETED");
     assert_eq!(single_job.total_labels, 1);
+    let single_ledger_ref = single_job
+        .ledger_ref
+        .as_deref()
+        .expect("POST /api/v1/print must return ledger_ref");
+    assert!(
+        single_ledger_ref.starts_with("sha512:") && single_ledger_ref.len() == 7 + 128,
+        "unexpected ledger_ref format: {single_ledger_ref}"
+    );
 
-    // Connector can query job status.
+    // Idempotent replay must also preserve ledger_ref.
+    let replay_resp = send_http(
+        addr,
+        "POST",
+        "/api/v1/print",
+        &[
+            ("Authorization", &connector_auth),
+            ("Idempotency-Key", "odoo-pick-101"),
+        ],
+        Some(&single_body),
+    )
+    .await;
+    assert_eq!(replay_resp.status, 200, "body: {}", replay_resp.body);
+    let replay_job: PrintJobResponse =
+        serde_json::from_str(&replay_resp.body).expect("parse replay PrintJobResponse");
+    assert!(replay_job.deduplicated);
+    assert_eq!(replay_job.ledger_ref.as_deref(), Some(single_ledger_ref));
+
+    // Connector can query job status and receives matching ledger_ref.
     let job_resp = send_http(
         addr,
         "GET",
@@ -706,12 +733,17 @@ async fn print_and_batch_compile_real_zpl2_and_tspl2_streams_and_record_verifiab
     )
     .await;
     assert_eq!(job_resp.status, 200, "body: {}", job_resp.body);
+    let queried_job: PrintJobRecord =
+        serde_json::from_str(&job_resp.body).expect("parse PrintJobRecord");
+    assert_eq!(queried_job.ledger_ref.as_deref(), Some(single_ledger_ref));
 
     // 2. Batch print (TSPL2) via connector key, plus a raw_payload override item.
     let batch_body = serde_json::json!({
         "pool_id": "pool-odoo",
         "template_commit_id": "cmt-real-1",
         "format": "TSPL2",
+        "reprint_reason": "Damaged pallet label",
+        "reprint_operator": "alice.martin",
         "items": [
             {
                 "variables": {
@@ -739,9 +771,96 @@ async fn print_and_batch_compile_real_zpl2_and_tspl2_streams_and_record_verifiab
     )
     .await;
     assert_eq!(batch_resp.status, 201, "body: {}", batch_resp.body);
+    let batch_job: PrintJobResponse =
+        serde_json::from_str(&batch_resp.body).expect("parse batch PrintJobResponse");
+    let batch_ledger_ref = batch_job
+        .ledger_ref
+        .as_deref()
+        .expect("POST /api/v1/print/batch must return ledger_ref");
+    assert!(
+        batch_ledger_ref.starts_with("sha512:") && batch_ledger_ref.len() == 7 + 128,
+        "unexpected batch ledger_ref: {batch_ledger_ref}"
+    );
+    assert_ne!(batch_ledger_ref, single_ledger_ref);
+
+    // 3. Controlled single reprint persists reprint_reason and reprint_operator in print_ledger.
+    let reprint_body = serde_json::json!({
+        "pool_id": "pool-odoo",
+        "template_commit_id": "cmt-real-1",
+        "reprint_reason": "Smudged barcode on parcel 3",
+        "reprint_operator": "bob.warehouse",
+        "variables": {
+            "product_name": "Fresh Cheese (Milk)",
+            "gtin14": "03760123456786",
+            "qty": 5,
+            "best_before": "2027-12-31"
+        }
+    })
+    .to_string();
+    let reprint_resp = send_http(
+        addr,
+        "POST",
+        "/api/v1/print",
+        &[
+            ("Authorization", &connector_auth),
+            ("Idempotency-Key", "odoo-reprint-303"),
+        ],
+        Some(&reprint_body),
+    )
+    .await;
+    assert_eq!(reprint_resp.status, 201, "body: {}", reprint_resp.body);
+    let reprint_job: PrintJobResponse =
+        serde_json::from_str(&reprint_resp.body).expect("parse reprint PrintJobResponse");
+
+    // Inspect ledger via GET /api/v1/ledger/entries to verify reprint metadata is exposed and persisted.
+    let admin_auth = format!("Bearer {}", admin_key.api_key);
+    let ledger_resp = send_http(
+        addr,
+        "GET",
+        "/api/v1/ledger/entries?from_seq=1&limit=100",
+        &[("Authorization", &admin_auth)],
+        None,
+    )
+    .await;
+    assert_eq!(ledger_resp.status, 200, "body: {}", ledger_resp.body);
+    let entries: Vec<LedgerEntryView> =
+        serde_json::from_str(&ledger_resp.body).expect("parse LedgerEntryView list");
+    let reprint_entry = entries
+        .iter()
+        .find(|e| e.job_id.as_deref() == Some(reprint_job.job_id.as_str()))
+        .expect("reprint ledger entry");
+    assert_eq!(
+        reprint_entry.reprint_reason.as_deref(),
+        Some("Smudged barcode on parcel 3")
+    );
+    assert_eq!(
+        reprint_entry.reprint_operator.as_deref(),
+        Some("bob.warehouse")
+    );
+    assert_eq!(
+        reprint_job.ledger_ref.as_deref(),
+        Some(format!("sha512:{}", reprint_entry.entry_hash).as_str())
+    );
+
+    let batch_entry = entries
+        .iter()
+        .find(|e| e.job_id.as_deref() == Some(batch_job.job_id.as_str()))
+        .expect("batch ledger entry");
+    assert_eq!(
+        batch_entry.reprint_reason.as_deref(),
+        Some("Damaged pallet label")
+    );
+    assert_eq!(
+        batch_entry.reprint_operator.as_deref(),
+        Some("alice.martin")
+    );
 
     let captured = printer.printed_labels().await;
-    assert_eq!(captured.len(), 3, "expected 1 single + 2 batch labels");
+    assert_eq!(
+        captured.len(),
+        4,
+        "expected 1 single + 2 batch + 1 reprint labels"
+    );
 
     let zpl = String::from_utf8_lossy(&captured[0]);
     assert!(
@@ -762,10 +881,62 @@ async fn print_and_batch_compile_real_zpl2_and_tspl2_streams_and_record_verifiab
     let raw_override = String::from_utf8_lossy(&captured[2]);
     assert_eq!(raw_override, "^XA^FO10,10^FDRAW-OVERRIDE^FS^XZ");
 
-    // Verify append-only print_ledger integrity.
+    // Verify append-only print_ledger integrity with reprint metadata present.
     let report = store.verify_ledger(None).expect("verify ledger");
-    assert!(report.total_entries >= 2);
+    assert!(report.total_entries >= 3);
 
     handle.shutdown().await;
     printer.shutdown().await;
+}
+
+#[test]
+fn pairing_types_debug_redacts_secrets() {
+    let payload = PairingPayload {
+        edge_url: "https://edge.local:8080".to_owned(),
+        relay_url: Some("https://relay.zetik.io/nodes/edge-site-1".to_owned()),
+        node_id: "edge-site-1".to_owned(),
+        token: "ztk_pair_secret_token_999".to_owned(),
+    };
+    let payload_dbg = format!("{payload:?}");
+    assert!(
+        !payload_dbg.contains("ztk_pair_secret_token_999"),
+        "PairingPayload Debug must redact token: {payload_dbg}"
+    );
+    assert!(payload_dbg.contains("[REDACTED]"));
+
+    let issued = IssuedPairingKey {
+        id: "pair_01".to_owned(),
+        pairing_key: "ztk_pair_v1_secret_blob_888".to_owned(),
+        node_id: "edge-site-1".to_owned(),
+        edge_url: "https://edge.local:8080".to_owned(),
+        relay_url: Some("https://relay.zetik.io/nodes/edge-site-1".to_owned()),
+        expires_at: "2026-12-08T12:15:00Z".to_owned(),
+        expires_at_ms: 1_796_732_100_000,
+    };
+    let issued_dbg = format!("{issued:?}");
+    assert!(
+        !issued_dbg.contains("ztk_pair_v1_secret_blob_888"),
+        "IssuedPairingKey Debug must redact pairing_key: {issued_dbg}"
+    );
+    assert!(issued_dbg.contains("[REDACTED]"));
+
+    let exchange = PairExchangeResponse {
+        node_id: "edge-site-1".to_owned(),
+        edge_url: "https://edge.local:8080".to_owned(),
+        relay_url: None,
+        api_key: "ztk_test_key_0000".to_owned(),
+        api_key_id: "key_01".to_owned(),
+        scope: ApiKeyScope::Connector,
+        webhook_secret: "whsec_test_0000".to_owned(),
+    };
+    let exchange_dbg = format!("{exchange:?}");
+    assert!(
+        !exchange_dbg.contains("ztk_test_key_0000"),
+        "PairExchangeResponse Debug must redact api_key: {exchange_dbg}"
+    );
+    assert!(
+        !exchange_dbg.contains("whsec_test_0000"),
+        "PairExchangeResponse Debug must redact webhook_secret: {exchange_dbg}"
+    );
+    assert!(exchange_dbg.contains("[REDACTED]"));
 }

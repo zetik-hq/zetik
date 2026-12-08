@@ -9,6 +9,7 @@ from . import (
     zetik_edge_node,
     zetik_print_job,
     zetik_print_rule,
+    zetik_print_rule_mapper,
     zetik_printer_pool,
     zetik_reprint_wizard,
     zetik_template,

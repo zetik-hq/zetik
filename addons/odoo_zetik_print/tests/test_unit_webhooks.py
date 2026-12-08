@@ -132,6 +132,92 @@ class TestWebhookHmacVerification(unittest.TestCase):
         with self.assertRaises(WebhookPayloadError):
             parse_webhook_event(json.dumps({"event_type": "printer_faulted"}).encode("utf-8"))
 
+    def test_parse_real_rust_nested_failover_triggered_fixture(self):
+        # Exact JSON shape serialized by Rust `OdooWebhookPayload` + `EdgeEvent::FailoverTriggered`
+        rust_fixture = {
+            "event_id": "wh_01JFAILOVER",
+            "event_type": "failover_triggered",
+            "node_id": "edge-dock-north",
+            "timestamp_utc": "2026-12-08T10:35:00Z",
+            "timestamp_unix": self.now_unix,
+            "data": {
+                "type": "failover_triggered",
+                "pool_id": "pool-dock-a",
+                "record": {
+                    "from_printer_id": "zebra-zt411-1",
+                    "to_printer_id": "zebra-zt411-2",
+                    "reason": "head_open",
+                    "at_sequence": 42,
+                    "failover_latency_ms": 115,
+                },
+            },
+        }
+        event = parse_webhook_event(json.dumps(rust_fixture).encode("utf-8"))
+        self.assertEqual(event.pool_id, "pool-dock-a")
+        self.assertEqual(event.from_printer_id, "zebra-zt411-1")
+        self.assertEqual(event.to_printer_id, "zebra-zt411-2")
+        self.assertEqual(event.printer_id, "zebra-zt411-1")
+        self.assertEqual(event.reason, "head_open")
+
+        bus_msg = build_bus_notification_payload(event, pool_name="Dock A")
+        self.assertEqual(bus_msg["severity"], "warning")
+        self.assertEqual(bus_msg["printer_id"], "zebra-zt411-1")
+        self.assertIn("zebra-zt411-1", bus_msg["message"])
+        self.assertIn("zebra-zt411-2", bus_msg["message"])
+        self.assertIn("head_open", bus_msg["message"])
+
+    def test_parse_real_rust_nested_wear_alert_fixture_and_flat_fallback(self):
+        # Exact JSON shape serialized by Rust `OdooWebhookPayload` + `EdgeEvent::WearAlert`
+        rust_fixture = {
+            "event_id": "wh_01JWEAR",
+            "event_type": "wear_alert",
+            "node_id": "edge-dock-north",
+            "timestamp_utc": "2026-12-08T10:36:00Z",
+            "timestamp_unix": self.now_unix,
+            "data": {
+                "type": "wear_alert",
+                "pool_id": "pool-dock-a",
+                "alert": {
+                    "printer_id": "zebra-zt411-1",
+                    "level": "Amber",
+                    "head_odometer_mm": 42000000,
+                    "head_limit_mm": 50000000,
+                },
+            },
+        }
+        event = parse_webhook_event(json.dumps(rust_fixture).encode("utf-8"))
+        self.assertEqual(event.pool_id, "pool-dock-a")
+        self.assertEqual(event.printer_id, "zebra-zt411-1")
+        self.assertEqual(event.wear_level, "Amber")
+        self.assertEqual(event.threshold_pct, 84)
+
+        bus_msg = build_bus_notification_payload(event, pool_name="Dock A")
+        self.assertEqual(bus_msg["severity"], "warning")
+        self.assertEqual(bus_msg["printer_id"], "zebra-zt411-1")
+        self.assertIn("84%", bus_msg["message"])
+        self.assertIn("zebra-zt411-1", bus_msg["message"])
+
+        # Flat fallback shape (backward compatibility)
+        flat_fixture = {
+            "event_id": "wh_01JWEAR_FLAT",
+            "event_type": "wear_alert",
+            "node_id": "edge-dock-north",
+            "timestamp_utc": "2026-12-08T10:37:00Z",
+            "timestamp_unix": self.now_unix,
+            "data": {
+                "pool_id": "pool-dock-b",
+                "printer_id": "sato-cl4nx-1",
+                "level": "Red",
+                "threshold_pct": 96,
+            },
+        }
+        flat_event = parse_webhook_event(json.dumps(flat_fixture).encode("utf-8"))
+        self.assertEqual(flat_event.printer_id, "sato-cl4nx-1")
+        self.assertEqual(flat_event.threshold_pct, 96)
+        flat_msg = build_bus_notification_payload(flat_event)
+        self.assertEqual(flat_msg["severity"], "danger")
+        self.assertIn("96%", flat_msg["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

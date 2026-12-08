@@ -2,17 +2,11 @@
 # License LGPL-3.0 or later (https://www.gnu.org/licenses/lgpl-3.0.html).
 
 from decimal import Decimal
-import json
 import logging
 
 from markupsafe import Markup
 from odoo import _, api, fields, models
 
-from odoo.addons.odoo_zetik_print.core.chatter import (
-    render_failed_badge,
-    render_failover_badge,
-    render_printed_badge,
-)
 from odoo.addons.odoo_zetik_print.core.routing import RoutingError
 from odoo.addons.odoo_zetik_print.core.zetik_client import ZetikClientError
 
@@ -123,7 +117,7 @@ class MrpWorkorder(models.Model):
                 return rule.resolve_target_pool(record=self).pool.edge_node_id
             except RoutingError:
                 return rule.edge_node_id
-        return self.env["zetik.edge.node"].search([("status", "=", "connected")], limit=1)
+        return self.env["zetik.edge.node"].search([("status", "=", "online")], limit=1)
 
     def _is_weight_uom(self, uom):
         if not uom:
@@ -236,46 +230,7 @@ class MrpWorkorder(models.Model):
         production = self.production_id
         if not production or not hasattr(production, "message_post") or not job:
             return
-        printed_map = {}
-        if job.printed_by_printer_json:
-            try:
-                printed_map = json.loads(job.printed_by_printer_json)
-            except ValueError:
-                printed_map = {}
-        failovers = []
-        if job.failover_summary:
-            try:
-                failovers = json.loads(job.failover_summary)
-            except ValueError:
-                failovers = []
-
-        if job.status == "failed":
-            html = render_failed_badge(
-                pool_name=job.pool_id.name if job.pool_id else "n/a",
-                idempotency_key=job.idempotency_key,
-                error_message=job.error_message or "Unknown error",
-                station_url=job.edge_node_id._effective_station_url() if job.edge_node_id else None,
-            )
-        elif job.has_failover:
-            html = render_failover_badge(
-                job_id=job.remote_job_id or str(job.id),
-                pool_name=job.pool_id.name if job.pool_id else "n/a",
-                total_labels=job.total_labels,
-                printed_by_printer=printed_map,
-                failovers=failovers,
-                ledger_ref=job.ledger_ref or None,
-                identifier_label=identifier_label,
-            )
-        else:
-            html = render_printed_badge(
-                job_id=job.remote_job_id or str(job.id),
-                pool_name=job.pool_id.name if job.pool_id else "n/a",
-                total_labels=job.total_labels,
-                printed_by_printer=printed_map,
-                deduplicated=(job.status == "deduplicated"),
-                ledger_ref=job.ledger_ref or None,
-                identifier_label=identifier_label,
-            )
+        html = job._render_chatter_badge(identifier_label=identifier_label)
         production.message_post(body=Markup(html), subtype_xmlid="mail.mt_note")
 
     def action_zetik_weigh_and_label(

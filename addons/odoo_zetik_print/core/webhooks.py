@@ -45,13 +45,37 @@ class WebhookEvent:
     delivery_id: str | None = None
 
     @property
+    def _record_payload(self) -> dict[str, Any]:
+        rec = self.data.get("record")
+        return rec if isinstance(rec, dict) else {}
+
+    @property
+    def _alert_payload(self) -> dict[str, Any]:
+        alert = self.data.get("alert")
+        return alert if isinstance(alert, dict) else {}
+
+    @property
     def pool_id(self) -> str | None:
         val = self.data.get("pool_id")
         return str(val).strip() if val else None
 
     @property
+    def from_printer_id(self) -> str | None:
+        val = self._record_payload.get("from_printer_id") or self.data.get("from_printer_id")
+        return str(val).strip() if val else None
+
+    @property
+    def to_printer_id(self) -> str | None:
+        val = self._record_payload.get("to_printer_id") or self.data.get("to_printer_id")
+        return str(val).strip() if val else None
+
+    @property
     def printer_id(self) -> str | None:
-        val = self.data.get("printer_id") or self.data.get("from_printer_id")
+        val = (
+            self.data.get("printer_id")
+            or self._alert_payload.get("printer_id")
+            or self.from_printer_id
+        )
         return str(val).strip() if val else None
 
     @property
@@ -61,8 +85,40 @@ class WebhookEvent:
 
     @property
     def reason(self) -> str | None:
-        val = self.data.get("reason") or self.data.get("message")
+        val = (
+            self.data.get("reason")
+            or self._record_payload.get("reason")
+            or self.data.get("message")
+        )
         return str(val).strip() if val else None
+
+    @property
+    def wear_level(self) -> str | None:
+        val = self._alert_payload.get("level") or self.data.get("level")
+        return str(val).strip() if val else None
+
+    @property
+    def threshold_pct(self) -> int | None:
+        raw = self._alert_payload.get("threshold_pct")
+        if raw is None:
+            raw = self.data.get("threshold_pct")
+        if raw is not None:
+            try:
+                return int(raw)
+            except (TypeError, ValueError):
+                return None
+        odometer = self._alert_payload.get("head_odometer_mm")
+        limit = self._alert_payload.get("head_limit_mm")
+        if odometer is None:
+            odometer = self.data.get("head_odometer_mm")
+        if limit is None:
+            limit = self.data.get("head_limit_mm")
+        try:
+            if odometer is not None and limit is not None and int(limit) > 0:
+                return int(round((int(odometer) * 100) / int(limit)))
+        except (TypeError, ValueError):
+            return None
+        return None
 
 
 def compute_webhook_signature(secret: str, timestamp: str | int, raw_body: bytes) -> str:
@@ -175,15 +231,19 @@ def build_bus_notification_payload(
     elif event.event_type == "failover_triggered":
         severity = "warning"
         title = f"Auto-Failover ({display_pool})"
-        src = str(event.data.get("from_printer_id") or "primary")
-        dst = str(event.data.get("to_printer_id") or "standby")
+        src = event.from_printer_id or "primary"
+        dst = event.to_printer_id or "standby"
         reason = event.reason or "hardware fault"
         message = f"Pool {display_pool} failed over from {src} to {dst} ({reason})"
     elif event.event_type == "wear_alert":
-        severity = "warning"
+        severity = "danger" if (event.wear_level or "").lower() == "red" else "warning"
         title = f"Printhead Wear Alert ({display_pool})"
         printer = event.printer_id or "printer"
-        message = f"Printhead wear threshold reached on {printer} ({display_pool})"
+        pct = event.threshold_pct
+        if pct is not None:
+            message = f"Printhead wear at {pct}% on {printer} ({display_pool})"
+        else:
+            message = f"Printhead wear threshold reached on {printer} ({display_pool})"
     elif event.event_type == "job_completed":
         severity = "success"
         title = f"Print Job Completed ({display_pool})"

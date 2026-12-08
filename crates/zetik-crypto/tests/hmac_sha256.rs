@@ -86,4 +86,10 @@ fn verify_rejects_tampered_mac_or_wrong_length() {
         data,
         &compute_hmac_sha256(key, data)
     ));
+
+    // Flip 1 bit in the authenticated message `data`.
+    let valid_mac = compute_hmac_sha256(key, data);
+    let mut tampered_data = data.to_vec();
+    tampered_data[0] ^= 0x01;
+    assert!(!verify_hmac_sha256(key, &tampered_data, &valid_mac));
 }

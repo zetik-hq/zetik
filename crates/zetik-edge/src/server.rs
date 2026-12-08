@@ -44,7 +44,7 @@ use crate::auth::{
     extract_session_cookie, format_session_clear_cookie, format_session_set_cookie, generate_id,
     hash_api_key, hash_domain_32,
 };
-use crate::cbor::{CborValue, encode_deterministic_cbor};
+use crate::cbor::{CborValue, decode_deterministic_cbor, encode_deterministic_cbor};
 use crate::clock::{Clock, format_unix_ms_rfc3339};
 use crate::cloud_tunnel::{
     CloudTunnelConfig, CloudTunnelHandle, CloudTunnelStatus, spawn_cloud_tunnel,
@@ -118,6 +118,8 @@ pub struct EdgeServerConfig {
     pub webhook_max_attempts: u32,
     /// Base backoff duration between failed Odoo webhook delivery attempts.
     pub webhook_retry_backoff: Duration,
+    /// Optional DER-encoded root CA certificates trusted for outbound HTTPS webhooks.
+    pub webhook_tls_root_certs_der: Vec<Vec<u8>>,
     /// Optional persistent outbound Cloud tunnel configuration for Odoo.sh / Cloud mode.
     pub cloud_tunnel: Option<CloudTunnelConfig>,
 }
@@ -137,6 +139,7 @@ impl Default for EdgeServerConfig {
             webhook_timeout: DEFAULT_WEBHOOK_TIMEOUT,
             webhook_max_attempts: DEFAULT_WEBHOOK_MAX_ATTEMPTS,
             webhook_retry_backoff: DEFAULT_WEBHOOK_RETRY_BACKOFF,
+            webhook_tls_root_certs_der: Vec::new(),
             cloud_tunnel: None,
         }
     }
@@ -422,10 +425,11 @@ impl EdgeServer {
             Arc::clone(&self.inner.clock),
             resolve_node_id(self),
             self.inner.events_tx.subscribe(),
-            WebhookDeliveryConfig {
+            &WebhookDeliveryConfig {
                 timeout: self.inner.config.webhook_timeout,
                 max_attempts: self.inner.config.webhook_max_attempts,
                 retry_backoff: self.inner.config.webhook_retry_backoff,
+                tls_root_certs_der: self.inner.config.webhook_tls_root_certs_der.clone(),
             },
         );
 
@@ -626,6 +630,7 @@ impl EdgeServer {
             request.pool_id,
             request.quantity,
             labels,
+            ReprintMetadata::default(),
         )
         .await?;
 
@@ -700,6 +705,7 @@ impl EdgeServer {
             pool_id.to_owned(),
             quantity,
             labels,
+            ReprintMetadata::default(),
         )
         .await?;
         Ok(resp)
@@ -1859,6 +1865,29 @@ struct PrintSingleRequest {
     height_um: i64,
     #[serde(default = "default_gap_um")]
     gap_um: i64,
+    #[serde(default)]
+    reprint_reason: Option<String>,
+    #[serde(default)]
+    reprint_operator: Option<String>,
+}
+
+#[derive(Debug, Default, Clone)]
+struct ReprintMetadata {
+    reason: Option<String>,
+    operator: Option<String>,
+}
+
+impl ReprintMetadata {
+    fn from_raw(reason: Option<String>, operator: Option<String>) -> Self {
+        Self {
+            reason: reason
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
+            operator: operator
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty()),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1882,6 +1911,10 @@ struct PrintBatchRequest {
     height_um: i64,
     #[serde(default = "default_gap_um")]
     gap_um: i64,
+    #[serde(default)]
+    reprint_reason: Option<String>,
+    #[serde(default)]
+    reprint_operator: Option<String>,
     items: Vec<BatchPrintItem>,
 }
 
@@ -1945,6 +1978,9 @@ pub struct PrintJobResponse {
     pub failovers: Vec<FailoverRecord>,
     /// Preventive printhead wear alerts emitted during dispatch.
     pub wear_alerts: Vec<WearAlert>,
+    /// Optional `print_ledger` entry reference (`sha512:<hex>`) for audit traceability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_ref: Option<String>,
 }
 
 fn resolve_idempotency_key(
@@ -2120,6 +2156,8 @@ async fn print_single_handler(
         )?);
     }
 
+    let reprint = ReprintMetadata::from_raw(req.reprint_reason, req.reprint_operator);
+
     dispatch_reserved_print(
         &server,
         &principal,
@@ -2131,6 +2169,7 @@ async fn print_single_handler(
         req.pool_id,
         req.quantity,
         labels,
+        reprint,
     )
     .await
 }
@@ -2186,6 +2225,8 @@ async fn print_batch_handler(
         )?);
     }
 
+    let reprint = ReprintMetadata::from_raw(req.reprint_reason, req.reprint_operator);
+
     dispatch_reserved_print(
         &server,
         &principal,
@@ -2197,11 +2238,15 @@ async fn print_batch_handler(
         req.pool_id,
         quantity,
         labels,
+        reprint,
     )
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal REST print dispatch wrapper forwards validated request fields"
+)]
 async fn dispatch_reserved_print(
     server: &EdgeServer,
     principal: &AuthPrincipal,
@@ -2213,6 +2258,7 @@ async fn dispatch_reserved_print(
     pool_id: String,
     quantity: u32,
     labels: Vec<LabelUnit>,
+    reprint: ReprintMetadata,
 ) -> ApiResult<(StatusCode, Json<PrintJobResponse>)> {
     let (status, resp) = dispatch_reserved_print_with_source(
         server,
@@ -2225,12 +2271,16 @@ async fn dispatch_reserved_print(
         pool_id,
         quantity,
         labels,
+        reprint,
     )
     .await?;
     Ok((status, Json(resp)))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal print pipeline coordinates idempotency, spooling, and ledger commit"
+)]
 async fn dispatch_reserved_print_with_source(
     server: &EdgeServer,
     actor_id: &str,
@@ -2242,6 +2292,7 @@ async fn dispatch_reserved_print_with_source(
     pool_id: String,
     quantity: u32,
     labels: Vec<LabelUnit>,
+    reprint: ReprintMetadata,
 ) -> Result<(StatusCode, PrintJobResponse), EdgeError> {
     let spooler = {
         let guard = server.inner.spoolers.read().await;
@@ -2274,6 +2325,7 @@ async fn dispatch_reserved_print_with_source(
                     printed_by_printer: BTreeMap::new(),
                     failovers: Vec::new(),
                     wear_alerts: Vec::new(),
+                    ledger_ref: existing.ledger_ref,
                 },
             ));
         }
@@ -2293,7 +2345,7 @@ async fn dispatch_reserved_print_with_source(
         }
     };
 
-    record_burst_ledger_and_telemetry(
+    let ledger_ref = record_burst_ledger_and_telemetry(
         server,
         &spooler,
         actor_id,
@@ -2303,6 +2355,7 @@ async fn dispatch_reserved_print_with_source(
         template_commit_id,
         vars_sha512_hex,
         &report,
+        reprint,
     )
     .await?;
 
@@ -2316,6 +2369,7 @@ async fn dispatch_reserved_print_with_source(
             printed_by_printer: report.printed_by_printer,
             failovers: report.failovers,
             wear_alerts: report.wear_alerts,
+            ledger_ref: Some(ledger_ref),
         },
     ))
 }
@@ -2381,7 +2435,10 @@ fn record_spool_alerts_to_ledger(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal post-burst helper writes telemetry, job completion, and ledger entry"
+)]
 async fn record_burst_ledger_and_telemetry(
     server: &EdgeServer,
     spooler: &PrinterPoolSpooler,
@@ -2392,7 +2449,8 @@ async fn record_burst_ledger_and_telemetry(
     template_commit_id: Option<String>,
     vars_sha512_hex: String,
     report: &zetik_spool::BurstReport,
-) -> Result<(), EdgeError> {
+    reprint: ReprintMetadata,
+) -> Result<String, EdgeError> {
     record_spool_alerts_to_ledger(&server.inner.store, job_id, pool_id, report)?;
 
     let snapshots = spooler.snapshots().await;
@@ -2438,13 +2496,20 @@ async fn record_burst_ledger_and_telemetry(
         "printed_count".to_owned(),
         CborValue::Unsigned(u64::try_from(report.total_labels).unwrap_or(0)),
     );
-    let _ = server.inner.store.append_ledger_event(LedgerEventInput {
+    if let Some(reason) = reprint.reason {
+        print_payload.insert("reprint_reason".to_owned(), CborValue::Text(reason));
+    }
+    if let Some(operator) = reprint.operator {
+        print_payload.insert("reprint_operator".to_owned(), CborValue::Text(operator));
+    }
+    let entry = server.inner.store.append_ledger_event(LedgerEventInput {
         event_id: generate_id("evt")?,
         event_type: "PRINT_COMPLETED".to_owned(),
         job_id: Some(job_id.to_owned()),
         actor_id: actor_id.to_owned(),
         payload: print_payload,
     })?;
+    let ledger_ref = format!("sha512:{}", encode_hex(entry.entry_hash.as_bytes()));
 
     let _ = server.inner.events_tx.send(EdgeEvent::JobCompleted {
         job_id: job_id.to_owned(),
@@ -2457,7 +2522,7 @@ async fn record_burst_ledger_and_telemetry(
             printers: snapshots,
         }],
     });
-    Ok(())
+    Ok(ledger_ref)
 }
 
 async fn get_job_handler(
@@ -2547,6 +2612,27 @@ pub struct LedgerEntryView {
     pub entry_hash: String,
     /// `true` when this entry carries a composite PQC seal.
     pub sealed: bool,
+    /// Optional controlled reprint justification recorded in the CBOR payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reprint_reason: Option<String>,
+    /// Optional controlled reprint operator recorded in the CBOR payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reprint_operator: Option<String>,
+}
+
+fn extract_reprint_fields(payload_cbor: &[u8]) -> (Option<String>, Option<String>) {
+    let Ok(CborValue::Map(map)) = decode_deterministic_cbor(payload_cbor) else {
+        return (None, None);
+    };
+    let reason = match map.get("reprint_reason") {
+        Some(CborValue::Text(s)) => Some(s.clone()),
+        _ => None,
+    };
+    let operator = match map.get("reprint_operator") {
+        Some(CborValue::Text(s)) => Some(s.clone()),
+        _ => None,
+    };
+    (reason, operator)
 }
 
 async fn list_ledger_entries_handler(
@@ -2563,15 +2649,20 @@ async fn list_ledger_entries_handler(
         .read_ledger_entries(query.from_seq, bounded_limit)?;
     let views = entries
         .into_iter()
-        .map(|e| LedgerEntryView {
-            seq_no: e.seq_no,
-            event_id: e.event_id,
-            event_type: e.event_type,
-            occurred_at: e.occurred_at,
-            job_id: e.job_id,
-            actor_id: e.actor_id,
-            entry_hash: encode_hex(e.entry_hash.as_bytes()),
-            sealed: e.seal.is_some(),
+        .map(|e| {
+            let (reprint_reason, reprint_operator) = extract_reprint_fields(&e.payload_cbor);
+            LedgerEntryView {
+                seq_no: e.seq_no,
+                event_id: e.event_id,
+                event_type: e.event_type,
+                occurred_at: e.occurred_at,
+                job_id: e.job_id,
+                actor_id: e.actor_id,
+                entry_hash: encode_hex(e.entry_hash.as_bytes()),
+                sealed: e.seal.is_some(),
+                reprint_reason,
+                reprint_operator,
+            }
         })
         .collect();
     Ok(Json(views))

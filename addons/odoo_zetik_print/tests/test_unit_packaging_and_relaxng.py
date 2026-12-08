@@ -337,6 +337,25 @@ class TestOdooMultiVersionPackagingAndRelaxNG(unittest.TestCase):
                             f"Odoo {major} Python model {rel} still contains tree,form",
                         )
 
+    def test_odoo16_owl_patch_three_arg_shim(self):
+        self.assertEqual(self.build_proc.returncode, 0)
+        rel_js = Path("static/src/components/barcode_print_button.js")
+        v16_js = (self.out_dir / "odoo-16" / "odoo_zetik_print_barcode" / rel_js).read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            'patch(MainComponent.prototype, "odoo_zetik_print_barcode.main_component", {',
+            v16_js,
+        )
+        self.assertNotIn("patch(MainComponent.prototype, {", v16_js)
+
+        for major in (17, 18, 19):
+            js_text = (
+                self.out_dir / f"odoo-{major}" / "odoo_zetik_print_barcode" / rel_js
+            ).read_text(encoding="utf-8")
+            self.assertIn("patch(MainComponent.prototype, {", js_text)
+            self.assertNotIn('"odoo_zetik_print_barcode.main_component"', js_text)
+
     def test_archives_are_byte_for_byte_deterministic(self):
         self.assertEqual(self.build_proc.returncode, 0)
         with tempfile.TemporaryDirectory(prefix="zetik-odoo-pkg-det-") as second_dir:

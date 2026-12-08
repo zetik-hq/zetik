@@ -440,6 +440,37 @@ class TestZetikEdgeClient(unittest.TestCase):
         self.assertEqual(presuffixed.endpoint_root, f"{self.base_url}/nodes/edge-cloud-1")
         self.assertEqual(presuffixed.list_pools()[0]["pool"]["id"], "pool-dock-a")
 
+    def test_print_single_and_batch_forward_reprint_metadata(self):
+        client = ZetikEdgeClient(
+            base_url=self.base_url,
+            api_key=self.state.expected_api_key,
+            connection_mode="lan",
+            node_id="edge-lan-01",
+        )
+        client.print_single(
+            pool_id="pool-dock-a",
+            idempotency_key="odoo:db:stock.picking:99:reprint:1",
+            variables={"sku": "SKU-1"},
+            reprint_reason="Damaged Label: torn on conveyor",
+            reprint_operator="Alice Supervisor",
+        )
+        single_req = self.state.requests[-1]
+        self.assertEqual(single_req["path"], "/api/v1/print")
+        self.assertEqual(single_req["body"]["reprint_reason"], "Damaged Label: torn on conveyor")
+        self.assertEqual(single_req["body"]["reprint_operator"], "Alice Supervisor")
+
+        client.print_batch(
+            pool_id="pool-dock-a",
+            idempotency_key="odoo:db:stock.picking:100:reprint:1",
+            items=[{"variables": {"sku": "SKU-1"}}, {"variables": {"sku": "SKU-2"}}],
+            reprint_reason="Smudged Barcode",
+            reprint_operator="Bob Supervisor",
+        )
+        batch_req = self.state.requests[-1]
+        self.assertEqual(batch_req["path"], "/api/v1/print/batch")
+        self.assertEqual(batch_req["body"]["reprint_reason"], "Smudged Barcode")
+        self.assertEqual(batch_req["body"]["reprint_operator"], "Bob Supervisor")
+
 
 if __name__ == "__main__":
     unittest.main()

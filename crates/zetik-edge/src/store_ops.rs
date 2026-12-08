@@ -66,7 +66,6 @@ const fn pool_role_as_db_str(role: PoolRole) -> &'static str {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn append_ledger_in_current_tx(
     tx: &rusqlite::Transaction<'_>,
     head: &mut LedgerHeadState,
@@ -1168,14 +1167,17 @@ impl EdgeStore {
 
             let existing: Option<(PrintJobRecord, Vec<u8>)> = tx
                 .query_row(
-                    "SELECT id, idempotency_key, template_commit_id, pool_id, printer_endpoint_id,
-                            quantity, printed_count, status, source, error_message, created_at, updated_at,
-                            payload_hash
-                     FROM print_jobs WHERE idempotency_key = ?1",
+                    "SELECT pj.id, pj.idempotency_key, pj.template_commit_id, pj.pool_id, pj.printer_endpoint_id,
+                            pj.quantity, pj.printed_count, pj.status, pj.source, pj.error_message, pj.created_at, pj.updated_at,
+                            (SELECT pl.entry_hash FROM print_ledger pl
+                             WHERE pl.job_id = pj.id AND pl.event_type = 'PRINT_COMPLETED'
+                             ORDER BY pl.seq_no DESC LIMIT 1),
+                            pj.payload_hash
+                     FROM print_jobs pj WHERE pj.idempotency_key = ?1",
                     params![input.idempotency_key],
                     |r| {
                         let rec = decode_print_job_row(r)?;
-                        let hash: Vec<u8> = r.get(12)?;
+                        let hash: Vec<u8> = r.get(13)?;
                         Ok((rec, hash))
                     },
                 )
@@ -1228,6 +1230,7 @@ impl EdgeStore {
                 status: "DISPATCHING".to_owned(),
                 source: input.source,
                 error_message: None,
+                ledger_ref: None,
                 created_at: now_str.clone(),
                 updated_at: now_str,
             }))
@@ -1300,9 +1303,12 @@ impl EdgeStore {
         let jid = job_id.to_owned();
         self.run_read(move |conn| {
             conn.query_row(
-                "SELECT id, idempotency_key, template_commit_id, pool_id, printer_endpoint_id,
-                        quantity, printed_count, status, source, error_message, created_at, updated_at
-                 FROM print_jobs WHERE id = ?1",
+                "SELECT pj.id, pj.idempotency_key, pj.template_commit_id, pj.pool_id, pj.printer_endpoint_id,
+                        pj.quantity, pj.printed_count, pj.status, pj.source, pj.error_message, pj.created_at, pj.updated_at,
+                        (SELECT pl.entry_hash FROM print_ledger pl
+                         WHERE pl.job_id = pj.id AND pl.event_type = 'PRINT_COMPLETED'
+                         ORDER BY pl.seq_no DESC LIMIT 1)
+                 FROM print_jobs pj WHERE pj.id = ?1",
                 params![jid],
                 decode_print_job_row,
             )
@@ -2816,6 +2822,8 @@ fn decode_watched_folder_raw(
 fn decode_print_job_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PrintJobRecord> {
     let quantity_i64: i64 = r.get(5)?;
     let printed_i64: i64 = r.get(6)?;
+    let ledger_hash: Option<Vec<u8>> = r.get(12)?;
+    let ledger_ref = ledger_hash.map(|bytes| format!("sha512:{}", encode_hex(&bytes)));
     Ok(PrintJobRecord {
         id: r.get(0)?,
         idempotency_key: r.get(1)?,
@@ -2827,6 +2835,7 @@ fn decode_print_job_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PrintJobRecor
         status: r.get(7)?,
         source: r.get(8)?,
         error_message: r.get(9)?,
+        ledger_ref,
         created_at: r.get(10)?,
         updated_at: r.get(11)?,
     })

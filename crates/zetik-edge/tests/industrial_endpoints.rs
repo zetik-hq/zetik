@@ -9,11 +9,15 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use rcgen::{CertificateParams, SigningKey};
+use rustls::ServerConfig;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
-use zetik_crypto::{CompositeSigningKey, SuiteId, verify_hmac_sha256};
+use tokio_rustls::TlsAcceptor;
+use zetik_crypto::{CompositeSigningKey, Ed25519TlsKey, SuiteId, verify_hmac_sha256};
 use zetik_edge::{
     ApiKeyScope, EdgeEvent, EdgeServer, EdgeServerConfig, EdgeStore, EdgeStoreConfig,
     IssuedPairingKey, ManualClock, OdooWebhookConfigResponse, OdooWebhookPayload,
@@ -945,5 +949,223 @@ async fn stalled_webhook_endpoint_never_blocks_printing() {
 
     bh_task.abort();
     vp.shutdown().await;
+    handle.shutdown().await;
+}
+
+#[test]
+fn upsert_odoo_webhook_request_debug_redacts_secret() {
+    let req = UpsertOdooWebhookRequest {
+        callback_url: "https://odoo.acme.test/zetik/webhook".to_owned(),
+        allowed_origin: Some("https://odoo.acme.test".to_owned()),
+        allowed_origins: None,
+        enabled: Some(true),
+        webhook_secret: Some("whsec_super_secret_do_not_leak_42".to_owned()),
+    };
+    let debug_out = format!("{req:?}");
+    assert!(
+        !debug_out.contains("whsec_super_secret_do_not_leak_42"),
+        "UpsertOdooWebhookRequest Debug must redact webhook_secret: {debug_out}"
+    );
+    assert!(
+        debug_out.contains("[REDACTED]"),
+        "UpsertOdooWebhookRequest Debug should show [REDACTED]: {debug_out}"
+    );
+}
+
+struct TestWebhookEd25519Signer {
+    key: Ed25519TlsKey,
+    pub_bytes: [u8; 32],
+}
+
+impl TestWebhookEd25519Signer {
+    fn generate() -> Self {
+        let key = Ed25519TlsKey::generate().expect("ed25519 keygen");
+        let pub_bytes = key.public_key_bytes();
+        Self { key, pub_bytes }
+    }
+}
+
+impl rcgen::PublicKeyData for TestWebhookEd25519Signer {
+    fn der_bytes(&self) -> &[u8] {
+        &self.pub_bytes
+    }
+
+    fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
+        &rcgen::PKCS_ED25519
+    }
+}
+
+impl SigningKey for TestWebhookEd25519Signer {
+    fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
+        Ok(self.key.sign_raw(msg).to_vec())
+    }
+}
+
+#[tokio::test]
+async fn signed_https_webhook_delivers_over_tls_1_3() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("edge.sqlite");
+    let (store, clock) = open_test_store(db_path);
+
+    let admin_key = store
+        .create_api_key("admin-key", ApiKeyScope::Admin, None, "admin:test")
+        .expect("admin key");
+    let admin_auth = format!("Bearer {}", admin_key.api_key);
+
+    // Self-signed TLS 1.3 receiver for `localhost`.
+    let signer = TestWebhookEd25519Signer::generate();
+    let mut params = CertificateParams::new(vec!["localhost".to_owned()]).expect("cert params");
+    params.serial_number = Some(rcgen::SerialNumber::from(99_u64));
+    let cert = params.self_signed(&signer).expect("self-signed cert");
+    let cert_der = cert.der().to_vec();
+    let pkcs8 = signer.key.to_pkcs8_der();
+
+    let server_tls = ServerConfig::builder_with_provider(Arc::new(rustls_pure::provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("TLS 1.3 server")
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(cert_der.clone())],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.as_bytes().to_vec())),
+        )
+        .expect("server cert");
+    let acceptor = TlsAcceptor::from(Arc::new(server_tls));
+
+    let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .await
+        .expect("bind https webhook listener");
+    let receiver_port = listener.local_addr().expect("receiver addr").port();
+
+    let (tx, mut rx) = mpsc::channel::<(Vec<(String, String)>, Vec<u8>)>(4);
+    let receiver_task = tokio::spawn(async move {
+        if let Ok((tcp, _)) = listener.accept().await
+            && let Ok(mut tls_stream) = acceptor.accept(tcp).await
+        {
+            let mut buf = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            let mut content_len: Option<usize> = None;
+            let mut header_end: Option<usize> = None;
+            while let Ok(n) = tls_stream.read(&mut chunk).await {
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if header_end.is_none()
+                    && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = Some(pos + 4);
+                    let head_str = String::from_utf8_lossy(&buf[..pos]);
+                    for line in head_str.lines().skip(1) {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("Content-Length")
+                        {
+                            content_len = v.trim().parse::<usize>().ok();
+                        }
+                    }
+                }
+                if let (Some(end), Some(len)) = (header_end, content_len)
+                    && buf.len() >= end + len
+                {
+                    break;
+                }
+            }
+
+            if let Some(end) = header_end {
+                let head_str = String::from_utf8_lossy(&buf[..end - 4]);
+                let headers: Vec<(String, String)> = head_str
+                    .lines()
+                    .skip(1)
+                    .filter_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        Some((k.trim().to_owned(), v.trim().to_owned()))
+                    })
+                    .collect();
+                let body = buf[end..].to_vec();
+                let _ = tls_stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK",
+                    )
+                    .await;
+                let _ = tls_stream.shutdown().await;
+                let _ = tx.send((headers, body)).await;
+            }
+        }
+    });
+
+    let cfg = EdgeServerConfig {
+        webhook_timeout: Duration::from_secs(3),
+        webhook_max_attempts: 2,
+        webhook_retry_backoff: Duration::from_millis(50),
+        webhook_tls_root_certs_der: vec![cert_der],
+        ..EdgeServerConfig::default()
+    };
+
+    let server = EdgeServer::new(store, clock, cfg).expect("server");
+    let handle = server
+        .spawn(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .await
+        .expect("spawn");
+    let addr = handle.local_addr();
+
+    let secret = "whsec_https_tls13_test_secret";
+    let callback_url = format!("https://localhost:{receiver_port}/zetik/webhook");
+    let reg = send_http(
+        addr,
+        "PUT",
+        "/api/v1/webhooks/odoo",
+        &[("Authorization", &admin_auth)],
+        Some(&format!(
+            r#"{{"callback_url":"{callback_url}","webhook_secret":"{secret}"}}"#
+        )),
+    )
+    .await;
+    assert_eq!(reg.status, 200, "body: {}", reg.body);
+
+    server.publish_event(EdgeEvent::WearAlert {
+        pool_id: "pool-tls".to_owned(),
+        alert: WearAlert {
+            printer_id: "prn-tls-1".to_owned(),
+            level: WearAlertLevel::Amber,
+            head_odometer_mm: 41_000_000,
+            head_limit_mm: 50_000_000,
+        },
+    });
+
+    let (headers, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("HTTPS webhook delivery timed out")
+        .expect("HTTPS webhook channel closed");
+
+    let header_val = |name: &str| -> Option<String> {
+        headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(
+        header_val(WEBHOOK_EVENT_HEADER).as_deref(),
+        Some("wear_alert")
+    );
+    let ts = header_val(WEBHOOK_TIMESTAMP_HEADER).expect("timestamp header");
+    let sig = header_val(WEBHOOK_SIGNATURE_HEADER).expect("signature header");
+    let sig_hex = sig.strip_prefix("sha256=").expect("sha256= prefix");
+    assert_eq!(sig_hex.len(), 64);
+
+    let mut sig_bytes = [0_u8; 32];
+    for (idx, chunk) in sig_hex.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let hex_pair = std::str::from_utf8(chunk).expect("utf8 hex");
+        sig_bytes[idx] = u8::from_str_radix(hex_pair, 16).expect("hex byte");
+    }
+    let mut signing_input = format!("{ts}.").into_bytes();
+    signing_input.extend_from_slice(&body);
+    assert!(
+        verify_hmac_sha256(secret.as_bytes(), &signing_input, &sig_bytes),
+        "HTTPS webhook HMAC-SHA256 signature must verify"
+    );
+
+    let parsed: OdooWebhookPayload = serde_json::from_slice(&body).expect("webhook payload json");
+    assert_eq!(parsed.event_type, "wear_alert");
+
+    let _ = receiver_task.await;
     handle.shutdown().await;
 }
