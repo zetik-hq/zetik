@@ -94,7 +94,12 @@ pub use render_pipeline::{
 };
 #[doc(inline)]
 pub use scale::{
-    SCALE_WEIGHT_UNIT, ScaleWeightSnapshot, VirtualScaleReading, read_virtual_scale_weight,
+    CreateScaleInput, DEFAULT_SCALE_BAUD_RATE, DEFAULT_SCALE_DATA_BITS,
+    DEFAULT_SCALE_POLL_INTERVAL_MS, DEFAULT_SCALE_STOP_BITS, EdgeScaleRecord, ParsedScaleFrame,
+    SCALE_WEIGHT_UNIT, ScaleCommand, ScaleHealthDiagnostic, ScaleProtocol, ScaleStatus,
+    ScaleTransportType, ScaleWeightSnapshot, ScaleWithHealth, SerialParity, UpdateScaleInput,
+    VirtualScaleReading, encode_poll_command, encode_scale_command, parse_decimal_to_mg,
+    parse_scale_frame, read_virtual_scale_weight, validate_scale_id,
 };
 #[doc(inline)]
 pub use server::{
