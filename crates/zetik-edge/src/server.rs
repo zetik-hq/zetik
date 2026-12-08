@@ -2068,7 +2068,10 @@ fn load_compiled_template_doc(
     Ok(decode_label_document(&ir_bytes).ok())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal label builder binds explicit per-unit render parameters without heap indirection"
+)]
 fn build_label_unit(
     doc: Option<&zetik_ir::LabelDocument>,
     commit_id: Option<&str>,

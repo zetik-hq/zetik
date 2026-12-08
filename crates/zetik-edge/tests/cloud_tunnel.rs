@@ -2,7 +2,11 @@
 
 // Rust guideline compliant 2026-12-08
 
-#![allow(clippy::expect_used, clippy::too_many_lines)]
+#![expect(
+    clippy::expect_used,
+    clippy::too_many_lines,
+    reason = "Integration tests panic via expect and exercise multi-step end-to-end scenarios"
+)]
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;

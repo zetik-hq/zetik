@@ -158,7 +158,10 @@ impl EdgeAssistSessionHandle {
 
     /// Returns a cloned [`CancellationToken`] for internal Kill Switch or signal wiring.
     #[must_use]
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "Retained for internal kill-switch and signal wiring"
+    )]
     pub(crate) fn cancellation_token(&self) -> CancellationToken {
         self.cancel.clone()
     }

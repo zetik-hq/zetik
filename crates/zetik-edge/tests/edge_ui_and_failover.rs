@@ -2,7 +2,10 @@
 
 // Rust guideline compliant 2026-12-08
 
-#![allow(clippy::expect_used)]
+#![expect(
+    clippy::expect_used,
+    reason = "Integration tests panic via expect on test setup and assertions"
+)]
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;

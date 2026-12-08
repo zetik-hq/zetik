@@ -15,25 +15,25 @@ for arg in "$@"; do
   esac
 done
 
-echo "==> 1/9 Rust formatting"
+echo "==> 1/10 Rust formatting"
 cargo fmt --all -- --check
 
-echo "==> 2/9 Clippy (zero warnings)"
+echo "==> 2/10 Clippy (zero warnings)"
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-echo "==> 3/9 Unit & integration tests"
+echo "==> 3/10 Unit & integration tests"
 cargo test --workspace --all-features
 
-echo "==> 4/9 Doc tests"
+echo "==> 4/10 Doc tests"
 cargo test --doc --workspace
 
-echo "==> 5/9 cargo-deny (advisories, bans, licenses, sources)"
+echo "==> 5/10 cargo-deny (advisories, bans, licenses, sources)"
 cargo deny check advisories bans licenses sources
 
-echo "==> 6/9 Open Core boundary & no-float guards"
+echo "==> 6/10 Open Core boundary & no-float guards"
 bash scripts/check-open-core-boundary.sh
 
-echo "==> 7/9 Cross-compile targets (musl x86_64/aarch64 + wasm32)"
+echo "==> 7/10 Cross-compile targets (musl x86_64/aarch64 + wasm32)"
 MUSL_CC_TMPDIR=""
 cleanup_musl_cc() {
   if [ -n "$MUSL_CC_TMPDIR" ] && [ -d "$MUSL_CC_TMPDIR" ]; then
@@ -91,7 +91,7 @@ cargo build --target wasm32-unknown-unknown \
   -p zetik-backends \
   -p zetik-wasm
 
-echo "==> 8/9 Frontend wasm build, lint, typecheck, tests & build (pnpm)"
+echo "==> 8/10 Frontend wasm build, lint, typecheck, tests & build (pnpm)"
 if [ "$RUST_ONLY" = true ]; then
   echo "    Skipped (--rust-only)"
 elif [ "${CI:-}" != "true" ] && [ -f .git ] && [ ! -d node_modules ]; then

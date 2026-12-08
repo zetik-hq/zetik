@@ -1,0 +1,63 @@
+{
+  "printer_faulted": {
+    "event_id": "wh_contract_fault_1",
+    "event_type": "printer_faulted",
+    "node_id": "edge-dock-north",
+    "timestamp_utc": "2026-12-08T10:30:00Z",
+    "timestamp_unix": 1765190000,
+    "data": {
+      "type": "printer_faulted",
+      "pool_id": "pool-dock-a",
+      "printer_id": "zebra-zt411-1",
+      "reason": "ribbon_out"
+    }
+  },
+  "failover_triggered": {
+    "event_id": "wh_contract_failover_1",
+    "event_type": "failover_triggered",
+    "node_id": "edge-dock-north",
+    "timestamp_utc": "2026-12-08T10:31:00Z",
+    "timestamp_unix": 1765190060,
+    "data": {
+      "type": "failover_triggered",
+      "pool_id": "pool-dock-a",
+      "record": {
+        "from_printer_id": "zebra-zt411-1",
+        "to_printer_id": "zebra-zt411-2",
+        "reason": "ribbon_out",
+        "at_sequence": 1,
+        "failover_latency_ms": 142
+      }
+    }
+  },
+  "wear_alert": {
+    "event_id": "wh_contract_wear_1",
+    "event_type": "wear_alert",
+    "node_id": "edge-dock-north",
+    "timestamp_utc": "2026-12-08T10:32:00Z",
+    "timestamp_unix": 1765190120,
+    "data": {
+      "type": "wear_alert",
+      "pool_id": "pool-dock-a",
+      "alert": {
+        "printer_id": "zebra-zt411-1",
+        "level": "AMBER",
+        "head_odometer_mm": 42000000,
+        "head_limit_mm": 50000000
+      }
+    }
+  },
+  "job_completed": {
+    "event_id": "wh_contract_job_1",
+    "event_type": "job_completed",
+    "node_id": "edge-dock-north",
+    "timestamp_utc": "2026-12-08T10:33:00Z",
+    "timestamp_unix": 1765190180,
+    "data": {
+      "type": "job_completed",
+      "job_id": "job_01JCONTRACT",
+      "pool_id": "pool-dock-a",
+      "total_labels": 4
+    }
+  }
+}
