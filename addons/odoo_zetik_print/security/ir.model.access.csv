@@ -1,0 +1,14 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_zetik_edge_node_operator,zetik.edge.node.operator,model_zetik_edge_node,group_zetik_operator,1,0,0,0
+access_zetik_edge_node_admin,zetik.edge.node.admin,model_zetik_edge_node,group_zetik_admin,1,1,1,1
+access_zetik_printer_pool_operator,zetik.printer.pool.operator,model_zetik_printer_pool,group_zetik_operator,1,0,0,0
+access_zetik_printer_pool_admin,zetik.printer.pool.admin,model_zetik_printer_pool,group_zetik_admin,1,1,1,1
+access_zetik_template_operator,zetik.template.operator,model_zetik_template,group_zetik_operator,1,0,0,0
+access_zetik_template_admin,zetik.template.admin,model_zetik_template,group_zetik_admin,1,1,1,1
+access_zetik_print_rule_operator,zetik.print.rule.operator,model_zetik_print_rule,group_zetik_operator,1,0,0,0
+access_zetik_print_rule_admin,zetik.print.rule.admin,model_zetik_print_rule,group_zetik_admin,1,1,1,1
+access_zetik_field_mapping_operator,zetik.field.mapping.operator,model_zetik_field_mapping,group_zetik_operator,1,0,0,0
+access_zetik_field_mapping_admin,zetik.field.mapping.admin,model_zetik_field_mapping,group_zetik_admin,1,1,1,1
+access_zetik_print_job_operator,zetik.print.job.operator,model_zetik_print_job,group_zetik_operator,1,0,1,0
+access_zetik_print_job_supervisor,zetik.print.job.supervisor,model_zetik_print_job,group_zetik_supervisor,1,1,1,0
+access_zetik_print_job_admin,zetik.print.job.admin,model_zetik_print_job,group_zetik_admin,1,1,1,0

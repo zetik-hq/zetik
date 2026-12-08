@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Part of Zetik Print Connector for Odoo. License LGPL-3.0 or later. -->
+<odoo>
+    <menuitem id="menu_zetik_print_root"
+              name="Zetik Print"
+              sequence="75"
+              groups="odoo_zetik_print.group_zetik_operator"/>
+
+    <menuitem id="menu_zetik_print_jobs"
+              name="Print Jobs"
+              parent="menu_zetik_print_root"
+              action="action_zetik_print_job"
+              sequence="10"
+              groups="odoo_zetik_print.group_zetik_operator"/>
+
+    <menuitem id="menu_zetik_print_rules"
+              name="Mapping Rules"
+              parent="menu_zetik_print_root"
+              action="action_zetik_print_rule"
+              sequence="20"
+              groups="odoo_zetik_print.group_zetik_admin"/>
+
+    <menuitem id="menu_zetik_print_config"
+              name="Configuration"
+              parent="menu_zetik_print_root"
+              sequence="90"
+              groups="odoo_zetik_print.group_zetik_operator"/>
+
+    <menuitem id="menu_zetik_edge_nodes"
+              name="Edge Nodes"
+              parent="menu_zetik_print_config"
+              action="action_zetik_edge_node"
+              sequence="10"
+              groups="odoo_zetik_print.group_zetik_admin"/>
+
+    <menuitem id="menu_zetik_printer_pools"
+              name="Printer Pools"
+              parent="menu_zetik_print_config"
+              action="action_zetik_printer_pool"
+              sequence="20"
+              groups="odoo_zetik_print.group_zetik_operator"/>
+
+    <menuitem id="menu_zetik_templates"
+              name="Templates"
+              parent="menu_zetik_print_config"
+              action="action_zetik_template"
+              sequence="30"
+              groups="odoo_zetik_print.group_zetik_operator"/>
+</odoo>

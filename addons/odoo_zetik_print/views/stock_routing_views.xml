@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Part of Zetik Print Connector for Odoo. License LGPL-3.0 or later. -->
+<odoo>
+    <record id="view_users_form_zetik_routing" model="ir.ui.view">
+        <field name="name">res.users.form.zetik.routing</field>
+        <field name="model">res.users</field>
+        <field name="inherit_id" ref="base.view_users_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//page[@name='preferences']//group" position="inside">
+                <group string="Zetik Thermal Printing" groups="odoo_zetik_print.group_zetik_operator">
+                    <field name="zetik_default_pool_id"/>
+                </group>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_picking_type_form_zetik_routing" model="ir.ui.view">
+        <field name="name">stock.picking.type.form.zetik.routing</field>
+        <field name="model">stock.picking.type</field>
+        <field name="inherit_id" ref="stock.view_picking_type_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//sheet/group" position="inside">
+                <group string="Zetik Thermal Printing" groups="odoo_zetik_print.group_zetik_operator">
+                    <field name="zetik_default_pool_id"/>
+                </group>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_location_form_zetik_routing" model="ir.ui.view">
+        <field name="name">stock.location.form.zetik.routing</field>
+        <field name="model">stock.location</field>
+        <field name="inherit_id" ref="stock.view_location_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//sheet/group" position="inside">
+                <group string="Zetik Thermal Printing" groups="odoo_zetik_print.group_zetik_operator">
+                    <field name="zetik_default_pool_id"/>
+                </group>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_warehouse_form_zetik_routing" model="ir.ui.view">
+        <field name="name">stock.warehouse.form.zetik.routing</field>
+        <field name="model">stock.warehouse</field>
+        <field name="inherit_id" ref="stock.view_warehouse"/>
+        <field name="arch" type="xml">
+            <xpath expr="//sheet/group" position="inside">
+                <group string="Zetik Thermal Printing" groups="odoo_zetik_print.group_zetik_operator">
+                    <field name="zetik_default_pool_id"/>
+                </group>
+            </xpath>
+        </field>
+    </record>
+</odoo>
