@@ -335,9 +335,21 @@ async fn supports_all_payload_formats_wear_alerts_and_transport_abstractions() {
 
     let labels = vec![
         format_label(0, PayloadFormat::Zpl2, b"^XA^FDZPL^FS^XZ".to_vec()),
-        format_label(1, PayloadFormat::Tspl2, b"SIZE 100 mm,50 mm\r\nCLS\r\nPRINT 1\r\n".to_vec()),
-        format_label(2, PayloadFormat::Sbpl, b"\x1bA\x1bH0050\x1bV0050\x1bL0101\x1bXMHELLO\x1bQ1\x1bZ".to_vec()),
-        format_label(3, PayloadFormat::Dpl, b"\x02L\r\nD11\r\n121100000100010HELLO\r\nE\r\n".to_vec()),
+        format_label(
+            1,
+            PayloadFormat::Tspl2,
+            b"SIZE 100 mm,50 mm\r\nCLS\r\nPRINT 1\r\n".to_vec(),
+        ),
+        format_label(
+            2,
+            PayloadFormat::Sbpl,
+            b"\x1bA\x1bH0050\x1bV0050\x1bL0101\x1bXMHELLO\x1bQ1\x1bZ".to_vec(),
+        ),
+        format_label(
+            3,
+            PayloadFormat::Dpl,
+            b"\x02L\r\nD11\r\n121100000100010HELLO\r\nE\r\n".to_vec(),
+        ),
         format_label(4, PayloadFormat::Pdf, b"%PDF-1.7\n%%EOF\n".to_vec()),
     ];
 

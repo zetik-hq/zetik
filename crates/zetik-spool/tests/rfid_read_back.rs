@@ -135,14 +135,17 @@ async fn burst_report_carries_per_label_epc_and_tid_read_back() {
         rfid_read_back: false,
     });
 
-    let report = spooler.dispatch_burst(&labels).await.expect("burst completes");
+    let report = spooler
+        .dispatch_burst(&labels)
+        .await
+        .expect("burst completes");
     assert_eq!(report.total_labels, 4);
     assert_eq!(report.rfid_read_backs.len(), 3);
-    for ((epc, sequence), tid) in epcs.iter().zip(10u64..).zip([
-        "E280116012345678",
-        "E280116012345679",
-        "E28011601234567A",
-    ]) {
+    for ((epc, sequence), tid) in
+        epcs.iter()
+            .zip(10u64..)
+            .zip(["E280116012345678", "E280116012345679", "E28011601234567A"])
+    {
         let read_back = report
             .rfid_read_backs
             .get(&sequence)

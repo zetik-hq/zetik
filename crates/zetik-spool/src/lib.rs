@@ -39,8 +39,8 @@ pub use snmp::{
 pub use spooler::{
     BurstReport, DEFAULT_HEAD_LIMIT_MM, DEFAULT_TCP_TIMEOUT, DEFAULT_WINDOW_SIZE, FailoverRecord,
     LabelUnit, MAX_WINDOW_SIZE, PoolRole, PrinterConfig, PrinterHealth, PrinterPoolSpooler,
-    PrinterSnapshot, RfidReadBack, SpoolEvent, SpoolEventSubscription, SpoolSubscriptionError, SpoolerConfig,
-    WearAlert,
+    PrinterSnapshot, RfidReadBack, SpoolEvent, SpoolEventSubscription, SpoolSubscriptionError,
+    SpoolerConfig, WearAlert,
 };
 #[doc(inline)]
 pub use transport::{PayloadFormat, TransportKind};

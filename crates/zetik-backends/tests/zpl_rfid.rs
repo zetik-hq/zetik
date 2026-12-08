@@ -6,9 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use zetik_backends::{
-    BackendError, BackendTarget, PrintJobConfig, RfidEncodeJob, compile,
-};
+use zetik_backends::{BackendError, BackendTarget, PrintJobConfig, RfidEncodeJob, compile};
 use zetik_expr::EvalContext;
 use zetik_ir::{Canvas, DocumentId, IrVersion, LabelDocument, MediaType, Orientation};
 use zetik_render::{EmptyAssetResolver, QuantizedLabel, ThermalHeadProfile, prepare_label};
@@ -75,7 +73,10 @@ fn rfid_job_without_read_back_omits_host_verification() {
     };
     let bytes = compile(&blank_label(), BackendTarget::Zpl2, &rfid_config(job)).expect("compile");
     let zpl = String::from_utf8(bytes).expect("ASCII ZPL");
-    assert!(zpl.contains("^RS8,,120,5,N\n"), "expected ^RS with void length: {zpl}");
+    assert!(
+        zpl.contains("^RS8,,120,5,N\n"),
+        "expected ^RS with void length: {zpl}"
+    );
     assert!(zpl.contains("^RFW,H,,,A^FD3174257BF4499602D2000000^FS\n"));
     assert!(!zpl.contains("^RFR"), "no read-back expected: {zpl}");
     assert!(!zpl.contains("^HV"), "no host verification expected: {zpl}");
@@ -91,7 +92,13 @@ fn rfid_job_normalizes_lowercase_epc_hex() {
 
 #[test]
 fn rfid_job_rejects_malformed_epc_hex() {
-    for bad in ["", "ABC", "3174257BF4499602D200000", "ZZ74257BF4499602D2000000", "^XZ^XA"] {
+    for bad in [
+        "",
+        "ABC",
+        "3174257BF4499602D200000",
+        "ZZ74257BF4499602D2000000",
+        "^XZ^XA",
+    ] {
         let err = compile(
             &blank_label(),
             BackendTarget::Zpl2,
