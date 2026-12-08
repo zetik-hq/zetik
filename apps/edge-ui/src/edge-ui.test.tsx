@@ -269,6 +269,52 @@ function createMockClient(
       last_entry_hash: "abcd1234",
       last_sealed_seq_no: 10,
     })),
+    listStationProfiles: vi.fn(async () => []),
+    createStationProfile: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
+    updateStationProfile: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
+    deleteStationProfile: vi.fn(async () => {}),
+    listStationProducts: vi.fn(async () => []),
+    createStationProduct: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
+    updateStationProduct: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
+    deleteStationProduct: vi.fn(async () => {}),
+    listStationWorkOrders: vi.fn(async () => []),
+    createStationWorkOrder: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
+    updateStationWorkOrder: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
+    deleteStationWorkOrder: vi.fn(async () => {}),
+    listStationOperators: vi.fn(async () => []),
+    createStationOperator: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
+    updateStationOperator: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
+    deleteStationOperator: vi.fn(async () => {}),
+    listScales: vi.fn(async () => []),
+    createScale: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
+    updateScale: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
+    deleteScale: vi.fn(async () => {}),
+    tareScale: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
+    zeroScale: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
     subscribeEvents: vi.fn((onEvent, onStateChange) => {
       sseListener = onEvent;
       sseStateListener = onStateChange ?? null;
