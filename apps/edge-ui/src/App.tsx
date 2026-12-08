@@ -4,6 +4,7 @@ import {
   FolderSync,
   KeyRound,
   LogOut,
+  MonitorSmartphone,
   Radio,
   ShieldAlert,
   ShieldCheck,
@@ -29,16 +30,30 @@ import { AssistStartModal } from "./components/AssistStartModal.js";
 import { AuthGate } from "./components/AuthGate.js";
 import { PoolMap, type FailoverFeedItem } from "./components/PoolMap.js";
 import { WatchedFolderMapper } from "./components/WatchedFolderMapper.js";
+import { StationsTab } from "./stations/StationsTab.js";
 import type {
   ApiKeyRecord,
   ApiKeyScope,
   AssistStatusResponse,
   AuthStatusResponse,
+  CreateScaleInput,
+  CreateStationOperatorInput,
   EdgeEvent,
   LedgerVerifyResponse,
   PoolOverview,
   PrinterSnapshot,
+  ScaleWeightSnapshot,
+  ScaleWithHealth,
+  StationOperatorRecord,
+  StationProductRecord,
+  StationProfileRecord,
+  StationWorkOrderView,
   TemplateRecord,
+  UpdateScaleInput,
+  UpdateStationOperatorInput,
+  UpsertStationProductInput,
+  UpsertStationProfileInput,
+  UpsertStationWorkOrderInput,
   WatchedFolderRuleRecord,
 } from "./types.js";
 import { computeWearSummary } from "./wear.js";
@@ -158,6 +173,14 @@ function EdgeCockpitInner({ api }: { api: EdgeApiClient }) {
   const [templates, setTemplates] = useState<TemplateRecord[]>([]);
   const [watchedFolders, setWatchedFolders] = useState<WatchedFolderRuleRecord[]>([]);
   const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>([]);
+  const [stationProfiles, setStationProfiles] = useState<StationProfileRecord[]>([]);
+  const [stationProducts, setStationProducts] = useState<StationProductRecord[]>([]);
+  const [stationWorkOrders, setStationWorkOrders] = useState<StationWorkOrderView[]>([]);
+  const [stationOperators, setStationOperators] = useState<StationOperatorRecord[]>([]);
+  const [scales, setScales] = useState<ScaleWithHealth[]>([]);
+  const [liveScaleReadings, setLiveScaleReadings] = useState<
+    Record<string, ScaleWeightSnapshot>
+  >({});
   const [assistStatus, setAssistStatus] = useState<AssistStatusResponse>(INACTIVE_ASSIST);
   const [ledger, setLedger] = useState<LedgerVerifyResponse | null>(null);
   const [failoverFeed, setFailoverFeed] = useState<FailoverFeedItem[]>([]);
@@ -195,14 +218,44 @@ function EdgeCockpitInner({ api }: { api: EdgeApiClient }) {
     if (ledgerRes.status === "fulfilled") setLedger(ledgerRes.value);
 
     // Admin-scoped resources fail gracefully for `supervise`-only principals.
-    const [wfRes, keysRes, assistRes] = await Promise.allSettled([
+    const [
+      wfRes,
+      keysRes,
+      assistRes,
+      profilesRes,
+      productsRes,
+      workOrdersRes,
+      operatorsRes,
+      scalesRes,
+    ] = await Promise.allSettled([
       api.listWatchedFolders(),
       api.listApiKeys(),
       api.getAssistStatus(),
+      api.listStationProfiles(),
+      api.listStationProducts(),
+      api.listStationWorkOrders(),
+      api.listStationOperators(),
+      api.listScales(),
     ]);
     if (wfRes.status === "fulfilled") setWatchedFolders(wfRes.value);
     if (keysRes.status === "fulfilled") setApiKeys(keysRes.value);
     if (assistRes.status === "fulfilled") setAssistStatus(assistRes.value);
+    if (profilesRes.status === "fulfilled") setStationProfiles(profilesRes.value);
+    if (productsRes.status === "fulfilled") setStationProducts(productsRes.value);
+    if (workOrdersRes.status === "fulfilled") setStationWorkOrders(workOrdersRes.value);
+    if (operatorsRes.status === "fulfilled") setStationOperators(operatorsRes.value);
+    if (scalesRes.status === "fulfilled") {
+      setScales(scalesRes.value);
+      setLiveScaleReadings((prev) => {
+        const next = { ...prev };
+        for (const item of scalesRes.value) {
+          if (item.health.last_reading) {
+            next[item.scale.id] = item.health.last_reading;
+          }
+        }
+        return next;
+      });
+    }
   }, [api]);
 
   useEffect(() => {
@@ -238,6 +291,38 @@ function EdgeCockpitInner({ api }: { api: EdgeApiClient }) {
           }));
         } else if (event.type === "assist_session_ended") {
           setAssistStatus(INACTIVE_ASSIST);
+        } else if (event.type === "scale_weight") {
+          const snapshot: ScaleWeightSnapshot = {
+            scale_id: event.scale_id,
+            weight_mg: event.weight_mg,
+            gross_mg: event.gross_mg,
+            tare_mg: event.tare_mg,
+            net_mg: event.net_mg,
+            unit: event.unit,
+            unit_raw: event.unit_raw,
+            stable: event.stable,
+            status: event.status,
+            timestamp_utc: event.timestamp_utc,
+          };
+          setLiveScaleReadings((prev) => ({
+            ...prev,
+            [snapshot.scale_id]: snapshot,
+          }));
+          setScales((prev) =>
+            prev.map((item) =>
+              item.scale.id === snapshot.scale_id
+                ? {
+                    ...item,
+                    health: {
+                      ...item.health,
+                      connected: snapshot.status !== "DISCONNECTED",
+                      status: snapshot.status,
+                      last_reading: snapshot,
+                    },
+                  }
+                : item,
+            ),
+          );
         }
       },
       (connected) => setSseConnected(connected),
@@ -405,6 +490,126 @@ function EdgeCockpitInner({ api }: { api: EdgeApiClient }) {
     setApiKeys(refreshed);
   };
 
+  const handleCreateStationProfile = async (input: UpsertStationProfileInput) => {
+    const created = await api.createStationProfile(input);
+    setStationProfiles((prev) => [created, ...prev]);
+    return created;
+  };
+
+  const handleUpdateStationProfile = async (
+    id: string,
+    input: UpsertStationProfileInput,
+  ) => {
+    const updated = await api.updateStationProfile(id, input);
+    setStationProfiles((prev) => prev.map((p) => (p.id === id ? updated : p)));
+    return updated;
+  };
+
+  const handleDeleteStationProfile = async (id: string) => {
+    await api.deleteStationProfile(id);
+    setStationProfiles((prev) => prev.filter((p) => p.id !== id));
+  };
+
+  const handleCreateStationProduct = async (input: UpsertStationProductInput) => {
+    const created = await api.createStationProduct(input);
+    setStationProducts((prev) => [created, ...prev]);
+    return created;
+  };
+
+  const handleUpdateStationProduct = async (
+    id: string,
+    input: UpsertStationProductInput,
+  ) => {
+    const updated = await api.updateStationProduct(id, input);
+    setStationProducts((prev) => prev.map((p) => (p.id === id ? updated : p)));
+    return updated;
+  };
+
+  const handleDeleteStationProduct = async (id: string) => {
+    await api.deleteStationProduct(id);
+    setStationProducts((prev) => prev.filter((p) => p.id !== id));
+  };
+
+  const handleCreateStationWorkOrder = async (
+    input: UpsertStationWorkOrderInput,
+  ) => {
+    const created = await api.createStationWorkOrder(input);
+    setStationWorkOrders((prev) => [created, ...prev]);
+    return created;
+  };
+
+  const handleUpdateStationWorkOrder = async (
+    id: string,
+    input: UpsertStationWorkOrderInput,
+  ) => {
+    const updated = await api.updateStationWorkOrder(id, input);
+    setStationWorkOrders((prev) => prev.map((w) => (w.id === id ? updated : w)));
+    return updated;
+  };
+
+  const handleDeleteStationWorkOrder = async (id: string) => {
+    await api.deleteStationWorkOrder(id);
+    setStationWorkOrders((prev) => prev.filter((w) => w.id !== id));
+  };
+
+  const handleCreateStationOperator = async (
+    input: CreateStationOperatorInput,
+  ) => {
+    const created = await api.createStationOperator(input);
+    setStationOperators((prev) => [created, ...prev]);
+    return created;
+  };
+
+  const handleUpdateStationOperator = async (
+    id: string,
+    input: UpdateStationOperatorInput,
+  ) => {
+    const updated = await api.updateStationOperator(id, input);
+    setStationOperators((prev) => prev.map((o) => (o.id === id ? updated : o)));
+    return updated;
+  };
+
+  const handleDeleteStationOperator = async (id: string) => {
+    await api.deleteStationOperator(id);
+    setStationOperators((prev) => prev.filter((o) => o.id !== id));
+  };
+
+  const handleCreateScale = async (input: CreateScaleInput) => {
+    const created = await api.createScale(input);
+    const refreshed = await api.listScales();
+    setScales(refreshed);
+    return created;
+  };
+
+  const handleUpdateScale = async (id: string, input: UpdateScaleInput) => {
+    const updated = await api.updateScale(id, input);
+    const refreshed = await api.listScales();
+    setScales(refreshed);
+    return updated;
+  };
+
+  const handleDeleteScale = async (id: string) => {
+    await api.deleteScale(id);
+    setScales((prev) => prev.filter((s) => s.scale.id !== id));
+    setLiveScaleReadings((prev) =>
+      Object.fromEntries(
+        Object.entries(prev).filter(([scaleId]) => scaleId !== id),
+      ),
+    );
+  };
+
+  const handleTareScale = async (id: string) => {
+    const snapshot = await api.tareScale(id);
+    setLiveScaleReadings((prev) => ({ ...prev, [id]: snapshot }));
+    return snapshot;
+  };
+
+  const handleZeroScale = async (id: string) => {
+    const snapshot = await api.zeroScale(id);
+    setLiveScaleReadings((prev) => ({ ...prev, [id]: snapshot }));
+    return snapshot;
+  };
+
   if (authStatus === null) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[var(--surface-0)] text-xs font-mono text-[var(--text-muted)]">
@@ -529,6 +734,10 @@ function EdgeCockpitInner({ api }: { api: EdgeApiClient }) {
               <FolderSync className="mr-1.5 h-3.5 w-3.5" />
               Watched Folders
             </TabsTrigger>
+            <TabsTrigger value="stations" data-testid="tab-stations">
+              <MonitorSmartphone className="mr-1.5 h-3.5 w-3.5" />
+              Stations
+            </TabsTrigger>
             <TabsTrigger value="api-keys" data-testid="tab-api-keys">
               <KeyRound className="mr-1.5 h-3.5 w-3.5" />
               API Keys
@@ -553,6 +762,36 @@ function EdgeCockpitInner({ api }: { api: EdgeApiClient }) {
               onCreateRule={handleCreateWatchedFolder}
               onToggleRule={handleToggleWatchedFolder}
               onDeleteRule={handleDeleteWatchedFolder}
+            />
+          </TabsContent>
+
+          <TabsContent value="stations">
+            <StationsTab
+              profiles={stationProfiles}
+              products={stationProducts}
+              workOrders={stationWorkOrders}
+              operators={stationOperators}
+              scales={scales}
+              liveScaleReadings={liveScaleReadings}
+              templates={templates}
+              pools={pools}
+              onCreateProfile={handleCreateStationProfile}
+              onUpdateProfile={handleUpdateStationProfile}
+              onDeleteProfile={handleDeleteStationProfile}
+              onCreateProduct={handleCreateStationProduct}
+              onUpdateProduct={handleUpdateStationProduct}
+              onDeleteProduct={handleDeleteStationProduct}
+              onCreateWorkOrder={handleCreateStationWorkOrder}
+              onUpdateWorkOrder={handleUpdateStationWorkOrder}
+              onDeleteWorkOrder={handleDeleteStationWorkOrder}
+              onCreateOperator={handleCreateStationOperator}
+              onUpdateOperator={handleUpdateStationOperator}
+              onDeleteOperator={handleDeleteStationOperator}
+              onCreateScale={handleCreateScale}
+              onUpdateScale={handleUpdateScale}
+              onDeleteScale={handleDeleteScale}
+              onTareScale={handleTareScale}
+              onZeroScale={handleZeroScale}
             />
           </TabsContent>
 
