@@ -27,6 +27,14 @@ pub enum FaultKind {
     Jammed,
     /// Abrupt TCP socket disconnect.
     Disconnect,
+    /// RFID chip present but unresponsive; the label is voided with no read-back.
+    DeadChip,
+    /// RFID write only partially lands; the read-back EPC differs from the write.
+    WeakWrite,
+    /// RFID read-back reports a neighbor tag's EPC instead of the written one.
+    ReadMismatch,
+    /// RFID inlay missing from the label; the label is voided with no read-back.
+    NoTag,
 }
 
 impl FaultKind {
@@ -40,7 +48,20 @@ impl FaultKind {
             Self::Paused => "PAUSED",
             Self::Jammed => "MEDIA JAM",
             Self::Disconnect => "OFFLINE",
+            Self::DeadChip | Self::WeakWrite | Self::ReadMismatch | Self::NoTag => "RFID VOID",
         }
+    }
+
+    /// Returns `true` for per-label RFID encoding faults.
+    ///
+    /// RFID faults void one label at a time and leave the printer healthy:
+    /// they never change `~HS` status, SNMP error state, or the console.
+    #[must_use]
+    pub const fn is_rfid(self) -> bool {
+        matches!(
+            self,
+            Self::DeadChip | Self::WeakWrite | Self::ReadMismatch | Self::NoTag
+        )
     }
 
     /// Parses a fault kind from CLI or HTTP snake-case text.
@@ -55,6 +76,10 @@ impl FaultKind {
             "paused" => Ok(Self::Paused),
             "jammed" | "jam" => Ok(Self::Jammed),
             "disconnect" => Ok(Self::Disconnect),
+            "dead_chip" | "dead-chip" => Ok(Self::DeadChip),
+            "weak_write" | "weak-write" => Ok(Self::WeakWrite),
+            "read_mismatch" | "read-mismatch" => Ok(Self::ReadMismatch),
+            "no_tag" | "no-tag" => Ok(Self::NoTag),
             other => Err(SpoolError::InvalidConfig(format!(
                 "unknown fault kind '{other}'"
             ))),

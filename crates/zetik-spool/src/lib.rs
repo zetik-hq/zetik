@@ -24,7 +24,7 @@ pub use odometer::{
 #[doc(inline)]
 pub use protocol::{FaultKind, HostStatus};
 #[doc(inline)]
-pub use sim_rfid::SimulatedTag;
+pub use sim_rfid::{SimulatedTag, VoidedLabel};
 #[doc(inline)]
 pub use simulator::{
     DEFAULT_SNMP_BIND, DEFAULT_TCP_BIND, VirtualPrinter, VirtualPrinterConfig, VirtualPrinterHandle,

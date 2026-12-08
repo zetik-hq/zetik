@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::protocol::FaultKind;
+
 /// TID prefix of the simulated chip (Impinj class identifier `E2801160`).
 const SIMULATED_TID_PREFIX: &str = "E2801160";
 
@@ -56,6 +58,37 @@ pub(crate) fn simulated_tid(seed: u32, index: usize) -> String {
     format!("{SIMULATED_TID_PREFIX}{:08X}", seed.wrapping_add(offset))
 }
 
+/// Label voided by the simulated RFID encoder because of an injected fault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoidedLabel {
+    /// Zero-based physical label index on the virtual printer.
+    pub label_index: u64,
+    /// RFID fault that voided the label.
+    pub fault: FaultKind,
+}
+
+/// Returns the EPC a faulted chip reports back, or `None` when nothing answers.
+///
+/// A weak write clobbers the last 16-bit word; a read mismatch reports the
+/// neighbor tag whose last nibble differs. Dead chips and missing inlays answer
+/// nothing.
+pub(crate) fn faulted_read_back_epc(fault: FaultKind, epc_hex: &str) -> Option<String> {
+    let split = epc_hex.len().checked_sub(4)?;
+    let (head, last_word) = epc_hex.split_at(split);
+    match fault {
+        FaultKind::WeakWrite => {
+            let clobbered = if last_word == "0000" { "FFFF" } else { "0000" };
+            Some(format!("{head}{clobbered}"))
+        }
+        FaultKind::ReadMismatch => {
+            let (prefix, last) = epc_hex.split_at(epc_hex.len() - 1);
+            let nibble = u8::from_str_radix(last, 16).ok()? ^ 1;
+            Some(format!("{prefix}{nibble:X}"))
+        }
+        _ => None,
+    }
+}
+
 /// Builds the host-bound `^HV` reply for an encoded tag.
 pub(crate) fn read_back_reply(commands: &RfidCommands, tag: &SimulatedTag) -> Vec<u8> {
     let mut reply = String::new();
@@ -93,6 +126,21 @@ mod tests {
                 read_back_tid: false,
             })
         );
+    }
+
+    #[test]
+    fn faulted_read_back_epc_corrupts_or_silences_the_tag() {
+        let epc = "3174257BF4499602D2001234";
+        assert_eq!(
+            faulted_read_back_epc(FaultKind::WeakWrite, epc).as_deref(),
+            Some("3174257BF4499602D2000000")
+        );
+        assert_eq!(
+            faulted_read_back_epc(FaultKind::ReadMismatch, epc).as_deref(),
+            Some("3174257BF4499602D2001235")
+        );
+        assert_eq!(faulted_read_back_epc(FaultKind::DeadChip, epc), None);
+        assert_eq!(faulted_read_back_epc(FaultKind::NoTag, epc), None);
     }
 
     #[test]
