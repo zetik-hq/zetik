@@ -361,7 +361,7 @@ async fn void_log_lists_the_printer_voids_with_job_serial_attempt_and_reason() {
     assert_eq!(log.len(), 1);
     let entry = &log[0];
     assert_eq!(Some(entry.job_id.as_str()), job["job_id"].as_str());
-    assert_eq!(entry.sscc, "006141410000000029");
+    assert_eq!(entry.sscc.as_deref(), Some("006141410000000029"));
     assert_eq!(entry.attempt, 1);
     assert_eq!(entry.reason, "no_read_back");
     assert_eq!(entry.read_back_epc, None);

@@ -247,4 +247,47 @@ test.describe("Zetik Studio E2E (real zetik-wasm Web Worker, 100% air-gap)", () 
 
     airGap.assertZeroExternalRequests();
   });
+
+  test("previews a live SGTIN-96 EPC from the RFID panel and blocks export on a leading-zero serial", async ({
+    context,
+    page,
+  }) => {
+    const airGap = await installAirGapGuard(context);
+
+    await page.goto(STUDIO_ORIGIN);
+    await expect(page.getByTestId("studio-preview-canvas")).toBeVisible();
+
+    // Insert the RFID zone; it enables an SGTIN-96 block bound to the document GTIN.
+    await page.getByTestId("left-panel-tab-components").click();
+    await page.getByTestId("domain-component-rfid_zone").click();
+
+    // The real zetik-wasm worker encodes the EPC live.
+    await expect(page.getByTestId("rfid-epc-hex")).toHaveText(/^30[0-9A-F]{22}$/);
+    await expect(page.getByTestId("rfid-epc-pure-uri")).toHaveText(
+      /^urn:epc:id:sgtin:\d{7}\.\d{6}\.1001$/,
+    );
+    await expect(page.getByTestId("studio-export-button")).toBeEnabled();
+
+    // A serial with a leading zero is rejected inline and blocks export.
+    const serialInput = page.getByTestId("rfid-serial-expr-input");
+    await serialInput.fill('"06789"');
+    await serialInput.press("Enter");
+
+    const epcError = page.getByTestId("rfid-epc-error");
+    await expect(epcError).toBeVisible();
+    await expect(epcError).toHaveAttribute("data-code", "serial_leading_zero");
+    await expect(page.getByTestId("rfid-epc-hex")).toBeHidden();
+    await expect(page.getByTestId("studio-export-button")).toBeDisabled();
+
+    // Restoring a valid serial clears the error and re-enables export.
+    await serialInput.fill('"6789"');
+    await serialInput.press("Enter");
+    await expect(epcError).toBeHidden();
+    await expect(page.getByTestId("rfid-epc-pure-uri")).toHaveText(
+      /^urn:epc:id:sgtin:\d{7}\.\d{6}\.6789$/,
+    );
+    await expect(page.getByTestId("studio-export-button")).toBeEnabled();
+
+    airGap.assertZeroExternalRequests();
+  });
 });

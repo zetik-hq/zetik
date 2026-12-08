@@ -280,8 +280,9 @@ pub struct PrinterVoidLogEntry {
     pub occurred_at: String,
     /// Print job whose label carried the dead tag.
     pub job_id: String,
-    /// SSCC serial the dead tag was meant to carry.
-    pub sscc: String,
+    /// SSCC serial the dead tag was meant to carry, for `sscc_96` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sscc: Option<String>,
     /// Attempt number on this serial (`1` for the first VOID).
     pub attempt: u64,
     /// Failure reason (`no_read_back` or `epc_mismatch`).

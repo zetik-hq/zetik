@@ -99,7 +99,7 @@ fn decode_void_log_entry(
             seq_no: u64::try_from(seq_no).ok()?,
             occurred_at,
             job_id: job_id?,
-            sscc: text("sscc")?,
+            sscc: text("sscc"),
             attempt,
             reason: text("reason")?,
             intended_epc: text("intended_epc")?,

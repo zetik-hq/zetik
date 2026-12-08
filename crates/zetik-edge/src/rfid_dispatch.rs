@@ -76,12 +76,12 @@ pub(crate) async fn dispatch_rfid_job(
         });
     }
 
-    let ssccs = job.allocate_ssccs(ctx.store, ctx.edge_node_id)?;
+    let serials = job.allocate_serials(ctx.store, ctx.edge_node_id)?;
     let mut report = empty_report(ctx.pool_id);
     let mut tags = Vec::with_capacity(job.label_count());
     let mut void_count = 0_u32;
     let mut physical_sequence = 0_u64;
-    for (sequence, sscc) in (0_u64..).zip(ssccs) {
+    for (sequence, sscc) in (0_u64..).zip(serials) {
         let mut attempt = 0_u32;
         loop {
             attempt += 1;
@@ -116,8 +116,11 @@ pub(crate) async fn dispatch_rfid_job(
                     };
                     record_void(ctx, &label, void)?;
                     if attempt >= job.max_consecutive_voids() {
+                        let serial = sscc
+                            .as_deref()
+                            .map_or_else(String::new, |sscc| format!(" on SSCC {sscc}"));
                         return Err(EdgeError::Conflict(format!(
-                            "RFID label {sequence} voided {attempt} times in a row on SSCC {sscc}"
+                            "RFID label {sequence} voided {attempt} times in a row{serial}"
                         )));
                     }
                 }
@@ -161,10 +164,9 @@ fn record_void(
         "physical_sequence".to_owned(),
         CborValue::Unsigned(label.sequence),
     );
-    payload.insert(
-        "sscc".to_owned(),
-        CborValue::Text(void.plan.sscc().to_owned()),
-    );
+    if let Some(sscc) = void.plan.sscc() {
+        payload.insert("sscc".to_owned(), CborValue::Text(sscc.to_owned()));
+    }
     payload.insert(
         "attempt".to_owned(),
         CborValue::Unsigned(u64::from(void.attempt)),
@@ -194,7 +196,7 @@ fn record_void(
         job_id: ctx.job_id.to_owned(),
         pool_id: ctx.pool_id.to_owned(),
         sequence: void.plan.sequence(),
-        sscc: void.plan.sscc().to_owned(),
+        sscc: void.plan.sscc().map(str::to_owned),
         attempt: void.attempt,
         reason: reason.to_owned(),
         intended_epc: void.intended_epc_hex,

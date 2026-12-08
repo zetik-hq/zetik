@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SAMPLE_LABEL_DATA, SAMPLE_LABEL_DOCUMENT } from "@zetik/wasm-client";
+import { createFakeWasmClient } from "@zetik/wasm-client/testing";
 import {
   DOMAIN_COMPONENTS,
   buildDomainComponentInsertion,
@@ -72,6 +73,28 @@ describe("domain-components, master-fragments & erp-variables", () => {
         expect(result.nextDocument.rfid?.scheme).toBe("sgtin_96");
       }
     }
+  });
+
+  it("inserts an RFID zone whose default SGTIN-96 config resolves to a valid EPC", async () => {
+    const client = createFakeWasmClient();
+    const onSample = buildDomainComponentInsertion("rfid_zone", SAMPLE_LABEL_DOCUMENT, SAMPLE_LABEL_DATA);
+    const sampleOutcome = await client.previewRfidEpc(
+      JSON.stringify(onSample.nextDocument),
+      JSON.stringify(onSample.nextSampleData),
+    );
+    expect(sampleOutcome.status).toBe("ok");
+
+    const blank = { ...structuredClone(SAMPLE_LABEL_DOCUMENT), variables: {} };
+    const onBlank = buildDomainComponentInsertion("rfid_zone", blank, {});
+    const blankOutcome = await client.previewRfidEpc(
+      JSON.stringify(onBlank.nextDocument),
+      JSON.stringify(onBlank.nextSampleData),
+    );
+    expect(blankOutcome).toMatchObject({
+      status: "ok",
+      scheme: "sgtin_96",
+      pure_identity_uri: "urn:epc:id:sgtin:3760123.145020.1001",
+    });
   });
 
   it("authors, locks, and inserts Master Fragments preserving real SHA-512 FragmentInclusion and prefixed relative layers", async () => {

@@ -57,9 +57,12 @@ pub use digital_link::{
 #[doc(inline)]
 pub use element::Gs1Element;
 #[doc(inline)]
-pub use epc::{DecodedEpc, Epc96, Sscc96, decode_epc96};
+pub use epc::{
+    DecodedEpc, Epc96, MAX_SGTIN96_SERIAL, RawEpc, Sgtin96, Sscc96, decode_epc96,
+    parse_sgtin96_serial,
+};
 #[doc(inline)]
-pub use error::Gs1Error;
+pub use error::{Gs1Error, SgtinSerialViolation};
 #[doc(inline)]
 pub use optimizer::{EncodedGs1, FNC1_SEPARATOR, Gs1Builder, Gs1Token};
 #[doc(inline)]

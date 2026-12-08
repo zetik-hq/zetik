@@ -235,7 +235,7 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
           setRfidVoids({
             job_id: event.job_id,
             void_count: event.void_count,
-            sscc: event.sscc,
+            sscc: event.sscc ?? null,
             reason: event.reason,
           });
           audio.playAlertTone();

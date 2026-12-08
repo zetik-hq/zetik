@@ -125,8 +125,9 @@ pub enum EdgeEvent {
         pool_id: String,
         /// Zero-based logical label sequence whose tag was voided.
         sequence: u64,
-        /// 18-digit SSCC that the next tag re-uses.
-        sscc: String,
+        /// 18-digit SSCC that the next tag re-uses, for `sscc_96` labels only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sscc: Option<String>,
         /// One-based write attempt for this serial.
         attempt: u32,
         /// Void reason: `no_read_back` or `epc_mismatch`.
