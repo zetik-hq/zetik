@@ -4,6 +4,8 @@ import initWasm, {
   audit_gs1_and_dpi,
   audit_gs1_string,
   compile_to_printer_lang,
+  decode_epc,
+  preview_rfid_epc,
   render_preview_rgba,
 } from "../pkg/zetik_wasm.js";
 import type { WorkerRequest, WorkerResponse, ZetikWasmModule } from "./types.js";
@@ -20,6 +22,8 @@ function ensureWasm(): Promise<ZetikWasmModule> {
       audit_gs1_and_dpi,
       audit_gs1_string,
       compile_to_printer_lang,
+      preview_rfid_epc,
+      decode_epc,
     }));
   }
   return wasmReady;
