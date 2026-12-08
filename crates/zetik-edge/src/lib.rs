@@ -4,6 +4,7 @@
 
 pub mod assist;
 pub mod auth;
+pub mod auto_print;
 pub mod cbor;
 pub mod clock;
 pub mod cloud_tunnel;
@@ -11,6 +12,8 @@ pub mod entitlement;
 pub mod error;
 pub mod events;
 pub mod ledger;
+pub mod match_verify;
+mod match_verify_routes;
 pub mod migrations;
 pub mod models;
 pub mod mqtt;
@@ -19,6 +22,10 @@ pub mod render_pipeline;
 pub mod scale;
 pub mod server;
 pub mod sscc;
+pub mod station;
+pub mod station_reprint;
+mod station_routes;
+mod station_store;
 pub mod store;
 mod store_ops;
 mod ui_assets;
@@ -34,7 +41,16 @@ pub use assist::{
 #[doc(inline)]
 pub use auth::{
     ADMIN_SESSION_COOKIE_NAME, API_KEY_PREFIX, ApiKeyCache, ApiKeyScope, AuthPrincipal,
-    CachedApiKey, DEFAULT_ADMIN_SESSION_TTL_MS,
+    CachedApiKey, DEFAULT_ADMIN_SESSION_TTL_MS, DEFAULT_STATION_SESSION_TTL_MS,
+    STATION_SESSION_COOKIE_NAME,
+};
+#[doc(inline)]
+pub use auto_print::{
+    AutoPrintAction, AutoPrintConfig, AutoPrintPhase, AutoPrintStateMachine, AutoPrintStep,
+    DEFAULT_AUTO_PRINT_DEBOUNCE_MS, DEFAULT_AUTO_PRINT_MIN_WEIGHT_MG,
+    DEFAULT_AUTO_PRINT_ZERO_RETURN_MG, DEFAULT_GS1_310N_DECIMALS, Gs1Weight310n,
+    MAX_GS1_310N_DECIMALS, WeightToleranceBounds, format_gs1_310n, format_mg_as_grams,
+    format_mg_as_kg, inject_scale_weight_variables,
 };
 #[doc(inline)]
 pub use cbor::{CborValue, decode_deterministic_cbor, encode_deterministic_cbor};
@@ -50,12 +66,19 @@ pub use entitlement::{CommunityEntitlementProvider, EdgeCapability, EntitlementP
 #[doc(inline)]
 pub use error::EdgeError;
 #[doc(inline)]
-pub use events::{EdgeEvent, OdometerEvent, PoolStateEvent};
+pub use events::{AutoPrintTriggeredEvent, EdgeEvent, OdometerEvent, PoolStateEvent};
 #[doc(inline)]
 pub use ledger::{
-    DEFAULT_SEAL_EVERY_ENTRIES, DEFAULT_SEAL_INTERVAL_MS, LedgerEntry, LedgerEventInput,
-    LedgerSeal, LedgerVerificationReport, SEAL_CHECKPOINT_EVENT_TYPE,
+    DEFAULT_SEAL_EVERY_ENTRIES, DEFAULT_SEAL_INTERVAL_MS, LABEL_REPRINTED_EVENT_TYPE, LedgerEntry,
+    LedgerEventInput, LedgerSeal, LedgerVerificationReport, SEAL_CHECKPOINT_EVENT_TYPE,
     SUPPORT_ASSIST_ACTION_EVENT_TYPE, SealReason,
+};
+#[doc(inline)]
+pub use match_verify::{
+    MATCH_VERIFY_FAILED_EVENT_TYPE, MATCH_VERIFY_UNLOCKED_EVENT_TYPE, MatchVerifyClearedEvent,
+    MatchVerifyConfig, MatchVerifyLockInfo, MatchVerifyLockedEvent, MatchVerifyPhase,
+    MatchVerifyScanRequest, MatchVerifyScanResponse, MatchVerifyStatus, MatchVerifyUnlockRequest,
+    MatchVerifyUnlockResponse, evaluate_match_verify_scan, format_expected_payload,
 };
 #[doc(inline)]
 pub use migrations::{MIGRATIONS, Migration, check_pg17_ddl_parity, expected_schema_tables};
@@ -90,7 +113,12 @@ pub use render_pipeline::{
 };
 #[doc(inline)]
 pub use scale::{
-    SCALE_WEIGHT_UNIT, ScaleWeightSnapshot, VirtualScaleReading, read_virtual_scale_weight,
+    CreateScaleInput, DEFAULT_SCALE_BAUD_RATE, DEFAULT_SCALE_DATA_BITS,
+    DEFAULT_SCALE_POLL_INTERVAL_MS, DEFAULT_SCALE_STOP_BITS, EdgeScaleRecord, ParsedScaleFrame,
+    SCALE_WEIGHT_UNIT, ScaleCommand, ScaleHealthDiagnostic, ScaleProtocol, ScaleStatus,
+    ScaleTransportType, ScaleWeightSnapshot, ScaleWithHealth, SerialParity, UpdateScaleInput,
+    VirtualScaleReading, encode_poll_command, encode_scale_command, parse_decimal_to_mg,
+    parse_scale_frame, read_virtual_scale_weight, validate_scale_id,
 };
 #[doc(inline)]
 pub use server::{
@@ -102,6 +130,20 @@ pub use server::{
 pub use sscc::{
     DEFAULT_SSCC_COMPANY_PREFIX, DEFAULT_SSCC_LEASE_BLOCK_SIZE, DEFAULT_SSCC_POOL_ID,
     MAX_SSCC_ALLOCATE_QUANTITY, SsccAllocateRequest, SsccAllocateResponse, validate_caller_sscc,
+};
+#[doc(inline)]
+pub use station::{
+    CreateStationOperatorInput, DEFAULT_REPRINT_REASONS, MAX_STATION_PHOTO_BYTES,
+    StationKioskSummary, StationOperatorPublic, StationOperatorRecord, StationOperatorRole,
+    StationPhotoAsset, StationProductRecord, StationProfileRecord, StationStateSnapshot,
+    StationWorkOrderRecord, StationWorkOrderStatus, StationWorkOrderView,
+    UpdateStationOperatorInput, UpsertStationProductInput, UpsertStationProfileInput,
+    UpsertStationWorkOrderInput,
+};
+#[doc(inline)]
+pub use station_reprint::{
+    ControlledReprintRequest, ControlledReprintResponse, StationPrintJobRecord,
+    StationPrintJobSummary,
 };
 #[doc(inline)]
 pub use store::{EdgeStore, EdgeStoreConfig};

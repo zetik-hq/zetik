@@ -1,0 +1,487 @@
+export type StationOperatorRole = "OPERATOR" | "OPERATOR_REPRINT" | "SUPERVISOR";
+
+export interface StationOperatorPublic {
+  id: string;
+  display_name: string;
+  role: StationOperatorRole;
+}
+
+export interface StationProductRecord {
+  id: string;
+  sku: string;
+  gtin: string;
+  name: string;
+  min_target_mg: number | null;
+  max_target_mg: number | null;
+  photo_mime: string | null;
+  photo_url: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StationWorkOrderView {
+  id: string;
+  of_number: string;
+  product_id: string;
+  locked_lot: string;
+  target_quantity: number;
+  printed_quantity: number;
+  status: "QUEUED" | "ACTIVE" | "COMPLETED" | "CANCELLED";
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  product: StationProductRecord;
+}
+
+export interface StationKioskSummary {
+  id: string;
+  name: string;
+  template_id: string;
+  pool_id: string;
+  scale_id: string | null;
+}
+
+export type MatchVerifyPhase = "PRE_PRINT" | "POST_PRINT";
+
+export interface MatchVerifyLockInfo {
+  phase: MatchVerifyPhase;
+  expected: string;
+  scanned: string;
+  reason: string;
+  operator_id: string | null;
+  work_order_id: string | null;
+  locked_at: string;
+  ledger_ref: string | null;
+}
+
+export interface MatchVerifyStatus {
+  pre_print_enabled: boolean;
+  post_print_enabled: boolean;
+  pre_print_verified: boolean;
+  post_print_pending: boolean;
+  post_print_job_id: string | null;
+  locked: boolean;
+  lock_info: MatchVerifyLockInfo | null;
+}
+
+export interface MatchVerifyLockedEvent {
+  station_id: string;
+  phase: MatchVerifyPhase;
+  expected: string;
+  scanned: string;
+  reason: string;
+  operator_id: string | null;
+  work_order_id: string | null;
+  locked_at: string;
+  ledger_ref: string | null;
+}
+
+export interface MatchVerifyClearedEvent {
+  station_id: string;
+  supervisor_id: string;
+  supervisor_name: string;
+  cleared_at: string;
+  ledger_ref: string;
+}
+
+export interface MatchVerifyScanResponse {
+  matched: boolean;
+  locked: boolean;
+  phase: MatchVerifyPhase;
+  expected: string;
+  scanned: string;
+  message: string;
+  ledger_ref: string | null;
+  station_state: StationStateSnapshot;
+}
+
+export interface MatchVerifyUnlockResponse {
+  unlocked: boolean;
+  supervisor: StationOperatorPublic;
+  ledger_ref: string;
+  station_state: StationStateSnapshot;
+}
+
+export type ScaleStatus = "OK" | "MOTION" | "OVERLOAD" | "UNDERLOAD" | "DISCONNECTED";
+
+export type AutoPrintPhase =
+  | "IDLE"
+  | "WEIGHING"
+  | "STABLE_PENDING"
+  | "PRINTED"
+  | "WAIT_ZERO_RETURN"
+  | "OUT_OF_TOLERANCE"
+  | "SCALE_FAULT";
+
+export interface ScaleWeightSnapshot {
+  scale_id: string;
+  weight_mg: number;
+  gross_mg: number;
+  tare_mg: number;
+  net_mg: number;
+  unit: string;
+  unit_raw: string;
+  stable: boolean;
+  status: ScaleStatus;
+  timestamp_utc: string;
+}
+
+export interface AutoPrintTriggeredEvent {
+  station_id: string;
+  scale_id: string;
+  job_id: string;
+  cycle_id: number;
+  weight_net_mg: number;
+  weight_tare_mg: number;
+  weight_gross_mg: number;
+  gs1_310n_ai: string;
+  gs1_310n_value: string;
+  ledger_ref: string | null;
+  triggered_at: string;
+}
+
+export interface StationStateSnapshot {
+  station_id: string;
+  station_name: string;
+  template_id: string;
+  pool_id: string;
+  scale_id: string | null;
+  active_operator: StationOperatorPublic | null;
+  active_work_order: StationWorkOrderView | null;
+  auto_print_enabled: boolean;
+  allow_remote_tare_zero?: boolean;
+  weighing_phase?: AutoPrintPhase;
+  weighing_alert?: string | null;
+  last_weight?: ScaleWeightSnapshot | null;
+  match_verify_locked: boolean;
+  match_verify?: MatchVerifyStatus;
+  last_job_id: string | null;
+  visible_fields?: string[];
+  updated_at: string;
+}
+
+export interface StationPreviewResponse {
+  template_commit_id: string;
+  dpi: number;
+  width_px: number;
+  height_px: number;
+  png_base64: string;
+  diagnostics: Array<{
+    code: string;
+    severity: string;
+    message: string;
+  }>;
+}
+
+export interface StationPrintResponse {
+  job_id: string;
+  status: string;
+  deduplicated: boolean;
+  total_labels: number;
+  ledger_ref: string | null;
+}
+
+export interface StationProfileRecord {
+  id: string;
+  name: string;
+  template_id: string;
+  pool_id: string;
+  scale_id: string | null;
+  auto_print_config: Record<string, unknown>;
+  match_verify_config: Record<string, unknown>;
+  allow_remote_tare_zero: boolean;
+  reprint_reasons: string[];
+  max_reprints_per_job: number | null;
+  visible_fields: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StationPrintJobSummary {
+  job_id: string;
+  station_id: string;
+  pool_id: string;
+  template_commit_id: string | null;
+  quantity: number;
+  work_order_id: string | null;
+  of_number: string | null;
+  sku: string | null;
+  locked_lot: string | null;
+  sscc: string | null;
+  operator_id: string | null;
+  reprint_count: number;
+  max_reprints_per_job: number | null;
+  created_at: string;
+}
+
+export interface ControlledReprintRequest {
+  original_job_id: string;
+  reason: string;
+  note?: string;
+  supervisor_badge?: string;
+  supervisor_pin?: string;
+  supervisor_operator_id?: string;
+  idempotency_key?: string;
+}
+
+export interface ControlledReprintResponse {
+  job_id: string;
+  original_job_id: string;
+  status: string;
+  deduplicated: boolean;
+  total_labels: number;
+  reprint_count: number;
+  max_reprints_per_job: number | null;
+  reprint_reason: string;
+  reprint_note?: string;
+  reprint_operator: string;
+  approver_operator?: string;
+  ledger_ref: string | null;
+}
+
+export interface StationSseHandlers {
+  onStationState: (snapshot: StationStateSnapshot) => void;
+  onMatchVerifyLocked?: (event: MatchVerifyLockedEvent) => void;
+  onMatchVerifyCleared?: (event: MatchVerifyClearedEvent) => void;
+  onScaleWeight?: (snapshot: ScaleWeightSnapshot) => void;
+  onAutoPrintTriggered?: (event: AutoPrintTriggeredEvent) => void;
+  onConnectionChange: (connected: boolean) => void;
+}
+
+export interface StationApiClient {
+  listKiosks(): Promise<StationKioskSummary[]>;
+  getProfile(stationId: string): Promise<StationProfileRecord>;
+  getState(stationId: string): Promise<StationStateSnapshot>;
+  login(
+    stationId: string,
+    credentials: { badge?: string; pin?: string; operator_id?: string },
+  ): Promise<StationStateSnapshot>;
+  logout(stationId: string): Promise<StationStateSnapshot>;
+  listWorkOrders(): Promise<StationWorkOrderView[]>;
+  listProducts(): Promise<StationProductRecord[]>;
+  selectWorkOrder(
+    stationId: string,
+    selector: { work_order_id?: string; of_number?: string; product_id?: string },
+  ): Promise<StationStateSnapshot>;
+  renderPreview(stationId: string, variables?: Record<string, unknown>): Promise<StationPreviewResponse>;
+  printManual(
+    stationId: string,
+    payload: { quantity: number; variables?: Record<string, unknown> },
+  ): Promise<StationPrintResponse>;
+  setAutoPrint?(stationId: string, enabled: boolean): Promise<StationStateSnapshot>;
+  scaleTare?(stationId: string): Promise<ScaleWeightSnapshot>;
+  scaleZero?(stationId: string): Promise<ScaleWeightSnapshot>;
+  listRecentJobs(stationId: string, limit?: number): Promise<StationPrintJobSummary[]>;
+  reprintJob(
+    stationId: string,
+    payload: ControlledReprintRequest,
+  ): Promise<ControlledReprintResponse>;
+  verifyMatchScan?: (
+    stationId: string,
+    payload: { payload: string; phase?: MatchVerifyPhase },
+  ) => Promise<MatchVerifyScanResponse>;
+  unlockMatchVerify?: (
+    stationId: string,
+    credentials: { badge?: string; pin?: string; operator_id?: string; note?: string },
+  ) => Promise<MatchVerifyUnlockResponse>;
+  subscribeEvents(handlers: StationSseHandlers): () => void;
+}
+
+async function parseJsonOrThrow<T>(response: Response): Promise<T> {
+  if (!response.ok) {
+    let message = `HTTP ${response.status}`;
+    try {
+      const errBody = (await response.json()) as { message?: string; error?: string };
+      message = errBody.message ?? errBody.error ?? message;
+    } catch {
+      // keep status fallback
+    }
+    throw new Error(message);
+  }
+  return (await response.json()) as T;
+}
+
+export function createHttpStationApiClient(baseUrl = ""): StationApiClient {
+  const request = async <T>(path: string, init?: RequestInit): Promise<T> => {
+    const res = await fetch(`${baseUrl}${path}`, {
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        ...(init?.headers ?? {}),
+      },
+      ...init,
+    });
+    return parseJsonOrThrow<T>(res);
+  };
+
+  return {
+    listKiosks: () => request<StationKioskSummary[]>("/api/v1/stations/kiosk"),
+    getProfile: (stationId) =>
+      request<StationProfileRecord>(`/api/v1/stations/${encodeURIComponent(stationId)}`),
+    getState: (stationId) =>
+      request<StationStateSnapshot>(`/api/v1/stations/${encodeURIComponent(stationId)}/state`),
+    login: (stationId, credentials) =>
+      request<StationStateSnapshot>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/auth/login`,
+        {
+          method: "POST",
+          body: JSON.stringify(credentials),
+        },
+      ),
+    logout: (stationId) =>
+      request<StationStateSnapshot>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/auth/logout`,
+        {
+          method: "POST",
+          body: JSON.stringify({}),
+        },
+      ),
+    listWorkOrders: () => request<StationWorkOrderView[]>("/api/v1/station-work-orders"),
+    listProducts: () => request<StationProductRecord[]>("/api/v1/station-products"),
+    selectWorkOrder: (stationId, selector) =>
+      request<StationStateSnapshot>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/select-work-order`,
+        {
+          method: "POST",
+          body: JSON.stringify(selector),
+        },
+      ),
+    renderPreview: (stationId, variables) =>
+      request<StationPreviewResponse>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/preview`,
+        {
+          method: "POST",
+          body: JSON.stringify(variables ? { variables } : {}),
+        },
+      ),
+    printManual: (stationId, payload) =>
+      request<StationPrintResponse>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/print`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
+      ),
+    setAutoPrint: (stationId, enabled) =>
+      request<StationStateSnapshot>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/auto-print`,
+        {
+          method: "POST",
+          body: JSON.stringify({ enabled }),
+        },
+      ),
+    scaleTare: (stationId) =>
+      request<ScaleWeightSnapshot>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/scale/tare`,
+        {
+          method: "POST",
+          body: JSON.stringify({}),
+        },
+      ),
+    scaleZero: (stationId) =>
+      request<ScaleWeightSnapshot>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/scale/zero`,
+        {
+          method: "POST",
+          body: JSON.stringify({}),
+        },
+      ),
+    listRecentJobs: (stationId, limit = 20) =>
+      request<StationPrintJobSummary[]>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/jobs?limit=${encodeURIComponent(String(limit))}`,
+      ),
+    reprintJob: (stationId, payload) =>
+      request<ControlledReprintResponse>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/reprint`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
+      ),
+    verifyMatchScan: (stationId, payload) =>
+      request<MatchVerifyScanResponse>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/match-verify/scan`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
+      ),
+    unlockMatchVerify: (stationId, credentials) =>
+      request<MatchVerifyUnlockResponse>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/match-verify/unlock`,
+        {
+          method: "POST",
+          body: JSON.stringify(credentials),
+        },
+      ),
+    subscribeEvents: (handlers) => {
+      if (typeof EventSource === "undefined") {
+        handlers.onConnectionChange(false);
+        return () => {};
+      }
+      const source = new EventSource(`${baseUrl}/api/v1/events`, { withCredentials: true });
+      source.onopen = () => {
+        handlers.onConnectionChange(true);
+      };
+      source.onerror = () => {
+        handlers.onConnectionChange(false);
+      };
+      source.addEventListener("station_state", (event) => {
+        try {
+          const parsed = JSON.parse((event as MessageEvent<string>).data) as StationStateSnapshot & {
+            type?: string;
+          };
+          handlers.onStationState(parsed);
+        } catch {
+          // ignore malformed event payload
+        }
+      });
+      source.addEventListener("match_verify_locked", (event) => {
+        try {
+          const parsed = JSON.parse((event as MessageEvent<string>).data) as MatchVerifyLockedEvent;
+          handlers.onMatchVerifyLocked?.(parsed);
+        } catch {
+          // ignore malformed event payload
+        }
+      });
+      source.addEventListener("match_verify_cleared", (event) => {
+        try {
+          const parsed = JSON.parse((event as MessageEvent<string>).data) as MatchVerifyClearedEvent;
+          handlers.onMatchVerifyCleared?.(parsed);
+        } catch {
+          // ignore malformed event payload
+        }
+      });
+      source.addEventListener("scale_weight", (event) => {
+        if (!handlers.onScaleWeight) {
+          return;
+        }
+        try {
+          const parsed = JSON.parse((event as MessageEvent<string>).data) as ScaleWeightSnapshot & {
+            type?: string;
+          };
+          handlers.onScaleWeight(parsed);
+        } catch {
+          // ignore malformed event payload
+        }
+      });
+      source.addEventListener("auto_print_triggered", (event) => {
+        if (!handlers.onAutoPrintTriggered) {
+          return;
+        }
+        try {
+          const parsed = JSON.parse(
+            (event as MessageEvent<string>).data,
+          ) as AutoPrintTriggeredEvent & { type?: string };
+          handlers.onAutoPrintTriggered(parsed);
+        } catch {
+          // ignore malformed event payload
+        }
+      });
+      return () => {
+        source.close();
+      };
+    },
+  };
+}

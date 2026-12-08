@@ -68,6 +68,7 @@ roxmltree = { version = "0.20.0", default-features = false }
 rumqttc = { version = "0.25.1", default-features = false }
 rusqlite = { version = "0.43.0", default-features = false }
 rust-embed = { version = "8.7.2", default-features = false }
+rustix = { version = "1.1.6", default-features = false }
 rustls = { version = "0.23.48", default-features = false }
 rustls-pki-types = { version = "1.14.0", default-features = false }
 rustls-pure = { version = "0.15.6", default-features = false }

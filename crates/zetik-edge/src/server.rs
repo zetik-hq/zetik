@@ -41,9 +41,10 @@ use crate::assist::{
 };
 use crate::auth::{
     ApiKeyCache, ApiKeyScope, AuthPrincipal, DEFAULT_ADMIN_SESSION_TTL_MS, encode_hex,
-    extract_session_cookie, format_session_clear_cookie, format_session_set_cookie, generate_id,
-    hash_api_key, hash_domain_32,
+    extract_session_cookie, extract_station_session_cookie, format_session_clear_cookie,
+    format_session_set_cookie, generate_id, hash_api_key, hash_domain_32,
 };
+use crate::auto_print::{AutoPrintConfig, AutoPrintCoordinatorHandle};
 use crate::cbor::{CborValue, decode_deterministic_cbor, encode_deterministic_cbor};
 use crate::clock::{Clock, format_unix_ms_rfc3339};
 use crate::cloud_tunnel::{
@@ -51,7 +52,7 @@ use crate::cloud_tunnel::{
 };
 use crate::error::EdgeError;
 use crate::events::{EdgeEvent, OdometerEvent, PoolStateEvent};
-use crate::ledger::{LedgerEventInput, SealReason};
+use crate::ledger::{LABEL_REPRINTED_EVENT_TYPE, LedgerEventInput, SealReason};
 use crate::models::{
     AdminUserRecord, ApiKeyRecord, CreatePrinterEndpointInput, CreatePrinterPoolInput,
     CreateTemplateCommitInput, CreateTemplateInput, CreateWatchedFolderRuleInput,
@@ -68,8 +69,15 @@ use crate::render_pipeline::{
     PreviewResponse, TemplateSchemaResponse, compile_label_stream, decode_label_document,
     extract_template_schema, render_preview,
 };
-use crate::scale::{ScaleWeightSnapshot, VirtualScaleReading, read_virtual_scale_weight};
+use crate::scale::manager::ScaleManager;
+use crate::scale::{
+    CreateScaleInput, EdgeScaleRecord, ScaleCommand, ScaleHealthDiagnostic, ScaleWeightSnapshot,
+    ScaleWithHealth, UpdateScaleInput, VirtualScaleReading, read_virtual_scale_weight,
+    validate_scale_id,
+};
 use crate::sscc::{SsccAllocateRequest, SsccAllocateResponse};
+use crate::station::{StationSessionManager, StationStateSnapshot};
+use crate::station_routes::with_station_routes;
 use crate::store::EdgeStore;
 use crate::ui_assets::serve_spa_fallback;
 use crate::watched_folder::{
@@ -202,8 +210,10 @@ struct EdgeServerInner {
     active_assist: Mutex<Option<ActiveAssistSession>>,
     watched_folder_reload: RwLock<Option<mpsc::Sender<()>>>,
     mqtt_bridges: Mutex<BTreeMap<String, MqttBridgeHandle>>,
+    scale_manager: ScaleManager,
     allowed_origins: RwLock<BTreeSet<String>>,
     cloud_tunnel_status: Arc<std::sync::Mutex<CloudTunnelStatus>>,
+    station_manager: StationSessionManager,
 }
 
 impl std::fmt::Debug for EdgeServer {
@@ -223,6 +233,7 @@ pub struct EdgeServerHandle {
     watched_folder_handle: Option<WatchedFolderHandle>,
     webhook_handle: Option<WebhookDispatcherHandle>,
     cloud_tunnel_handle: Option<CloudTunnelHandle>,
+    auto_print_handle: Option<AutoPrintCoordinatorHandle>,
     server: EdgeServer,
 }
 
@@ -238,6 +249,10 @@ impl EdgeServerHandle {
         if let Some(tunnel) = self.cloud_tunnel_handle.take() {
             tunnel.shutdown().await;
         }
+        if let Some(ap) = self.auto_print_handle.take() {
+            ap.shutdown().await;
+        }
+        self.server.shutdown_scales().await;
         self.server.shutdown_mqtt_bridges().await;
         if let Some(wh) = self.webhook_handle.take() {
             wh.shutdown().await;
@@ -264,6 +279,11 @@ impl EdgeServer {
         config: EdgeServerConfig,
     ) -> Result<Self, EdgeError> {
         let (events_tx, _) = broadcast::channel(SSE_CHANNEL_CAPACITY);
+        let scale_manager = ScaleManager::new(
+            Arc::clone(&clock),
+            events_tx.clone(),
+            config.virtual_scales.clone(),
+        );
         let initial_origins = store.list_allowed_odoo_origins()?;
         let server = Self {
             inner: Arc::new(EdgeServerInner {
@@ -276,8 +296,10 @@ impl EdgeServer {
                 active_assist: Mutex::new(None),
                 watched_folder_reload: RwLock::new(None),
                 mqtt_bridges: Mutex::new(BTreeMap::new()),
+                scale_manager,
                 allowed_origins: RwLock::new(initial_origins),
                 cloud_tunnel_status: Arc::new(std::sync::Mutex::new(CloudTunnelStatus::default())),
+                station_manager: StationSessionManager::new(),
             }),
         };
         server.hydrate_existing_pools_sync()?;
@@ -287,6 +309,215 @@ impl EdgeServer {
     /// Broadcasts an operational [`EdgeEvent`] to SSE subscribers and outbound webhooks.
     pub fn publish_event(&self, event: EdgeEvent) {
         let _ = self.inner.events_tx.send(event);
+    }
+
+    pub(crate) fn station_manager(&self) -> &StationSessionManager {
+        &self.inner.station_manager
+    }
+
+    pub(crate) fn authenticate_request(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<AuthPrincipal, EdgeError> {
+        self.authenticate(headers)
+    }
+
+    pub(crate) fn build_station_state_snapshot(
+        &self,
+        station_id: &str,
+    ) -> Result<StationStateSnapshot, EdgeError> {
+        let Some(profile) = self.inner.store.get_station_profile(station_id)? else {
+            return Err(EdgeError::NotFound(format!(
+                "station `{station_id}` not found"
+            )));
+        };
+        let runtime = self.inner.station_manager.get_runtime(station_id);
+        let active_work_order = if let Some(ref wo_id) = runtime.active_work_order_id {
+            self.inner.store.get_station_work_order(wo_id)?
+        } else {
+            None
+        };
+        let updated_at = if runtime.updated_at.is_empty() {
+            profile.updated_at.clone()
+        } else {
+            runtime.updated_at
+        };
+        let mv_config =
+            crate::match_verify::MatchVerifyConfig::from_profile_json(&profile.match_verify_config);
+        let match_verify = crate::match_verify::MatchVerifyStatus {
+            pre_print_enabled: mv_config.pre_print_enabled,
+            post_print_enabled: mv_config.post_print_enabled,
+            pre_print_verified: runtime.pre_print_verified,
+            post_print_pending: runtime.post_print_pending,
+            post_print_job_id: runtime
+                .post_print_expected
+                .as_ref()
+                .map(|exp| exp.job_id.clone()),
+            locked: runtime.match_verify_locked,
+            lock_info: runtime.match_verify_lock_info,
+        };
+        let auto_print_cfg = AutoPrintConfig::from_json_value(&profile.auto_print_config);
+        let auto_print_enabled = runtime.auto_print_enabled.unwrap_or(auto_print_cfg.enabled);
+        Ok(StationStateSnapshot {
+            station_id: profile.id,
+            station_name: profile.name,
+            template_id: profile.template_id,
+            pool_id: profile.pool_id,
+            scale_id: profile.scale_id,
+            active_operator: runtime.active_operator,
+            active_work_order,
+            auto_print_enabled,
+            allow_remote_tare_zero: profile.allow_remote_tare_zero,
+            weighing_phase: runtime.weighing_phase,
+            weighing_alert: runtime.weighing_alert,
+            last_weight: runtime.last_weight,
+            match_verify_locked: runtime.match_verify_locked,
+            match_verify,
+            last_job_id: runtime.last_job_id,
+            visible_fields: profile.visible_fields,
+            updated_at,
+        })
+    }
+
+    /// Validates that Match & Verify gates allow printing on `station_id`.
+    ///
+    /// Shared by manual print and Auto-Print on Stable Weight so both paths enforce
+    /// mismatch locks, Pre-Print verification, and pending Post-Print checks identically.
+    pub(crate) fn check_match_verify_print_gate(&self, station_id: &str) -> Result<(), EdgeError> {
+        let Some(profile) = self.inner.store.get_station_profile(station_id)? else {
+            return Err(EdgeError::NotFound(format!(
+                "station `{station_id}` not found"
+            )));
+        };
+        let runtime = self.inner.station_manager.get_runtime(station_id);
+        if runtime.match_verify_locked {
+            return Err(EdgeError::Conflict(
+                "station is locked by Match & Verify until supervisor unlock".to_owned(),
+            ));
+        }
+        let mv_config =
+            crate::match_verify::MatchVerifyConfig::from_profile_json(&profile.match_verify_config);
+        if mv_config.pre_print_enabled && !runtime.pre_print_verified {
+            return Err(EdgeError::Conflict(
+                "Pre-Print Match & Verify scan required before printing".to_owned(),
+            ));
+        }
+        if mv_config.post_print_enabled && runtime.post_print_pending {
+            return Err(EdgeError::Conflict(
+                "Post-Print Match & Verify scan required for previous job before printing"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Returns the latest live weight snapshot from a managed scale driver, if active.
+    pub(crate) async fn latest_scale_snapshot(
+        &self,
+        scale_id: &str,
+    ) -> Option<ScaleWeightSnapshot> {
+        self.inner.scale_manager.latest_snapshot(scale_id).await
+    }
+
+    fn prepare_station_labels(
+        &self,
+        params: &StationDispatchParams,
+        idempotency_extra: &str,
+    ) -> Result<(String, [u8; 32], Vec<LabelUnit>), EdgeError> {
+        let (vars_sha512_hex, payload_hash) = compute_idempotency_hashes(
+            params.template_commit_id.as_deref(),
+            &params.pool_id,
+            &params.variables,
+            idempotency_extra.as_bytes(),
+        )?;
+        let pool_dpi = resolve_pool_dpi(self, &params.pool_id);
+        let compiled_doc = load_compiled_template_doc(self, params.template_commit_id.as_deref())?;
+        let mut labels = Vec::with_capacity(usize::try_from(params.quantity).unwrap_or(1));
+        for idx in 0..u64::from(params.quantity) {
+            labels.push(build_label_unit(
+                compiled_doc.as_ref(),
+                params.template_commit_id.as_deref(),
+                idx,
+                &params.variables,
+                None,
+                PayloadFormat::Zpl2,
+                pool_dpi,
+                DEFAULT_LABEL_HEIGHT_UM,
+                DEFAULT_LABEL_GAP_UM,
+            )?);
+        }
+        Ok((vars_sha512_hex, payload_hash, labels))
+    }
+
+    pub(crate) async fn dispatch_station_print_with_scale(
+        &self,
+        actor_id: &str,
+        params: StationDispatchParams,
+        scale_meta: Option<ScaleLedgerMetadata>,
+    ) -> Result<(StatusCode, PrintJobResponse), EdgeError> {
+        let extra = format!(
+            "station|{}|{DEFAULT_LABEL_HEIGHT_UM}|{DEFAULT_LABEL_GAP_UM}",
+            params.quantity
+        );
+        let (vars_sha512_hex, payload_hash, labels) =
+            self.prepare_station_labels(&params, &extra)?;
+        dispatch_reserved_print_with_source(
+            self,
+            actor_id,
+            "UI",
+            params.idempotency_key,
+            payload_hash,
+            vars_sha512_hex,
+            params.template_commit_id,
+            params.pool_id,
+            params.quantity,
+            labels,
+            ReprintMetadata {
+                scale: scale_meta,
+                ..ReprintMetadata::default()
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn dispatch_station_reprint(
+        &self,
+        principal: &AuthPrincipal,
+        params: StationDispatchParams,
+        audit: StationReprintAudit,
+    ) -> Result<(StatusCode, PrintJobResponse), EdgeError> {
+        let extra = format!(
+            "station-reprint|{}|{}|{}|{DEFAULT_LABEL_HEIGHT_UM}|{DEFAULT_LABEL_GAP_UM}",
+            audit.station_id, audit.original_job_id, params.quantity
+        );
+        let (vars_sha512_hex, payload_hash, labels) =
+            self.prepare_station_labels(&params, &extra)?;
+        let reprint = ReprintMetadata {
+            event_type: Some(LABEL_REPRINTED_EVENT_TYPE),
+            station_id: Some(audit.station_id),
+            original_job_id: Some(audit.original_job_id),
+            reason: Some(audit.reprint_reason),
+            note: audit.reprint_note,
+            operator: Some(audit.reprint_operator),
+            approver: audit.approver_operator,
+            scale: None,
+        };
+        let (status, Json(resp)) = dispatch_reserved_print(
+            self,
+            principal,
+            "UI",
+            params.idempotency_key,
+            payload_hash,
+            vars_sha512_hex,
+            params.template_commit_id,
+            params.pool_id,
+            params.quantity,
+            labels,
+            reprint,
+        )
+        .await
+        .map_err(|api_err| api_err.0)?;
+        Ok((status, resp))
     }
 
     /// Returns the current runtime snapshot of the persistent outbound Cloud tunnel.
@@ -301,7 +532,7 @@ impl EdgeServer {
 
     /// Builds the Axum [`Router`] exposing all REST and SSE endpoints.
     pub(crate) fn router(&self) -> Router {
-        Router::new()
+        let base = Router::new()
             .route("/healthz", get(healthz_handler))
             .route("/api/v1/auth/status", get(auth_status_handler))
             .route("/api/v1/auth/bootstrap", post(bootstrap_admin_handler))
@@ -352,10 +583,7 @@ impl EdgeServer {
             )
             .route("/api/v1/preview", post(preview_label_handler))
             .route("/api/v1/sscc/allocate", post(allocate_sscc_handler))
-            .route(
-                "/api/v1/scales/{scale_id}/weight",
-                get(get_scale_weight_handler),
-            )
+            .merge(Self::scale_routes())
             .route(
                 "/api/v1/webhooks/odoo",
                 put(upsert_odoo_webhook_handler).get(get_odoo_webhook_handler),
@@ -392,13 +620,38 @@ impl EdgeServer {
                     .put(update_watched_folder_handler)
                     .delete(delete_watched_folder_handler),
             )
-            .route("/api/v1/events", get(events_sse_handler))
+            .route("/api/v1/events", get(events_sse_handler));
+        with_station_routes(base)
             .fallback(serve_spa_fallback)
             .layer(middleware::from_fn_with_state(
                 self.clone(),
                 cors_pna_middleware,
             ))
             .with_state(self.clone())
+    }
+
+    fn scale_routes() -> Router<Self> {
+        Router::new()
+            .route(
+                "/api/v1/scales",
+                post(create_scale_handler).get(list_scales_handler),
+            )
+            .route(
+                "/api/v1/scales/{scale_id}",
+                get(get_scale_handler)
+                    .put(update_scale_handler)
+                    .delete(delete_scale_handler),
+            )
+            .route(
+                "/api/v1/scales/{scale_id}/health",
+                get(get_scale_health_handler),
+            )
+            .route(
+                "/api/v1/scales/{scale_id}/weight",
+                get(get_scale_weight_handler),
+            )
+            .route("/api/v1/scales/{scale_id}/tare", post(scale_tare_handler))
+            .route("/api/v1/scales/{scale_id}/zero", post(scale_zero_handler))
     }
 
     /// Binds a TCP listener on `bind_addr` and spawns the Axum HTTP/SSE server.
@@ -434,6 +687,8 @@ impl EdgeServer {
         );
 
         self.reload_mqtt_bridges().await;
+        self.reload_scales().await;
+        let auto_print_handle = AutoPrintCoordinatorHandle::spawn(self.clone());
 
         let cloud_tunnel_handle = self.inner.config.cloud_tunnel.clone().map(|tunnel_cfg| {
             let node_id = resolve_node_id(self);
@@ -461,6 +716,7 @@ impl EdgeServer {
             watched_folder_handle: Some(watched_folder_handle),
             webhook_handle: Some(webhook_handle),
             cloud_tunnel_handle,
+            auto_print_handle: Some(auto_print_handle),
             server: self.clone(),
         })
     }
@@ -511,6 +767,68 @@ impl EdgeServer {
         EdgeEventSubscription {
             rx: self.inner.events_tx.subscribe(),
         }
+    }
+
+    /// Starts background scale drivers for all enabled rows in `edge_scales`.
+    pub(crate) async fn reload_scales(&self) {
+        self.inner.scale_manager.shutdown_all().await;
+        if let Ok(scales) = self.inner.store.list_scales() {
+            for scale in scales {
+                if scale.enabled {
+                    self.inner.scale_manager.upsert_worker(scale).await;
+                }
+            }
+        }
+    }
+
+    /// Stops all active background scale drivers cleanly.
+    pub(crate) async fn shutdown_scales(&self) {
+        self.inner.scale_manager.shutdown_all().await;
+    }
+
+    /// Dispatches an active Tare (`T`) or Zero (`Z`) command when opt-in is enabled.
+    ///
+    /// When `station_profile_allows` is `Some(flag)` (invoked from a station kiosk
+    /// endpoint), the station profile opt-in is strictly authoritative: `Some(false)`
+    /// always rejects with `403 Forbidden` even if the underlying scale enables remote
+    /// Tare/Zero. When `None` (invoked from the admin scale endpoint), the command is
+    /// permitted if the scale itself enables `allow_remote_tare_zero` or any station
+    /// profile bound to `scale_id` opts in.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::NotFound`] if the scale does not exist,
+    /// [`EdgeError::Forbidden`] if remote Tare/Zero is disabled (OIML/MID default),
+    /// or [`EdgeError::ServiceUnavailable`] if the scale is disconnected.
+    pub async fn send_scale_command(
+        &self,
+        scale_id: &str,
+        command: ScaleCommand,
+        station_profile_allows: Option<bool>,
+    ) -> Result<(), EdgeError> {
+        let record = self
+            .inner
+            .store
+            .get_scale(scale_id)?
+            .ok_or_else(|| EdgeError::NotFound(format!("scale `{scale_id}` not found")))?;
+        let allowed = match station_profile_allows {
+            Some(profile_flag) => profile_flag,
+            None => {
+                record.allow_remote_tare_zero
+                    || self.inner.store.list_station_profiles()?.iter().any(|p| {
+                        p.scale_id.as_deref() == Some(scale_id) && p.allow_remote_tare_zero
+                    })
+            }
+        };
+        if !allowed {
+            return Err(EdgeError::Forbidden(
+                "remote Tare/Zero commands are disabled by default for legal-for-trade OIML/MID compliance; enable opt-in on the station profile or scale".to_owned(),
+            ));
+        }
+        self.inner
+            .scale_manager
+            .send_command(&record.id, command)
+            .await
     }
 
     /// Returns a clone of the underlying [`EdgeStore`].
@@ -812,20 +1130,35 @@ impl EdgeServer {
             ));
         }
 
-        if let Some(cookie_hdr) = headers.get(COOKIE).and_then(|v| v.to_str().ok())
-            && let Some(token) = extract_session_cookie(cookie_hdr)
-            && let Some(session) = self.inner.store.validate_admin_session(token, now_ms)?
-        {
-            return Ok(AuthPrincipal {
-                actor_id: format!("admin:{}", session.username),
-                scope: ApiKeyScope::Admin,
-                api_key_id: None,
-                session_id: Some(session.id),
-            });
+        if let Some(cookie_hdr) = headers.get(COOKIE).and_then(|v| v.to_str().ok()) {
+            if let Some(token) = extract_session_cookie(cookie_hdr)
+                && let Some(session) = self.inner.store.validate_admin_session(token, now_ms)?
+            {
+                return Ok(AuthPrincipal {
+                    actor_id: format!("admin:{}", session.username),
+                    scope: ApiKeyScope::Admin,
+                    api_key_id: None,
+                    session_id: Some(session.id),
+                });
+            }
+
+            if let Some(station_token) = extract_station_session_cookie(cookie_hdr)
+                && let Some(session) = self
+                    .inner
+                    .station_manager
+                    .validate_session(station_token, now_ms)
+            {
+                return Ok(AuthPrincipal {
+                    actor_id: format!("operator:{}", session.operator.id),
+                    scope: ApiKeyScope::Station,
+                    api_key_id: None,
+                    session_id: Some(session.session_id),
+                });
+            }
         }
 
         Err(EdgeError::Unauthorized(
-            "missing valid Bearer API key or admin session cookie".to_owned(),
+            "missing valid Bearer API key or session cookie".to_owned(),
         ))
     }
 
@@ -885,7 +1218,7 @@ struct ApiErrorBody {
     message: String,
 }
 
-struct ApiError(EdgeError);
+pub(crate) struct ApiError(EdgeError);
 
 impl From<EdgeError> for ApiError {
     fn from(value: EdgeError) -> Self {
@@ -903,6 +1236,9 @@ impl IntoResponse for ApiError {
             EdgeError::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
             EdgeError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
             EdgeError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
+            EdgeError::ServiceUnavailable(_) => {
+                (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable")
+            }
             EdgeError::Spool(_) => (StatusCode::BAD_GATEWAY, "spool_error"),
             EdgeError::LedgerIntegrityViolation { .. } => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -924,7 +1260,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-type ApiResult<T> = Result<T, ApiError>;
+pub(crate) type ApiResult<T> = Result<T, ApiError>;
 
 #[derive(Debug, Serialize)]
 struct HealthResponse {
@@ -1319,17 +1655,162 @@ async fn get_odoo_webhook_handler(
     Ok(Json(record.to_response()))
 }
 
+async fn list_scales_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ScaleWithHealth>>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_any_scope(&[ApiKeyScope::Connector, ApiKeyScope::Supervise])?;
+    let scales = server.inner.store.list_scales()?;
+    let mut out = Vec::with_capacity(scales.len());
+    for scale in scales {
+        let health = server.inner.scale_manager.health_for(&scale.id).await;
+        out.push(ScaleWithHealth { scale, health });
+    }
+    Ok(Json(out))
+}
+
+async fn create_scale_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Json(input): Json<CreateScaleInput>,
+) -> Result<(StatusCode, Json<EdgeScaleRecord>), ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let record = server.inner.store.create_scale(&input)?;
+    server
+        .inner
+        .scale_manager
+        .upsert_worker(record.clone())
+        .await;
+    Ok((StatusCode::CREATED, Json(record)))
+}
+
+async fn get_scale_handler(
+    State(server): State<EdgeServer>,
+    Path(scale_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ScaleWithHealth>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_any_scope(&[ApiKeyScope::Connector, ApiKeyScope::Supervise])?;
+    let scale = server
+        .inner
+        .store
+        .get_scale(&scale_id)?
+        .ok_or_else(|| EdgeError::NotFound(format!("scale `{scale_id}` not found")))?;
+    let health = server.inner.scale_manager.health_for(&scale.id).await;
+    Ok(Json(ScaleWithHealth { scale, health }))
+}
+
+async fn update_scale_handler(
+    State(server): State<EdgeServer>,
+    Path(scale_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<UpdateScaleInput>,
+) -> Result<Json<EdgeScaleRecord>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let record = server.inner.store.update_scale(&scale_id, &input)?;
+    server
+        .inner
+        .scale_manager
+        .upsert_worker(record.clone())
+        .await;
+    Ok(Json(record))
+}
+
+async fn delete_scale_handler(
+    State(server): State<EdgeServer>,
+    Path(scale_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    server.inner.scale_manager.stop_worker(&scale_id).await;
+    let deleted = server.inner.store.delete_scale(&scale_id)?;
+    if !deleted {
+        return Err(ApiError(EdgeError::NotFound(format!(
+            "scale `{scale_id}` not found"
+        ))));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn get_scale_health_handler(
+    State(server): State<EdgeServer>,
+    Path(scale_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ScaleHealthDiagnostic>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_any_scope(&[ApiKeyScope::Connector, ApiKeyScope::Supervise])?;
+    let _ = server
+        .inner
+        .store
+        .get_scale(&scale_id)?
+        .ok_or_else(|| EdgeError::NotFound(format!("scale `{scale_id}` not found")))?;
+    let health = server.inner.scale_manager.health_for(&scale_id).await;
+    Ok(Json(health))
+}
+
 async fn get_scale_weight_handler(
     State(server): State<EdgeServer>,
     Path(scale_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<ScaleWeightSnapshot>, ApiError> {
     let principal = server.authenticate(&headers)?;
-    principal.require_scope(ApiKeyScope::Connector)?;
+    principal.require_any_scope(&[
+        ApiKeyScope::Connector,
+        ApiKeyScope::Supervise,
+        ApiKeyScope::Station,
+    ])?;
+    let validated = validate_scale_id(&scale_id)?;
+    if let Some(live) = server.inner.scale_manager.latest_snapshot(validated).await {
+        return Ok(Json(live));
+    }
     let now_ms = server.inner.clock.now_unix_ms();
     let snapshot =
-        read_virtual_scale_weight(&scale_id, &server.inner.config.virtual_scales, now_ms)?;
+        read_virtual_scale_weight(validated, &server.inner.config.virtual_scales, now_ms)?;
     Ok(Json(snapshot))
+}
+
+async fn scale_tare_handler(
+    State(server): State<EdgeServer>,
+    Path(scale_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ScaleWeightSnapshot>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_any_scope(&[ApiKeyScope::Connector, ApiKeyScope::Supervise])?;
+    server
+        .send_scale_command(&scale_id, ScaleCommand::Tare, None)
+        .await?;
+    let now_ms = server.inner.clock.now_unix_ms();
+    let snap = server
+        .inner
+        .scale_manager
+        .latest_snapshot(&scale_id)
+        .await
+        .unwrap_or_else(|| ScaleWeightSnapshot::disconnected(&scale_id, now_ms));
+    Ok(Json(snap))
+}
+
+async fn scale_zero_handler(
+    State(server): State<EdgeServer>,
+    Path(scale_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ScaleWeightSnapshot>, ApiError> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_any_scope(&[ApiKeyScope::Connector, ApiKeyScope::Supervise])?;
+    server
+        .send_scale_command(&scale_id, ScaleCommand::Zero, None)
+        .await?;
+    let now_ms = server.inner.clock.now_unix_ms();
+    let snap = server
+        .inner
+        .scale_manager
+        .latest_snapshot(&scale_id)
+        .await
+        .unwrap_or_else(|| ScaleWeightSnapshot::disconnected(&scale_id, now_ms));
+    Ok(Json(snap))
 }
 
 async fn allocate_sscc_handler(
@@ -1433,7 +1914,11 @@ async fn list_pools_handler(
     headers: HeaderMap,
 ) -> ApiResult<Json<Vec<PoolOverview>>> {
     let principal = server.authenticate(&headers)?;
-    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
+    principal.require_any_scope(&[
+        ApiKeyScope::Supervise,
+        ApiKeyScope::Connector,
+        ApiKeyScope::Station,
+    ])?;
     let pools = server.inner.store.list_printer_pools()?;
     let spoolers = server.inner.spoolers.read().await;
     let mut out = Vec::with_capacity(pools.len());
@@ -1459,7 +1944,11 @@ async fn get_pool_handler(
     Path(pool_id): Path<String>,
 ) -> ApiResult<Json<PoolOverview>> {
     let principal = server.authenticate(&headers)?;
-    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
+    principal.require_any_scope(&[
+        ApiKeyScope::Supervise,
+        ApiKeyScope::Connector,
+        ApiKeyScope::Station,
+    ])?;
     let Some(pool) = server.inner.store.get_printer_pool(&pool_id)? else {
         return Err(EdgeError::NotFound(format!("printer pool `{pool_id}` not found")).into());
     };
@@ -1720,7 +2209,11 @@ async fn list_templates_handler(
     headers: HeaderMap,
 ) -> ApiResult<Json<Vec<TemplateRecord>>> {
     let principal = server.authenticate(&headers)?;
-    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
+    principal.require_any_scope(&[
+        ApiKeyScope::Supervise,
+        ApiKeyScope::Connector,
+        ApiKeyScope::Station,
+    ])?;
     let templates = server.inner.store.list_templates()?;
     Ok(Json(templates))
 }
@@ -1773,7 +2266,11 @@ async fn get_template_schema_handler(
     Path(template_id): Path<String>,
 ) -> ApiResult<Json<TemplateSchemaResponse>> {
     let principal = server.authenticate(&headers)?;
-    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
+    principal.require_any_scope(&[
+        ApiKeyScope::Supervise,
+        ApiKeyScope::Connector,
+        ApiKeyScope::Station,
+    ])?;
 
     let Some(template) = server.inner.store.get_template(&template_id)? else {
         return Err(EdgeError::NotFound(format!("template `{template_id}` not found")).into());
@@ -1822,6 +2319,7 @@ async fn preview_label_handler(
         ApiKeyScope::Print,
         ApiKeyScope::Supervise,
         ApiKeyScope::Connector,
+        ApiKeyScope::Station,
     ])?;
 
     let Some(ir_bytes) = server
@@ -1871,21 +2369,59 @@ struct PrintSingleRequest {
     reprint_operator: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScaleLedgerMetadata {
+    pub(crate) scale_id: String,
+    pub(crate) weight_mg: i64,
+    pub(crate) tare_mg: i64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StationDispatchParams {
+    pub(crate) pool_id: String,
+    pub(crate) template_commit_id: Option<String>,
+    pub(crate) variables: serde_json::Value,
+    pub(crate) quantity: u32,
+    pub(crate) idempotency_key: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct StationReprintAudit {
+    pub(crate) station_id: String,
+    pub(crate) original_job_id: String,
+    pub(crate) reprint_reason: String,
+    pub(crate) reprint_note: Option<String>,
+    pub(crate) reprint_operator: String,
+    pub(crate) approver_operator: Option<String>,
+}
+
 #[derive(Debug, Default, Clone)]
 struct ReprintMetadata {
+    event_type: Option<&'static str>,
+    station_id: Option<String>,
+    original_job_id: Option<String>,
     reason: Option<String>,
+    note: Option<String>,
     operator: Option<String>,
+    approver: Option<String>,
+    scale: Option<ScaleLedgerMetadata>,
 }
 
 impl ReprintMetadata {
     fn from_raw(reason: Option<String>, operator: Option<String>) -> Self {
         Self {
+            event_type: None,
+            station_id: None,
+            original_job_id: None,
             reason: reason
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty()),
+            note: None,
             operator: operator
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty()),
+            approver: None,
+            scale: None,
         }
     }
 }
@@ -2499,15 +3035,36 @@ async fn record_burst_ledger_and_telemetry(
         "printed_count".to_owned(),
         CborValue::Unsigned(u64::try_from(report.total_labels).unwrap_or(0)),
     );
+    if let Some(station_id) = reprint.station_id {
+        print_payload.insert("station_id".to_owned(), CborValue::Text(station_id));
+    }
+    if let Some(original_job_id) = reprint.original_job_id {
+        print_payload.insert(
+            "original_job_id".to_owned(),
+            CborValue::Text(original_job_id),
+        );
+    }
     if let Some(reason) = reprint.reason {
         print_payload.insert("reprint_reason".to_owned(), CborValue::Text(reason));
+    }
+    if let Some(note) = reprint.note {
+        print_payload.insert("reprint_note".to_owned(), CborValue::Text(note));
     }
     if let Some(operator) = reprint.operator {
         print_payload.insert("reprint_operator".to_owned(), CborValue::Text(operator));
     }
+    if let Some(approver) = reprint.approver {
+        print_payload.insert("approver_operator".to_owned(), CborValue::Text(approver));
+    }
+    if let Some(scale) = reprint.scale {
+        print_payload.insert("scale_id".to_owned(), CborValue::Text(scale.scale_id));
+        print_payload.insert("weight_mg".to_owned(), CborValue::Integer(scale.weight_mg));
+        print_payload.insert("tare_mg".to_owned(), CborValue::Integer(scale.tare_mg));
+    }
+    let event_type = reprint.event_type.unwrap_or("PRINT_COMPLETED").to_owned();
     let entry = server.inner.store.append_ledger_event(LedgerEventInput {
         event_id: generate_id("evt")?,
-        event_type: "PRINT_COMPLETED".to_owned(),
+        event_type,
         job_id: Some(job_id.to_owned()),
         actor_id: actor_id.to_owned(),
         payload: print_payload,
@@ -2615,27 +3172,78 @@ pub struct LedgerEntryView {
     pub entry_hash: String,
     /// `true` when this entry carries a composite PQC seal.
     pub sealed: bool,
+    /// Optional original job identifier for `LABEL_REPRINTED` entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_job_id: Option<String>,
     /// Optional controlled reprint justification recorded in the CBOR payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reprint_reason: Option<String>,
+    /// Optional controlled reprint free-text note recorded in the CBOR payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reprint_note: Option<String>,
     /// Optional controlled reprint operator recorded in the CBOR payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reprint_operator: Option<String>,
+    /// Optional supervisor approver identifier for overridden reprints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver_operator: Option<String>,
+    /// Optional scale identifier sealed for scale-driven prints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_id: Option<String>,
+    /// Optional net weight in integer milligrams sealed for scale-driven prints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight_mg: Option<i64>,
+    /// Optional tare weight in integer milligrams sealed for scale-driven prints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tare_mg: Option<i64>,
 }
 
-fn extract_reprint_fields(payload_cbor: &[u8]) -> (Option<String>, Option<String>) {
+struct ExtractedLedgerFields {
+    original_job_id: Option<String>,
+    reprint_reason: Option<String>,
+    reprint_note: Option<String>,
+    reprint_operator: Option<String>,
+    approver_operator: Option<String>,
+    scale_id: Option<String>,
+    weight_mg: Option<i64>,
+    tare_mg: Option<i64>,
+}
+
+fn cbor_as_i64(val: &CborValue) -> Option<i64> {
+    match val {
+        CborValue::Integer(n) => Some(*n),
+        CborValue::Unsigned(u) => i64::try_from(*u).ok(),
+        _ => None,
+    }
+}
+
+fn extract_ledger_payload_fields(payload_cbor: &[u8]) -> ExtractedLedgerFields {
     let Ok(CborValue::Map(map)) = decode_deterministic_cbor(payload_cbor) else {
-        return (None, None);
+        return ExtractedLedgerFields {
+            original_job_id: None,
+            reprint_reason: None,
+            reprint_note: None,
+            reprint_operator: None,
+            approver_operator: None,
+            scale_id: None,
+            weight_mg: None,
+            tare_mg: None,
+        };
     };
-    let reason = match map.get("reprint_reason") {
+    let get_text = |key: &str| match map.get(key) {
         Some(CborValue::Text(s)) => Some(s.clone()),
         _ => None,
     };
-    let operator = match map.get("reprint_operator") {
-        Some(CborValue::Text(s)) => Some(s.clone()),
-        _ => None,
-    };
-    (reason, operator)
+    ExtractedLedgerFields {
+        original_job_id: get_text("original_job_id"),
+        reprint_reason: get_text("reprint_reason"),
+        reprint_note: get_text("reprint_note"),
+        reprint_operator: get_text("reprint_operator"),
+        approver_operator: get_text("approver_operator"),
+        scale_id: get_text("scale_id"),
+        weight_mg: map.get("weight_mg").and_then(cbor_as_i64),
+        tare_mg: map.get("tare_mg").and_then(cbor_as_i64),
+    }
 }
 
 async fn list_ledger_entries_handler(
@@ -2653,7 +3261,7 @@ async fn list_ledger_entries_handler(
     let views = entries
         .into_iter()
         .map(|e| {
-            let (reprint_reason, reprint_operator) = extract_reprint_fields(&e.payload_cbor);
+            let fields = extract_ledger_payload_fields(&e.payload_cbor);
             LedgerEntryView {
                 seq_no: e.seq_no,
                 event_id: e.event_id,
@@ -2663,8 +3271,14 @@ async fn list_ledger_entries_handler(
                 actor_id: e.actor_id,
                 entry_hash: encode_hex(e.entry_hash.as_bytes()),
                 sealed: e.seal.is_some(),
-                reprint_reason,
-                reprint_operator,
+                original_job_id: fields.original_job_id,
+                reprint_reason: fields.reprint_reason,
+                reprint_note: fields.reprint_note,
+                reprint_operator: fields.reprint_operator,
+                approver_operator: fields.approver_operator,
+                scale_id: fields.scale_id,
+                weight_mg: fields.weight_mg,
+                tare_mg: fields.tare_mg,
             }
         })
         .collect();
@@ -2951,7 +3565,11 @@ async fn events_sse_handler(
     headers: HeaderMap,
 ) -> ApiResult<Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>>> {
     let principal = server.authenticate(&headers)?;
-    principal.require_any_scope(&[ApiKeyScope::Supervise, ApiKeyScope::Connector])?;
+    principal.require_any_scope(&[
+        ApiKeyScope::Supervise,
+        ApiKeyScope::Connector,
+        ApiKeyScope::Station,
+    ])?;
 
     let initial_pools = server.collect_pool_states().await?;
     let initial_event = EdgeEvent::PoolState {

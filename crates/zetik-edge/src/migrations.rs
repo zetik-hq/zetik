@@ -43,6 +43,14 @@ const EXPECTED_TABLES: &[&str] = &[
     "edge_pairing_tokens",
     "edge_connector_secrets",
     "edge_odoo_webhooks",
+    // Epic 2.1 certified industrial scales (1)
+    "edge_scales",
+    // Epic 2.1 Zetik Station kiosk operational tables (5)
+    "station_operators",
+    "station_products",
+    "station_work_orders",
+    "station_profiles",
+    "station_print_jobs",
 ];
 
 /// Migration v1: canonical `00.1` schema and append-only `print_ledger` triggers.
@@ -389,6 +397,166 @@ CREATE TABLE edge_odoo_webhooks (
 );
 ";
 
+/// Migration v9: `station` API key scope and Zetik Station operational tables.
+const MIGRATION_009_STATION_CORE: &str = r#"
+CREATE TABLE edge_api_keys_bak (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    key_prefix TEXT NOT NULL,
+    key_hash BLOB NOT NULL,
+    scope TEXT NOT NULL,
+    revoked_at TEXT,
+    expires_at TEXT,
+    last_used_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+INSERT INTO edge_api_keys_bak (
+    id, name, key_prefix, key_hash, scope, revoked_at, expires_at, last_used_at, created_at
+)
+SELECT
+    id, name, key_prefix, key_hash, scope, revoked_at, expires_at, last_used_at, created_at
+FROM edge_api_keys;
+
+CREATE TABLE edge_connector_secrets_bak (
+    api_key_id TEXT PRIMARY KEY,
+    webhook_secret TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+INSERT INTO edge_connector_secrets_bak (api_key_id, webhook_secret, created_at)
+SELECT api_key_id, webhook_secret, created_at FROM edge_connector_secrets;
+
+CREATE TABLE edge_odoo_webhooks_bak (
+    id TEXT PRIMARY KEY,
+    api_key_id TEXT,
+    callback_url TEXT NOT NULL,
+    allowed_origins_json TEXT NOT NULL,
+    webhook_secret TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+INSERT INTO edge_odoo_webhooks_bak (
+    id, api_key_id, callback_url, allowed_origins_json, webhook_secret, enabled, created_at, updated_at
+)
+SELECT
+    id, api_key_id, callback_url, allowed_origins_json, webhook_secret, enabled, created_at, updated_at
+FROM edge_odoo_webhooks;
+
+DROP TABLE edge_odoo_webhooks;
+DROP TABLE edge_connector_secrets;
+DROP TABLE edge_api_keys;
+
+CREATE TABLE edge_api_keys (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    key_prefix TEXT NOT NULL,
+    key_hash BLOB NOT NULL UNIQUE CHECK (length(key_hash) = 32),
+    scope TEXT NOT NULL CHECK (scope IN ('print', 'supervise', 'connector', 'station', 'admin')),
+    revoked_at TEXT,
+    expires_at TEXT,
+    last_used_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+INSERT INTO edge_api_keys (
+    id, name, key_prefix, key_hash, scope, revoked_at, expires_at, last_used_at, created_at
+)
+SELECT
+    id, name, key_prefix, key_hash, scope, revoked_at, expires_at, last_used_at, created_at
+FROM edge_api_keys_bak;
+
+CREATE TABLE edge_connector_secrets (
+    api_key_id TEXT PRIMARY KEY REFERENCES edge_api_keys(id) ON DELETE CASCADE,
+    webhook_secret TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+INSERT INTO edge_connector_secrets (api_key_id, webhook_secret, created_at)
+SELECT api_key_id, webhook_secret, created_at FROM edge_connector_secrets_bak;
+
+CREATE TABLE edge_odoo_webhooks (
+    id TEXT PRIMARY KEY,
+    api_key_id TEXT UNIQUE REFERENCES edge_api_keys(id) ON DELETE CASCADE,
+    callback_url TEXT NOT NULL,
+    allowed_origins_json TEXT NOT NULL DEFAULT '[]',
+    webhook_secret TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+INSERT INTO edge_odoo_webhooks (
+    id, api_key_id, callback_url, allowed_origins_json, webhook_secret, enabled, created_at, updated_at
+)
+SELECT
+    id, api_key_id, callback_url, allowed_origins_json, webhook_secret, enabled, created_at, updated_at
+FROM edge_odoo_webhooks_bak;
+
+DROP TABLE edge_odoo_webhooks_bak;
+DROP TABLE edge_connector_secrets_bak;
+DROP TABLE edge_api_keys_bak;
+
+CREATE TABLE station_operators (
+    id TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    badge_hash BLOB NOT NULL UNIQUE CHECK (length(badge_hash) = 32),
+    pin_salt BLOB CHECK (pin_salt IS NULL OR length(pin_salt) = 16),
+    pin_hash BLOB CHECK (pin_hash IS NULL OR length(pin_hash) = 32),
+    role TEXT NOT NULL DEFAULT 'OPERATOR' CHECK (role IN ('OPERATOR', 'OPERATOR_REPRINT', 'SUPERVISOR')),
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE station_products (
+    id TEXT PRIMARY KEY,
+    sku TEXT NOT NULL UNIQUE,
+    gtin TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL,
+    min_target_mg INTEGER,
+    max_target_mg INTEGER,
+    photo_mime TEXT,
+    photo_bytes BLOB CHECK (photo_bytes IS NULL OR length(photo_bytes) <= 524288),
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE station_work_orders (
+    id TEXT PRIMARY KEY,
+    of_number TEXT NOT NULL UNIQUE,
+    product_id TEXT NOT NULL REFERENCES station_products(id) ON DELETE RESTRICT,
+    locked_lot TEXT NOT NULL,
+    target_quantity INTEGER NOT NULL DEFAULT 1 CHECK (target_quantity >= 1),
+    printed_quantity INTEGER NOT NULL DEFAULT 0 CHECK (printed_quantity >= 0),
+    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('QUEUED', 'ACTIVE', 'COMPLETED', 'CANCELLED')),
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_station_work_orders_product_id ON station_work_orders(product_id);
+
+CREATE TABLE station_profiles (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    template_id TEXT NOT NULL REFERENCES templates(id) ON DELETE RESTRICT,
+    pool_id TEXT NOT NULL REFERENCES printer_pools(id) ON DELETE RESTRICT,
+    scale_id TEXT,
+    auto_print_config_json TEXT NOT NULL DEFAULT '{}',
+    match_verify_config_json TEXT NOT NULL DEFAULT '{}',
+    allow_remote_tare_zero INTEGER NOT NULL DEFAULT 0 CHECK (allow_remote_tare_zero IN (0, 1)),
+    reprint_reasons_json TEXT NOT NULL DEFAULT '["DAMAGED_LABEL","ROLL_CHANGE","PRINT_DEFECT","PEEL_ERROR","OTHER"]',
+    max_reprints_per_job INTEGER,
+    visible_fields_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"#;
+
 /// Ordered list of embedded schema migrations applied to `zetik-edge` SQLite databases.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -426,7 +594,69 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "007_odoo_webhooks_and_secrets",
         sql: MIGRATION_007_ODOO_WEBHOOKS,
     },
+    Migration {
+        version: 8,
+        name: "008_edge_scales",
+        sql: MIGRATION_008_EDGE_SCALES,
+    },
+    Migration {
+        version: 9,
+        name: "009_station_core",
+        sql: MIGRATION_009_STATION_CORE,
+    },
+    Migration {
+        version: 10,
+        name: "010_station_reprint_jobs",
+        sql: MIGRATION_010_STATION_REPRINT_JOBS,
+    },
 ];
+
+/// Migration v10: station print job snapshots for exact controlled reprint and cap enforcement.
+const MIGRATION_010_STATION_REPRINT_JOBS: &str = r"
+CREATE TABLE station_print_jobs (
+    job_id TEXT PRIMARY KEY REFERENCES print_jobs(id) ON DELETE CASCADE,
+    station_id TEXT NOT NULL REFERENCES station_profiles(id) ON DELETE CASCADE,
+    pool_id TEXT NOT NULL REFERENCES printer_pools(id) ON DELETE RESTRICT,
+    template_commit_id TEXT REFERENCES template_commits(id) ON DELETE RESTRICT,
+    variables_json TEXT NOT NULL,
+    quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity >= 1),
+    work_order_id TEXT,
+    of_number TEXT,
+    sku TEXT,
+    locked_lot TEXT,
+    operator_id TEXT,
+    reprint_count INTEGER NOT NULL DEFAULT 0 CHECK (reprint_count >= 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_station_print_jobs_station_created
+    ON station_print_jobs(station_id, created_at DESC);
+";
+
+/// Migration v8: certified industrial scale configurations for TCP, RS-232/USB-Serial, and Virtual drivers.
+const MIGRATION_008_EDGE_SCALES: &str = r"
+CREATE TABLE edge_scales (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    protocol TEXT NOT NULL CHECK (protocol IN ('METTLER_TOLEDO_SICS', 'OHAUS', 'SARTORIUS', 'PRECIA_MOLEN', 'VIRTUAL')),
+    transport_type TEXT NOT NULL CHECK (transport_type IN ('TCP', 'SERIAL', 'VIRTUAL')),
+    host TEXT,
+    port INTEGER CHECK (port IS NULL OR (port BETWEEN 1 AND 65535)),
+    device_path TEXT,
+    baud_rate INTEGER NOT NULL DEFAULT 9600 CHECK (baud_rate > 0),
+    data_bits INTEGER NOT NULL DEFAULT 8 CHECK (data_bits IN (5, 6, 7, 8)),
+    parity TEXT NOT NULL DEFAULT 'NONE' CHECK (parity IN ('NONE', 'EVEN', 'ODD')),
+    stop_bits INTEGER NOT NULL DEFAULT 1 CHECK (stop_bits IN (1, 2)),
+    poll_interval_ms INTEGER NOT NULL DEFAULT 250 CHECK (poll_interval_ms BETWEEN 20 AND 60000),
+    allow_remote_tare_zero INTEGER NOT NULL DEFAULT 0 CHECK (allow_remote_tare_zero IN (0, 1)),
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_edge_scales_enabled ON edge_scales(enabled);
+";
 
 /// Returns all canonical `00.1` and local Epic 1.6 table names.
 #[must_use]

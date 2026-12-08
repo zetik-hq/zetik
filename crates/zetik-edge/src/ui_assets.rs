@@ -5,11 +5,11 @@
 use axum::Json;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderName, HeaderValue, StatusCode, Uri};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use rust_embed::Embed;
 use serde::Serialize;
 
-/// Custom response header marking the dev/test HTML fallback when `edge-ui` is unbuilt.
+/// Custom response header marking the dev/test HTML fallback when an embedded UI is unbuilt.
 const FALLBACK_HEADER_NAME: HeaderName = HeaderName::from_static("x-zetik-ui-fallback");
 
 /// Minimal air-gapped HTML fallback returned when `apps/edge-ui/dist` is not yet built.
@@ -23,10 +23,64 @@ const DEV_FALLBACK_HTML: &str = concat!(
     "</main></body></html>"
 );
 
+/// Minimal air-gapped HTML fallback returned when `apps/station/dist` is not yet built.
+const DEV_STATION_FALLBACK_HTML: &str = concat!(
+    "<!doctype html><html lang=\"en\" class=\"dark\" data-theme=\"dark\"><head><meta charset=\"UTF-8\" />",
+    "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />",
+    "<title>Zetik Station — Shop-Floor Kiosk</title></head>",
+    "<body><main><h1>Zetik Station</h1>",
+    "<p>Station bundle not built. Run <code>pnpm --filter @zetik/station build</code> ",
+    "and rebuild <code>zetik-edge</code> to embed static assets.</p>",
+    "</main></body></html>"
+);
+
 #[derive(Embed)]
 #[folder = "../../apps/edge-ui/dist"]
 #[allow_missing = true]
 struct EdgeUiAssets;
+
+#[derive(Embed)]
+#[folder = "../../apps/station/dist"]
+#[allow_missing = true]
+struct StationUiAssets;
+
+/// Redirects `/station` to `/station/` so relative asset paths resolve cleanly.
+pub(crate) async fn serve_station_redirect() -> Redirect {
+    Redirect::permanent("/station/")
+}
+
+/// Serves embedded `apps/station` static assets and SPA routes under `/station/`.
+pub(crate) async fn serve_station_spa(uri: Uri) -> Response {
+    let raw_path = uri.path();
+    let subpath = raw_path
+        .strip_prefix("/station/")
+        .unwrap_or("")
+        .trim_start_matches('/');
+
+    if !subpath.is_empty()
+        && let Some(asset) = StationUiAssets::get(subpath)
+    {
+        return build_asset_response(subpath, asset.data.into_owned());
+    }
+
+    if let Some(index) = StationUiAssets::get("index.html") {
+        return build_asset_response("index.html", index.data.into_owned());
+    }
+
+    (
+        StatusCode::OK,
+        [
+            (
+                CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            ),
+            (CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+            (FALLBACK_HEADER_NAME, HeaderValue::from_static("1")),
+        ],
+        DEV_STATION_FALLBACK_HTML,
+    )
+        .into_response()
+}
 
 #[derive(Debug, Serialize)]
 struct NotFoundBody {
@@ -104,7 +158,9 @@ fn content_type_for_path(path: &str) -> &'static str {
         "css" => "text/css; charset=utf-8",
         "svg" => "image/svg+xml",
         "json" => "application/json; charset=utf-8",
+        "webmanifest" => "application/manifest+json; charset=utf-8",
         "png" => "image/png",
+        "webp" => "image/webp",
         "ico" => "image/x-icon",
         "woff2" => "font/woff2",
         "woff" => "font/woff",

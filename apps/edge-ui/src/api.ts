@@ -6,7 +6,10 @@ import type {
   AssistStartResponse,
   AssistStatusResponse,
   AuthStatusResponse,
+  CreateScaleInput,
+  CreateStationOperatorInput,
   EdgeEvent,
+  EdgeScaleRecord,
   FailoverRecord,
   FieldMappingConfig,
   IssuedApiKey,
@@ -16,7 +19,18 @@ import type {
   PoolOverview,
   SamplePreviewRequest,
   SamplePreviewResult,
+  ScaleWeightSnapshot,
+  ScaleWithHealth,
+  StationOperatorRecord,
+  StationProductRecord,
+  StationProfileRecord,
+  StationWorkOrderView,
   TemplateRecord,
+  UpdateScaleInput,
+  UpdateStationOperatorInput,
+  UpsertStationProductInput,
+  UpsertStationProfileInput,
+  UpsertStationWorkOrderInput,
   WatchedFileFormat,
   WatchedFolderRuleRecord,
 } from "./types.js";
@@ -111,6 +125,44 @@ export interface EdgeApiClient {
   extendAssistSession(extendMinutes?: number): Promise<AssistExtendResponse>;
   killAssistSession(reason?: string): Promise<AssistKillResponse>;
   verifyLedger(): Promise<LedgerVerifyResponse>;
+  listStationProfiles(): Promise<StationProfileRecord[]>;
+  createStationProfile(input: UpsertStationProfileInput): Promise<StationProfileRecord>;
+  updateStationProfile(
+    id: string,
+    input: UpsertStationProfileInput,
+  ): Promise<StationProfileRecord>;
+  deleteStationProfile(id: string): Promise<void>;
+  listStationProducts(): Promise<StationProductRecord[]>;
+  createStationProduct(input: UpsertStationProductInput): Promise<StationProductRecord>;
+  updateStationProduct(
+    id: string,
+    input: UpsertStationProductInput,
+  ): Promise<StationProductRecord>;
+  deleteStationProduct(id: string): Promise<void>;
+  listStationWorkOrders(): Promise<StationWorkOrderView[]>;
+  createStationWorkOrder(
+    input: UpsertStationWorkOrderInput,
+  ): Promise<StationWorkOrderView>;
+  updateStationWorkOrder(
+    id: string,
+    input: UpsertStationWorkOrderInput,
+  ): Promise<StationWorkOrderView>;
+  deleteStationWorkOrder(id: string): Promise<void>;
+  listStationOperators(): Promise<StationOperatorRecord[]>;
+  createStationOperator(
+    input: CreateStationOperatorInput,
+  ): Promise<StationOperatorRecord>;
+  updateStationOperator(
+    id: string,
+    input: UpdateStationOperatorInput,
+  ): Promise<StationOperatorRecord>;
+  deleteStationOperator(id: string): Promise<void>;
+  listScales(): Promise<ScaleWithHealth[]>;
+  createScale(input: CreateScaleInput): Promise<EdgeScaleRecord>;
+  updateScale(id: string, input: UpdateScaleInput): Promise<EdgeScaleRecord>;
+  deleteScale(id: string): Promise<void>;
+  tareScale(id: string): Promise<ScaleWeightSnapshot>;
+  zeroScale(id: string): Promise<ScaleWeightSnapshot>;
   subscribeEvents(
     onEvent: (event: EdgeEvent) => void,
     onStateChange?: (connected: boolean) => void,
@@ -127,6 +179,8 @@ const SSE_EVENT_NAMES = [
   "assist_session_started",
   "assist_session_extended",
   "assist_session_ended",
+  "scale_weight",
+  "station_state",
 ] as const;
 
 export function createEdgeApiClient(): EdgeApiClient {
@@ -230,6 +284,114 @@ export function createEdgeApiClient(): EdgeApiClient {
         body: JSON.stringify({ reason }),
       }),
     verifyLedger: () => requestJson<LedgerVerifyResponse>("/api/v1/ledger/verify"),
+    listStationProfiles: () => requestJson<StationProfileRecord[]>("/api/v1/stations"),
+    createStationProfile: (input) =>
+      requestJson<StationProfileRecord>("/api/v1/stations", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    updateStationProfile: (id, input) =>
+      requestJson<StationProfileRecord>(`/api/v1/stations/${encodeURIComponent(id)}`, {
+        method: "PUT",
+        body: JSON.stringify(input),
+      }),
+    deleteStationProfile: async (id) => {
+      await requestJson(`/api/v1/stations/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+    },
+    listStationProducts: () =>
+      requestJson<StationProductRecord[]>("/api/v1/station-products"),
+    createStationProduct: (input) =>
+      requestJson<StationProductRecord>("/api/v1/station-products", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    updateStationProduct: (id, input) =>
+      requestJson<StationProductRecord>(
+        `/api/v1/station-products/${encodeURIComponent(id)}`,
+        {
+          method: "PUT",
+          body: JSON.stringify(input),
+        },
+      ),
+    deleteStationProduct: async (id) => {
+      await requestJson(`/api/v1/station-products/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+    },
+    listStationWorkOrders: () =>
+      requestJson<StationWorkOrderView[]>("/api/v1/station-work-orders"),
+    createStationWorkOrder: (input) =>
+      requestJson<StationWorkOrderView>("/api/v1/station-work-orders", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    updateStationWorkOrder: (id, input) =>
+      requestJson<StationWorkOrderView>(
+        `/api/v1/station-work-orders/${encodeURIComponent(id)}`,
+        {
+          method: "PUT",
+          body: JSON.stringify(input),
+        },
+      ),
+    deleteStationWorkOrder: async (id) => {
+      await requestJson(`/api/v1/station-work-orders/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+    },
+    listStationOperators: () =>
+      requestJson<StationOperatorRecord[]>("/api/v1/station-operators"),
+    createStationOperator: (input) =>
+      requestJson<StationOperatorRecord>("/api/v1/station-operators", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    updateStationOperator: (id, input) =>
+      requestJson<StationOperatorRecord>(
+        `/api/v1/station-operators/${encodeURIComponent(id)}`,
+        {
+          method: "PUT",
+          body: JSON.stringify(input),
+        },
+      ),
+    deleteStationOperator: async (id) => {
+      await requestJson(`/api/v1/station-operators/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+    },
+    listScales: () => requestJson<ScaleWithHealth[]>("/api/v1/scales"),
+    createScale: (input) =>
+      requestJson<EdgeScaleRecord>("/api/v1/scales", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    updateScale: (id, input) =>
+      requestJson<EdgeScaleRecord>(`/api/v1/scales/${encodeURIComponent(id)}`, {
+        method: "PUT",
+        body: JSON.stringify(input),
+      }),
+    deleteScale: async (id) => {
+      await requestJson(`/api/v1/scales/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+    },
+    tareScale: (id) =>
+      requestJson<ScaleWeightSnapshot>(
+        `/api/v1/scales/${encodeURIComponent(id)}/tare`,
+        {
+          method: "POST",
+          body: JSON.stringify({}),
+        },
+      ),
+    zeroScale: (id) =>
+      requestJson<ScaleWeightSnapshot>(
+        `/api/v1/scales/${encodeURIComponent(id)}/zero`,
+        {
+          method: "POST",
+          body: JSON.stringify({}),
+        },
+      ),
     subscribeEvents: (onEvent, onStateChange) => {
       if (typeof EventSource === "undefined") {
         onStateChange?.(false);

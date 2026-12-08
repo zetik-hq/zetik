@@ -5,6 +5,10 @@
 use serde::{Deserialize, Serialize};
 use zetik_spool::{FailoverRecord, PrinterSnapshot, WearAlert};
 
+use crate::match_verify::{MatchVerifyClearedEvent, MatchVerifyLockedEvent};
+use crate::scale::ScaleWeightSnapshot;
+use crate::station::StationStateSnapshot;
+
 /// Live pool summary included in `pool_state` SSE broadcasts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PoolStateEvent {
@@ -12,6 +16,33 @@ pub struct PoolStateEvent {
     pub pool_id: String,
     /// Current per-printer health and odometer snapshots.
     pub printers: Vec<PrinterSnapshot>,
+}
+
+/// Auto-Print on Stable Weight dispatch payload broadcast over SSE.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoPrintTriggeredEvent {
+    /// Station profile identifier that triggered the print.
+    pub station_id: String,
+    /// Certified scale identifier that produced the stable reading.
+    pub scale_id: String,
+    /// Dispatched print job identifier.
+    pub job_id: String,
+    /// Monotonic weighing cycle counter on this station.
+    pub cycle_id: u64,
+    /// Captured net weight in integer milligrams.
+    pub weight_net_mg: i64,
+    /// Captured tare weight in integer milligrams.
+    pub weight_tare_mg: i64,
+    /// Captured gross weight in integer milligrams.
+    pub weight_gross_mg: i64,
+    /// Formatted GS1 Application Identifier (e.g. `"3103"`).
+    pub gs1_310n_ai: String,
+    /// Six-digit GS1 AI `310n` value (e.g. `"001250"`).
+    pub gs1_310n_value: String,
+    /// Optional `print_ledger` hash reference for the sealed entry.
+    pub ledger_ref: Option<String>,
+    /// UTC RFC 3339 timestamp when the print was triggered.
+    pub triggered_at: String,
 }
 
 /// Real-time printhead odometer update emitted after printing.
@@ -101,6 +132,16 @@ pub enum EdgeEvent {
         /// Total session duration in milliseconds.
         duration_ms: i64,
     },
+    /// Live metrological weight telemetry reading from an industrial scale.
+    ScaleWeight(ScaleWeightSnapshot),
+    /// Live Zetik Station kiosk operational state changed.
+    StationState(Box<StationStateSnapshot>),
+    /// Station locked server-side following a Match & Verify barcode mismatch.
+    MatchVerifyLocked(MatchVerifyLockedEvent),
+    /// Station Match & Verify lock cleared by an authorized supervisor.
+    MatchVerifyCleared(MatchVerifyClearedEvent),
+    /// Server-side Auto-Print on Stable Weight dispatched a catch-weight label.
+    AutoPrintTriggered(Box<AutoPrintTriggeredEvent>),
 }
 
 impl EdgeEvent {
@@ -117,6 +158,11 @@ impl EdgeEvent {
             Self::AssistSessionStarted { .. } => "assist_session_started",
             Self::AssistSessionExtended { .. } => "assist_session_extended",
             Self::AssistSessionEnded { .. } => "assist_session_ended",
+            Self::ScaleWeight(_) => "scale_weight",
+            Self::StationState(_) => "station_state",
+            Self::MatchVerifyLocked(_) => "match_verify_locked",
+            Self::MatchVerifyCleared(_) => "match_verify_cleared",
+            Self::AutoPrintTriggered(_) => "auto_print_triggered",
         }
     }
 }

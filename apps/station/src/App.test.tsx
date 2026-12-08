@@ -1,0 +1,347 @@
+import "@testing-library/jest-dom/vitest";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { StationApp } from "./App.js";
+import type {
+  StationApiClient,
+  StationProductRecord,
+  StationSseHandlers,
+  StationStateSnapshot,
+  StationWorkOrderView,
+} from "./api.js";
+
+const SAMPLE_PRODUCT: StationProductRecord = {
+  id: "prod-salmon-250",
+  sku: "SALMON-250G",
+  gtin: "03760123456789",
+  name: "Atlantic Salmon Fillet 250g",
+  min_target_mg: 240_000,
+  max_target_mg: 265_000,
+  photo_mime: "image/png",
+  photo_url: "/api/v1/stations/assets/prod-salmon-250",
+  metadata: {},
+  created_at: "2026-12-08T10:00:00Z",
+  updated_at: "2026-12-08T10:00:00Z",
+};
+
+const SAMPLE_WORK_ORDER: StationWorkOrderView = {
+  id: "wo-1001",
+  of_number: "OF-2026-1001",
+  product_id: SAMPLE_PRODUCT.id,
+  locked_lot: "LOT-26-441A",
+  target_quantity: 50,
+  printed_quantity: 12,
+  status: "ACTIVE",
+  metadata: {},
+  created_at: "2026-12-08T10:00:00Z",
+  updated_at: "2026-12-08T10:00:00Z",
+  product: SAMPLE_PRODUCT,
+};
+
+function createMockClient() {
+  let sseHandlers: StationSseHandlers | null = null;
+  let currentState: StationStateSnapshot = {
+    station_id: "station-line-1",
+    station_name: "Packaging Line 1",
+    template_id: "tpl-salmon",
+    pool_id: "pool-line-1",
+    scale_id: null,
+    active_operator: null,
+    active_work_order: null,
+    auto_print_enabled: false,
+    match_verify_locked: false,
+    last_job_id: null,
+    updated_at: "2026-12-08T10:00:00Z",
+  };
+
+  const client: StationApiClient = {
+    listKiosks: vi.fn(async () => [
+      {
+        id: "station-line-1",
+        name: "Packaging Line 1",
+        template_id: "tpl-salmon",
+        pool_id: "pool-line-1",
+        scale_id: null,
+      },
+    ]),
+    getProfile: vi.fn(async () => ({
+      id: "station-line-1",
+      name: "Packaging Line 1",
+      template_id: "tpl-salmon",
+      pool_id: "pool-line-1",
+      scale_id: null,
+      auto_print_config: {},
+      match_verify_config: {},
+      allow_remote_tare_zero: false,
+      reprint_reasons: ["DAMAGED_LABEL", "ROLL_CHANGE", "PRINT_DEFECT", "PEEL_ERROR", "OTHER"],
+      max_reprints_per_job: null,
+      visible_fields: [],
+      created_at: "2026-12-08T10:00:00Z",
+      updated_at: "2026-12-08T10:00:00Z",
+    })),
+    getState: vi.fn(async () => {
+      throw new Error("Unauthorized");
+    }),
+    login: vi.fn(async (_stationId, creds) => {
+      if (creds.badge === "RFID-ALICE-001" || creds.pin === "2580") {
+        currentState = {
+          ...currentState,
+          active_operator: {
+            id: "op-alice",
+            display_name: "Alice Martin",
+            role: "OPERATOR",
+          },
+          active_work_order: SAMPLE_WORK_ORDER,
+        };
+        return currentState;
+      }
+      throw new Error("invalid badge or PIN");
+    }),
+    logout: vi.fn(async () => {
+      currentState = { ...currentState, active_operator: null };
+      return currentState;
+    }),
+    listWorkOrders: vi.fn(async () => [SAMPLE_WORK_ORDER]),
+    listProducts: vi.fn(async () => [SAMPLE_PRODUCT]),
+    selectWorkOrder: vi.fn(async (_stationId, selector) => {
+      if (
+        selector.of_number === "OF-2026-1001" ||
+        selector.product_id === SAMPLE_PRODUCT.id ||
+        selector.work_order_id === SAMPLE_WORK_ORDER.id
+      ) {
+        currentState = { ...currentState, active_work_order: SAMPLE_WORK_ORDER };
+        return currentState;
+      }
+      throw new Error("matching work order not found");
+    }),
+    renderPreview: vi.fn(async () => ({
+      template_commit_id: "commit-salmon-v1",
+      dpi: 203,
+      width_px: 800,
+      height_px: 400,
+      png_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC",
+      diagnostics: [],
+    })),
+    printManual: vi.fn(async (_stationId, payload) => {
+      currentState = {
+        ...currentState,
+        last_job_id: "job_0001",
+        active_work_order: currentState.active_work_order
+          ? {
+              ...currentState.active_work_order,
+              printed_quantity:
+                currentState.active_work_order.printed_quantity + payload.quantity,
+            }
+          : null,
+      };
+      return {
+        job_id: "job_0001",
+        status: "COMPLETED",
+        deduplicated: false,
+        total_labels: payload.quantity,
+        ledger_ref: "seq:42",
+      };
+    }),
+    listRecentJobs: vi.fn(async () => []),
+    reprintJob: vi.fn(async () => {
+      throw new Error("not used in core test");
+    }),
+    subscribeEvents: vi.fn((handlers) => {
+      sseHandlers = handlers;
+      handlers.onConnectionChange(true);
+      return () => {
+        sseHandlers = null;
+      };
+    }),
+  };
+
+  return {
+    client,
+    emitConnectionChange: (connected: boolean) => sseHandlers?.onConnectionChange(connected),
+  };
+}
+
+describe("Zetik Station kiosk (Issue #68)", () => {
+  it("authenticates by gloved PIN keypad, displays OF + reference photo + thermal preview, prints, and warns on SSE disconnect", async () => {
+    const user = userEvent.setup();
+    const { client, emitConnectionChange } = createMockClient();
+
+    render(<StationApp apiClient={client} />);
+
+    // Wait for kiosk login screen with Tier 2 badge
+    expect(await screen.findByText("Packaging Line 1")).toBeInTheDocument();
+    expect(screen.getByTestId("station-tier2-badge")).toBeInTheDocument();
+
+    // Tap gloved PIN keypad: 2-5-8-0 then Validate
+    await user.click(screen.getByRole("button", { name: "2" }));
+    await user.click(screen.getByRole("button", { name: "5" }));
+    await user.click(screen.getByRole("button", { name: "8" }));
+    await user.click(screen.getByRole("button", { name: "0" }));
+    await user.click(screen.getByRole("button", { name: /Sign In|Connexion/i }));
+
+    // Operator signed in, active OF, locked lot, local reference photo, and monochrome thermal preview visible
+    expect(await screen.findByText("Alice Martin")).toBeInTheDocument();
+    expect(screen.getByText("OF-2026-1001")).toBeInTheDocument();
+    expect(screen.getByText("LOT-26-441A")).toBeInTheDocument();
+
+    const refPhoto = screen.getByAltText("Atlantic Salmon Fillet 250g") as HTMLImageElement;
+    expect(refPhoto.src).toContain("/api/v1/stations/assets/prod-salmon-250");
+
+    await waitFor(() => {
+      const preview = screen.getByAltText(/Thermal label preview/i) as HTMLImageElement;
+      expect(preview.src).toContain("data:image/png;base64,");
+    });
+
+    // Tap giant Thermal Orange IMPRIMER button
+    const printBtn = screen.getByRole("button", { name: /IMPRIMER/i });
+    expect(printBtn.className).toContain("station-btn-primary");
+    await user.click(printBtn);
+
+    expect(client.printManual).toHaveBeenCalledWith("station-line-1", { quantity: 1 });
+    expect(await screen.findByText(/job_0001/i)).toBeInTheDocument();
+
+    // Simulate SSE disconnect -> Safety Red disconnected-edge warning banner appears
+    act(() => {
+      emitConnectionChange(false);
+    });
+    expect(
+      await screen.findByRole("alert"),
+    ).toHaveTextContent(/Disconnected from Zetik Edge/i);
+
+    // Reconnect clears banner
+    act(() => {
+      emitConnectionChange(true);
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+  });
+
+  it("supports 1-second badge scan sign-in and visual product / OF switcher", async () => {
+    const user = userEvent.setup();
+    const { client } = createMockClient();
+
+    render(<StationApp apiClient={client} />);
+    const badgeInput = await screen.findByLabelText(/Badge scan/i);
+    await user.type(badgeInput, "RFID-ALICE-001{Enter}");
+
+    expect(await screen.findByText("Alice Martin")).toBeInTheDocument();
+
+    // Open OF / Product visual picker and tap product card
+    await user.click(screen.getByRole("button", { name: /Change OF \/ Product/i }));
+    const productCard = await screen.findByRole("button", {
+      name: /SALMON-250G/i,
+    });
+    await user.click(productCard);
+
+    expect(client.selectWorkOrder).toHaveBeenCalledWith("station-line-1", {
+      product_id: "prod-salmon-250",
+    });
+  });
+
+  it("re-fetches station state on SSE reconnect to recover missed locks or Work Order changes", async () => {
+    const user = userEvent.setup();
+    const { client, emitConnectionChange } = createMockClient();
+
+    render(<StationApp apiClient={client} />);
+    const badgeInput = await screen.findByLabelText(/Badge scan/i);
+    await user.type(badgeInput, "RFID-ALICE-001{Enter}");
+    expect(await screen.findByText("Alice Martin")).toBeInTheDocument();
+
+    const freshSnapshot: StationStateSnapshot = {
+      station_id: "station-line-1",
+      station_name: "Packaging Line 1",
+      template_id: "tpl-salmon",
+      pool_id: "pool-line-1",
+      scale_id: null,
+      active_operator: {
+        id: "op-alice",
+        display_name: "Alice Martin",
+        role: "OPERATOR",
+      },
+      active_work_order: {
+        ...SAMPLE_WORK_ORDER,
+        of_number: "OF-2026-9999",
+        locked_lot: "LOT-RECOVERED",
+      },
+      auto_print_enabled: false,
+      match_verify_locked: false,
+      last_job_id: "job_missed_1",
+      visible_fields: [],
+      updated_at: "2026-12-08T10:05:00Z",
+    };
+    vi.mocked(client.getState).mockResolvedValueOnce(freshSnapshot);
+    const callsBeforeDisconnect = vi.mocked(client.getState).mock.calls.length;
+
+    act(() => {
+      emitConnectionChange(false);
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Disconnected from Zetik Edge/i);
+
+    act(() => {
+      emitConnectionChange(true);
+    });
+
+    await waitFor(() => {
+      expect(vi.mocked(client.getState).mock.calls.length).toBe(callsBeforeDisconnect + 1);
+    });
+    expect(await screen.findByText("OF-2026-9999")).toBeInTheDocument();
+    expect(screen.getByText("LOT-RECOVERED")).toBeInTheDocument();
+  });
+
+  it("renders gloved inputs only for operator-editable visible_fields and sends them on print", async () => {
+    const user = userEvent.setup();
+    const { client } = createMockClient();
+
+    vi.mocked(client.login).mockResolvedValueOnce({
+      station_id: "station-line-1",
+      station_name: "Packaging Line 1",
+      template_id: "tpl-salmon",
+      pool_id: "pool-line-1",
+      scale_id: null,
+      active_operator: {
+        id: "op-alice",
+        display_name: "Alice Martin",
+        role: "OPERATOR",
+      },
+      active_work_order: SAMPLE_WORK_ORDER,
+      auto_print_enabled: false,
+      match_verify_locked: false,
+      last_job_id: null,
+      visible_fields: ["weight", "tare", "sku", "gtin", "photo", "batch_note", "best_before"],
+      updated_at: "2026-12-08T10:00:00Z",
+    });
+
+    render(<StationApp apiClient={client} />);
+    const badgeInput = await screen.findByLabelText(/Badge scan/i);
+    await user.type(badgeInput, "RFID-ALICE-001{Enter}");
+    expect(await screen.findByText("Alice Martin")).toBeInTheDocument();
+
+    const batchInput = await screen.findByLabelText("batch_note");
+    const bestBeforeInput = screen.getByLabelText("best_before");
+    expect(batchInput.className).toContain("min-h-[64px]");
+    expect(bestBeforeInput.className).toContain("min-h-[64px]");
+
+    // Read-only/automatic fields and unlisted fields must NOT be rendered as inputs
+    expect(screen.queryByLabelText("weight")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("tare")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("sku")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("gtin")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("photo")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("secret_internal")).not.toBeInTheDocument();
+
+    await user.type(batchInput, "LINE-A-SHIFT-2");
+    await user.type(bestBeforeInput, "2027-06-30");
+
+    await user.click(screen.getByRole("button", { name: /IMPRIMER/i }));
+
+    expect(client.printManual).toHaveBeenCalledWith("station-line-1", {
+      quantity: 1,
+      variables: {
+        batch_note: "LINE-A-SHIFT-2",
+        best_before: "2027-06-30",
+      },
+    });
+  });
+});

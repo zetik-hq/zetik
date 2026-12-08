@@ -31,6 +31,9 @@ pub const SEAL_CHECKPOINT_EVENT_TYPE: &str = "PERIODIC_PQC_SEAL";
 /// Canonical event type for remote tele-maintenance session audit entries.
 pub const SUPPORT_ASSIST_ACTION_EVENT_TYPE: &str = "SUPPORT_ASSIST_ACTION";
 
+/// Canonical event type for controlled reprint audit entries on Zetik Station.
+pub const LABEL_REPRINTED_EVENT_TYPE: &str = "LABEL_REPRINTED";
+
 /// Actor identifier recorded on daemon-generated periodic PQC seal checkpoints.
 const SYSTEM_SEAL_ACTOR: &str = "system:zetik-edge";
 
@@ -211,10 +214,12 @@ pub(crate) fn append_entry_in_tx(
         .map_err(|_| EdgeError::Storage("print_ledger seq_no exceeds SQLite i64".to_owned()))?;
 
     let idempotency_key = match input.event_type.as_str() {
-        "PRINT_DISPATCHED" | "PRINT_COMPLETED" => match input.payload.get("idempotency_key") {
-            Some(CborValue::Text(key)) if !key.trim().is_empty() => Some(key.clone()),
-            _ => None,
-        },
+        "PRINT_DISPATCHED" | "PRINT_COMPLETED" | LABEL_REPRINTED_EVENT_TYPE => {
+            match input.payload.get("idempotency_key") {
+                Some(CborValue::Text(key)) if !key.trim().is_empty() => Some(key.clone()),
+                _ => None,
+            }
+        }
         _ => None,
     };
 
