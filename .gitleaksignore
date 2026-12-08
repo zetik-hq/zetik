@@ -1,6 +1,10 @@
 # Verified false positives:
 # - i18n translation key identifier ("compPalletGs1128")
 # - synthetic sample GS1 AI (91) hex placeholder values in templates-catalog/manifest.json
+# - synthetic unit-test placeholder tokens/secrets in odoo_zetik_print tests
 eca296b892e6ad19be0fac00ecbb7b55484feeed:apps/studio/src/lib/domain-components.ts:generic-api-key:53
 959cc63fdfb392da45cae30e2e75d67c00c3c06a:templates-catalog/manifest.json:generic-api-key:623
 959cc63fdfb392da45cae30e2e75d67c00c3c06a:templates-catalog/manifest.json:generic-api-key:761
+49aea19df474f4cb219b04637fc5cd9acbfc7375:addons/odoo_zetik_print/tests/test_unit_webhooks.py:generic-api-key:22
+a87a27c77f17393717cc6d487266ea60121e21fa:addons/odoo_zetik_print/tests/test_unit_pairing.py:generic-api-key:27
+a87a27c77f17393717cc6d487266ea60121e21fa:addons/odoo_zetik_print/tests/test_unit_pairing.py:generic-api-key:34
