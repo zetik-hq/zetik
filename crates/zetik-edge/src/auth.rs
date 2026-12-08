@@ -31,6 +31,8 @@ pub enum ApiKeyScope {
     Print,
     /// Allowed to inspect pools, templates, ledger verification, and SSE streams.
     Supervise,
+    /// Least-privilege ERP connector scope for printing, previews, and read-only discovery.
+    Connector,
     /// Full administrative privileges across all REST and SSE endpoints.
     Admin,
 }
@@ -42,11 +44,12 @@ impl ApiKeyScope {
         match self {
             Self::Print => "print",
             Self::Supervise => "supervise",
+            Self::Connector => "connector",
             Self::Admin => "admin",
         }
     }
 
-    /// Parses a scope string (`"print"`, `"supervise"`, `"admin"`).
+    /// Parses a scope string (`"print"`, `"supervise"`, `"connector"`, `"admin"`).
     ///
     /// # Errors
     ///
@@ -55,6 +58,7 @@ impl ApiKeyScope {
         match raw {
             "print" => Ok(Self::Print),
             "supervise" => Ok(Self::Supervise),
+            "connector" => Ok(Self::Connector),
             "admin" => Ok(Self::Admin),
             other => Err(EdgeError::BadRequest(format!(
                 "unsupported API key scope `{other}`"
@@ -66,10 +70,11 @@ impl ApiKeyScope {
     #[must_use]
     pub const fn allows(self, required: Self) -> bool {
         match (self, required) {
-            (Self::Admin, _) | (Self::Print, Self::Print) | (Self::Supervise, Self::Supervise) => {
-                true
-            }
-            (Self::Print | Self::Supervise, _) => false,
+            (Self::Admin, _)
+            | (Self::Print, Self::Print)
+            | (Self::Supervise, Self::Supervise)
+            | (Self::Connector, Self::Connector | Self::Print) => true,
+            (Self::Print | Self::Supervise | Self::Connector, _) => false,
         }
     }
 }
@@ -106,6 +111,27 @@ impl AuthPrincipal {
             Err(EdgeError::Forbidden(format!(
                 "scope `{}` cannot access `{}` endpoint",
                 self.scope, required
+            )))
+        }
+    }
+
+    /// Verifies that this principal satisfies at least one scope in `allowed`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Forbidden`] if none of the allowed scopes match.
+    pub fn require_any_scope(&self, allowed: &[ApiKeyScope]) -> Result<(), EdgeError> {
+        if allowed.iter().any(|&req| self.scope.allows(req)) {
+            Ok(())
+        } else {
+            let names = allowed
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(EdgeError::Forbidden(format!(
+                "scope `{}` cannot access endpoint requiring one of [{names}]",
+                self.scope
             )))
         }
     }

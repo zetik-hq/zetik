@@ -24,6 +24,10 @@ use crate::models::{
     ReservePrintJobInput, TemplateCommitRecord, TemplateRecord, UpdateWatchedFolderRuleInput,
     UpsertMqttConfigInput, WatchedFileFormat, WatchedFolderRuleRecord,
 };
+use crate::pairing::{
+    IssuedPairingKey, MAX_PAIRING_KEY_TTL_MS, PairExchangeResponse, PairingPayload,
+    WEBHOOK_SECRET_PREFIX, encode_pairing_key, hash_pairing_token,
+};
 use crate::store::EdgeStore;
 
 fn map_sqlite_err(context: &str, err: &rusqlite::Error) -> EdgeError {
@@ -1731,6 +1735,327 @@ impl EdgeStore {
             Ok(affected > 0)
         })
     }
+
+    /// Loads a single template record by `template_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn get_template(&self, template_id: &str) -> Result<Option<TemplateRecord>, EdgeError> {
+        let tid = template_id.to_owned();
+        self.run_read(move |conn| {
+            conn.query_row(
+                "SELECT id, tenant_id, slug, name, description, active_commit_id, status, created_at, updated_at
+                 FROM templates WHERE id = ?1",
+                params![tid],
+                |r| {
+                    Ok(TemplateRecord {
+                        id: r.get(0)?,
+                        tenant_id: r.get(1)?,
+                        slug: r.get(2)?,
+                        name: r.get(3)?,
+                        description: r.get(4)?,
+                        active_commit_id: r.get(5)?,
+                        status: r.get(6)?,
+                        created_at: r.get(7)?,
+                        updated_at: r.get(8)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|err| map_sqlite_err("failed to load template", &err))
+        })
+    }
+
+    /// Loads the raw stored IR payload bytes for `commit_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn get_template_commit_ir(&self, commit_id: &str) -> Result<Option<Vec<u8>>, EdgeError> {
+        let cid = commit_id.to_owned();
+        self.run_read(move |conn| {
+            conn.query_row(
+                "SELECT ir_payload FROM template_commits WHERE id = ?1",
+                params![cid],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|err| map_sqlite_err("failed to load template commit IR", &err))
+        })
+    }
+
+    /// Mints a single-use, time-bounded self-describing pairing key in `edge_pairing_tokens`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] on invalid TTL/URL inputs or [`EdgeError::Storage`]
+    /// on SQLite or entropy errors.
+    pub fn create_pairing_token(
+        &self,
+        name: &str,
+        edge_url: &str,
+        relay_url: Option<&str>,
+        node_id: &str,
+        ttl_ms: i64,
+        created_by: &str,
+    ) -> Result<IssuedPairingKey, EdgeError> {
+        if ttl_ms <= 0 || ttl_ms > MAX_PAIRING_KEY_TTL_MS {
+            return Err(EdgeError::BadRequest(format!(
+                "pairing key TTL must be between 1 ms and {MAX_PAIRING_KEY_TTL_MS} ms"
+            )));
+        }
+        let trimmed_url = edge_url.trim().to_owned();
+        if trimmed_url.is_empty() {
+            return Err(EdgeError::BadRequest(
+                "edge_url must not be empty".to_owned(),
+            ));
+        }
+        let trimmed_node = node_id.trim().to_owned();
+        if trimmed_node.is_empty() {
+            return Err(EdgeError::BadRequest(
+                "node_id must not be empty".to_owned(),
+            ));
+        }
+        let trimmed_name = name.trim().to_owned();
+        let trimmed_relay = relay_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let actor = created_by.to_owned();
+
+        self.run_write(move |conn, head, now_ms, _, _, signing_key| {
+            let id = generate_id("pair")?;
+            let effective_name = if trimmed_name.is_empty() {
+                format!("connector-{id}")
+            } else {
+                trimmed_name
+            };
+            let raw_token_bytes = random_bytes::<32>()?;
+            let raw_token = encode_hex(&raw_token_bytes);
+            let token_hash = hash_pairing_token(&raw_token);
+            let expires_at_ms = now_ms.saturating_add(ttl_ms);
+            let created_at = format_unix_ms_rfc3339(now_ms);
+            let expires_at = format_unix_ms_rfc3339(expires_at_ms);
+
+            let pairing_key = encode_pairing_key(&PairingPayload {
+                edge_url: trimmed_url.clone(),
+                relay_url: trimmed_relay.clone(),
+                node_id: trimmed_node.clone(),
+                token: raw_token,
+            })?;
+
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin create_pairing_token tx", &err))?;
+
+            tx.execute(
+                "INSERT INTO edge_pairing_tokens (
+                    id, name, token_hash, edge_url, relay_url, node_id,
+                    created_by, created_at, expires_at, expires_at_ms, consumed_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL)",
+                params![
+                    id,
+                    effective_name,
+                    token_hash.as_slice(),
+                    trimmed_url,
+                    trimmed_relay,
+                    trimmed_node,
+                    actor,
+                    created_at,
+                    expires_at,
+                    expires_at_ms,
+                ],
+            )
+            .map_err(|err| map_sqlite_err("failed to insert pairing token", &err))?;
+
+            let mut payload = BTreeMap::new();
+            payload.insert("pairing_id".to_owned(), CborValue::Text(id.clone()));
+            payload.insert("name".to_owned(), CborValue::Text(effective_name));
+            payload.insert("node_id".to_owned(), CborValue::Text(trimmed_node.clone()));
+            payload.insert("expires_at".to_owned(), CborValue::Text(expires_at.clone()));
+
+            let _ = append_entry_in_tx(
+                &tx,
+                head,
+                LedgerEventInput {
+                    event_id: generate_id("evt")?,
+                    event_type: "PAIRING_KEY_ISSUED".to_owned(),
+                    job_id: None,
+                    actor_id: actor,
+                    payload,
+                },
+                now_ms,
+                false,
+                signing_key,
+            )?;
+
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit create_pairing_token", &err))?;
+
+            Ok(IssuedPairingKey {
+                id,
+                pairing_key,
+                node_id: trimmed_node,
+                edge_url: trimmed_url,
+                relay_url: trimmed_relay,
+                expires_at,
+                expires_at_ms,
+            })
+        })
+    }
+
+    /// Atomically burns a single-use pairing token and issues connector credentials.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Unauthorized`] if the token is unknown, already consumed, or expired,
+    /// or [`EdgeError::Storage`] on SQLite or entropy failure.
+    pub fn consume_pairing_token(
+        &self,
+        raw_token: &str,
+        connector_name: Option<&str>,
+    ) -> Result<PairExchangeResponse, EdgeError> {
+        let trimmed = raw_token.trim();
+        if trimmed.is_empty() {
+            return Err(EdgeError::Unauthorized("empty pairing token".to_owned()));
+        }
+        let token_hash = hash_pairing_token(trimmed);
+        let override_name = connector_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        self.run_write(move |conn, head, now_ms, _, _, signing_key| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin consume_pairing_token tx", &err))?;
+
+            let row = load_pairing_token_row(&tx, &token_hash)?;
+            if row.consumed_at.is_some() {
+                return Err(EdgeError::Unauthorized(
+                    "pairing token has already been used".to_owned(),
+                ));
+            }
+            if row.expires_at_ms <= now_ms {
+                return Err(EdgeError::Unauthorized(
+                    "pairing token has expired".to_owned(),
+                ));
+            }
+
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let burned = tx
+                .execute(
+                    "UPDATE edge_pairing_tokens SET consumed_at = ?1
+                     WHERE id = ?2 AND consumed_at IS NULL",
+                    params![now_str, row.id],
+                )
+                .map_err(|err| map_sqlite_err("failed to burn pairing token", &err))?;
+            if burned != 1 {
+                return Err(EdgeError::Unauthorized(
+                    "pairing token has already been used".to_owned(),
+                ));
+            }
+
+            let api_key_id = generate_id("key")?;
+            let (raw_api_key, key_prefix, key_hash) = generate_api_key()?;
+            let base_name = override_name.unwrap_or(row.name);
+            let key_name = format!(
+                "{base_name}-{}",
+                api_key_id.chars().rev().take(8).collect::<String>()
+            );
+
+            tx.execute(
+                "INSERT INTO edge_api_keys (
+                    id, name, key_prefix, key_hash, scope, revoked_at, expires_at, last_used_at, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, NULL, ?6)",
+                params![
+                    api_key_id,
+                    key_name,
+                    key_prefix,
+                    key_hash.as_slice(),
+                    ApiKeyScope::Connector.as_str(),
+                    now_str,
+                ],
+            )
+            .map_err(|err| map_sqlite_err("failed to insert paired connector API key", &err))?;
+
+            let wh_secret_bytes = random_bytes::<32>()?;
+            let webhook_secret = format!("{WEBHOOK_SECRET_PREFIX}{}", encode_hex(&wh_secret_bytes));
+
+            let mut payload = BTreeMap::new();
+            payload.insert("pairing_id".to_owned(), CborValue::Text(row.id.clone()));
+            payload.insert("api_key_id".to_owned(), CborValue::Text(api_key_id.clone()));
+            payload.insert(
+                "scope".to_owned(),
+                CborValue::Text(ApiKeyScope::Connector.as_str().to_owned()),
+            );
+            payload.insert("node_id".to_owned(), CborValue::Text(row.node_id.clone()));
+
+            let _ = append_entry_in_tx(
+                &tx,
+                head,
+                LedgerEventInput {
+                    event_id: generate_id("evt")?,
+                    event_type: "CONNECTOR_PAIRED".to_owned(),
+                    job_id: None,
+                    actor_id: format!("pairing:{}", row.id),
+                    payload,
+                },
+                now_ms,
+                false,
+                signing_key,
+            )?;
+
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit consume_pairing_token", &err))?;
+
+            Ok(PairExchangeResponse {
+                node_id: row.node_id,
+                edge_url: row.edge_url,
+                relay_url: row.relay_url,
+                api_key: raw_api_key,
+                api_key_id,
+                scope: ApiKeyScope::Connector,
+                webhook_secret,
+            })
+        })
+    }
+}
+
+struct PairingTokenRow {
+    id: String,
+    name: String,
+    edge_url: String,
+    relay_url: Option<String>,
+    node_id: String,
+    expires_at_ms: i64,
+    consumed_at: Option<String>,
+}
+
+fn load_pairing_token_row(
+    tx: &rusqlite::Transaction<'_>,
+    token_hash: &[u8; 32],
+) -> Result<PairingTokenRow, EdgeError> {
+    tx.query_row(
+        "SELECT id, name, edge_url, relay_url, node_id, expires_at_ms, consumed_at
+         FROM edge_pairing_tokens WHERE token_hash = ?1",
+        params![token_hash.as_slice()],
+        |r| {
+            Ok(PairingTokenRow {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                edge_url: r.get(2)?,
+                relay_url: r.get(3)?,
+                node_id: r.get(4)?,
+                expires_at_ms: r.get(5)?,
+                consumed_at: r.get(6)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(|err| map_sqlite_err("failed to look up pairing token", &err))?
+    .ok_or_else(|| EdgeError::Unauthorized("invalid or unknown pairing token".to_owned()))
 }
 
 struct ValidatedMqttConfig {

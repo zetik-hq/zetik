@@ -2501,6 +2501,7 @@ dependencies = [
  "csv",
  "getrandom 0.4.3",
  "notify",
+ "png",
  "rcgen",
  "roxmltree",
  "rumqttc",
@@ -2514,8 +2515,13 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "zetik-assist",
+ "zetik-backends",
  "zetik-crypto",
+ "zetik-expr",
+ "zetik-gs1",
+ "zetik-ir",
  "zetik-relay",
+ "zetik-render",
  "zetik-spool",
 ]
 
