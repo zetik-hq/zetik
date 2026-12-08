@@ -10,6 +10,7 @@ mod config;
 mod dpl;
 mod error;
 mod pdf;
+mod rfid;
 mod sbpl;
 mod tspl;
 mod zpl;
@@ -23,6 +24,8 @@ pub use config::{
 };
 #[doc(inline)]
 pub use error::BackendError;
+#[doc(inline)]
+pub use rfid::{DEFAULT_RFID_MAX_ATTEMPTS, MAX_RFID_ATTEMPTS, RfidEncodeJob};
 #[doc(inline)]
 pub use zpl::{decode_zpl_gfa, encode_zpl_gfa};
 
@@ -46,6 +49,11 @@ pub fn compile(
         return Err(BackendError::EmptyLabelBatch);
     }
     config.validate()?;
+    if config.rfid.is_some() && target != BackendTarget::Zpl2 {
+        return Err(BackendError::InvalidJobConfig {
+            reason: format!("rfid encoding is not supported on target {target:?} yet"),
+        });
+    }
 
     match target {
         BackendTarget::Zpl2 => zpl::compile_zpl2(labels, config),

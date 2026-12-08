@@ -62,6 +62,7 @@ fn dpl_emits_stx_l_to_e_framing_and_print_job_config_headers() {
         offset_y_um: 1_000, // +8 dots
         force_full_raster: false,
         sheet_layout: None,
+        rfid: None,
     };
 
     let bytes = compile(&labels, BackendTarget::Dpl, &config).expect("compile DPL");

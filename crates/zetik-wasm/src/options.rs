@@ -112,6 +112,7 @@ impl CompileOptions {
             offset_y_um: self.offset_y_um,
             force_full_raster: self.force_full_raster,
             sheet_layout: self.sheet_layout,
+            rfid: None,
         }
     }
 }
