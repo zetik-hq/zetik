@@ -77,6 +77,64 @@ export interface StationPrintResponse {
   ledger_ref: string | null;
 }
 
+export interface StationProfileRecord {
+  id: string;
+  name: string;
+  template_id: string;
+  pool_id: string;
+  scale_id: string | null;
+  auto_print_config: Record<string, unknown>;
+  match_verify_config: Record<string, unknown>;
+  allow_remote_tare_zero: boolean;
+  reprint_reasons: string[];
+  max_reprints_per_job: number | null;
+  visible_fields: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StationPrintJobSummary {
+  job_id: string;
+  station_id: string;
+  pool_id: string;
+  template_commit_id: string | null;
+  quantity: number;
+  work_order_id: string | null;
+  of_number: string | null;
+  sku: string | null;
+  locked_lot: string | null;
+  sscc: string | null;
+  operator_id: string | null;
+  reprint_count: number;
+  max_reprints_per_job: number | null;
+  created_at: string;
+}
+
+export interface ControlledReprintRequest {
+  original_job_id: string;
+  reason: string;
+  note?: string;
+  supervisor_badge?: string;
+  supervisor_pin?: string;
+  supervisor_operator_id?: string;
+  idempotency_key?: string;
+}
+
+export interface ControlledReprintResponse {
+  job_id: string;
+  original_job_id: string;
+  status: string;
+  deduplicated: boolean;
+  total_labels: number;
+  reprint_count: number;
+  max_reprints_per_job: number | null;
+  reprint_reason: string;
+  reprint_note?: string;
+  reprint_operator: string;
+  approver_operator?: string;
+  ledger_ref: string | null;
+}
+
 export interface StationSseHandlers {
   onStationState: (snapshot: StationStateSnapshot) => void;
   onConnectionChange: (connected: boolean) => void;
@@ -84,6 +142,7 @@ export interface StationSseHandlers {
 
 export interface StationApiClient {
   listKiosks(): Promise<StationKioskSummary[]>;
+  getProfile(stationId: string): Promise<StationProfileRecord>;
   getState(stationId: string): Promise<StationStateSnapshot>;
   login(
     stationId: string,
@@ -101,6 +160,11 @@ export interface StationApiClient {
     stationId: string,
     payload: { quantity: number; variables?: Record<string, unknown> },
   ): Promise<StationPrintResponse>;
+  listRecentJobs(stationId: string, limit?: number): Promise<StationPrintJobSummary[]>;
+  reprintJob(
+    stationId: string,
+    payload: ControlledReprintRequest,
+  ): Promise<ControlledReprintResponse>;
   subscribeEvents(handlers: StationSseHandlers): () => void;
 }
 
@@ -133,6 +197,8 @@ export function createHttpStationApiClient(baseUrl = ""): StationApiClient {
 
   return {
     listKiosks: () => request<StationKioskSummary[]>("/api/v1/stations/kiosk"),
+    getProfile: (stationId) =>
+      request<StationProfileRecord>(`/api/v1/stations/${encodeURIComponent(stationId)}`),
     getState: (stationId) =>
       request<StationStateSnapshot>(`/api/v1/stations/${encodeURIComponent(stationId)}/state`),
     login: (stationId, credentials) =>
@@ -172,6 +238,18 @@ export function createHttpStationApiClient(baseUrl = ""): StationApiClient {
     printManual: (stationId, payload) =>
       request<StationPrintResponse>(
         `/api/v1/stations/${encodeURIComponent(stationId)}/print`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
+      ),
+    listRecentJobs: (stationId, limit = 20) =>
+      request<StationPrintJobSummary[]>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/jobs?limit=${encodeURIComponent(String(limit))}`,
+      ),
+    reprintJob: (stationId, payload) =>
+      request<ControlledReprintResponse>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/reprint`,
         {
           method: "POST",
           body: JSON.stringify(payload),

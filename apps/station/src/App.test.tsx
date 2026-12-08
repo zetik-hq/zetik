@@ -65,6 +65,21 @@ function createMockClient() {
         scale_id: null,
       },
     ]),
+    getProfile: vi.fn(async () => ({
+      id: "station-line-1",
+      name: "Packaging Line 1",
+      template_id: "tpl-salmon",
+      pool_id: "pool-line-1",
+      scale_id: null,
+      auto_print_config: {},
+      match_verify_config: {},
+      allow_remote_tare_zero: false,
+      reprint_reasons: ["DAMAGED_LABEL", "ROLL_CHANGE", "PRINT_DEFECT", "PEEL_ERROR", "OTHER"],
+      max_reprints_per_job: null,
+      visible_fields: [],
+      created_at: "2026-12-08T10:00:00Z",
+      updated_at: "2026-12-08T10:00:00Z",
+    })),
     getState: vi.fn(async () => {
       throw new Error("Unauthorized");
     }),
@@ -127,6 +142,10 @@ function createMockClient() {
         total_labels: payload.quantity,
         ledger_ref: "seq:42",
       };
+    }),
+    listRecentJobs: vi.fn(async () => []),
+    reprintJob: vi.fn(async () => {
+      throw new Error("not used in core test");
     }),
     subscribeEvents: vi.fn((handlers) => {
       sseHandlers = handlers;
