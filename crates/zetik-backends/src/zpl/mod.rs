@@ -100,7 +100,15 @@ fn emit_rfid_job(out: &mut String, rfid: &crate::RfidEncodeJob) {
         .void_length_dots
         .map(|dots| dots.to_string())
         .unwrap_or_default();
-    let _ = writeln!(out, "^RS8,,{void_length},{},N", rfid.max_attempts);
+    if let Some(power) = rfid.write_power {
+        let _ = writeln!(out, "^RW{power},{power}");
+    }
+    let position = rfid.encode_position.as_deref().unwrap_or_default();
+    let _ = writeln!(
+        out,
+        "^RS8,{position},{void_length},{},N",
+        rfid.max_attempts
+    );
     let _ = writeln!(out, "^RFW,H,,,A^FD{}^FS", rfid.epc_hex.to_ascii_uppercase());
     if rfid.read_back {
         let epc_bytes = rfid.epc_len_bytes();
