@@ -1233,7 +1233,7 @@ fn edge_event_contract_fixtures_match_odoo_consumer() {
                 total_labels: 1,
                 rfid: vec![RfidTagRecord {
                     sequence: 0,
-                    sscc: "006141410000000012".to_owned(),
+                    sscc: Some("006141410000000012".to_owned()),
                     epc_hex: "3154257BF400000001000000".to_owned(),
                     tid_hex: Some("E280116012345678".to_owned()),
                     attempts: 1,

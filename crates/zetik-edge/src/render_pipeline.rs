@@ -386,7 +386,10 @@ fn collect_ir_diagnostics(
         .collect()
 }
 
-fn build_eval_context(
+/// Binds template variables from `variables` into an expression context.
+///
+/// Returns diagnostics for declared variables that are missing or invalid.
+pub(crate) fn build_eval_context(
     doc: &LabelDocument,
     variables: &serde_json::Value,
 ) -> (EvalContext, Vec<PreviewDiagnostic>) {

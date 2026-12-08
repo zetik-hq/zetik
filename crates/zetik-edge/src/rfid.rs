@@ -1,9 +1,13 @@
-//! SSCC-96 RFID encoding and read-after-write verification for edge print jobs.
+//! RFID encoding and read-after-write verification for edge print jobs.
 //!
 //! A template whose `rfid.scheme` is `sscc_96` gets one fresh SSCC per label.
 //! The edge injects the SSCC into the template variables, compiles a ZPL `^RFW`
 //! write plus `^HV` read-back for its EPC, and checks every tag the printer read
 //! back before the job is sealed in the ledger.
+//!
+//! `sgtin_96` and `raw_hex` templates take their EPC from the print variables
+//! through [`zetik_render::resolve_rfid_epc`], the resolver the Studio preview
+//! also uses. They allocate no serial.
 
 // Rust guideline compliant 2026-12-08
 
@@ -13,11 +17,12 @@ use serde::{Deserialize, Serialize};
 use zetik_backends::{PrintJobConfig, RfidEncodeJob};
 use zetik_gs1::{DecodedEpc, Epc96, Sscc96, decode_epc96};
 use zetik_ir::{LabelDocument, RfidConfig, RfidScheme};
+use zetik_render::resolve_rfid_epc;
 use zetik_spool::{LabelUnit, PayloadFormat, RfidReadBack};
 
 use crate::cbor::CborValue;
 use crate::error::EdgeError;
-use crate::render_pipeline::compile_label_stream;
+use crate::render_pipeline::{build_eval_context, compile_label_stream};
 use crate::sscc::SsccAllocateRequest;
 use crate::store::EdgeStore;
 
@@ -39,9 +44,10 @@ use crate::store::EdgeStore;
 pub struct RfidTagRecord {
     /// Zero-based label sequence within the print job.
     pub sequence: u64,
-    /// 18-digit SSCC carried by the label and its tag.
-    pub sscc: String,
-    /// EPC bank contents as 24 uppercase hexadecimal digits.
+    /// 18-digit SSCC carried by the label and its tag, for `sscc_96` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sscc: Option<String>,
+    /// EPC bank contents as uppercase hexadecimal digits.
     #[serde(rename = "epc")]
     pub epc_hex: String,
     /// Factory TID of the chip as uppercase hex, when the printer read it back.
@@ -56,7 +62,9 @@ impl RfidTagRecord {
     pub(crate) fn to_cbor(&self) -> CborValue {
         let mut map = BTreeMap::new();
         map.insert("sequence".to_owned(), CborValue::Unsigned(self.sequence));
-        map.insert("sscc".to_owned(), CborValue::Text(self.sscc.clone()));
+        if let Some(sscc) = &self.sscc {
+            map.insert("sscc".to_owned(), CborValue::Text(sscc.clone()));
+        }
         map.insert("epc".to_owned(), CborValue::Text(self.epc_hex.clone()));
         if let Some(tid) = &self.tid_hex {
             map.insert("tid".to_owned(), CborValue::Text(tid.clone()));
@@ -84,23 +92,34 @@ impl From<Vec<LabelUnit>> for JobLabels {
     }
 }
 
-/// SSCC-96 print job whose labels need one fresh SSCC each.
+/// RFID print job: SSCC-96 labels need one fresh SSCC each, other schemes
+/// carry the EPC resolved from their variables.
 #[derive(Debug)]
 pub(crate) struct RfidPrintJob {
     doc: LabelDocument,
     config: RfidConfig,
-    company_prefix: String,
+    source: EpcSource,
     items: Vec<serde_json::Value>,
     format: PayloadFormat,
     dpi: u32,
+}
+
+/// Where the per-label EPCs of an RFID job come from.
+#[derive(Debug)]
+enum EpcSource {
+    /// SSCC-96: allocate SSCCs under this company prefix once the job is reserved.
+    Sscc { company_prefix: String },
+    /// SGTIN-96 or raw hex: one EPC per item, resolved when the job was planned.
+    Resolved(Vec<String>),
 }
 
 /// What the edge expects to read back from one encoded label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RfidLabelPlan {
     sequence: u64,
-    sscc: String,
-    epc: Epc96,
+    scheme: RfidScheme,
+    sscc: Option<String>,
+    epc_hex: String,
 }
 
 /// Verification result for one encoded label.
@@ -120,14 +139,17 @@ pub(crate) enum RfidTagOutcome {
 }
 
 impl RfidPrintJob {
-    /// Returns an RFID job when `doc` asks for SSCC-96 encoding on a ZPL target.
+    /// Returns an RFID job when `doc` asks for EPC encoding on a ZPL target.
     ///
-    /// Raw payloads and non-ZPL formats keep the plain print path.
+    /// Raw payloads and non-ZPL formats keep the plain print path. SGTIN-96 and
+    /// raw hex EPCs are resolved here, so an invalid serial fails the request
+    /// before any label is reserved or printed.
     ///
     /// # Errors
     ///
     /// Returns [`EdgeError::BadRequest`] when the SSCC-96 template has no
-    /// `gs1_company_prefix`.
+    /// `gs1_company_prefix`, or an item's EPC cannot be resolved. The message
+    /// starts with `rfid <code>`, the [`zetik_render::RfidEpcError::code`].
     pub(crate) fn plan(
         doc: Option<&LabelDocument>,
         has_raw_payload: bool,
@@ -141,23 +163,35 @@ impl RfidPrintJob {
         let Some(config) = doc.rfid.as_ref() else {
             return Ok(None);
         };
-        if has_raw_payload || format != PayloadFormat::Zpl2 || config.scheme != RfidScheme::Sscc96 {
+        if has_raw_payload || format != PayloadFormat::Zpl2 {
             return Ok(None);
         }
-        let company_prefix = config.gs1_company_prefix.clone().ok_or_else(|| {
-            EdgeError::BadRequest("rfid.gs1_company_prefix is required for sscc_96".to_owned())
-        })?;
+        let source = match config.scheme {
+            RfidScheme::Sscc96 => EpcSource::Sscc {
+                company_prefix: config.gs1_company_prefix.clone().ok_or_else(|| {
+                    EdgeError::BadRequest(
+                        "rfid.gs1_company_prefix is required for sscc_96".to_owned(),
+                    )
+                })?,
+            },
+            RfidScheme::Sgtin96 | RfidScheme::RawHex => EpcSource::Resolved(
+                items
+                    .iter()
+                    .map(|item| resolve_item_epc(doc, item))
+                    .collect::<Result<_, _>>()?,
+            ),
+        };
         Ok(Some(Self {
             doc: doc.clone(),
             config: config.clone(),
-            company_prefix,
+            source,
             items,
             format,
             dpi,
         }))
     }
 
-    /// Allocates one SSCC per label and compiles each label with its EPC write.
+    /// Compiles each label with its EPC write, allocating SSCCs for SSCC-96.
     ///
     /// # Errors
     ///
@@ -168,11 +202,43 @@ impl RfidPrintJob {
         store: &EdgeStore,
         edge_node_id: &str,
     ) -> Result<(Vec<LabelUnit>, Vec<RfidLabelPlan>), EdgeError> {
+        match &self.source {
+            EpcSource::Sscc { company_prefix } => {
+                self.encode_sscc(store, edge_node_id, company_prefix)
+            }
+            EpcSource::Resolved(epcs) => self.encode_resolved(epcs),
+        }
+    }
+
+    fn encode_resolved(
+        &self,
+        epcs: &[String],
+    ) -> Result<(Vec<LabelUnit>, Vec<RfidLabelPlan>), EdgeError> {
+        let mut labels = Vec::with_capacity(self.items.len());
+        let mut plans = Vec::with_capacity(self.items.len());
+        for ((sequence, item), epc_hex) in (0_u64..).zip(&self.items).zip(epcs) {
+            labels.push(self.compile_label(sequence, item, epc_hex)?);
+            plans.push(RfidLabelPlan {
+                sequence,
+                scheme: self.config.scheme,
+                sscc: None,
+                epc_hex: epc_hex.clone(),
+            });
+        }
+        Ok((labels, plans))
+    }
+
+    fn encode_sscc(
+        &self,
+        store: &EdgeStore,
+        edge_node_id: &str,
+        company_prefix: &str,
+    ) -> Result<(Vec<LabelUnit>, Vec<RfidLabelPlan>), EdgeError> {
         let quantity = u32::try_from(self.items.len())
             .map_err(|_| EdgeError::BadRequest("RFID job exceeds u32::MAX labels".to_owned()))?;
         let allocation = store.allocate_sscc(
             &SsccAllocateRequest {
-                company_prefix: Some(self.company_prefix.clone()),
+                company_prefix: Some(company_prefix.to_owned()),
                 quantity: Some(quantity),
                 ..SsccAllocateRequest::default()
             },
@@ -182,14 +248,17 @@ impl RfidPrintJob {
         let mut labels = Vec::with_capacity(self.items.len());
         let mut plans = Vec::with_capacity(self.items.len());
         for ((sequence, item), sscc) in (0_u64..).zip(&self.items).zip(allocation.ssccs) {
-            let epc = Sscc96::from_sscc(self.config.filter_value, &self.company_prefix, &sscc)
+            let epc_hex = Sscc96::from_sscc(self.config.filter_value, company_prefix, &sscc)
                 .map_err(|err| EdgeError::BadRequest(format!("SSCC-96 encoding failed: {err}")))?
-                .encode();
-            labels.push(self.compile_label(sequence, item, &sscc, epc)?);
+                .encode()
+                .to_hex();
+            let variables = inject_serial(item, &self.config.serial_expr, &sscc)?;
+            labels.push(self.compile_label(sequence, &variables, &epc_hex)?);
             plans.push(RfidLabelPlan {
                 sequence,
-                sscc,
-                epc,
+                scheme: RfidScheme::Sscc96,
+                sscc: Some(sscc),
+                epc_hex,
             });
         }
         Ok((labels, plans))
@@ -198,19 +267,17 @@ impl RfidPrintJob {
     fn compile_label(
         &self,
         sequence: u64,
-        item: &serde_json::Value,
-        sscc: &str,
-        epc: Epc96,
+        variables: &serde_json::Value,
+        epc_hex: &str,
     ) -> Result<LabelUnit, EdgeError> {
-        let variables = inject_serial(item, &self.config.serial_expr, sscc)?;
-        let mut encode_job = RfidEncodeJob::new(epc.to_hex());
+        let mut encode_job = RfidEncodeJob::new(epc_hex);
         encode_job.read_back = self.config.verify_after_write;
         let job_config = PrintJobConfig {
             rfid: Some(encode_job),
             ..PrintJobConfig::default()
         };
         let compiled =
-            compile_label_stream(&self.doc, &variables, self.dpi, self.format, &job_config)?;
+            compile_label_stream(&self.doc, variables, self.dpi, self.format, &job_config)?;
         Ok(LabelUnit {
             sequence,
             format: self.format,
@@ -225,6 +292,14 @@ impl RfidPrintJob {
     pub(crate) fn verifies(&self) -> bool {
         self.config.verify_after_write
     }
+}
+
+/// Resolves the EPC one print item encodes, as the Studio preview does.
+fn resolve_item_epc(doc: &LabelDocument, item: &serde_json::Value) -> Result<String, EdgeError> {
+    let (ctx, _) = build_eval_context(doc, item);
+    resolve_rfid_epc(doc, &ctx)
+        .map(|epc| epc.epc_hex().to_owned())
+        .map_err(|err| EdgeError::BadRequest(format!("rfid {}: {err}", err.code())))
 }
 
 /// Sets `variables[name] = sscc`, creating the object when `variables` is null.
@@ -260,7 +335,7 @@ pub(crate) fn verify_read_backs(
             let record = |tid_hex: Option<String>| RfidTagRecord {
                 sequence: plan.sequence,
                 sscc: plan.sscc.clone(),
-                epc_hex: plan.epc.to_hex(),
+                epc_hex: plan.epc_hex.clone(),
                 tid_hex,
                 attempts: 1,
             };
@@ -274,7 +349,7 @@ pub(crate) fn verify_read_backs(
                 }
                 _ => RfidTagOutcome::Unverified {
                     sequence: plan.sequence,
-                    intended_epc_hex: plan.epc.to_hex(),
+                    intended_epc_hex: plan.epc_hex.clone(),
                     read_back_epc_hex: read_back.map(|tag| tag.epc_hex.clone()),
                 },
             }
@@ -282,13 +357,23 @@ pub(crate) fn verify_read_backs(
         .collect()
 }
 
-/// Whether `epc_hex` equals the planned EPC and decodes to the planned SSCC.
+/// Whether `epc_hex` equals the planned EPC and decodes to the planned identity.
+///
+/// SSCC-96 tags must decode to the planned SSCC, SGTIN-96 tags to an SGTIN.
+/// Raw hex tags only need the same bits.
 fn read_back_matches(plan: &RfidLabelPlan, epc_hex: &str) -> bool {
-    let Ok(epc) = epc_hex.parse::<Epc96>() else {
+    if !epc_hex.eq_ignore_ascii_case(&plan.epc_hex) {
         return false;
-    };
-    epc == plan.epc
-        && matches!(decode_epc96(epc), Ok(DecodedEpc::Sscc96(decoded)) if decoded.sscc() == plan.sscc)
+    }
+    let decoded = || epc_hex.parse::<Epc96>().ok().map(decode_epc96);
+    match plan.scheme {
+        RfidScheme::Sscc96 => matches!(
+            decoded(),
+            Some(Ok(DecodedEpc::Sscc96(sscc))) if plan.sscc.as_deref() == Some(sscc.sscc().as_str())
+        ),
+        RfidScheme::Sgtin96 => matches!(decoded(), Some(Ok(DecodedEpc::Sgtin96(_)))),
+        RfidScheme::RawHex => true,
+    }
 }
 
 /// Returns the verified records, or an error naming the first unverified tag.
@@ -321,14 +406,42 @@ mod tests {
 
     fn plan() -> RfidLabelPlan {
         let sscc = "006141410000000012".to_owned();
-        let epc = Sscc96::from_sscc(2, "0614141", &sscc)
+        let epc_hex = Sscc96::from_sscc(2, "0614141", &sscc)
             .expect("valid SSCC")
-            .encode();
+            .encode()
+            .to_hex();
         RfidLabelPlan {
             sequence: 0,
-            sscc,
-            epc,
+            scheme: RfidScheme::Sscc96,
+            sscc: Some(sscc),
+            epc_hex,
         }
+    }
+
+    fn sgtin_plan(epc_hex: &str) -> RfidLabelPlan {
+        RfidLabelPlan {
+            sequence: 0,
+            scheme: RfidScheme::Sgtin96,
+            sscc: None,
+            epc_hex: epc_hex.to_owned(),
+        }
+    }
+
+    #[test]
+    fn sgtin_read_back_must_be_the_same_sgtin() {
+        let plan = sgtin_plan("3074257BF7194E4000001A85");
+        let ok = verify_read_backs(
+            std::slice::from_ref(&plan),
+            &read_back("3074257bf7194e4000001a85"),
+            true,
+        );
+        let records = require_all_verified(ok).expect("verified");
+        assert_eq!(records[0].sscc, None);
+
+        // Same bits but not an SGTIN-96 header: the plan is inconsistent, reject.
+        let gid = sgtin_plan("3574257BF7194E4000001A85");
+        let wrong = verify_read_backs(&[gid], &read_back("3574257BF7194E4000001A85"), true);
+        assert!(require_all_verified(wrong).is_err());
     }
 
     fn read_back(epc_hex: &str) -> BTreeMap<u64, RfidReadBack> {
@@ -340,14 +453,11 @@ mod tests {
     #[test]
     fn matching_read_back_is_verified_with_its_tid() {
         let plan = plan();
-        let outcomes = verify_read_backs(
-            std::slice::from_ref(&plan),
-            &read_back(&plan.epc.to_hex()),
-            true,
-        );
+        let outcomes =
+            verify_read_backs(std::slice::from_ref(&plan), &read_back(&plan.epc_hex), true);
         let records = require_all_verified(outcomes).expect("verified");
         assert_eq!(records[0].tid_hex.as_deref(), Some("E2801160000000AA"));
-        assert_eq!(records[0].sscc, "006141410000000012");
+        assert_eq!(records[0].sscc.as_deref(), Some("006141410000000012"));
     }
 
     #[test]
