@@ -15,25 +15,25 @@ for arg in "$@"; do
   esac
 done
 
-echo "==> 1/10 Rust formatting"
+echo "==> 1/11 Rust formatting"
 cargo fmt --all -- --check
 
-echo "==> 2/10 Clippy (zero warnings)"
+echo "==> 2/11 Clippy (zero warnings)"
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-echo "==> 3/10 Unit & integration tests"
+echo "==> 3/11 Unit & integration tests"
 cargo test --workspace --all-features
 
-echo "==> 4/10 Doc tests"
+echo "==> 4/11 Doc tests"
 cargo test --doc --workspace
 
-echo "==> 5/10 cargo-deny (advisories, bans, licenses, sources)"
+echo "==> 5/11 cargo-deny (advisories, bans, licenses, sources)"
 cargo deny check advisories bans licenses sources
 
-echo "==> 6/10 Open Core boundary & no-float guards"
+echo "==> 6/11 Open Core boundary & no-float guards"
 bash scripts/check-open-core-boundary.sh
 
-echo "==> 7/10 Cross-compile targets (musl x86_64/aarch64 + wasm32)"
+echo "==> 7/11 Cross-compile targets (musl x86_64/aarch64 + wasm32)"
 MUSL_CC_TMPDIR=""
 cleanup_musl_cc() {
   if [ -n "$MUSL_CC_TMPDIR" ] && [ -d "$MUSL_CC_TMPDIR" ]; then
@@ -91,7 +91,7 @@ cargo build --target wasm32-unknown-unknown \
   -p zetik-backends \
   -p zetik-wasm
 
-echo "==> 8/10 Frontend wasm build, lint, typecheck, tests & build (pnpm)"
+echo "==> 8/11 Frontend wasm build, lint, typecheck, tests & build (pnpm)"
 if [ "$RUST_ONLY" = true ]; then
   echo "    Skipped (--rust-only)"
 elif [ "${CI:-}" != "true" ] && [ -f .git ] && [ ! -d node_modules ]; then
@@ -101,12 +101,22 @@ else
   pnpm lint
   pnpm typecheck
   pnpm test
-  pnpm build
+  VITE_STUDIO_URL=http://127.0.0.1:4173/ pnpm build
   echo "    Checking air-gap bundle hygiene (zero external CDN/font/script links)"
   bash scripts/check-airgap-bundles.sh
 fi
 
-echo "==> 9/10 Odoo connector unit, JS/OWL, and v16-v19 packaging/RelaxNG checks"
+echo "==> 9/11 Full-stack Air-Gap Playwright E2E suite (Studio, Web Portal, Edge UI, Zetik Station)"
+if [ "$RUST_ONLY" = true ]; then
+  echo "    Skipped (--rust-only)"
+elif [ "${CI:-}" != "true" ] && [ -f .git ] && [ ! -d node_modules ]; then
+  echo "    Skipped (secondary git worktree without node_modules; run from main checkout or install deps to check E2E)"
+else
+  pnpm build:edge-bins
+  pnpm exec playwright test
+fi
+
+echo "==> 10/11 Odoo connector unit, JS/OWL, and v16-v19 packaging/RelaxNG checks"
 for addon in odoo_zetik_print odoo_zetik_print_delivery odoo_zetik_print_mrp odoo_zetik_print_barcode; do
   if [ -d "addons/${addon}/tests" ]; then
     echo "    Python unit tests: ${addon}"
@@ -124,7 +134,7 @@ else
   echo "    Note: node not installed; skipping addons/*/tests_js/*.mjs"
 fi
 
-echo "==> 10/10 Workflow trigger & secret-scan guards"
+echo "==> 11/11 Workflow trigger & secret-scan guards"
 if grep -rnE '^[[:space:]]*pull_request_target:' .github/workflows/; then
   echo "ERROR: pull_request_target trigger is disallowed in .github/workflows/" >&2
   exit 1
