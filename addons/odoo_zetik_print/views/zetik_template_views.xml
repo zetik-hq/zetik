@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Part of Zetik Print Connector for Odoo. License LGPL-3.0 or later. -->
+<odoo>
+    <record id="view_zetik_template_list" model="ir.ui.view">
+        <field name="name">zetik.template.list</field>
+        <field name="model">zetik.template</field>
+        <field name="arch" type="xml">
+            <list string="Zetik Templates">
+                <field name="name"/>
+                <field name="edge_node_id"/>
+                <field name="template_id"/>
+                <field name="active_commit_id"/>
+                <field name="default_dpi"/>
+                <field name="last_sync_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_zetik_template_form" model="ir.ui.view">
+        <field name="name">zetik.template.form</field>
+        <field name="model">zetik.template</field>
+        <field name="arch" type="xml">
+            <form string="Zetik Template">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="name"/>
+                            <field name="edge_node_id"/>
+                            <field name="template_id"/>
+                            <field name="slug"/>
+                            <field name="active_commit_id"/>
+                        </group>
+                        <group>
+                            <field name="ir_version"/>
+                            <field name="width_um"/>
+                            <field name="height_um"/>
+                            <field name="gap_um"/>
+                            <field name="default_dpi"/>
+                            <field name="supported_dpi_json"/>
+                            <field name="last_sync_at"/>
+                        </group>
+                    </group>
+                    <group string="Expected Variable Schema (JSON)">
+                        <field name="variable_schema_json" nolabel="1"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_zetik_template" model="ir.actions.act_window">
+        <field name="name">Templates</field>
+        <field name="res_model">zetik.template</field>
+        <field name="view_mode">list,form</field>
+    </record>
+</odoo>

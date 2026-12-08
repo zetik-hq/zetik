@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Part of Zetik Print Connector for Odoo. License LGPL-3.0 or later. -->
+<odoo>
+    <record id="module_category_zetik_print" model="ir.module.category">
+        <field name="name">Zetik Thermal Printing</field>
+        <field name="description">Access rights for Zetik industrial thermal label printing, supervision, and Edge Node administration.</field>
+        <field name="sequence">45</field>
+    </record>
+
+    <record id="group_zetik_operator" model="res.groups">
+        <field name="name">Zetik Operator</field>
+        <field name="category_id" ref="module_category_zetik_print"/>
+        <field name="implied_ids" eval="[(4, ref('base.group_user'))]"/>
+        <field name="comment">Trigger label prints, view printer pool health badges, and inspect print jobs.</field>
+    </record>
+
+    <record id="group_zetik_supervisor" model="res.groups">
+        <field name="name">Zetik Supervisor</field>
+        <field name="category_id" ref="module_category_zetik_print"/>
+        <field name="implied_ids" eval="[(4, ref('group_zetik_operator'))]"/>
+        <field name="comment">Execute controlled reprints with mandatory reason tracking and retry failed print jobs.</field>
+    </record>
+
+    <record id="group_zetik_admin" model="res.groups">
+        <field name="name">Zetik Administrator</field>
+        <field name="category_id" ref="module_category_zetik_print"/>
+        <field name="implied_ids" eval="[(4, ref('group_zetik_supervisor'))]"/>
+        <field name="users" eval="[(4, ref('base.user_root')), (4, ref('base.user_admin'))]"/>
+        <field name="comment">Pair Edge Nodes, synchronize templates and printer pools, and configure mapping rules.</field>
+    </record>
+</odoo>
