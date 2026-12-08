@@ -1,0 +1,806 @@
+//! Standalone CLI daemon, assist controller, and ledger verifier for `zetik-edge`.
+//!
+//! Serves the embedded `edge-ui` Fleet Supervision Cockpit, REST/SSE APIs,
+//! transactional Watched Folders, MQTT UNS bridges, and optional loopback or
+//! external `zetik-relay` tele-maintenance.
+
+// Rust guideline compliant 2026-10-09
+
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rcgen::{CertificateParams, SigningKey};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpStream;
+use zetik_assist::{AssistTlsConfig, HttpProxyConfig, RelayEndpoint};
+use zetik_crypto::{CompositeSigningKey, Ed25519TlsKey, SuiteId};
+use zetik_edge::{
+    ADMIN_SESSION_COOKIE_NAME, DEFAULT_ASSIST_SESSION_DURATION_MS, DEFAULT_FALLBACK_SCAN_INTERVAL,
+    DEFAULT_STABILITY_WINDOW, EdgeAssistRuntimeConfig, EdgeServer, EdgeServerConfig, EdgeStore,
+    EdgeStoreConfig, SystemClock, WatchedFolderConfig,
+};
+use zetik_relay::{RelayConfig, RelayServer, RelayServerHandle, RelayTlsConfig};
+
+/// Default HTTP/SSE bind address for the local `zetik-edge` daemon.
+const DEFAULT_BIND_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4175);
+
+/// Default base URL targeted by `zetik-edge assist ...` CLI subcommands.
+const DEFAULT_DAEMON_URL: &str = "http://127.0.0.1:4175";
+
+/// Default SQLite WAL database filename when `--db` is not supplied.
+const DEFAULT_DB_PATH: &str = "zetik-edge.db";
+
+/// Ephemeral X.509 serial number used for self-signed loopback relay certificates.
+const LOOPBACK_CERT_SERIAL: u64 = 101;
+
+/// Byte length of the persisted `CompositeSigningKey` seed on disk.
+const SIGNING_KEY_SEED_LEN: usize = 64;
+
+enum Command {
+    Help,
+    Serve(ServeOptions),
+    VerifyLedger {
+        db_path: PathBuf,
+        signing_key_path: Option<PathBuf>,
+    },
+    Assist(AssistCliCommand),
+}
+
+struct ServeOptions {
+    bind_addr: SocketAddr,
+    db_path: PathBuf,
+    signing_key_path: Option<PathBuf>,
+    watched_folder_scan_ms: Option<u64>,
+    watched_folder_stability_ms: Option<u64>,
+    loopback_relay: bool,
+    relay_url: Option<String>,
+    relay_ca_der: Option<PathBuf>,
+    proxy_url: Option<String>,
+}
+
+enum AssistAction {
+    Start {
+        level: String,
+        printer_id: Option<String>,
+    },
+    Status,
+    Kill,
+}
+
+struct AssistCliCommand {
+    action: AssistAction,
+    url: String,
+    api_key: Option<String>,
+    session_cookie: Option<String>,
+}
+
+fn default_signing_key_path(db_path: &Path) -> PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push(".key");
+    PathBuf::from(os)
+}
+
+fn parse_args<I>(args: I) -> Result<Command, String>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut iter = args.into_iter().peekable();
+    let Some(first) = iter.peek().cloned() else {
+        return Ok(Command::Serve(ServeOptions::default()));
+    };
+
+    match first.as_str() {
+        "-h" | "--help" => return Ok(Command::Help),
+        "verify-ledger" => {
+            let _ = iter.next();
+            return parse_verify_ledger_args(iter);
+        }
+        "assist" => {
+            let _ = iter.next();
+            return parse_assist_args(iter);
+        }
+        "serve" => {
+            let _ = iter.next();
+        }
+        _ => {}
+    }
+
+    parse_serve_args(iter)
+}
+
+impl Default for ServeOptions {
+    fn default() -> Self {
+        Self {
+            bind_addr: DEFAULT_BIND_ADDR,
+            db_path: PathBuf::from(DEFAULT_DB_PATH),
+            signing_key_path: None,
+            watched_folder_scan_ms: None,
+            watched_folder_stability_ms: None,
+            loopback_relay: false,
+            relay_url: None,
+            relay_ca_der: None,
+            proxy_url: None,
+        }
+    }
+}
+
+fn parse_verify_ledger_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, String> {
+    let mut db_path = PathBuf::from(DEFAULT_DB_PATH);
+    let mut signing_key_path = None;
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--db" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --db".to_owned())?;
+                db_path = PathBuf::from(raw);
+            }
+            "--signing-key" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --signing-key".to_owned())?;
+                signing_key_path = Some(PathBuf::from(raw));
+            }
+            other => return Err(format!("unknown verify-ledger argument '{other}'")),
+        }
+    }
+    Ok(Command::VerifyLedger {
+        db_path,
+        signing_key_path,
+    })
+}
+
+fn parse_assist_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, String> {
+    let Some(sub) = iter.next() else {
+        return Err("missing assist subcommand (expected: start, status, kill)".to_owned());
+    };
+    if sub == "-h" || sub == "--help" {
+        return Ok(Command::Help);
+    }
+
+    let mut url = DEFAULT_DAEMON_URL.to_owned();
+    let mut api_key = None;
+    let mut session_cookie = None;
+    let mut level = "level1".to_owned();
+    let mut printer_id = None;
+
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--url" => {
+                url = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --url".to_owned())?;
+            }
+            "--api-key" => {
+                api_key = Some(
+                    iter.next()
+                        .ok_or_else(|| "missing value for --api-key".to_owned())?,
+                );
+            }
+            "--session-cookie" => {
+                session_cookie = Some(
+                    iter.next()
+                        .ok_or_else(|| "missing value for --session-cookie".to_owned())?,
+                );
+            }
+            "--level" => {
+                level = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --level".to_owned())?;
+            }
+            "--printer-id" => {
+                printer_id = Some(
+                    iter.next()
+                        .ok_or_else(|| "missing value for --printer-id".to_owned())?,
+                );
+            }
+            other => return Err(format!("unknown assist argument '{other}'")),
+        }
+    }
+
+    let action = match sub.as_str() {
+        "start" => AssistAction::Start { level, printer_id },
+        "status" => AssistAction::Status,
+        "kill" => AssistAction::Kill,
+        other => {
+            return Err(format!(
+                "unknown assist subcommand '{other}' (expected: start, status, kill)"
+            ));
+        }
+    };
+
+    Ok(Command::Assist(AssistCliCommand {
+        action,
+        url,
+        api_key,
+        session_cookie,
+    }))
+}
+
+fn parse_serve_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, String> {
+    let mut opts = ServeOptions::default();
+
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--bind" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --bind".to_owned())?;
+                opts.bind_addr = raw
+                    .parse()
+                    .map_err(|err| format!("invalid --bind '{raw}': {err}"))?;
+            }
+            "--db" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --db".to_owned())?;
+                opts.db_path = PathBuf::from(raw);
+            }
+            "--signing-key" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --signing-key".to_owned())?;
+                opts.signing_key_path = Some(PathBuf::from(raw));
+            }
+            "--watched-folder-scan-ms" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --watched-folder-scan-ms".to_owned())?;
+                let ms = raw
+                    .parse::<u64>()
+                    .map_err(|err| format!("invalid --watched-folder-scan-ms '{raw}': {err}"))?;
+                opts.watched_folder_scan_ms = Some(ms.max(10));
+            }
+            "--watched-folder-stability-ms" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --watched-folder-stability-ms".to_owned())?;
+                let ms = raw.parse::<u64>().map_err(|err| {
+                    format!("invalid --watched-folder-stability-ms '{raw}': {err}")
+                })?;
+                opts.watched_folder_stability_ms = Some(ms.max(10));
+            }
+            "--loopback-relay" => {
+                opts.loopback_relay = true;
+            }
+            "--relay-url" => {
+                opts.relay_url = Some(
+                    iter.next()
+                        .ok_or_else(|| "missing value for --relay-url".to_owned())?,
+                );
+            }
+            "--relay-ca-der" => {
+                opts.relay_ca_der =
+                    Some(PathBuf::from(iter.next().ok_or_else(|| {
+                        "missing value for --relay-ca-der".to_owned()
+                    })?));
+            }
+            "--proxy-url" => {
+                opts.proxy_url = Some(
+                    iter.next()
+                        .ok_or_else(|| "missing value for --proxy-url".to_owned())?,
+                );
+            }
+            other => return Err(format!("unknown argument '{other}'")),
+        }
+    }
+
+    Ok(Command::Serve(opts))
+}
+
+fn print_help() {
+    println!(
+        "zetik-edge - Autonomous factory edge printing daemon & Fleet Supervision Cockpit\n\
+         \n\
+         USAGE:\n\
+           zetik-edge [serve] [OPTIONS]\n\
+           zetik-edge verify-ledger --db <PATH> [--signing-key <PATH>]\n\
+           zetik-edge assist <start|status|kill> [ASSIST OPTIONS]\n\
+         \n\
+         SERVE OPTIONS:\n\
+           --bind <IP:PORT>                    HTTP/SSE listen address (default: 127.0.0.1:4175)\n\
+           --db <PATH>                         SQLite WAL database path (default: zetik-edge.db)\n\
+           --signing-key <PATH>                Persistent PQC signing key seed path (default: <db>.key)\n\
+           --watched-folder-scan-ms <MS>       Fallback watched folder scan interval in ms\n\
+           --watched-folder-stability-ms <MS>  Minimum file stability window in ms\n\
+           --loopback-relay                    Spawn an in-process loopback zetik-relay for zetik-assist\n\
+           --relay-url <URL>                   External zetik-relay WSS/HTTPS URL (e.g. wss://relay.zetik.io:443)\n\
+           --relay-ca-der <PATH>               Optional DER root CA certificate for --relay-url\n\
+           --proxy-url <URL>                   Optional corporate HTTP CONNECT proxy (e.g. http://127.0.0.1:8080)\n\
+         \n\
+         ASSIST OPTIONS:\n\
+           --url <URL>                         Daemon base URL (default: http://127.0.0.1:4175)\n\
+           --api-key <KEY>                     Admin bearer API key (ztk_...)\n\
+           --session-cookie <TOKEN>            Admin session cookie token\n\
+           --level <level1|level2>             Assist level for `assist start` (default: level1)\n\
+           --printer-id <ID>                   Target printer ID for `assist start --level level2`\n\
+           -h, --help                          Show this help message"
+    );
+}
+
+fn load_or_create_signing_key(path: &Path) -> Result<CompositeSigningKey, String> {
+    if path.exists() {
+        return load_existing_signing_key(path);
+    }
+
+    let mut seed = [0_u8; SIGNING_KEY_SEED_LEN];
+    getrandom::fill(&mut seed).map_err(|err| format!("CSPRNG seed failure: {err}"))?;
+    let key = CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &seed)
+        .map_err(|err| format!("composite key derivation failed: {err}"))?;
+
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create key directory {}: {err}", parent.display()))?;
+    }
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(path)
+        .map_err(|err| format!("failed to create signing key {}: {err}", path.display()))?;
+    file.write_all(&seed)
+        .map_err(|err| format!("failed to write signing key {}: {err}", path.display()))?;
+    file.sync_all()
+        .map_err(|err| format!("failed to sync signing key {}: {err}", path.display()))?;
+
+    Ok(key)
+}
+
+fn load_existing_signing_key(path: &Path) -> Result<CompositeSigningKey, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|err| format!("failed to read signing key {}: {err}", path.display()))?;
+    let seed: [u8; SIGNING_KEY_SEED_LEN] = bytes.try_into().map_err(|v: Vec<u8>| {
+        format!(
+            "invalid signing key length in {}: expected {SIGNING_KEY_SEED_LEN} bytes, found {}",
+            path.display(),
+            v.len()
+        )
+    })?;
+    CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &seed)
+        .map_err(|err| format!("invalid composite signing key seed: {err}"))
+}
+
+struct LoopbackEd25519Signer {
+    key: Ed25519TlsKey,
+    pub_bytes: [u8; 32],
+}
+
+impl LoopbackEd25519Signer {
+    fn generate() -> Result<Self, String> {
+        let key = Ed25519TlsKey::generate().map_err(|err| format!("ed25519 keygen: {err}"))?;
+        let pub_bytes = key.public_key_bytes();
+        Ok(Self { key, pub_bytes })
+    }
+}
+
+impl rcgen::PublicKeyData for LoopbackEd25519Signer {
+    fn der_bytes(&self) -> &[u8] {
+        &self.pub_bytes
+    }
+
+    fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
+        &rcgen::PKCS_ED25519
+    }
+}
+
+impl SigningKey for LoopbackEd25519Signer {
+    fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
+        Ok(self.key.sign_raw(msg).to_vec())
+    }
+}
+
+fn parse_proxy_url(raw: &str) -> Result<HttpProxyConfig, String> {
+    let stripped = raw
+        .strip_prefix("http://")
+        .or_else(|| raw.strip_prefix("https://"))
+        .unwrap_or(raw);
+    let host_port = stripped.split('/').next().unwrap_or(stripped);
+    let addr: SocketAddr = host_port
+        .parse()
+        .map_err(|err| format!("invalid --proxy-url socket address '{raw}': {err}"))?;
+    Ok(HttpProxyConfig {
+        addr,
+        basic_auth_header: None,
+    })
+}
+
+fn parse_relay_url(raw: &str) -> Result<(String, u16, String), String> {
+    let stripped = raw
+        .strip_prefix("wss://")
+        .or_else(|| raw.strip_prefix("https://"))
+        .or_else(|| raw.strip_prefix("ws://"))
+        .or_else(|| raw.strip_prefix("http://"))
+        .unwrap_or(raw);
+    let authority = stripped.split('/').next().unwrap_or(stripped);
+    if authority.is_empty() {
+        return Err(format!("empty --relay-url '{raw}'"));
+    }
+    let (host, port) = if let Some((h, p)) = authority.rsplit_once(':') {
+        let parsed_port = p
+            .parse::<u16>()
+            .map_err(|err| format!("invalid port in --relay-url '{raw}': {err}"))?;
+        (h.to_owned(), parsed_port)
+    } else {
+        (authority.to_owned(), 443)
+    };
+    let sni = host.clone();
+    Ok((host, port, sni))
+}
+
+fn build_external_relay_config(
+    relay_url: &str,
+    relay_ca_der: Option<&Path>,
+    proxy_url: Option<&str>,
+    edge_signing_key: Arc<CompositeSigningKey>,
+) -> Result<EdgeAssistRuntimeConfig, String> {
+    let (host, port, tls_server_name) = parse_relay_url(relay_url)?;
+    let proxy = proxy_url.map(parse_proxy_url).transpose()?;
+
+    let root_bytes =
+        match relay_ca_der {
+            Some(path) => vec![std::fs::read(path).map_err(|err| {
+                format!("failed to read --relay-ca-der {}: {err}", path.display())
+            })?],
+            None => Vec::new(),
+        };
+    let root_slices: Vec<&[u8]> = root_bytes.iter().map(Vec::as_slice).collect();
+    let client_tls = AssistTlsConfig::from_root_certs_der(&root_slices)
+        .map_err(|err| format!("client TLS config: {err}"))?;
+
+    let support_sk = CompositeSigningKey::generate(SuiteId::Ed25519MlDsa65)
+        .map_err(|err| format!("support signing key: {err}"))?;
+
+    Ok(EdgeAssistRuntimeConfig {
+        relay: RelayEndpoint {
+            host,
+            port,
+            tls_server_name,
+            tls_config: client_tls,
+            proxy,
+        },
+        edge_signing_key,
+        authorized_support_keys: vec![support_sk.verifying_key()],
+        max_session_duration_ms: DEFAULT_ASSIST_SESSION_DURATION_MS,
+    })
+}
+
+async fn spawn_loopback_relay(
+    proxy_url: Option<&str>,
+    edge_signing_key: Arc<CompositeSigningKey>,
+) -> Result<(RelayServerHandle, EdgeAssistRuntimeConfig), String> {
+    let signer = LoopbackEd25519Signer::generate()?;
+    let mut params = CertificateParams::new(vec!["localhost".to_owned()])
+        .map_err(|err| format!("cert params: {err}"))?;
+    params.serial_number = Some(rcgen::SerialNumber::from(LOOPBACK_CERT_SERIAL));
+    let cert = params
+        .self_signed(&signer)
+        .map_err(|err| format!("self-signed cert: {err}"))?;
+    let cert_bytes = cert.der().to_vec();
+    let pkcs8 = signer.key.to_pkcs8_der();
+
+    let relay_tls = RelayTlsConfig::from_der(std::slice::from_ref(&cert_bytes), pkcs8.as_bytes())
+        .map_err(|err| format!("relay TLS config: {err}"))?;
+    let relay_handle = RelayServer::new(RelayConfig::default(), relay_tls)
+        .spawn(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .map_err(|err| format!("spawn loopback relay: {err}"))?;
+    let relay_addr = relay_handle.local_addr();
+
+    let client_tls = AssistTlsConfig::from_root_certs_der(&[cert_bytes.as_slice()])
+        .map_err(|err| format!("client TLS config: {err}"))?;
+    let proxy = proxy_url.map(parse_proxy_url).transpose()?;
+
+    let support_sk = CompositeSigningKey::generate(SuiteId::Ed25519MlDsa65)
+        .map_err(|err| format!("support signing key: {err}"))?;
+
+    let assist_cfg = EdgeAssistRuntimeConfig {
+        relay: RelayEndpoint {
+            host: "127.0.0.1".to_owned(),
+            port: relay_addr.port(),
+            tls_server_name: "localhost".to_owned(),
+            tls_config: client_tls,
+            proxy,
+        },
+        edge_signing_key,
+        authorized_support_keys: vec![support_sk.verifying_key()],
+        max_session_duration_ms: DEFAULT_ASSIST_SESSION_DURATION_MS,
+    };
+
+    Ok((relay_handle, assist_cfg))
+}
+
+fn run_verify_ledger(db_path: PathBuf, signing_key_path: Option<PathBuf>) -> ExitCode {
+    let clock = Arc::new(SystemClock);
+    let resolved_key_path = signing_key_path.unwrap_or_else(|| default_signing_key_path(&db_path));
+    let (signing_key, expected_vk) = if resolved_key_path.exists() {
+        match load_existing_signing_key(&resolved_key_path) {
+            Ok(key) => {
+                let vk = key.verifying_key();
+                (key, Some(vk))
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        let Ok(key) = CompositeSigningKey::generate(SuiteId::Ed25519MlDsa65) else {
+            eprintln!("failed to initialize composite signing key");
+            return ExitCode::FAILURE;
+        };
+        (key, None)
+    };
+
+    let store = match EdgeStore::open(&EdgeStoreConfig::new(db_path), signing_key, clock) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("failed to open edge store: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match store.verify_ledger(expected_vk.as_ref()) {
+        Ok(report) => {
+            let payload = serde_json::json!({
+                "valid": true,
+                "total_entries": report.total_entries,
+                "sealed_entries": report.sealed_entries,
+                "last_seq_no": report.last_seq_no,
+                "last_sealed_seq_no": report.last_sealed_seq_no,
+            });
+            println!("{payload}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("ledger verification failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run_assist_cli(cmd: AssistCliCommand) -> ExitCode {
+    let stripped = cmd
+        .url
+        .strip_prefix("http://")
+        .unwrap_or(cmd.url.as_str())
+        .trim_end_matches('/');
+    let (authority, base_path) = match stripped.split_once('/') {
+        Some((a, p)) => (a, format!("/{p}")),
+        None => (stripped, String::new()),
+    };
+
+    let (method, path, body) = match cmd.action {
+        AssistAction::Start { level, printer_id } => {
+            let payload = serde_json::json!({
+                "level": level,
+                "allowed_printer_id": printer_id,
+            });
+            (
+                "POST",
+                format!("{base_path}/api/v1/assist/start"),
+                Some(payload.to_string()),
+            )
+        }
+        AssistAction::Status => ("GET", format!("{base_path}/api/v1/assist/status"), None),
+        AssistAction::Kill => (
+            "POST",
+            format!("{base_path}/api/v1/assist/kill"),
+            Some("{}".to_owned()),
+        ),
+    };
+
+    let mut stream = match TcpStream::connect(authority).await {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("failed to connect to zetik-edge at {authority}: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n");
+    if let Some(key) = &cmd.api_key {
+        use std::fmt::Write as _;
+        let _ = write!(req, "Authorization: Bearer {key}\r\n");
+    } else if let Some(cookie) = &cmd.session_cookie {
+        use std::fmt::Write as _;
+        let _ = write!(req, "Cookie: {ADMIN_SESSION_COOKIE_NAME}={cookie}\r\n");
+    }
+    if let Some(ref b) = body {
+        use std::fmt::Write as _;
+        let _ = write!(
+            req,
+            "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}",
+            b.len()
+        );
+    } else {
+        req.push_str("\r\n");
+    }
+
+    if let Err(err) = stream.write_all(req.as_bytes()).await {
+        eprintln!("failed to send HTTP request: {err}");
+        return ExitCode::FAILURE;
+    }
+    let _ = stream.flush().await;
+
+    let mut raw = Vec::new();
+    if let Err(err) = stream.read_to_end(&mut raw).await {
+        eprintln!("failed to read HTTP response: {err}");
+        return ExitCode::FAILURE;
+    }
+    let text = String::from_utf8_lossy(&raw);
+    let Some((headers, resp_body)) = text.split_once("\r\n\r\n") else {
+        eprintln!("malformed HTTP response from {authority}");
+        return ExitCode::FAILURE;
+    };
+    let status = headers
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(500);
+
+    println!("{}", resp_body.trim());
+    if (200..300).contains(&status) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "top-level daemon bootstrap, relay wiring, and graceful shutdown"
+)]
+async fn run_serve(opts: ServeOptions) -> ExitCode {
+    let clock = Arc::new(SystemClock);
+    let key_path = opts
+        .signing_key_path
+        .clone()
+        .unwrap_or_else(|| default_signing_key_path(&opts.db_path));
+
+    let signing_key = match load_or_create_signing_key(&key_path) {
+        Ok(k) => k,
+        Err(err) => {
+            eprintln!("failed to initialize persistent signing key: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let assist_signing_key = match load_existing_signing_key(&key_path) {
+        Ok(k) => Arc::new(k),
+        Err(err) => {
+            eprintln!("failed to reload signing key for assist: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let store = match EdgeStore::open(
+        &EdgeStoreConfig::new(opts.db_path),
+        signing_key,
+        clock.clone(),
+    ) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("failed to open edge store: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let (relay_handle, assist_cfg, relay_display) = if let Some(ref url) = opts.relay_url {
+        match build_external_relay_config(
+            url,
+            opts.relay_ca_der.as_deref(),
+            opts.proxy_url.as_deref(),
+            assist_signing_key,
+        ) {
+            Ok(cfg) => (None, Some(cfg), url.clone()),
+            Err(err) => {
+                eprintln!("failed to configure external relay: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else if opts.loopback_relay {
+        match spawn_loopback_relay(opts.proxy_url.as_deref(), assist_signing_key).await {
+            Ok((handle, cfg)) => {
+                let addr = handle.local_addr().to_string();
+                (Some(handle), Some(cfg), addr)
+            }
+            Err(err) => {
+                eprintln!("failed to start loopback relay: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        (None, None, "disabled".to_owned())
+    };
+
+    let watched_folder = WatchedFolderConfig {
+        fallback_scan_interval: opts
+            .watched_folder_scan_ms
+            .map_or(DEFAULT_FALLBACK_SCAN_INTERVAL, Duration::from_millis),
+        stability_window: opts
+            .watched_folder_stability_ms
+            .map_or(DEFAULT_STABILITY_WINDOW, Duration::from_millis),
+    };
+
+    let server_cfg = EdgeServerConfig {
+        assist: assist_cfg,
+        watched_folder,
+        ..EdgeServerConfig::default()
+    };
+
+    let server = match EdgeServer::new(store, clock, server_cfg) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("failed to initialize edge server: {err}");
+            if let Some(relay) = relay_handle {
+                relay.shutdown().await;
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let handle = match server.spawn(opts.bind_addr).await {
+        Ok(h) => h,
+        Err(err) => {
+            eprintln!("failed to bind edge server: {err}");
+            if let Some(relay) = relay_handle {
+                relay.shutdown().await;
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+
+    println!(
+        "zetik-edge listening: http={} relay={relay_display}",
+        handle.local_addr(),
+    );
+
+    if let Err(err) = tokio::signal::ctrl_c().await {
+        eprintln!("signal handler error: {err}");
+    }
+
+    handle.shutdown().await;
+    if let Some(relay) = relay_handle {
+        relay.shutdown().await;
+    }
+    ExitCode::SUCCESS
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cmd = match parse_args(std::env::args().skip(1)) {
+        Ok(c) => c,
+        Err(err) => {
+            eprintln!("error: {err}");
+            print_help();
+            return ExitCode::from(2);
+        }
+    };
+
+    match cmd {
+        Command::Help => {
+            print_help();
+            ExitCode::SUCCESS
+        }
+        Command::VerifyLedger {
+            db_path,
+            signing_key_path,
+        } => run_verify_ledger(db_path, signing_key_path),
+        Command::Assist(assist_cmd) => run_assist_cli(assist_cmd).await,
+        Command::Serve(opts) => run_serve(opts).await,
+    }
+}

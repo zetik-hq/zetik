@@ -1,0 +1,202 @@
+//! Zebra `~HS` host status protocol codec and fault injection types.
+
+// Rust guideline compliant 2026-12-08
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::SpoolError;
+
+/// ASCII Start-of-Text delimiter used by Zebra `~HS` responses.
+const STX: char = '\x02';
+/// ASCII End-of-Text delimiter used by Zebra `~HS` responses.
+const ETX: char = '\x03';
+
+/// Programmable hardware or transport fault for virtual thermal printers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaultKind {
+    /// Thermal transfer ribbon exhausted.
+    RibbonOut,
+    /// Label stock media exhausted.
+    PaperOut,
+    /// Thermal printhead latch opened.
+    HeadOpen,
+    /// Printer manually or automatically paused.
+    Paused,
+    /// Media path jammed.
+    Jammed,
+    /// Abrupt TCP socket disconnect.
+    Disconnect,
+}
+
+impl FaultKind {
+    /// Returns a concise uppercase console message for the fault.
+    #[must_use]
+    pub const fn console_label(self) -> &'static str {
+        match self {
+            Self::RibbonOut => "RIBBON OUT",
+            Self::PaperOut => "PAPER OUT",
+            Self::HeadOpen => "HEAD OPEN",
+            Self::Paused => "PAUSED",
+            Self::Jammed => "MEDIA JAM",
+            Self::Disconnect => "OFFLINE",
+        }
+    }
+
+    /// Parses a fault kind from CLI or HTTP snake-case text.
+    ///
+    /// # Errors
+    /// Returns [`SpoolError::InvalidConfig`] when `value` is not recognized.
+    pub fn parse_str(value: &str) -> Result<Self, SpoolError> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "ribbon_out" | "ribbon-out" => Ok(Self::RibbonOut),
+            "paper_out" | "paper-out" => Ok(Self::PaperOut),
+            "head_open" | "head-open" => Ok(Self::HeadOpen),
+            "paused" => Ok(Self::Paused),
+            "jammed" | "jam" => Ok(Self::Jammed),
+            "disconnect" => Ok(Self::Disconnect),
+            other => Err(SpoolError::InvalidConfig(format!(
+                "unknown fault kind '{other}'"
+            ))),
+        }
+    }
+}
+
+/// Parsed Zebra `~HS` three-line host status response.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct HostStatus {
+    /// True when label stock media is exhausted.
+    pub paper_out: bool,
+    /// True when the printer is paused.
+    pub paused: bool,
+    /// Configured label length in printer dots.
+    pub label_length_dots: u32,
+    /// Number of label formats currently queued in receive buffer.
+    pub formats_in_receive_buffer: u32,
+    /// True when the receive buffer is full.
+    pub buffer_full: bool,
+    /// True when the thermal printhead assembly is open.
+    pub head_open: bool,
+    /// True when thermal transfer ribbon is exhausted.
+    pub ribbon_out: bool,
+    /// Number of labels remaining unprinted in the active batch.
+    pub labels_remaining_in_batch: u32,
+}
+
+impl HostStatus {
+    /// Creates a healthy ready-to-print status snapshot.
+    #[must_use]
+    pub const fn ready() -> Self {
+        Self {
+            paper_out: false,
+            paused: false,
+            label_length_dots: 600,
+            formats_in_receive_buffer: 0,
+            buffer_full: false,
+            head_open: false,
+            ribbon_out: false,
+            labels_remaining_in_batch: 0,
+        }
+    }
+
+    /// Returns `true` when no hardware fault or pause is active.
+    #[must_use]
+    pub const fn is_healthy(&self) -> bool {
+        !self.paper_out && !self.paused && !self.head_open && !self.ribbon_out && !self.buffer_full
+    }
+
+    /// Returns the primary human-readable fault reason if unhealthy.
+    #[must_use]
+    pub const fn fault_reason(&self) -> Option<&'static str> {
+        if self.ribbon_out {
+            Some("ribbon_out")
+        } else if self.paper_out {
+            Some("paper_out")
+        } else if self.head_open {
+            Some("head_open")
+        } else if self.paused {
+            Some("paused")
+        } else if self.buffer_full {
+            Some("buffer_full")
+        } else {
+            None
+        }
+    }
+
+    /// Formats this status into the standard three-line Zebra `~HS` wire payload.
+    #[must_use]
+    pub fn to_zpl_hs(&self) -> String {
+        let paper_out = u8::from(self.paper_out);
+        let paused = u8::from(self.paused);
+        let label_dots = self.label_length_dots.min(9999);
+        let queued_formats = self.formats_in_receive_buffer.min(999);
+        let buffer_full = u8::from(self.buffer_full);
+        let head_open = u8::from(self.head_open);
+        let ribbon_out = u8::from(self.ribbon_out);
+        let remaining = self.labels_remaining_in_batch.min(99_999_999);
+
+        format!(
+            "{STX}030,{paper_out},{paused},{label_dots:04},{queued_formats:03},{buffer_full},0,0,000,0,0,0{ETX}\r\n\
+             {STX}000,0,{head_open},{ribbon_out},1,2,6,0,{remaining:08},1,000{ETX}\r\n\
+             {STX}0000,0{ETX}\r\n"
+        )
+    }
+
+    /// Parses a standard three-line Zebra `~HS` wire response.
+    ///
+    /// # Errors
+    /// Returns [`SpoolError::Protocol`] if fewer than three STX/ETX frames
+    /// are present or required numeric fields cannot be parsed.
+    pub fn parse_zpl_hs(raw: &str) -> Result<Self, SpoolError> {
+        let frames: Vec<&str> = raw
+            .split(STX)
+            .filter_map(|part| part.split(ETX).next().filter(|s| !s.trim().is_empty()))
+            .collect();
+
+        if frames.len() < 3 {
+            return Err(SpoolError::Protocol(format!(
+                "expected 3 ~HS frames, found {}",
+                frames.len()
+            )));
+        }
+
+        let f1: Vec<&str> = frames[0].split(',').collect();
+        let f2: Vec<&str> = frames[1].split(',').collect();
+        if f1.len() < 12 || f2.len() < 11 {
+            return Err(SpoolError::Protocol(format!(
+                "unexpected ~HS field counts: line1={}, line2={}",
+                f1.len(),
+                f2.len()
+            )));
+        }
+
+        Ok(Self {
+            paper_out: parse_flag(f1[1], "paper_out")?,
+            paused: parse_flag(f1[2], "paused")?,
+            label_length_dots: parse_u32(f1[3], "label_length_dots")?,
+            formats_in_receive_buffer: parse_u32(f1[4], "formats_in_receive_buffer")?,
+            buffer_full: parse_flag(f1[5], "buffer_full")?,
+            head_open: parse_flag(f2[2], "head_open")?,
+            ribbon_out: parse_flag(f2[3], "ribbon_out")?,
+            labels_remaining_in_batch: parse_u32(f2[8], "labels_remaining_in_batch")?,
+        })
+    }
+}
+
+fn parse_flag(token: &str, name: &str) -> Result<bool, SpoolError> {
+    match token.trim() {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        other => Err(SpoolError::Protocol(format!(
+            "invalid boolean flag '{other}' for {name}"
+        ))),
+    }
+}
+
+fn parse_u32(token: &str, name: &str) -> Result<u32, SpoolError> {
+    token
+        .trim()
+        .parse::<u32>()
+        .map_err(|err| SpoolError::Protocol(format!("invalid integer '{token}' for {name}: {err}")))
+}

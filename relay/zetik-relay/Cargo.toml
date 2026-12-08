@@ -8,5 +8,21 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[dependencies]
+futures-util = { workspace = true, features = ["sink", "std"] }
+getrandom = { workspace = true }
+rcgen = { workspace = true }
+rustls = { workspace = true, features = ["std"] }
+rustls-pki-types = { workspace = true, features = ["std"] }
+rustls-pure = { workspace = true }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+thiserror = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { workspace = true }
+tokio-tungstenite = { workspace = true, features = ["handshake", "stream"] }
+tracing = { workspace = true, features = ["std"] }
+zetik-crypto = { workspace = true }
+
 [lints]
 workspace = true

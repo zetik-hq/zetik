@@ -10,7 +10,7 @@ const ALLOWED_ORIGINS = new Set([
   "http://localhost:4174",
 ]);
 
-function isAllowedAirGapUrl(rawUrl: string): boolean {
+function isAllowedAirGapUrl(rawUrl: string, allowedOrigins: ReadonlySet<string>): boolean {
   if (
     rawUrl.startsWith("data:") ||
     rawUrl.startsWith("blob:") ||
@@ -20,7 +20,7 @@ function isAllowedAirGapUrl(rawUrl: string): boolean {
   }
   try {
     const parsed = new URL(rawUrl);
-    return ALLOWED_ORIGINS.has(parsed.origin);
+    return allowedOrigins.has(parsed.origin);
   } catch {
     return false;
   }
@@ -33,14 +33,21 @@ export interface AirGapGuard {
 
 /**
  * Installs strict browser-context network interception across all tabs and workers.
- * Aborts and records any HTTP/HTTPS request outside the local Vite preview origins.
+ * Aborts and records any HTTP/HTTPS request outside the local loopback origins.
  */
-export async function installAirGapGuard(context: BrowserContext): Promise<AirGapGuard> {
+export async function installAirGapGuard(
+  context: BrowserContext,
+  extraAllowedOrigins: readonly string[] = [],
+): Promise<AirGapGuard> {
+  const allowedOrigins = new Set<string>([
+    ...ALLOWED_ORIGINS,
+    ...extraAllowedOrigins,
+  ]);
   const externalRequests: string[] = [];
 
   await context.route("**/*", async (route) => {
     const url = route.request().url();
-    if (isAllowedAirGapUrl(url)) {
+    if (isAllowedAirGapUrl(url, allowedOrigins)) {
       await route.continue();
       return;
     }

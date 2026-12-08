@@ -1,0 +1,2393 @@
+//! Axum HTTP/SSE daemon wiring `EdgeStore` persistence and `zetik-spool` pools.
+
+// Rust guideline compliant 2026-12-08
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{Path, Query, State};
+use axum::http::header::{AUTHORIZATION, COOKIE, SET_COOKIE};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use tokio::net::TcpListener;
+use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
+use tokio::task::JoinHandle;
+use tokio_stream::StreamExt as _;
+use tokio_stream::wrappers::BroadcastStream;
+use tracing::{Level, event};
+use zetik_assist::TerminationReason;
+use zetik_crypto::compute_content_hash;
+use zetik_spool::{
+    DEFAULT_TCP_TIMEOUT, FailoverRecord, LabelUnit, PayloadFormat, PoolRole, PrinterConfig,
+    PrinterHealth, PrinterPoolSpooler, PrinterSnapshot, SpoolEvent, SpoolerConfig, WearAlert,
+    WearThresholds,
+};
+
+use crate::assist::{
+    ActiveAssistSession, AssistExtendRequest, AssistExtendResponse, AssistKillRequest,
+    AssistKillResponse, AssistStartRequest, AssistStartResponse, AssistStatusResponse,
+    EdgeAssistRuntimeConfig, extend_session, finish_and_audit_session, start_session,
+};
+use crate::auth::{
+    ApiKeyCache, ApiKeyScope, AuthPrincipal, DEFAULT_ADMIN_SESSION_TTL_MS, encode_hex,
+    extract_session_cookie, format_session_clear_cookie, format_session_set_cookie, generate_id,
+    hash_api_key, hash_domain_32,
+};
+use crate::cbor::{CborValue, encode_deterministic_cbor};
+use crate::clock::{Clock, format_unix_ms_rfc3339};
+use crate::error::EdgeError;
+use crate::events::{EdgeEvent, OdometerEvent, PoolStateEvent};
+use crate::ledger::{LedgerEventInput, SealReason};
+use crate::models::{
+    AdminUserRecord, ApiKeyRecord, CreatePrinterEndpointInput, CreatePrinterPoolInput,
+    CreateTemplateCommitInput, CreateTemplateInput, CreateWatchedFolderRuleInput,
+    FieldMappingConfig, IdempotencyReservation, IssuedApiKey, MqttConfigRecord, PrintJobRecord,
+    PrinterEndpointRecord, PrinterPoolRecord, ReservePrintJobInput, TemplateCommitRecord,
+    TemplateRecord, UpdateWatchedFolderRuleInput, UpsertMqttConfigInput, WatchedFileFormat,
+    WatchedFolderRuleRecord,
+};
+use crate::mqtt::{MqttBridgeConfig, MqttBridgeHandle};
+use crate::store::EdgeStore;
+use crate::ui_assets::serve_spa_fallback;
+use crate::watched_folder::{
+    SamplePreviewRequest, SamplePreviewResult, WatchedFolderConfig, WatchedFolderHandle,
+    preview_sample_file, spawn_watched_folder_engine,
+};
+
+/// Broadcast channel capacity for live SSE events.
+const SSE_CHANNEL_CAPACITY: usize = 512;
+
+/// Default label height in micrometers (100 mm).
+const DEFAULT_LABEL_HEIGHT_UM: i64 = 100_000;
+
+/// Default inter-label gap in micrometers (3 mm).
+const DEFAULT_LABEL_GAP_UM: i64 = 3_000;
+
+/// Configuration for the `zetik-edge` Axum HTTP/SSE daemon.
+#[derive(Debug, Clone)]
+pub struct EdgeServerConfig {
+    /// Local administrator session lifetime in milliseconds.
+    pub session_ttl_ms: i64,
+    /// TCP connect/write timeout passed to `zetik-spool`.
+    pub spool_tcp_timeout: Duration,
+    /// Synchronous `~HS` status probe timeout passed to `zetik-spool`.
+    pub spool_probe_timeout: Duration,
+    /// Optional outbound `zetik-assist` tele-maintenance configuration (inert when `None`).
+    pub assist: Option<EdgeAssistRuntimeConfig>,
+    /// Transactional Watched Folder scan interval and stability window configuration.
+    pub watched_folder: WatchedFolderConfig,
+}
+
+impl Default for EdgeServerConfig {
+    fn default() -> Self {
+        Self {
+            session_ttl_ms: DEFAULT_ADMIN_SESSION_TTL_MS,
+            spool_tcp_timeout: DEFAULT_TCP_TIMEOUT,
+            spool_probe_timeout: DEFAULT_TCP_TIMEOUT,
+            assist: None,
+            watched_folder: WatchedFolderConfig::default(),
+        }
+    }
+}
+
+/// Subscription receive error returned by [`EdgeEventSubscription::recv`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdgeSubscriptionError {
+    /// Event stream closed because the edge server dropped.
+    Closed,
+    /// Subscriber lagged behind the broadcast buffer and missed events.
+    Lagged {
+        /// Number of missed events.
+        skipped: u64,
+    },
+}
+
+/// Owned subscription handle for live [`EdgeEvent`] notifications.
+#[derive(Debug)]
+pub struct EdgeEventSubscription {
+    rx: broadcast::Receiver<EdgeEvent>,
+}
+
+impl EdgeEventSubscription {
+    /// Awaits the next [`EdgeEvent`] emitted by the edge server.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeSubscriptionError::Lagged`] if buffered events were overwritten or
+    /// [`EdgeSubscriptionError::Closed`] when the server shuts down.
+    pub async fn recv(&mut self) -> Result<EdgeEvent, EdgeSubscriptionError> {
+        self.rx.recv().await.map_err(|err| match err {
+            broadcast::error::RecvError::Closed => EdgeSubscriptionError::Closed,
+            broadcast::error::RecvError::Lagged(skipped) => {
+                EdgeSubscriptionError::Lagged { skipped }
+            }
+        })
+    }
+
+    /// Attempts to receive a buffered [`EdgeEvent`] without awaiting.
+    #[must_use]
+    pub fn try_recv(&mut self) -> Option<EdgeEvent> {
+        self.rx.try_recv().ok()
+    }
+}
+
+/// Shared runtime state backing the `zetik-edge` Axum router.
+#[derive(Clone)]
+pub struct EdgeServer {
+    inner: Arc<EdgeServerInner>,
+}
+
+struct EdgeServerInner {
+    store: EdgeStore,
+    clock: Arc<dyn Clock>,
+    config: EdgeServerConfig,
+    api_key_cache: ApiKeyCache,
+    spoolers: Arc<RwLock<BTreeMap<String, PrinterPoolSpooler>>>,
+    events_tx: broadcast::Sender<EdgeEvent>,
+    active_assist: Mutex<Option<ActiveAssistSession>>,
+    watched_folder_reload: RwLock<Option<mpsc::Sender<()>>>,
+    mqtt_bridges: Mutex<BTreeMap<String, MqttBridgeHandle>>,
+}
+
+impl std::fmt::Debug for EdgeServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EdgeServer")
+            .field("config", &self.inner.config)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Handle to a running loopback or network `zetik-edge` HTTP/SSE daemon.
+#[derive(Debug)]
+pub struct EdgeServerHandle {
+    local_addr: SocketAddr,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    join_handle: JoinHandle<()>,
+    watched_folder_handle: Option<WatchedFolderHandle>,
+    server: EdgeServer,
+}
+
+impl EdgeServerHandle {
+    /// Returns the bound local socket address of the HTTP/SSE server.
+    #[must_use]
+    pub const fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    /// Gracefully stops the HTTP/SSE server, MQTT bridges, watched folder engine, and awaits completion.
+    pub async fn shutdown(mut self) {
+        self.server.shutdown_mqtt_bridges().await;
+        if let Some(wf) = self.watched_folder_handle.take() {
+            wf.shutdown().await;
+        }
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        let _ = self.join_handle.await;
+    }
+}
+
+impl EdgeServer {
+    /// Creates a new `zetik-edge` server instance wired to `store` and `clock`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError`] if loading persisted printer pools from SQLite fails.
+    pub fn new(
+        store: EdgeStore,
+        clock: Arc<dyn Clock>,
+        config: EdgeServerConfig,
+    ) -> Result<Self, EdgeError> {
+        let (events_tx, _) = broadcast::channel(SSE_CHANNEL_CAPACITY);
+        let server = Self {
+            inner: Arc::new(EdgeServerInner {
+                store,
+                clock,
+                config,
+                api_key_cache: ApiKeyCache::new(),
+                spoolers: Arc::new(RwLock::new(BTreeMap::new())),
+                events_tx,
+                active_assist: Mutex::new(None),
+                watched_folder_reload: RwLock::new(None),
+                mqtt_bridges: Mutex::new(BTreeMap::new()),
+            }),
+        };
+        server.hydrate_existing_pools_sync()?;
+        Ok(server)
+    }
+
+    /// Builds the Axum [`Router`] exposing all REST and SSE endpoints.
+    pub(crate) fn router(&self) -> Router {
+        Router::new()
+            .route("/healthz", get(healthz_handler))
+            .route("/api/v1/auth/status", get(auth_status_handler))
+            .route("/api/v1/auth/bootstrap", post(bootstrap_admin_handler))
+            .route("/api/v1/auth/login", post(login_admin_handler))
+            .route("/api/v1/auth/logout", post(logout_admin_handler))
+            .route(
+                "/api/v1/auth/keys",
+                post(create_api_key_handler).get(list_api_keys_handler),
+            )
+            .route("/api/v1/auth/keys/{id}", delete(revoke_api_key_handler))
+            .route(
+                "/api/v1/auth/keys/{id}/rotate",
+                post(rotate_api_key_handler),
+            )
+            .route(
+                "/api/v1/pools",
+                post(create_pool_handler).get(list_pools_handler),
+            )
+            .route("/api/v1/pools/{pool_id}", get(get_pool_handler))
+            .route(
+                "/api/v1/pools/{pool_id}/failover",
+                post(manual_failover_handler),
+            )
+            .route(
+                "/api/v1/pools/{pool_id}/printers/{printer_id}/recover",
+                post(recover_printer_handler),
+            )
+            .route(
+                "/api/v1/pools/{pool_id}/printers",
+                post(create_printer_handler),
+            )
+            .route(
+                "/api/v1/templates",
+                post(create_template_handler).get(list_templates_handler),
+            )
+            .route(
+                "/api/v1/templates/{template_id}/commits",
+                post(create_template_commit_handler),
+            )
+            .route("/api/v1/print", post(print_single_handler))
+            .route("/api/v1/print/batch", post(print_batch_handler))
+            .route("/api/v1/jobs/{job_id}", get(get_job_handler))
+            .route("/api/v1/ledger/verify", get(verify_ledger_handler))
+            .route("/api/v1/ledger/entries", get(list_ledger_entries_handler))
+            .route("/api/v1/ledger/seal", post(seal_ledger_handler))
+            .route("/api/v1/assist/start", post(start_assist_handler))
+            .route("/api/v1/assist/extend", post(extend_assist_handler))
+            .route("/api/v1/assist/kill", post(kill_assist_handler))
+            .route("/api/v1/assist/status", get(status_assist_handler))
+            .route(
+                "/api/v1/mqtt/configs",
+                post(upsert_mqtt_config_handler).get(list_mqtt_configs_handler),
+            )
+            .route(
+                "/api/v1/mqtt/configs/{id}",
+                delete(delete_mqtt_config_handler),
+            )
+            .route(
+                "/api/v1/watched-folders",
+                post(create_watched_folder_handler).get(list_watched_folders_handler),
+            )
+            .route(
+                "/api/v1/watched-folders/preview",
+                post(preview_watched_folder_handler),
+            )
+            .route(
+                "/api/v1/watched-folders/{id}",
+                get(get_watched_folder_handler)
+                    .put(update_watched_folder_handler)
+                    .delete(delete_watched_folder_handler),
+            )
+            .route("/api/v1/events", get(events_sse_handler))
+            .fallback(serve_spa_fallback)
+            .with_state(self.clone())
+    }
+
+    /// Binds a TCP listener on `bind_addr` and spawns the Axum HTTP/SSE server.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Io`] if binding the TCP socket fails.
+    pub async fn spawn(&self, bind_addr: SocketAddr) -> Result<EdgeServerHandle, EdgeError> {
+        let listener = TcpListener::bind(bind_addr).await?;
+        let local_addr = listener.local_addr()?;
+        let router = self.router();
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+
+        let (reload_tx, reload_rx) = mpsc::channel(16);
+        {
+            let mut guard = self.inner.watched_folder_reload.write().await;
+            *guard = Some(reload_tx);
+        }
+        let watched_folder_handle =
+            spawn_watched_folder_engine(self.clone(), self.inner.config.watched_folder, reload_rx);
+
+        self.reload_mqtt_bridges().await;
+
+        let join_handle = tokio::spawn(async move {
+            let server = axum::serve(listener, router).with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            });
+            if let Err(err) = server.await {
+                event!(Level::ERROR, error = %err, "zetik-edge HTTP server exited with error");
+            }
+        });
+
+        Ok(EdgeServerHandle {
+            local_addr,
+            shutdown_tx: Some(shutdown_tx),
+            join_handle,
+            watched_folder_handle: Some(watched_folder_handle),
+            server: self.clone(),
+        })
+    }
+
+    /// Reconciles active [`MqttBridgeHandle`] tasks with persisted `edge_mqtt_configs`.
+    pub(crate) async fn reload_mqtt_bridges(&self) {
+        self.shutdown_mqtt_bridges().await;
+
+        let configs = match self.inner.store.list_mqtt_configs() {
+            Ok(list) => list,
+            Err(err) => {
+                event!(Level::WARN, error = %err, "failed to load persisted MQTT configs");
+                return;
+            }
+        };
+
+        let mut bridges = self.inner.mqtt_bridges.lock().await;
+        for cfg in configs {
+            if !cfg.enabled || cfg.use_tls {
+                continue;
+            }
+            let id = cfg.id.clone();
+            match MqttBridgeHandle::spawn(self.clone(), MqttBridgeConfig::new(cfg)) {
+                Ok(handle) => {
+                    bridges.insert(id, handle);
+                }
+                Err(err) => {
+                    event!(Level::WARN, mqtt_config_id = %id, error = %err, "failed to spawn MQTT bridge");
+                }
+            }
+        }
+    }
+
+    /// Gracefully stops all active [`MqttBridgeHandle`] tasks.
+    pub(crate) async fn shutdown_mqtt_bridges(&self) {
+        let existing: Vec<MqttBridgeHandle> = {
+            let mut bridges = self.inner.mqtt_bridges.lock().await;
+            std::mem::take(&mut *bridges).into_values().collect()
+        };
+        for handle in existing {
+            handle.shutdown().await;
+        }
+    }
+
+    /// Subscribes to the internal live operational event bus.
+    #[must_use]
+    pub fn subscribe_events(&self) -> EdgeEventSubscription {
+        EdgeEventSubscription {
+            rx: self.inner.events_tx.subscribe(),
+        }
+    }
+
+    /// Returns a clone of the underlying [`EdgeStore`].
+    #[must_use]
+    pub fn store(&self) -> EdgeStore {
+        self.inner.store.clone()
+    }
+
+    /// Triggers the tele-maintenance Kill Switch from CLI, OS signal, or admin API.
+    ///
+    /// Immediately cancels the active Yamux tunnel via `CancellationToken`, zeroizes
+    /// RAM session keys, emits SSE banner clearance, and appends `SUPPORT_ASSIST_ACTION`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::NotFound`] if no assist session is active, or [`EdgeError`] on ledger failure.
+    pub async fn kill_assist_session(
+        &self,
+        actor_id: &str,
+        reason: TerminationReason,
+    ) -> Result<AssistKillResponse, EdgeError> {
+        let active = {
+            let mut guard = self.inner.active_assist.lock().await;
+            guard
+                .take()
+                .ok_or_else(|| EdgeError::NotFound("no active assist session".to_owned()))?
+        };
+        finish_and_audit_session(
+            &self.inner.store,
+            &self.inner.events_tx,
+            active,
+            actor_id,
+            reason,
+        )
+        .await
+    }
+
+    /// Returns the current Unix timestamp in milliseconds from the server clock.
+    #[must_use]
+    pub fn clock_unix_ms(&self) -> i64 {
+        self.inner.clock.now_unix_ms()
+    }
+
+    /// Collects live printer pool state snapshots across all registered pools.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] if listing pools fails.
+    pub async fn pool_states(&self) -> Result<Vec<PoolStateEvent>, EdgeError> {
+        self.collect_pool_states().await
+    }
+
+    /// Dispatches one deduplicated print request through the edge pipeline.
+    ///
+    /// Used by REST, MQTT UNS, and watched-folder ingestion channels to share
+    /// atomic `idempotency_key` deduplication, `zetik-spool` failover dispatch,
+    /// odometer persistence, and append-only `print_ledger` logging.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] on invalid parameters, [`EdgeError::NotFound`]
+    /// if the pool has no registered printers, [`EdgeError::Conflict`] on idempotency
+    /// payload mismatch, or [`EdgeError::Spool`] / [`EdgeError::Storage`] on failure.
+    pub async fn dispatch_print(
+        &self,
+        request: EdgePrintRequest,
+    ) -> Result<PrintJobResponse, EdgeError> {
+        if request.quantity == 0 {
+            return Err(EdgeError::BadRequest(
+                "quantity must be at least 1".to_owned(),
+            ));
+        }
+        let idem_key = request.idempotency_key.trim().to_owned();
+        if idem_key.is_empty() {
+            return Err(EdgeError::BadRequest(
+                "idempotency_key must not be empty".to_owned(),
+            ));
+        }
+        let extra = format!(
+            "single|{}|{}|{}|{}",
+            request.quantity,
+            request.height_um,
+            request.gap_um,
+            request.raw_payload.as_deref().unwrap_or("")
+        );
+        let (vars_sha512_hex, payload_hash) = compute_idempotency_hashes(
+            request.template_commit_id.as_deref(),
+            &request.pool_id,
+            &request.variables,
+            extra.as_bytes(),
+        )?;
+
+        let mut labels = Vec::with_capacity(usize::try_from(request.quantity).unwrap_or(1));
+        for idx in 0..u64::from(request.quantity) {
+            labels.push(LabelUnit {
+                sequence: idx,
+                format: request.format,
+                payload: render_label_payload(
+                    request.template_commit_id.as_deref(),
+                    idx,
+                    &request.variables,
+                    request.raw_payload.as_deref(),
+                ),
+                height_um: request.height_um,
+                gap_um: request.gap_um,
+            });
+        }
+
+        let (_, response) = dispatch_reserved_print_with_source(
+            self,
+            &request.actor_id,
+            &request.source,
+            idem_key,
+            payload_hash,
+            vars_sha512_hex,
+            request.template_commit_id,
+            request.pool_id,
+            request.quantity,
+            labels,
+        )
+        .await?;
+
+        Ok(response)
+    }
+
+    /// Returns the current clock timestamp in Unix milliseconds.
+    pub(crate) fn now_unix_ms(&self) -> i64 {
+        self.inner.clock.now_unix_ms()
+    }
+
+    /// Signals the running Watched Folder engine to resynchronize its watch list.
+    pub(crate) async fn notify_watched_folder_reload(&self) {
+        let sender = self.inner.watched_folder_reload.read().await.clone();
+        if let Some(tx) = sender {
+            let _ = tx.try_send(());
+        }
+    }
+
+    /// Dispatches a single mapped Watched Folder row through the idempotent print pipeline.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal watched folder dispatch"
+    )]
+    pub(crate) async fn dispatch_watched_folder_row(
+        &self,
+        rule_id: &str,
+        pool_id: &str,
+        template_commit_id: Option<String>,
+        idem_key: String,
+        variables: serde_json::Value,
+        format: PayloadFormat,
+        quantity: u32,
+        height_um: Option<i64>,
+        gap_um: Option<i64>,
+    ) -> Result<PrintJobResponse, EdgeError> {
+        let height_um = height_um.unwrap_or(DEFAULT_LABEL_HEIGHT_UM);
+        let gap_um = gap_um.unwrap_or(DEFAULT_LABEL_GAP_UM);
+        let extra = format!("watched_folder|{quantity}|{height_um}|{gap_um}");
+        let (vars_sha512_hex, payload_hash) = compute_idempotency_hashes(
+            template_commit_id.as_deref(),
+            pool_id,
+            &variables,
+            extra.as_bytes(),
+        )?;
+
+        let mut labels = Vec::with_capacity(usize::try_from(quantity).unwrap_or(1));
+        for idx in 0..u64::from(quantity) {
+            labels.push(LabelUnit {
+                sequence: idx,
+                format,
+                payload: render_label_payload(template_commit_id.as_deref(), idx, &variables, None),
+                height_um,
+                gap_um,
+            });
+        }
+
+        let principal = AuthPrincipal {
+            actor_id: format!("watched_folder:{rule_id}"),
+            scope: ApiKeyScope::Print,
+            api_key_id: None,
+            session_id: None,
+        };
+        let (_, resp) = dispatch_reserved_print_with_source(
+            self,
+            &principal.actor_id,
+            "WATCHED_FOLDER",
+            idem_key,
+            payload_hash,
+            vars_sha512_hex,
+            template_commit_id,
+            pool_id.to_owned(),
+            quantity,
+            labels,
+        )
+        .await?;
+        Ok(resp)
+    }
+
+    fn hydrate_existing_pools_sync(&self) -> Result<(), EdgeError> {
+        let pools = self.inner.store.list_printer_pools()?;
+        if let Ok(mut guard) = self.inner.spoolers.try_write() {
+            for pool in pools {
+                let endpoints = self.inner.store.list_printer_endpoints(Some(&pool.id))?;
+                if let Some(spooler) =
+                    build_spooler_for_pool(&pool, &endpoints, &self.inner.config)?
+                {
+                    guard.insert(pool.id, spooler);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn rebuild_pool_spooler(&self, pool_id: &str) -> Result<(), EdgeError> {
+        let Some(pool) = self.inner.store.get_printer_pool(pool_id)? else {
+            return Err(EdgeError::NotFound(format!(
+                "printer pool `{pool_id}` not found"
+            )));
+        };
+        let endpoints = self.inner.store.list_printer_endpoints(Some(pool_id))?;
+        let built = build_spooler_for_pool(&pool, &endpoints, &self.inner.config)?;
+        if let Some(spooler) = built {
+            let mut rx = spooler.subscribe();
+            let events_tx = self.inner.events_tx.clone();
+            let pid = pool.id.clone();
+            tokio::spawn(async move {
+                while let Ok(evt) = rx.recv().await {
+                    let mapped = match evt {
+                        SpoolEvent::PrinterFaulted { printer_id, reason } => {
+                            Some(EdgeEvent::PrinterFaulted {
+                                pool_id: pid.clone(),
+                                printer_id,
+                                reason,
+                            })
+                        }
+                        SpoolEvent::FailoverCompleted(record) => {
+                            Some(EdgeEvent::FailoverTriggered {
+                                pool_id: pid.clone(),
+                                record,
+                            })
+                        }
+                        SpoolEvent::WearAlert(alert) => Some(EdgeEvent::WearAlert {
+                            pool_id: pid.clone(),
+                            alert,
+                        }),
+                        SpoolEvent::BurstCompleted { .. } => None,
+                    };
+                    if let Some(edge_evt) = mapped {
+                        let _ = events_tx.send(edge_evt);
+                    }
+                }
+            });
+            let mut guard = self.inner.spoolers.write().await;
+            guard.insert(pool.id, spooler);
+        }
+        Ok(())
+    }
+
+    fn authenticate(&self, headers: &HeaderMap) -> Result<AuthPrincipal, EdgeError> {
+        let now_ms = self.inner.clock.now_unix_ms();
+
+        if let Some(auth_val) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok())
+            && let Some(raw_key) = auth_val
+                .strip_prefix("Bearer ")
+                .or_else(|| auth_val.strip_prefix("bearer "))
+        {
+            let trimmed = raw_key.trim();
+            if trimmed.is_empty() {
+                return Err(EdgeError::Unauthorized("empty bearer API key".to_owned()));
+            }
+            let key_hash = hash_api_key(trimmed);
+            if let Some(cached) = self.inner.api_key_cache.get(&key_hash) {
+                if cached.expires_at_ms.is_none_or(|exp| exp > now_ms) {
+                    return Ok(AuthPrincipal {
+                        actor_id: format!("apikey:{}", cached.name),
+                        scope: cached.scope,
+                        api_key_id: Some(cached.id),
+                        session_id: None,
+                    });
+                }
+                self.inner.api_key_cache.evict_by_id(&cached.id);
+            }
+
+            if let Some((hash, entry)) = self.inner.store.lookup_active_api_key(trimmed, now_ms)? {
+                let principal = AuthPrincipal {
+                    actor_id: format!("apikey:{}", entry.name),
+                    scope: entry.scope,
+                    api_key_id: Some(entry.id.clone()),
+                    session_id: None,
+                };
+                self.inner.api_key_cache.insert(hash, entry);
+                return Ok(principal);
+            }
+
+            return Err(EdgeError::Unauthorized(
+                "invalid, expired, or revoked API key".to_owned(),
+            ));
+        }
+
+        if let Some(cookie_hdr) = headers.get(COOKIE).and_then(|v| v.to_str().ok())
+            && let Some(token) = extract_session_cookie(cookie_hdr)
+            && let Some(session) = self.inner.store.validate_admin_session(token, now_ms)?
+        {
+            return Ok(AuthPrincipal {
+                actor_id: format!("admin:{}", session.username),
+                scope: ApiKeyScope::Admin,
+                api_key_id: None,
+                session_id: Some(session.id),
+            });
+        }
+
+        Err(EdgeError::Unauthorized(
+            "missing valid Bearer API key or admin session cookie".to_owned(),
+        ))
+    }
+
+    async fn collect_pool_states(&self) -> Result<Vec<PoolStateEvent>, EdgeError> {
+        let pools = self.inner.store.list_printer_pools()?;
+        let spoolers = self.inner.spoolers.read().await;
+        let mut out = Vec::with_capacity(pools.len());
+        for pool in pools {
+            let printers = if let Some(spooler) = spoolers.get(&pool.id) {
+                spooler.snapshots().await
+            } else {
+                Vec::new()
+            };
+            out.push(PoolStateEvent {
+                pool_id: pool.id,
+                printers,
+            });
+        }
+        Ok(out)
+    }
+}
+
+fn build_spooler_for_pool(
+    pool: &PrinterPoolRecord,
+    endpoints: &[PrinterEndpointRecord],
+    config: &EdgeServerConfig,
+) -> Result<Option<PrinterPoolSpooler>, EdgeError> {
+    if endpoints.is_empty() {
+        return Ok(None);
+    }
+    let mut printers = Vec::with_capacity(endpoints.len());
+    for ep in endpoints {
+        let ip: IpAddr = ep.host.parse().map_err(|err| {
+            EdgeError::BadRequest(format!(
+                "printer `{}` host `{}` must be a valid IP address: {err}",
+                ep.name, ep.host
+            ))
+        })?;
+        let addr = SocketAddr::new(ip, ep.port);
+        let head_limit_mm = (ep.head_max_um / 1_000).max(1);
+        printers.push(
+            PrinterConfig::tcp(&ep.id, &ep.name, ep.role, addr)
+                .with_head_limit_mm(head_limit_mm)
+                .with_wear_thresholds(WearThresholds::DEFAULT),
+        );
+    }
+    let spooler_cfg = SpoolerConfig::new(&pool.id)
+        .with_window_size(pool.max_in_flight)
+        .with_tcp_timeout(config.spool_tcp_timeout)
+        .with_probe_timeout(config.spool_probe_timeout);
+    Ok(Some(PrinterPoolSpooler::new(spooler_cfg, printers)?))
+}
+
+#[derive(Debug, Serialize)]
+struct ApiErrorBody {
+    error: String,
+    message: String,
+}
+
+struct ApiError(EdgeError);
+
+impl From<EdgeError> for ApiError {
+    fn from(value: EdgeError) -> Self {
+        Self(value)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, code) = match &self.0 {
+            EdgeError::BadRequest(_) | EdgeError::InvalidConfig(_) | EdgeError::Cbor(_) => {
+                (StatusCode::BAD_REQUEST, "bad_request")
+            }
+            EdgeError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            EdgeError::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
+            EdgeError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
+            EdgeError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
+            EdgeError::Spool(_) => (StatusCode::BAD_GATEWAY, "spool_error"),
+            EdgeError::LedgerIntegrityViolation { .. } => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ledger_integrity_violation",
+            ),
+            EdgeError::Storage(_)
+            | EdgeError::MigrationFailed { .. }
+            | EdgeError::DdlParityViolation(_)
+            | EdgeError::Crypto(_)
+            | EdgeError::ActorClosed
+            | EdgeError::Io(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
+            EdgeError::Assist(_) => (StatusCode::BAD_GATEWAY, "assist_tunnel_error"),
+        };
+        let body = ApiErrorBody {
+            error: code.to_owned(),
+            message: self.0.to_string(),
+        };
+        (status, Json(body)).into_response()
+    }
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+#[derive(Debug, Serialize)]
+struct HealthResponse {
+    status: &'static str,
+}
+
+async fn healthz_handler() -> Json<HealthResponse> {
+    Json(HealthResponse { status: "ok" })
+}
+
+/// JSON response returned by `GET /api/v1/auth/status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthStatusResponse {
+    /// `true` once at least one local administrator account exists.
+    pub bootstrapped: bool,
+    /// `true` when the caller supplied a valid session cookie or Bearer key.
+    pub authenticated: bool,
+    /// Authenticated actor identifier, if any.
+    pub actor_id: Option<String>,
+    /// Granted authorization scope, if authenticated.
+    pub scope: Option<ApiKeyScope>,
+}
+
+async fn auth_status_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+) -> ApiResult<Json<AuthStatusResponse>> {
+    let bootstrapped = server.inner.store.has_admin_user()?;
+    let (authenticated, actor_id, scope) = match server.authenticate(&headers) {
+        Ok(principal) => (true, Some(principal.actor_id), Some(principal.scope)),
+        Err(_) => (false, None, None),
+    };
+    Ok(Json(AuthStatusResponse {
+        bootstrapped,
+        authenticated,
+        actor_id,
+        scope,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct BootstrapAdminRequest {
+    username: String,
+    password: String,
+}
+
+async fn bootstrap_admin_handler(
+    State(server): State<EdgeServer>,
+    Json(req): Json<BootstrapAdminRequest>,
+) -> ApiResult<(StatusCode, Json<AdminUserRecord>)> {
+    let record = server
+        .inner
+        .store
+        .bootstrap_admin(&req.username, &req.password)?;
+    Ok((StatusCode::CREATED, Json(record)))
+}
+
+#[derive(Debug, Deserialize)]
+struct LoginAdminRequest {
+    username: String,
+    password: String,
+}
+
+#[derive(Debug, Serialize)]
+struct LoginAdminResponse {
+    session_id: String,
+    username: String,
+    expires_at: String,
+}
+
+async fn login_admin_handler(
+    State(server): State<EdgeServer>,
+    Json(req): Json<LoginAdminRequest>,
+) -> ApiResult<Response> {
+    let issued = server.inner.store.authenticate_admin(
+        &req.username,
+        &req.password,
+        server.inner.config.session_ttl_ms,
+    )?;
+    let max_age_secs = (server.inner.config.session_ttl_ms / 1_000).max(1);
+    let cookie = format_session_set_cookie(&issued.token, max_age_secs);
+    let cookie_val = HeaderValue::from_str(&cookie)
+        .map_err(|err| EdgeError::Storage(format!("invalid session cookie header: {err}")))?;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(SET_COOKIE, cookie_val);
+
+    let body = LoginAdminResponse {
+        session_id: issued.session.id,
+        username: issued.session.username,
+        expires_at: issued.session.expires_at,
+    };
+    Ok((StatusCode::OK, headers, Json(body)).into_response())
+}
+
+#[derive(Debug, Serialize)]
+struct StatusMessage {
+    status: &'static str,
+}
+
+async fn logout_admin_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let principal = server.authenticate(&headers)?;
+    if let Some(session_id) = principal.session_id {
+        let _ = server.inner.store.revoke_admin_session(&session_id)?;
+    }
+    let clear = format_session_clear_cookie();
+    let cookie_val = HeaderValue::from_str(&clear)
+        .map_err(|err| EdgeError::Storage(format!("invalid clear cookie header: {err}")))?;
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(SET_COOKIE, cookie_val);
+    Ok((
+        StatusCode::OK,
+        resp_headers,
+        Json(StatusMessage {
+            status: "logged_out",
+        }),
+    )
+        .into_response())
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateApiKeyRequest {
+    name: String,
+    scope: ApiKeyScope,
+    #[serde(default)]
+    expires_at_ms: Option<i64>,
+}
+
+async fn create_api_key_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Json(req): Json<CreateApiKeyRequest>,
+) -> ApiResult<(StatusCode, Json<IssuedApiKey>)> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let issued = server.inner.store.create_api_key(
+        &req.name,
+        req.scope,
+        req.expires_at_ms,
+        &principal.actor_id,
+    )?;
+    Ok((StatusCode::CREATED, Json(issued)))
+}
+
+async fn list_api_keys_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Vec<ApiKeyRecord>>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let keys = server.inner.store.list_api_keys()?;
+    Ok(Json(keys))
+}
+
+async fn revoke_api_key_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Json<StatusMessage>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let revoked = server
+        .inner
+        .store
+        .revoke_api_key(&id, &principal.actor_id)?;
+    if !revoked {
+        return Err(EdgeError::NotFound(format!("active API key `{id}` not found")).into());
+    }
+    server.inner.api_key_cache.evict_by_id(&id);
+    Ok(Json(StatusMessage { status: "revoked" }))
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct RotateApiKeyRequest {
+    #[serde(default)]
+    expires_at_ms: Option<i64>,
+}
+
+async fn rotate_api_key_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Option<Json<RotateApiKeyRequest>>,
+) -> ApiResult<Json<IssuedApiKey>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let expires_at_ms = body.and_then(|b| b.0.expires_at_ms);
+    let issued = server
+        .inner
+        .store
+        .rotate_api_key(&id, expires_at_ms, &principal.actor_id)?;
+    server.inner.api_key_cache.evict_by_id(&id);
+    Ok(Json(issued))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreatePoolRequest {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default = "default_site_id")]
+    site_id: String,
+    name: String,
+    #[serde(default = "default_failover_policy")]
+    failover_policy: String,
+    #[serde(default = "default_max_in_flight")]
+    max_in_flight: usize,
+}
+
+fn default_site_id() -> String {
+    "site-local".to_owned()
+}
+
+fn default_failover_policy() -> String {
+    "ACTIVE_STANDBY".to_owned()
+}
+
+const fn default_max_in_flight() -> usize {
+    1
+}
+
+/// Pool overview combining persisted metadata with live printer snapshots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PoolOverview {
+    /// Persisted pool configuration.
+    pub pool: PrinterPoolRecord,
+    /// Persisted printer endpoint definitions.
+    pub endpoints: Vec<PrinterEndpointRecord>,
+    /// Live runtime printer snapshots from `zetik-spool`.
+    pub live_printers: Vec<PrinterSnapshot>,
+}
+
+async fn create_pool_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Json(req): Json<CreatePoolRequest>,
+) -> ApiResult<(StatusCode, Json<PrinterPoolRecord>)> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let record = server
+        .inner
+        .store
+        .create_printer_pool(CreatePrinterPoolInput {
+            id: req.id,
+            site_id: req.site_id,
+            name: req.name,
+            failover_policy: req.failover_policy,
+            max_in_flight: req.max_in_flight,
+        })?;
+    Ok((StatusCode::CREATED, Json(record)))
+}
+
+async fn list_pools_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Vec<PoolOverview>>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Supervise)?;
+    let pools = server.inner.store.list_printer_pools()?;
+    let spoolers = server.inner.spoolers.read().await;
+    let mut out = Vec::with_capacity(pools.len());
+    for pool in pools {
+        let endpoints = server.inner.store.list_printer_endpoints(Some(&pool.id))?;
+        let live_printers = if let Some(sp) = spoolers.get(&pool.id) {
+            sp.snapshots().await
+        } else {
+            Vec::new()
+        };
+        out.push(PoolOverview {
+            pool,
+            endpoints,
+            live_printers,
+        });
+    }
+    Ok(Json(out))
+}
+
+async fn get_pool_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Path(pool_id): Path<String>,
+) -> ApiResult<Json<PoolOverview>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Supervise)?;
+    let Some(pool) = server.inner.store.get_printer_pool(&pool_id)? else {
+        return Err(EdgeError::NotFound(format!("printer pool `{pool_id}` not found")).into());
+    };
+    let endpoints = server.inner.store.list_printer_endpoints(Some(&pool.id))?;
+    let spoolers = server.inner.spoolers.read().await;
+    let live_printers = if let Some(sp) = spoolers.get(&pool.id) {
+        sp.snapshots().await
+    } else {
+        Vec::new()
+    };
+    Ok(Json(PoolOverview {
+        pool,
+        endpoints,
+        live_printers,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct ManualFailoverRequest {
+    from_printer_id: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+async fn manual_failover_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Path(pool_id): Path<String>,
+    Json(req): Json<ManualFailoverRequest>,
+) -> ApiResult<Json<FailoverRecord>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Supervise)?;
+
+    let spooler = {
+        let guard = server.inner.spoolers.read().await;
+        guard.get(&pool_id).cloned()
+    };
+    let Some(spooler) = spooler else {
+        return Err(EdgeError::NotFound(format!(
+            "printer pool `{pool_id}` has no registered printers"
+        ))
+        .into());
+    };
+
+    let reason = req
+        .reason
+        .unwrap_or_else(|| "Manual operator failover".to_owned());
+    let record = spooler
+        .trigger_manual_failover(&req.from_printer_id, &reason)
+        .await
+        .map_err(EdgeError::Spool)?;
+
+    let snapshots = spooler.snapshots().await;
+    for snap in &snapshots {
+        let status_str = match snap.health {
+            PrinterHealth::Online => "ONLINE",
+            PrinterHealth::Faulted { .. } => "FAULT",
+        };
+        server
+            .inner
+            .store
+            .update_printer_telemetry(&snap.id, snap.total_um, status_str)?;
+    }
+
+    let mut fo_payload = BTreeMap::new();
+    fo_payload.insert("pool_id".to_owned(), CborValue::Text(pool_id.clone()));
+    fo_payload.insert(
+        "from_printer_id".to_owned(),
+        CborValue::Text(record.from_printer_id.clone()),
+    );
+    fo_payload.insert(
+        "to_printer_id".to_owned(),
+        CborValue::Text(record.to_printer_id.clone()),
+    );
+    fo_payload.insert("reason".to_owned(), CborValue::Text(record.reason.clone()));
+    fo_payload.insert("manual".to_owned(), CborValue::Bool(true));
+    let _ = server.inner.store.append_ledger_event(LedgerEventInput {
+        event_id: generate_id("evt")?,
+        event_type: "FAILOVER_TRIGGERED".to_owned(),
+        job_id: None,
+        actor_id: principal.actor_id,
+        payload: fo_payload,
+    })?;
+
+    let _ = server.inner.events_tx.send(EdgeEvent::PrinterFaulted {
+        pool_id: pool_id.clone(),
+        printer_id: record.from_printer_id.clone(),
+        reason: record.reason.clone(),
+    });
+    let _ = server.inner.events_tx.send(EdgeEvent::FailoverTriggered {
+        pool_id: pool_id.clone(),
+        record: record.clone(),
+    });
+    let _ = server.inner.events_tx.send(EdgeEvent::PoolState {
+        pools: vec![PoolStateEvent {
+            pool_id,
+            printers: snapshots,
+        }],
+    });
+
+    Ok(Json(record))
+}
+
+async fn recover_printer_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Path((pool_id, printer_id)): Path<(String, String)>,
+) -> ApiResult<Json<PoolOverview>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Supervise)?;
+
+    let Some(pool) = server.inner.store.get_printer_pool(&pool_id)? else {
+        return Err(EdgeError::NotFound(format!("printer pool `{pool_id}` not found")).into());
+    };
+    let spooler = {
+        let guard = server.inner.spoolers.read().await;
+        guard.get(&pool_id).cloned()
+    };
+    let Some(spooler) = spooler else {
+        return Err(EdgeError::NotFound(format!(
+            "printer pool `{pool_id}` has no registered printers"
+        ))
+        .into());
+    };
+
+    spooler
+        .mark_online(&printer_id)
+        .await
+        .map_err(EdgeError::Spool)?;
+    let snapshots = spooler.snapshots().await;
+    for snap in &snapshots {
+        let status_str = match snap.health {
+            PrinterHealth::Online => "ONLINE",
+            PrinterHealth::Faulted { .. } => "FAULT",
+        };
+        server
+            .inner
+            .store
+            .update_printer_telemetry(&snap.id, snap.total_um, status_str)?;
+    }
+
+    let _ = server.inner.events_tx.send(EdgeEvent::PoolState {
+        pools: vec![PoolStateEvent {
+            pool_id: pool_id.clone(),
+            printers: snapshots.clone(),
+        }],
+    });
+
+    let endpoints = server.inner.store.list_printer_endpoints(Some(&pool.id))?;
+    Ok(Json(PoolOverview {
+        pool,
+        endpoints,
+        live_printers: snapshots,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreatePrinterRequest {
+    #[serde(default)]
+    id: Option<String>,
+    name: String,
+    host: String,
+    #[serde(default = "default_printer_port")]
+    port: u16,
+    #[serde(default = "default_printer_protocol")]
+    protocol: String,
+    #[serde(default = "default_pool_role")]
+    role: PoolRole,
+    #[serde(default = "default_dpi")]
+    dpi: u32,
+    #[serde(default = "default_head_max_um")]
+    head_max_um: i64,
+}
+
+const fn default_printer_port() -> u16 {
+    9100
+}
+
+fn default_printer_protocol() -> String {
+    "ZPL".to_owned()
+}
+
+const fn default_pool_role() -> PoolRole {
+    PoolRole::Primary
+}
+
+const fn default_dpi() -> u32 {
+    203
+}
+
+const fn default_head_max_um() -> i64 {
+    50_000_000_000
+}
+
+async fn create_printer_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Path(pool_id): Path<String>,
+    Json(req): Json<CreatePrinterRequest>,
+) -> ApiResult<(StatusCode, Json<PrinterEndpointRecord>)> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let record = server
+        .inner
+        .store
+        .create_printer_endpoint(CreatePrinterEndpointInput {
+            id: req.id,
+            pool_id: pool_id.clone(),
+            name: req.name,
+            host: req.host,
+            port: req.port,
+            protocol: req.protocol,
+            role: req.role,
+            dpi: req.dpi,
+            head_max_um: req.head_max_um,
+        })?;
+    server.rebuild_pool_spooler(&pool_id).await?;
+    let pools = server.collect_pool_states().await?;
+    let _ = server.inner.events_tx.send(EdgeEvent::PoolState { pools });
+    Ok((StatusCode::CREATED, Json(record)))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateTemplateRequest {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default = "default_tenant_id")]
+    tenant_id: String,
+    slug: String,
+    name: String,
+    #[serde(default)]
+    description: String,
+}
+
+fn default_tenant_id() -> String {
+    "tenant-local".to_owned()
+}
+
+async fn create_template_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Json(req): Json<CreateTemplateRequest>,
+) -> ApiResult<(StatusCode, Json<TemplateRecord>)> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let record = server.inner.store.create_template(CreateTemplateInput {
+        id: req.id,
+        tenant_id: req.tenant_id,
+        slug: req.slug,
+        name: req.name,
+        description: req.description,
+    })?;
+    Ok((StatusCode::CREATED, Json(record)))
+}
+
+async fn list_templates_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Vec<TemplateRecord>>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Supervise)?;
+    let templates = server.inner.store.list_templates()?;
+    Ok(Json(templates))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateTemplateCommitRequest {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    parent_commit_id: Option<String>,
+    ir_payload: serde_json::Value,
+    #[serde(default)]
+    commit_message: String,
+    #[serde(default = "default_true")]
+    activate: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+async fn create_template_commit_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Path(template_id): Path<String>,
+    Json(req): Json<CreateTemplateCommitRequest>,
+) -> ApiResult<(StatusCode, Json<TemplateCommitRecord>)> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let cbor_val = json_to_cbor(&req.ir_payload)?;
+    let ir_bytes = encode_deterministic_cbor(&cbor_val);
+    let record = server
+        .inner
+        .store
+        .create_template_commit(CreateTemplateCommitInput {
+            id: req.id,
+            template_id,
+            parent_commit_id: req.parent_commit_id,
+            ir_payload: ir_bytes,
+            author_id: principal.actor_id,
+            commit_message: req.commit_message,
+            activate: req.activate,
+        })?;
+    Ok((StatusCode::CREATED, Json(record)))
+}
+
+#[derive(Debug, Deserialize)]
+struct PrintSingleRequest {
+    pool_id: String,
+    #[serde(default)]
+    template_commit_id: Option<String>,
+    #[serde(default)]
+    idempotency_key: Option<String>,
+    #[serde(default)]
+    variables: serde_json::Value,
+    #[serde(default = "default_payload_format")]
+    format: PayloadFormat,
+    #[serde(default)]
+    raw_payload: Option<String>,
+    #[serde(default = "default_quantity")]
+    quantity: u32,
+    #[serde(default = "default_height_um")]
+    height_um: i64,
+    #[serde(default = "default_gap_um")]
+    gap_um: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct BatchPrintItem {
+    #[serde(default)]
+    variables: serde_json::Value,
+    #[serde(default)]
+    raw_payload: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PrintBatchRequest {
+    pool_id: String,
+    #[serde(default)]
+    template_commit_id: Option<String>,
+    #[serde(default)]
+    idempotency_key: Option<String>,
+    #[serde(default = "default_payload_format")]
+    format: PayloadFormat,
+    #[serde(default = "default_height_um")]
+    height_um: i64,
+    #[serde(default = "default_gap_um")]
+    gap_um: i64,
+    items: Vec<BatchPrintItem>,
+}
+
+const fn default_payload_format() -> PayloadFormat {
+    PayloadFormat::Zpl2
+}
+
+const fn default_quantity() -> u32 {
+    1
+}
+
+const fn default_height_um() -> i64 {
+    DEFAULT_LABEL_HEIGHT_UM
+}
+
+const fn default_gap_um() -> i64 {
+    DEFAULT_LABEL_GAP_UM
+}
+
+/// Print request dispatched through [`EdgeServer::dispatch_print`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EdgePrintRequest {
+    /// Target printer pool identifier.
+    pub pool_id: String,
+    /// Optional immutable template commit identifier.
+    pub template_commit_id: Option<String>,
+    /// Mandatory caller-supplied deduplication key.
+    pub idempotency_key: String,
+    /// Structured label variable payload.
+    pub variables: serde_json::Value,
+    /// Native printer protocol format (`Zpl2`, `Tspl`, etc.).
+    pub format: PayloadFormat,
+    /// Optional raw printer command payload overriding template rendering.
+    pub raw_payload: Option<String>,
+    /// Number of labels to print (must be at least `1`).
+    pub quantity: u32,
+    /// Label height in integer micrometers.
+    pub height_um: i64,
+    /// Inter-label gap in integer micrometers.
+    pub gap_um: i64,
+    /// Ingestion source recorded in `print_jobs` (`REST`, `MQTT`, `WATCHED_FOLDER`, `CLI`, `UI`).
+    pub source: String,
+    /// Actor identifier recorded in `print_ledger`.
+    pub actor_id: String,
+}
+
+/// Response payload returned by `POST /api/v1/print` and `POST /api/v1/print/batch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrintJobResponse {
+    /// Stable print job identifier.
+    pub job_id: String,
+    /// Job completion status (`COMPLETED`, `DISPATCHING`, etc.).
+    pub status: String,
+    /// `true` when returned from an idempotent retry without reprinting.
+    pub deduplicated: bool,
+    /// Total number of labels printed.
+    pub total_labels: usize,
+    /// Per-printer label count breakdown for newly dispatched bursts.
+    pub printed_by_printer: BTreeMap<String, usize>,
+    /// Automatic failover transitions executed during dispatch.
+    pub failovers: Vec<FailoverRecord>,
+    /// Preventive printhead wear alerts emitted during dispatch.
+    pub wear_alerts: Vec<WearAlert>,
+}
+
+fn resolve_idempotency_key(
+    headers: &HeaderMap,
+    fallback: Option<&str>,
+) -> Result<String, EdgeError> {
+    if let Some(hdr) = headers
+        .get("Idempotency-Key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(hdr.to_owned());
+    }
+    if let Some(key) = fallback.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(key.to_owned());
+    }
+    Err(EdgeError::BadRequest(
+        "missing Idempotency-Key header or JSON idempotency_key field".to_owned(),
+    ))
+}
+
+fn compute_idempotency_hashes(
+    commit_id: Option<&str>,
+    pool_id: &str,
+    variables_json: &serde_json::Value,
+    extra_fingerprint: &[u8],
+) -> Result<(String, [u8; 32]), EdgeError> {
+    let vars_cbor = encode_deterministic_cbor(&json_to_cbor(variables_json)?);
+    let variables_sha512 = compute_content_hash(&vars_cbor);
+    let variables_sha512_hex = variables_sha512.to_string();
+
+    let mut combined = Vec::new();
+    combined.extend_from_slice(commit_id.unwrap_or("").as_bytes());
+    combined.push(0);
+    combined.extend_from_slice(variables_sha512.as_bytes());
+    combined.push(0);
+    combined.extend_from_slice(pool_id.as_bytes());
+    combined.push(0);
+    combined.extend_from_slice(extra_fingerprint);
+
+    let payload_hash = hash_domain_32(b"zetik:edge:idempotency:v1:", &combined);
+    Ok((variables_sha512_hex, payload_hash))
+}
+
+fn render_label_payload(
+    commit_id: Option<&str>,
+    seq: u64,
+    variables: &serde_json::Value,
+    raw_payload: Option<&str>,
+) -> Vec<u8> {
+    if let Some(raw) = raw_payload {
+        return raw.as_bytes().to_vec();
+    }
+    let commit = commit_id.unwrap_or("adhoc");
+    let vars_str = serde_json::to_string(variables).unwrap_or_else(|_| "{}".to_owned());
+    format!("^XA^FO20,20^FD{commit}|{seq:06}|{vars_str}^FS^XZ").into_bytes()
+}
+
+async fn print_single_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Json(req): Json<PrintSingleRequest>,
+) -> ApiResult<(StatusCode, Json<PrintJobResponse>)> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Print)?;
+
+    if req.quantity == 0 {
+        return Err(EdgeError::BadRequest("quantity must be at least 1".to_owned()).into());
+    }
+    let idem_key = resolve_idempotency_key(&headers, req.idempotency_key.as_deref())?;
+    let extra = format!(
+        "single|{}|{}|{}|{}",
+        req.quantity,
+        req.height_um,
+        req.gap_um,
+        req.raw_payload.as_deref().unwrap_or("")
+    );
+    let (vars_sha512_hex, payload_hash) = compute_idempotency_hashes(
+        req.template_commit_id.as_deref(),
+        &req.pool_id,
+        &req.variables,
+        extra.as_bytes(),
+    )?;
+
+    let mut labels = Vec::with_capacity(usize::try_from(req.quantity).unwrap_or(1));
+    for idx in 0..u64::from(req.quantity) {
+        labels.push(LabelUnit {
+            sequence: idx,
+            format: req.format,
+            payload: render_label_payload(
+                req.template_commit_id.as_deref(),
+                idx,
+                &req.variables,
+                req.raw_payload.as_deref(),
+            ),
+            height_um: req.height_um,
+            gap_um: req.gap_um,
+        });
+    }
+
+    dispatch_reserved_print(
+        &server,
+        &principal,
+        "REST",
+        idem_key,
+        payload_hash,
+        vars_sha512_hex,
+        req.template_commit_id,
+        req.pool_id,
+        req.quantity,
+        labels,
+    )
+    .await
+}
+
+async fn print_batch_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Json(req): Json<PrintBatchRequest>,
+) -> ApiResult<(StatusCode, Json<PrintJobResponse>)> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Print)?;
+
+    if req.items.is_empty() {
+        return Err(EdgeError::BadRequest("batch items must not be empty".to_owned()).into());
+    }
+    let idem_key = resolve_idempotency_key(&headers, req.idempotency_key.as_deref())?;
+    let batch_vars = serde_json::Value::Array(
+        req.items
+            .iter()
+            .map(|item| {
+                serde_json::json!({
+                    "variables": item.variables,
+                    "raw_payload": item.raw_payload,
+                })
+            })
+            .collect(),
+    );
+    let extra = format!("batch|{}|{}|{}", req.items.len(), req.height_um, req.gap_um);
+    let (vars_sha512_hex, payload_hash) = compute_idempotency_hashes(
+        req.template_commit_id.as_deref(),
+        &req.pool_id,
+        &batch_vars,
+        extra.as_bytes(),
+    )?;
+
+    let quantity = u32::try_from(req.items.len())
+        .map_err(|_| EdgeError::BadRequest("batch size exceeds u32::MAX".to_owned()))?;
+    let mut labels = Vec::with_capacity(req.items.len());
+    for (idx, item) in req.items.iter().enumerate() {
+        let seq = u64::try_from(idx).unwrap_or(0);
+        labels.push(LabelUnit {
+            sequence: seq,
+            format: req.format,
+            payload: render_label_payload(
+                req.template_commit_id.as_deref(),
+                seq,
+                &item.variables,
+                item.raw_payload.as_deref(),
+            ),
+            height_um: req.height_um,
+            gap_um: req.gap_um,
+        });
+    }
+
+    dispatch_reserved_print(
+        &server,
+        &principal,
+        "REST",
+        idem_key,
+        payload_hash,
+        vars_sha512_hex,
+        req.template_commit_id,
+        req.pool_id,
+        quantity,
+        labels,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_reserved_print(
+    server: &EdgeServer,
+    principal: &AuthPrincipal,
+    source: &str,
+    idem_key: String,
+    payload_hash: [u8; 32],
+    vars_sha512_hex: String,
+    template_commit_id: Option<String>,
+    pool_id: String,
+    quantity: u32,
+    labels: Vec<LabelUnit>,
+) -> ApiResult<(StatusCode, Json<PrintJobResponse>)> {
+    let (status, resp) = dispatch_reserved_print_with_source(
+        server,
+        &principal.actor_id,
+        source,
+        idem_key,
+        payload_hash,
+        vars_sha512_hex,
+        template_commit_id,
+        pool_id,
+        quantity,
+        labels,
+    )
+    .await?;
+    Ok((status, Json(resp)))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_reserved_print_with_source(
+    server: &EdgeServer,
+    actor_id: &str,
+    source: &str,
+    idem_key: String,
+    payload_hash: [u8; 32],
+    vars_sha512_hex: String,
+    template_commit_id: Option<String>,
+    pool_id: String,
+    quantity: u32,
+    labels: Vec<LabelUnit>,
+) -> Result<(StatusCode, PrintJobResponse), EdgeError> {
+    let spooler = {
+        let guard = server.inner.spoolers.read().await;
+        guard.get(&pool_id).cloned()
+    };
+    let Some(spooler) = spooler else {
+        return Err(EdgeError::NotFound(format!(
+            "printer pool `{pool_id}` has no registered printers"
+        )));
+    };
+
+    let reservation = server.inner.store.reserve_print_job(ReservePrintJobInput {
+        idempotency_key: idem_key.clone(),
+        payload_hash,
+        template_commit_id: template_commit_id.clone(),
+        pool_id: pool_id.clone(),
+        quantity,
+        source: source.to_owned(),
+    })?;
+
+    let job = match reservation {
+        IdempotencyReservation::Replay(existing) => {
+            return Ok((
+                StatusCode::OK,
+                PrintJobResponse {
+                    job_id: existing.id,
+                    status: existing.status,
+                    deduplicated: true,
+                    total_labels: usize::try_from(existing.printed_count).unwrap_or(0),
+                    printed_by_printer: BTreeMap::new(),
+                    failovers: Vec::new(),
+                    wear_alerts: Vec::new(),
+                },
+            ));
+        }
+        IdempotencyReservation::Conflict { existing_job_id } => {
+            return Err(EdgeError::Conflict(format!(
+                "Idempotency-Key `{idem_key}` already bound to job `{existing_job_id}` with a different payload"
+            )));
+        }
+        IdempotencyReservation::Created(created) => created,
+    };
+
+    let report = match spooler.dispatch_burst(&labels).await {
+        Ok(rep) => rep,
+        Err(err) => {
+            let _ = server.inner.store.fail_print_job(&job.id, &err.to_string());
+            return Err(EdgeError::Spool(err));
+        }
+    };
+
+    record_burst_ledger_and_telemetry(
+        server,
+        &spooler,
+        actor_id,
+        &job.id,
+        &pool_id,
+        idem_key,
+        template_commit_id,
+        vars_sha512_hex,
+        &report,
+    )
+    .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        PrintJobResponse {
+            job_id: job.id,
+            status: "COMPLETED".to_owned(),
+            deduplicated: false,
+            total_labels: report.total_labels,
+            printed_by_printer: report.printed_by_printer,
+            failovers: report.failovers,
+            wear_alerts: report.wear_alerts,
+        },
+    ))
+}
+
+fn record_spool_alerts_to_ledger(
+    store: &EdgeStore,
+    job_id: &str,
+    pool_id: &str,
+    report: &zetik_spool::BurstReport,
+) -> Result<(), EdgeError> {
+    for fo in &report.failovers {
+        let mut fo_payload = BTreeMap::new();
+        fo_payload.insert("pool_id".to_owned(), CborValue::Text(pool_id.to_owned()));
+        fo_payload.insert(
+            "from_printer_id".to_owned(),
+            CborValue::Text(fo.from_printer_id.clone()),
+        );
+        fo_payload.insert(
+            "to_printer_id".to_owned(),
+            CborValue::Text(fo.to_printer_id.clone()),
+        );
+        fo_payload.insert("reason".to_owned(), CborValue::Text(fo.reason.clone()));
+        fo_payload.insert(
+            "at_sequence".to_owned(),
+            CborValue::Unsigned(fo.at_sequence),
+        );
+        fo_payload.insert(
+            "failover_latency_ms".to_owned(),
+            CborValue::Unsigned(fo.failover_latency_ms),
+        );
+        let _ = store.append_ledger_event(LedgerEventInput {
+            event_id: generate_id("evt")?,
+            event_type: "FAILOVER_TRIGGERED".to_owned(),
+            job_id: Some(job_id.to_owned()),
+            actor_id: "system:zetik-spool".to_owned(),
+            payload: fo_payload,
+        })?;
+    }
+
+    for alert in &report.wear_alerts {
+        let mut w_payload = BTreeMap::new();
+        w_payload.insert("pool_id".to_owned(), CborValue::Text(pool_id.to_owned()));
+        w_payload.insert(
+            "printer_id".to_owned(),
+            CborValue::Text(alert.printer_id.clone()),
+        );
+        w_payload.insert(
+            "head_odometer_mm".to_owned(),
+            CborValue::Integer(alert.head_odometer_mm),
+        );
+        w_payload.insert(
+            "head_limit_mm".to_owned(),
+            CborValue::Integer(alert.head_limit_mm),
+        );
+        let _ = store.append_ledger_event(LedgerEventInput {
+            event_id: generate_id("evt")?,
+            event_type: "PRINTHEAD_WEAR_ALERT".to_owned(),
+            job_id: Some(job_id.to_owned()),
+            actor_id: "system:zetik-spool".to_owned(),
+            payload: w_payload,
+        })?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_burst_ledger_and_telemetry(
+    server: &EdgeServer,
+    spooler: &PrinterPoolSpooler,
+    actor_id: &str,
+    job_id: &str,
+    pool_id: &str,
+    idem_key: String,
+    template_commit_id: Option<String>,
+    vars_sha512_hex: String,
+    report: &zetik_spool::BurstReport,
+) -> Result<(), EdgeError> {
+    record_spool_alerts_to_ledger(&server.inner.store, job_id, pool_id, report)?;
+
+    let snapshots = spooler.snapshots().await;
+    for snap in &snapshots {
+        let status_str = match snap.health {
+            PrinterHealth::Online => "ONLINE",
+            PrinterHealth::Faulted { .. } => "FAULT",
+        };
+        server
+            .inner
+            .store
+            .update_printer_telemetry(&snap.id, snap.total_um, status_str)?;
+        let _ = server
+            .inner
+            .events_tx
+            .send(EdgeEvent::OdometerUpdated(OdometerEvent {
+                pool_id: pool_id.to_owned(),
+                printer_id: snap.id.clone(),
+                head_odometer_mm: snap.head_odometer_mm,
+                total_um: snap.total_um,
+                head_limit_mm: snap.head_limit_mm,
+            }));
+    }
+
+    let primary_printer = report.printed_by_printer.keys().next().map(String::as_str);
+    let printed_u32 = u32::try_from(report.total_labels).unwrap_or(u32::MAX);
+    server
+        .inner
+        .store
+        .complete_print_job(job_id, primary_printer, printed_u32)?;
+
+    let mut print_payload = BTreeMap::new();
+    print_payload.insert("pool_id".to_owned(), CborValue::Text(pool_id.to_owned()));
+    print_payload.insert("idempotency_key".to_owned(), CborValue::Text(idem_key));
+    if let Some(cid) = template_commit_id {
+        print_payload.insert("commit_id".to_owned(), CborValue::Text(cid));
+    }
+    print_payload.insert(
+        "variables_sha512".to_owned(),
+        CborValue::Text(vars_sha512_hex),
+    );
+    print_payload.insert(
+        "printed_count".to_owned(),
+        CborValue::Unsigned(u64::try_from(report.total_labels).unwrap_or(0)),
+    );
+    let _ = server.inner.store.append_ledger_event(LedgerEventInput {
+        event_id: generate_id("evt")?,
+        event_type: "PRINT_COMPLETED".to_owned(),
+        job_id: Some(job_id.to_owned()),
+        actor_id: actor_id.to_owned(),
+        payload: print_payload,
+    })?;
+
+    let _ = server.inner.events_tx.send(EdgeEvent::JobCompleted {
+        job_id: job_id.to_owned(),
+        pool_id: pool_id.to_owned(),
+        total_labels: report.total_labels,
+    });
+    let _ = server.inner.events_tx.send(EdgeEvent::PoolState {
+        pools: vec![PoolStateEvent {
+            pool_id: pool_id.to_owned(),
+            printers: snapshots,
+        }],
+    });
+    Ok(())
+}
+
+async fn get_job_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Path(job_id): Path<String>,
+) -> ApiResult<Json<PrintJobRecord>> {
+    let principal = server.authenticate(&headers)?;
+    if !principal.scope.allows(ApiKeyScope::Print)
+        && !principal.scope.allows(ApiKeyScope::Supervise)
+    {
+        return Err(EdgeError::Forbidden("insufficient scope to read print job".to_owned()).into());
+    }
+    let Some(job) = server.inner.store.get_print_job(&job_id)? else {
+        return Err(EdgeError::NotFound(format!("print job `{job_id}` not found")).into());
+    };
+    Ok(Json(job))
+}
+
+/// JSON response returned by `GET /api/v1/ledger/verify`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LedgerVerifyResponse {
+    /// `true` when every `SHA-512` link and composite PQC seal verified cleanly.
+    pub valid: bool,
+    /// Total number of verified entries in `print_ledger`.
+    pub total_entries: u64,
+    /// Number of entries carrying verified composite PQC seals.
+    pub sealed_entries: u64,
+    /// Sequence number of the last entry (`0` when empty).
+    pub last_seq_no: u64,
+    /// Lowercase hex `SHA-512` digest of the final entry.
+    pub last_entry_hash: String,
+    /// Sequence number of the most recent verified PQC seal.
+    pub last_sealed_seq_no: Option<u64>,
+}
+
+async fn verify_ledger_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+) -> ApiResult<Json<LedgerVerifyResponse>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Supervise)?;
+    let vk = server.inner.store.verifying_key();
+    let report = server.inner.store.verify_ledger(Some(&vk))?;
+    Ok(Json(LedgerVerifyResponse {
+        valid: true,
+        total_entries: report.total_entries,
+        sealed_entries: report.sealed_entries,
+        last_seq_no: report.last_seq_no,
+        last_entry_hash: encode_hex(report.last_entry_hash.as_bytes()),
+        last_sealed_seq_no: report.last_sealed_seq_no,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct LedgerQuery {
+    #[serde(default = "default_from_seq")]
+    from_seq: u64,
+    #[serde(default = "default_limit")]
+    limit: usize,
+}
+
+const fn default_from_seq() -> u64 {
+    1
+}
+
+const fn default_limit() -> usize {
+    100
+}
+
+/// JSON representation of one committed `print_ledger` row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LedgerEntryView {
+    /// Strictly monotonic sequence number.
+    pub seq_no: u64,
+    /// Globally unique event identifier.
+    pub event_id: String,
+    /// Canonical event type name.
+    pub event_type: String,
+    /// UTC RFC 3339 timestamp.
+    pub occurred_at: String,
+    /// Optional associated print job identifier.
+    pub job_id: Option<String>,
+    /// Actor identifier recorded on the row.
+    pub actor_id: String,
+    /// Lowercase hex `SHA-512` entry hash.
+    pub entry_hash: String,
+    /// `true` when this entry carries a composite PQC seal.
+    pub sealed: bool,
+}
+
+async fn list_ledger_entries_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Query(query): Query<LedgerQuery>,
+) -> ApiResult<Json<Vec<LedgerEntryView>>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Supervise)?;
+    let bounded_limit = query.limit.clamp(1, 1_000);
+    let entries = server
+        .inner
+        .store
+        .read_ledger_entries(query.from_seq, bounded_limit)?;
+    let views = entries
+        .into_iter()
+        .map(|e| LedgerEntryView {
+            seq_no: e.seq_no,
+            event_id: e.event_id,
+            event_type: e.event_type,
+            occurred_at: e.occurred_at,
+            job_id: e.job_id,
+            actor_id: e.actor_id,
+            entry_hash: encode_hex(e.entry_hash.as_bytes()),
+            sealed: e.seal.is_some(),
+        })
+        .collect();
+    Ok(Json(views))
+}
+
+#[derive(Debug, Serialize)]
+struct SealLedgerResponse {
+    sealed: bool,
+    seq_no: Option<u64>,
+}
+
+async fn seal_ledger_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+) -> ApiResult<Json<SealLedgerResponse>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let sealed = server.inner.store.seal_ledger(SealReason::Manual)?;
+    Ok(Json(SealLedgerResponse {
+        sealed: sealed.is_some(),
+        seq_no: sealed.map(|e| e.seq_no),
+    }))
+}
+
+async fn start_assist_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Json(req): Json<AssistStartRequest>,
+) -> ApiResult<(StatusCode, Json<AssistStartResponse>)> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+
+    let runtime_cfg = server.inner.config.assist.as_ref().ok_or_else(|| {
+        EdgeError::InvalidConfig(
+            "zetik-assist runtime is not configured on this edge node".to_owned(),
+        )
+    })?;
+
+    let mut guard = server.inner.active_assist.lock().await;
+    if guard.is_some() {
+        return Err(
+            EdgeError::Conflict("an active assist session is already running".to_owned()).into(),
+        );
+    }
+
+    let (active, response) = start_session(
+        &server.inner.store,
+        server.inner.clock.as_ref(),
+        runtime_cfg,
+        server.inner.spoolers.clone(),
+        &server.inner.events_tx,
+        req,
+    )
+    .await?;
+
+    *guard = Some(active);
+    Ok((StatusCode::CREATED, Json(response)))
+}
+
+async fn extend_assist_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    body: Option<Json<AssistExtendRequest>>,
+) -> ApiResult<Json<AssistExtendResponse>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let mut guard = server.inner.active_assist.lock().await;
+    let active = guard
+        .as_mut()
+        .ok_or_else(|| EdgeError::NotFound("no active assist session".to_owned()))?;
+
+    let response = extend_session(active, &server.inner.events_tx, &req).await?;
+    Ok(Json(response))
+}
+
+async fn kill_assist_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    body: Option<Json<AssistKillRequest>>,
+) -> ApiResult<Json<AssistKillResponse>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+
+    let _req = body.map(|Json(v)| v).unwrap_or_default();
+    let response = server
+        .kill_assist_session(&principal.actor_id, TerminationReason::KillSwitch)
+        .await?;
+    Ok(Json(response))
+}
+
+async fn status_assist_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+) -> ApiResult<Json<AssistStatusResponse>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+
+    let guard = server.inner.active_assist.lock().await;
+    let response = match guard.as_ref() {
+        Some(active) => AssistStatusResponse {
+            active: true,
+            session_id: Some(active.session_id.clone()),
+            code: Some(active.code.clone()),
+            level: Some(active.level.as_str().to_owned()),
+            allowed_printer_id: active.allowed_printer_id.clone(),
+            expires_at: Some(format_unix_ms_rfc3339(active.expires_at_ms)),
+        },
+        None => AssistStatusResponse {
+            active: false,
+            session_id: None,
+            code: None,
+            level: None,
+            allowed_printer_id: None,
+            expires_at: None,
+        },
+    };
+    Ok(Json(response))
+}
+
+async fn upsert_mqtt_config_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Json(req): Json<UpsertMqttConfigInput>,
+) -> ApiResult<(StatusCode, Json<MqttConfigRecord>)> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let record = server.inner.store.upsert_mqtt_config(req)?;
+    server.reload_mqtt_bridges().await;
+    Ok((StatusCode::CREATED, Json(record)))
+}
+
+async fn list_mqtt_configs_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Vec<MqttConfigRecord>>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Supervise)?;
+    let configs = server.inner.store.list_mqtt_configs()?;
+    Ok(Json(configs))
+}
+
+async fn delete_mqtt_config_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Json<StatusMessage>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let deleted = server.inner.store.delete_mqtt_config(&id)?;
+    if !deleted {
+        return Err(EdgeError::NotFound(format!("MQTT config `{id}` not found")).into());
+    }
+    server.reload_mqtt_bridges().await;
+    Ok(Json(StatusMessage { status: "deleted" }))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateWatchedFolderRequest {
+    #[serde(default)]
+    id: Option<String>,
+    name: String,
+    directory_path: String,
+    file_format: WatchedFileFormat,
+    template_id: String,
+    pool_id: String,
+    #[serde(default)]
+    field_mapping: FieldMappingConfig,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateWatchedFolderRequest {
+    name: String,
+    directory_path: String,
+    file_format: WatchedFileFormat,
+    template_id: String,
+    pool_id: String,
+    #[serde(default)]
+    field_mapping: FieldMappingConfig,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+async fn create_watched_folder_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Json(req): Json<CreateWatchedFolderRequest>,
+) -> ApiResult<(StatusCode, Json<WatchedFolderRuleRecord>)> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let record = server
+        .inner
+        .store
+        .create_watched_folder_rule(CreateWatchedFolderRuleInput {
+            id: req.id,
+            name: req.name,
+            directory_path: req.directory_path,
+            file_format: req.file_format,
+            template_id: req.template_id,
+            pool_id: req.pool_id,
+            field_mapping: req.field_mapping,
+            enabled: req.enabled,
+        })?;
+    server.notify_watched_folder_reload().await;
+    Ok((StatusCode::CREATED, Json(record)))
+}
+
+async fn list_watched_folders_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Vec<WatchedFolderRuleRecord>>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let rules = server.inner.store.list_watched_folder_rules()?;
+    Ok(Json(rules))
+}
+
+async fn get_watched_folder_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Json<WatchedFolderRuleRecord>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let Some(rule) = server.inner.store.get_watched_folder_rule(&id)? else {
+        return Err(EdgeError::NotFound(format!("watched folder rule `{id}` not found")).into());
+    };
+    Ok(Json(rule))
+}
+
+async fn update_watched_folder_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateWatchedFolderRequest>,
+) -> ApiResult<Json<WatchedFolderRuleRecord>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let record = server.inner.store.update_watched_folder_rule(
+        &id,
+        UpdateWatchedFolderRuleInput {
+            name: req.name,
+            directory_path: req.directory_path,
+            file_format: req.file_format,
+            template_id: req.template_id,
+            pool_id: req.pool_id,
+            field_mapping: req.field_mapping,
+            enabled: req.enabled,
+        },
+    )?;
+    server.notify_watched_folder_reload().await;
+    Ok(Json(record))
+}
+
+async fn delete_watched_folder_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    server.inner.store.delete_watched_folder_rule(&id)?;
+    server.notify_watched_folder_reload().await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn preview_watched_folder_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Json(req): Json<SamplePreviewRequest>,
+) -> ApiResult<Json<SamplePreviewResult>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let preview = preview_sample_file(&req)?;
+    Ok(Json(preview))
+}
+
+async fn events_sse_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+) -> ApiResult<Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Supervise)?;
+
+    let initial_pools = server.collect_pool_states().await?;
+    let initial_event = EdgeEvent::PoolState {
+        pools: initial_pools,
+    };
+    let rx = server.inner.events_tx.subscribe();
+
+    let initial_stream = tokio_stream::once(Ok(encode_sse_event(&initial_event)));
+    let live_stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
+        Ok(edge_evt) => Some(Ok(encode_sse_event(&edge_evt))),
+        Err(_) => None,
+    });
+
+    Ok(Sse::new(initial_stream.chain(live_stream)).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keep-alive"),
+    ))
+}
+
+fn encode_sse_event(edge_evt: &EdgeEvent) -> Event {
+    let data = serde_json::to_string(edge_evt).unwrap_or_else(|_| "{}".to_owned());
+    Event::default().event(edge_evt.event_name()).data(data)
+}
+
+fn json_to_cbor(value: &serde_json::Value) -> Result<CborValue, EdgeError> {
+    match value {
+        serde_json::Value::Null => Ok(CborValue::Null),
+        serde_json::Value::Bool(b) => Ok(CborValue::Bool(*b)),
+        serde_json::Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                Ok(CborValue::Unsigned(u))
+            } else if let Some(i) = n.as_i64() {
+                Ok(CborValue::Integer(i))
+            } else {
+                // Canonical decimal text representation for non-integer JSON numbers
+                Ok(CborValue::Text(n.to_string()))
+            }
+        }
+        serde_json::Value::String(s) => Ok(CborValue::Text(s.clone())),
+        serde_json::Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(json_to_cbor(item)?);
+            }
+            Ok(CborValue::Array(out))
+        }
+        serde_json::Value::Object(map) => {
+            let mut out = BTreeMap::new();
+            for (k, v) in map {
+                out.insert(k.clone(), json_to_cbor(v)?);
+            }
+            Ok(CborValue::Map(out))
+        }
+    }
+}

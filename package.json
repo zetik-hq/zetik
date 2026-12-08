@@ -9,11 +9,12 @@
   "scripts": {
     "build:wasm": "bash scripts/build-wasm.sh",
     "build:wasm:dev": "bash scripts/build-wasm.sh --dev",
+    "build:edge-bins": "cargo build -p zetik-edge --bin zetik-edge -p zetik-spool --bin zetik-printer-sim",
     "lint": "pnpm -r lint && eslint e2e playwright.config.ts",
     "typecheck": "pnpm -r typecheck && tsc -p tsconfig.e2e.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "VITE_STUDIO_URL=http://127.0.0.1:4173/ pnpm build && playwright test",
+    "test:e2e": "VITE_STUDIO_URL=http://127.0.0.1:4173/ pnpm build && pnpm build:edge-bins && playwright test",
     "build": "pnpm -r build"
   },
   "devDependencies": {

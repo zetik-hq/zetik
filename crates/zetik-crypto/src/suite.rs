@@ -117,6 +117,10 @@ pub enum Domain {
     Envelope,
     /// Short symmetric anti-counterfeit tags embedded in 2D barcodes (AI `91`).
     LabelTag,
+    /// Post-quantum tele-maintenance inner handshake transcript signatures and KEM sealing.
+    AssistHandshake,
+    /// Post-quantum tele-maintenance inner encrypted stream frame authentication.
+    AssistStream,
 }
 
 impl Domain {
@@ -130,6 +134,8 @@ impl Domain {
             Self::AuditSeal => b"zetik.v1.sig.audit-seal",
             Self::Envelope => b"zetik.v1.kem.envelope",
             Self::LabelTag => b"zetik.v1.mac.label-tag",
+            Self::AssistHandshake => b"zetik.v1.assist.handshake",
+            Self::AssistStream => b"zetik.v1.assist.stream",
         }
     }
 }

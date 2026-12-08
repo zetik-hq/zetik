@@ -1,3 +1,82 @@
 //! Autonomous factory edge printing daemon with SQLite WAL and watched folders.
 
-// Rust guideline compliant 2026-10-09
+// Rust guideline compliant 2026-12-08
+
+pub mod assist;
+pub mod auth;
+pub mod cbor;
+pub mod clock;
+pub mod entitlement;
+pub mod error;
+pub mod events;
+pub mod ledger;
+pub mod migrations;
+pub mod models;
+pub mod mqtt;
+pub mod server;
+pub mod store;
+mod store_ops;
+mod ui_assets;
+pub mod watched_folder;
+
+#[doc(inline)]
+pub use assist::{
+    AssistExtendRequest, AssistExtendResponse, AssistKillRequest, AssistKillResponse,
+    AssistStartRequest, AssistStartResponse, AssistStatusResponse,
+    DEFAULT_ASSIST_SESSION_DURATION_MS, EdgeAssistRuntimeConfig,
+};
+#[doc(inline)]
+pub use auth::{
+    ADMIN_SESSION_COOKIE_NAME, API_KEY_PREFIX, ApiKeyCache, ApiKeyScope, AuthPrincipal,
+    CachedApiKey, DEFAULT_ADMIN_SESSION_TTL_MS,
+};
+#[doc(inline)]
+pub use cbor::{CborValue, encode_deterministic_cbor};
+#[doc(inline)]
+pub use clock::{Clock, ManualClock, SystemClock, format_unix_ms_rfc3339};
+#[doc(inline)]
+pub use entitlement::{CommunityEntitlementProvider, EdgeCapability, EntitlementProvider};
+#[doc(inline)]
+pub use error::EdgeError;
+#[doc(inline)]
+pub use events::{EdgeEvent, OdometerEvent, PoolStateEvent};
+#[doc(inline)]
+pub use ledger::{
+    DEFAULT_SEAL_EVERY_ENTRIES, DEFAULT_SEAL_INTERVAL_MS, LedgerEntry, LedgerEventInput,
+    LedgerSeal, LedgerVerificationReport, SEAL_CHECKPOINT_EVENT_TYPE,
+    SUPPORT_ASSIST_ACTION_EVENT_TYPE, SealReason,
+};
+#[doc(inline)]
+pub use migrations::{MIGRATIONS, Migration, check_pg17_ddl_parity, expected_schema_tables};
+#[doc(inline)]
+pub use models::{
+    AdminSessionRecord, AdminUserRecord, ApiKeyRecord, CreatePrinterEndpointInput,
+    CreatePrinterPoolInput, CreateTemplateCommitInput, CreateTemplateInput,
+    CreateWatchedFolderRuleInput, DEFAULT_EVENTS_TOPIC_TEMPLATE, DEFAULT_MQTT_QOS,
+    DEFAULT_SUBSCRIBE_TOPIC_TEMPLATE, DEFAULT_TELEMETRY_TOPIC_TEMPLATE, FieldMappingConfig,
+    FixedWidthColumn, IdempotencyReservation, IssuedAdminSession, IssuedApiKey, MqttConfigRecord,
+    PrintJobRecord, PrinterEndpointRecord, PrinterPoolRecord, ReservePrintJobInput,
+    TemplateCommitRecord, TemplateRecord, UpdateWatchedFolderRuleInput, UpsertMqttConfigInput,
+    WatchedFileFormat, WatchedFolderRuleRecord,
+};
+#[doc(inline)]
+pub use mqtt::{
+    DEFAULT_MQTT_KEEP_ALIVE, DEFAULT_RECONNECT_INITIAL_BACKOFF, DEFAULT_RECONNECT_MAX_BACKOFF,
+    MqttBridgeConfig, MqttBridgeHandle, MqttBridgeMetrics, MqttPoolEventPayload, MqttPoolTelemetry,
+    MqttPrintRequest, MqttPrinterWearSnapshot, extract_pool_from_topic, resolve_topic_template,
+    subscription_filter_from_template,
+};
+#[doc(inline)]
+pub use server::{
+    AuthStatusResponse, EdgeEventSubscription, EdgePrintRequest, EdgeServer, EdgeServerConfig,
+    EdgeServerHandle, EdgeSubscriptionError, LedgerEntryView, LedgerVerifyResponse, PoolOverview,
+    PrintJobResponse,
+};
+#[doc(inline)]
+pub use store::{EdgeStore, EdgeStoreConfig};
+#[doc(inline)]
+pub use watched_folder::{
+    DEFAULT_FALLBACK_SCAN_INTERVAL, DEFAULT_STABILITY_WINDOW, SamplePreviewRequest,
+    SamplePreviewResult, WatchedFolderConfig, WatchedFolderErrorSidecar, WatchedFolderHandle,
+    derive_row_idempotency_key, preview_sample_file,
+};

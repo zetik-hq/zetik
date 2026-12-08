@@ -1,8 +1,8 @@
 # Zetik — Execution Progress
 
-- **Current Epic:** EPIC 1.6 — Edge Factory Daemon (`zetik-edge`), HA Spooler & Tele-Maintenance (`zetik-assist`)
-- **Last Validated Sub-task:** EPIC 1.5 — Zetik Studio Web v1 (`apps/studio` hybrid 2D thermal canvas, mm rulers, hatched Quiet Zones, 203/300/600 dpi Wasm preview, real-time GS1 Grade A badge, left panel & 25-template gallery, right inspector with 1.2 mm EU INCO floor, DLC wizard & multi-SKU CSV/JSON stepping, IndexedDB persistence, `.zetik.json` I/O, native ZPL II/TSPL2/SBPL/DPL/PDF-A export), 25 pre-certified Grade A industrial templates (`templates-catalog/`), 100% client-side Wasm GS1 & Sunrise 2027 Readiness Checker (`apps/web-portal` with `pdf-lib` report & `#ir=` Studio handoff), and air-gap Playwright E2E suite (`pnpm test:e2e` green with 0 external requests)
-- **Immediate Next Action:** Begin EPIC 1.6 (local SQLite WAL `print_ledger`, `zetik-spool` virtual TCP 9100 printer simulator & HA pools, `zetik-edge` REST/Watched Folders/MQTT, and `zetik-assist` + `zetik-relay`)
+- **Current Epic:** EPIC 1.7 — Official Odoo Connector (`odoo_zetik_print`)
+- **Last Validated Sub-task:** EPIC 1.6 — Autonomous Edge Factory Daemon (`crates/zetik-edge` SQLite WAL storage with `00.1` schema & PG 17 DDL parity, append-only chained `SHA-512` `print_ledger` with composite PQC periodic seals, Axum REST/SSE API with idempotency keys & scoped API keys, transactional Watched Folders for CSV/XML/TXT, MQTT UNS bridge, and `zetik-edge` CLI binary), HA Spooler & Virtual Thermal Printer Simulator (`crates/zetik-spool` TCP 9100 / Zebra `~HS` / SNMP simulator, < 1s automatic pool failover, `head_odometer_mm` Amber 80% / Red 95% wear tracking), Zero-SSH Tele-Maintenance (`crates/zetik-assist` + stateless `relay/zetik-relay` over TLS 1.3 `X25519MLKEM768` WSS/Yamux with `ZTK-XXX-YYY` ephemeral codes, Level 1/2 RPC & Kill Switch), embedded Fleet Supervision Cockpit (`apps/edge-ui` Screen 4 via `rust-embed`), and air-gap Playwright E2E suite (`pnpm test:e2e` green with 0 external requests)
+- **Immediate Next Action:** Begin EPIC 1.7 (`odoo_zetik_print` Python/OWL module for Odoo 17/18 with v16/v19 adapters, 1-click `zetik-edge` pairing, 5 warehouse/manufacturing workflows, and no-code visual field mapper)
 
 ---
 
@@ -39,11 +39,11 @@
 - [x] Build 100% client-side Wasm "GS1 & Sunrise 2027 Readiness Checker" in `apps/web-portal` with one-click open in Zetik Studio.
 
 ### EPIC 1.6 — Edge Factory Daemon (`zetik-edge`), HA Spooler & Tele-Maintenance (`zetik-assist`)
-- [ ] Create local SQLite WAL database with all `00.1` tables and append-only chained `print_ledger` (`SHA-512`).
-- [ ] Implement `zetik-spool` + virtual TCP 9100 thermal printer simulator (Zebra `~HS` / SNMP faults, paper/ribbon out).
-- [ ] Implement Printer Pools with < 1s automatic failover and `head_odometer_mm` wear tracking.
-- [ ] Expose `zetik-edge` REST API with idempotency keys, transactional Watched Folders (CSV/XML/TXT), MQTT client, and Supervision & Fleet UI.
-- [ ] Implement `zetik-assist` Level 1 & 2 + stateless `zetik-relay`: `ZTK-XXX-YYY` ephemeral code, outbound HTTPS 443 PQC WSS/Yamux tunnel, active banner, and Kill Switch.
+- [x] Create local SQLite WAL database with all `00.1` tables and append-only chained `print_ledger` (`SHA-512`).
+- [x] Implement `zetik-spool` + virtual TCP 9100 thermal printer simulator (Zebra `~HS` / SNMP faults, paper/ribbon out).
+- [x] Implement Printer Pools with < 1s automatic failover and `head_odometer_mm` wear tracking.
+- [x] Expose `zetik-edge` REST API with idempotency keys, transactional Watched Folders (CSV/XML/TXT), MQTT client, and Supervision & Fleet UI.
+- [x] Implement `zetik-assist` Level 1 & 2 + stateless `zetik-relay`: `ZTK-XXX-YYY` ephemeral code, outbound HTTPS 443 PQC WSS/Yamux tunnel, active banner, and Kill Switch.
 
 ### EPIC 1.7 — Official Odoo Connector (`odoo_zetik_print`)
 - [ ] Build Python/OWL module targeting Odoo 17/18 (with v16/v19 adapters) for Community & Enterprise.
