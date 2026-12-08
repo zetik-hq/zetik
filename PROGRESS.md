@@ -1,8 +1,8 @@
 # Zetik — Execution Progress
 
-- **Current Epic:** EPIC 2.1 — Touch Application (`Zetik Station`) & Certified Scales (Milestone 1 Complete)
-- **Last Validated Sub-task:** EPIC 1.7 — Official Odoo Connector (`odoo_zetik_print` + optional `odoo_zetik_print_delivery`, `odoo_zetik_print_mrp`, `odoo_zetik_print_barcode` `LGPL-3` addons; `zetik-edge` connector API with real `zetik-render`/`zetik-backends` thermal rendering, 203/300/600 dpi PNG preview, schema introspection, 1-click Pairing Keys, SSCC-18 allocation, virtual scale contract, and HMAC-SHA256 webhooks; persistent outbound Cloud tunnel in `zetik-relay` + `zetik-edge`; OWL visual field mapper + LAN browser fallback; deterministic Odoo v16–v19 Apps Store packager with RelaxNG validation; and real Odoo 18 Docker Compose E2E DoD harness passing in 24s clean install with SSCC-18 pallet label dispatch, Chatter badge, controlled reprint, and verified `print_ledger`)
-- **Immediate Next Action:** Begin Milestone 2 / EPIC 2.1 (`apps/station` industrial dark-mode glove-friendly touch UI and certified scale drivers)
+- **Current Epic:** EPIC 2.2 — UHF Gen2 RFID Encoding (RAIN) & Dead-Chip Handling (EPIC 2.1 Complete)
+- **Last Validated Sub-task:** EPIC 2.1 — Touch Application (`Zetik Station`) & Certified Scales (certified industrial scale drivers for Mettler Toledo SICS, Ohaus, Sartorius, and Precia Molen over TCP and RS-232/USB-Serial with pure-integer `i64` milligram metrology and opt-in Tare/Zero; `apps/station` embedded Air-Gap dark-mode glove-friendly touch kiosk served at `/station/` with 1-second badge/PIN auth, local product reference photos, focus-free USB HID keyboard-wedge barcode capture, and live 1-bit monochrome thermal preview; server-side Auto-Print on Stable Weight with debounce, tolerance gating, zero-return anti-duplicate hysteresis, and GS1 `310n` weight injection; Controlled Reprint with per-operator RBAC, inline supervisor override, canonical reasons, per-job caps, and `LABEL_REPRINTED` ledger chaining; Pre-Print and Post-Print Match & Verify with full-screen Safety Red lock, supervisor-only unlock, and `MATCH_VERIFY_FAILED` / `MATCH_VERIFY_UNLOCKED` ledger chaining; no-code `Stations` builder tab in `edge-ui`; and full-stack Playwright Kiosk E2E DoD harness verified in `scripts/verify.sh`)
+- **Immediate Next Action:** Begin EPIC 2.2 (UHF Gen2 RFID bit-level encoding `SSCC-96`/`SGTIN-96`, Read-After-Write verification, and `VOID` dead-chip handling)
 
 ---
 
@@ -56,8 +56,8 @@
 ## Milestone 2 — Shop-Floor Excellence, RFID & Migration (`Zetik Migrate`)
 
 ### EPIC 2.1 — Touch Application (`Zetik Station`) & Certified Scales
-- [ ] Build `apps/station` industrial dark-mode glove-friendly touch UI with controlled reprint reasons.
-- [ ] Implement industrial scale drivers (Mettler Toledo SICS, Ohaus, Sartorius, Precia Molen) with Auto-Print on Stable Weight and Match & Verify.
+- [x] Build `apps/station` industrial dark-mode glove-friendly touch UI with controlled reprint reasons.
+- [x] Implement industrial scale drivers (Mettler Toledo SICS, Ohaus, Sartorius, Precia Molen) with Auto-Print on Stable Weight and Match & Verify.
 
 ### EPIC 2.2 — UHF Gen2 RFID Encoding (RAIN) & Dead-Chip Handling
 - [ ] Implement bit-level EPC Gen2 encoding (`SSCC-96`, `SGTIN-96`, NFC) in `zetik-gs1` and `zetik-backends`.
