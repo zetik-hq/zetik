@@ -103,6 +103,44 @@ export interface MatchVerifyUnlockResponse {
   station_state: StationStateSnapshot;
 }
 
+export type ScaleStatus = "OK" | "MOTION" | "OVERLOAD" | "UNDERLOAD" | "DISCONNECTED";
+
+export type AutoPrintPhase =
+  | "IDLE"
+  | "WEIGHING"
+  | "STABLE_PENDING"
+  | "PRINTED"
+  | "WAIT_ZERO_RETURN"
+  | "OUT_OF_TOLERANCE"
+  | "SCALE_FAULT";
+
+export interface ScaleWeightSnapshot {
+  scale_id: string;
+  weight_mg: number;
+  gross_mg: number;
+  tare_mg: number;
+  net_mg: number;
+  unit: string;
+  unit_raw: string;
+  stable: boolean;
+  status: ScaleStatus;
+  timestamp_utc: string;
+}
+
+export interface AutoPrintTriggeredEvent {
+  station_id: string;
+  scale_id: string;
+  job_id: string;
+  cycle_id: number;
+  weight_net_mg: number;
+  weight_tare_mg: number;
+  weight_gross_mg: number;
+  gs1_310n_ai: string;
+  gs1_310n_value: string;
+  ledger_ref: string | null;
+  triggered_at: string;
+}
+
 export interface StationStateSnapshot {
   station_id: string;
   station_name: string;
@@ -112,6 +150,10 @@ export interface StationStateSnapshot {
   active_operator: StationOperatorPublic | null;
   active_work_order: StationWorkOrderView | null;
   auto_print_enabled: boolean;
+  allow_remote_tare_zero?: boolean;
+  weighing_phase?: AutoPrintPhase;
+  weighing_alert?: string | null;
+  last_weight?: ScaleWeightSnapshot | null;
   match_verify_locked: boolean;
   match_verify?: MatchVerifyStatus;
   last_job_id: string | null;
@@ -201,6 +243,8 @@ export interface StationSseHandlers {
   onStationState: (snapshot: StationStateSnapshot) => void;
   onMatchVerifyLocked?: (event: MatchVerifyLockedEvent) => void;
   onMatchVerifyCleared?: (event: MatchVerifyClearedEvent) => void;
+  onScaleWeight?: (snapshot: ScaleWeightSnapshot) => void;
+  onAutoPrintTriggered?: (event: AutoPrintTriggeredEvent) => void;
   onConnectionChange: (connected: boolean) => void;
 }
 
@@ -224,6 +268,9 @@ export interface StationApiClient {
     stationId: string,
     payload: { quantity: number; variables?: Record<string, unknown> },
   ): Promise<StationPrintResponse>;
+  setAutoPrint?(stationId: string, enabled: boolean): Promise<StationStateSnapshot>;
+  scaleTare?(stationId: string): Promise<ScaleWeightSnapshot>;
+  scaleZero?(stationId: string): Promise<ScaleWeightSnapshot>;
   listRecentJobs(stationId: string, limit?: number): Promise<StationPrintJobSummary[]>;
   reprintJob(
     stationId: string,
@@ -315,6 +362,30 @@ export function createHttpStationApiClient(baseUrl = ""): StationApiClient {
           body: JSON.stringify(payload),
         },
       ),
+    setAutoPrint: (stationId, enabled) =>
+      request<StationStateSnapshot>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/auto-print`,
+        {
+          method: "POST",
+          body: JSON.stringify({ enabled }),
+        },
+      ),
+    scaleTare: (stationId) =>
+      request<ScaleWeightSnapshot>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/scale/tare`,
+        {
+          method: "POST",
+          body: JSON.stringify({}),
+        },
+      ),
+    scaleZero: (stationId) =>
+      request<ScaleWeightSnapshot>(
+        `/api/v1/stations/${encodeURIComponent(stationId)}/scale/zero`,
+        {
+          method: "POST",
+          body: JSON.stringify({}),
+        },
+      ),
     listRecentJobs: (stationId, limit = 20) =>
       request<StationPrintJobSummary[]>(
         `/api/v1/stations/${encodeURIComponent(stationId)}/jobs?limit=${encodeURIComponent(String(limit))}`,
@@ -377,6 +448,32 @@ export function createHttpStationApiClient(baseUrl = ""): StationApiClient {
         try {
           const parsed = JSON.parse((event as MessageEvent<string>).data) as MatchVerifyClearedEvent;
           handlers.onMatchVerifyCleared?.(parsed);
+        } catch {
+          // ignore malformed event payload
+        }
+      });
+      source.addEventListener("scale_weight", (event) => {
+        if (!handlers.onScaleWeight) {
+          return;
+        }
+        try {
+          const parsed = JSON.parse((event as MessageEvent<string>).data) as ScaleWeightSnapshot & {
+            type?: string;
+          };
+          handlers.onScaleWeight(parsed);
+        } catch {
+          // ignore malformed event payload
+        }
+      });
+      source.addEventListener("auto_print_triggered", (event) => {
+        if (!handlers.onAutoPrintTriggered) {
+          return;
+        }
+        try {
+          const parsed = JSON.parse(
+            (event as MessageEvent<string>).data,
+          ) as AutoPrintTriggeredEvent & { type?: string };
+          handlers.onAutoPrintTriggered(parsed);
         } catch {
           // ignore malformed event payload
         }

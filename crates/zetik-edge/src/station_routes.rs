@@ -17,13 +17,15 @@ use crate::auth::{
     ApiKeyScope, DEFAULT_STATION_SESSION_TTL_MS, extract_station_session_cookie,
     format_station_session_clear_cookie, format_station_session_set_cookie, generate_id,
 };
+use crate::auto_print::{AutoPrintConfig, inject_scale_weight_variables};
 use crate::clock::format_unix_ms_rfc3339;
 use crate::error::EdgeError;
 use crate::events::EdgeEvent;
 use crate::match_verify::{MatchVerifyConfig, PostPrintExpected};
 use crate::match_verify_routes::with_match_verify_routes;
 use crate::render_pipeline::{PreviewResponse, decode_label_document, render_preview};
-use crate::server::{ApiResult, EdgeServer, PrintJobResponse};
+use crate::scale::{ScaleCommand, ScaleStatus, ScaleWeightSnapshot};
+use crate::server::{ApiResult, EdgeServer, PrintJobResponse, ScaleLedgerMetadata};
 use crate::station::{
     CreateStationOperatorInput, StationKioskSummary, StationOperatorRecord, StationProductRecord,
     StationProfileRecord, StationStateSnapshot, StationWorkOrderView, UpdateStationOperatorInput,
@@ -129,6 +131,18 @@ pub(crate) fn with_station_routes(router: Router<EdgeServer>) -> Router<EdgeServ
         .route(
             "/api/v1/stations/{station_id}/print",
             post(station_print_handler),
+        )
+        .route(
+            "/api/v1/stations/{station_id}/auto-print",
+            post(station_set_auto_print_handler),
+        )
+        .route(
+            "/api/v1/stations/{station_id}/scale/tare",
+            post(station_scale_tare_handler),
+        )
+        .route(
+            "/api/v1/stations/{station_id}/scale/zero",
+            post(station_scale_zero_handler),
         )
         .route(
             "/api/v1/station-operators",
@@ -420,7 +434,7 @@ pub(crate) async fn select_station_work_order_handler(
     Ok(Json(snapshot))
 }
 
-fn build_station_label_variables(
+pub(crate) fn build_station_label_variables(
     snapshot: &StationStateSnapshot,
     overrides: Option<&serde_json::Value>,
 ) -> serde_json::Value {
@@ -487,6 +501,29 @@ fn build_station_label_variables(
     serde_json::Value::Object(map)
 }
 
+async fn attach_live_scale_variables(
+    server: &EdgeServer,
+    station_id: &str,
+    snapshot: &StationStateSnapshot,
+    variables: &mut serde_json::Value,
+) -> Option<ScaleLedgerMetadata> {
+    let scale_id = snapshot.scale_id.as_ref()?;
+    let weight_snap = server.latest_scale_snapshot(scale_id).await?;
+    if weight_snap.status != ScaleStatus::Ok || weight_snap.net_mg < 0 {
+        return None;
+    }
+    let profile = server.store().get_station_profile(station_id).ok()??;
+    let cfg = AutoPrintConfig::from_json_value(&profile.auto_print_config);
+    if let Some(map) = variables.as_object_mut() {
+        let _ = inject_scale_weight_variables(map, &weight_snap, cfg.gs1_310n_decimals);
+    }
+    Some(ScaleLedgerMetadata {
+        scale_id: scale_id.clone(),
+        weight_mg: weight_snap.net_mg,
+        tare_mg: weight_snap.tare_mg,
+    })
+}
+
 pub(crate) async fn station_preview_handler(
     State(server): State<EdgeServer>,
     Path(station_id): Path<String>,
@@ -518,7 +555,8 @@ pub(crate) async fn station_preview_handler(
     };
 
     let doc = decode_label_document(&ir_bytes)?;
-    let variables = build_station_label_variables(&snapshot, req.variables.as_ref());
+    let mut variables = build_station_label_variables(&snapshot, req.variables.as_ref());
+    let _ = attach_live_scale_variables(&server, &station_id, &snapshot, &mut variables).await;
     let dpi = req.dpi.unwrap_or(203);
     let resp = render_preview(
         &commit_id,
@@ -559,20 +597,24 @@ pub(crate) async fn station_print_handler(
         .into());
     };
 
-    let variables = build_station_label_variables(&snapshot, req.variables.as_ref());
+    let mut variables = build_station_label_variables(&snapshot, req.variables.as_ref());
+    let scale_meta =
+        attach_live_scale_variables(&server, &station_id, &snapshot, &mut variables).await;
+
     let idem_key = match req.idempotency_key {
         Some(ref key) if !key.trim().is_empty() => key.trim().to_owned(),
         _ => generate_id("stprint")?,
     };
 
     let (status, job_resp) = server
-        .dispatch_station_print(
-            &principal,
+        .dispatch_station_print_with_scale(
+            &principal.actor_id,
             snapshot.pool_id.clone(),
             Some(commit_id.clone()),
             variables.clone(),
             req.quantity,
             idem_key,
+            scale_meta,
         )
         .await?;
 
@@ -631,7 +673,7 @@ pub(crate) async fn station_print_handler(
     Ok((status, Json(job_resp)))
 }
 
-fn arm_post_print_if_enabled(
+pub(crate) fn arm_post_print_if_enabled(
     server: &EdgeServer,
     station_id: &str,
     snapshot: &StationStateSnapshot,
@@ -681,6 +723,74 @@ fn arm_post_print_if_enabled(
         }
     }
     Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SetAutoPrintRequest {
+    enabled: bool,
+}
+
+pub(crate) async fn station_set_auto_print_handler(
+    State(server): State<EdgeServer>,
+    Path(station_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<SetAutoPrintRequest>,
+) -> ApiResult<Json<StationStateSnapshot>> {
+    let principal = server.authenticate_request(&headers)?;
+    principal.require_any_scope(&[ApiKeyScope::Station, ApiKeyScope::Admin])?;
+    if server.store().get_station_profile(&station_id)?.is_none() {
+        return Err(EdgeError::NotFound(format!("station `{station_id}` not found")).into());
+    }
+    let updated_at = format_unix_ms_rfc3339(server.now_unix_ms());
+    server
+        .station_manager()
+        .set_auto_print_enabled(&station_id, req.enabled, updated_at);
+    let snapshot = server.build_station_state_snapshot(&station_id)?;
+    server.publish_event(EdgeEvent::StationState(Box::new(snapshot.clone())));
+    Ok(Json(snapshot))
+}
+
+pub(crate) async fn station_scale_tare_handler(
+    State(server): State<EdgeServer>,
+    Path(station_id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<Json<ScaleWeightSnapshot>> {
+    station_scale_command(server, &station_id, &headers, ScaleCommand::Tare).await
+}
+
+pub(crate) async fn station_scale_zero_handler(
+    State(server): State<EdgeServer>,
+    Path(station_id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<Json<ScaleWeightSnapshot>> {
+    station_scale_command(server, &station_id, &headers, ScaleCommand::Zero).await
+}
+
+async fn station_scale_command(
+    server: EdgeServer,
+    station_id: &str,
+    headers: &HeaderMap,
+    command: ScaleCommand,
+) -> ApiResult<Json<ScaleWeightSnapshot>> {
+    let principal = server.authenticate_request(headers)?;
+    principal.require_any_scope(&[ApiKeyScope::Station, ApiKeyScope::Admin])?;
+    let Some(profile) = server.store().get_station_profile(station_id)? else {
+        return Err(EdgeError::NotFound(format!("station `{station_id}` not found")).into());
+    };
+    let Some(scale_id) = profile.scale_id else {
+        return Err(
+            EdgeError::BadRequest(format!("station `{station_id}` has no bound scale")).into(),
+        );
+    };
+    server
+        .send_scale_command(&scale_id, command, profile.allow_remote_tare_zero)
+        .await?;
+    let now_ms = server.now_unix_ms();
+    let snap = server
+        .latest_scale_snapshot(&scale_id)
+        .await
+        .unwrap_or_else(|| ScaleWeightSnapshot::disconnected(&scale_id, now_ms));
+    Ok(Json(snap))
 }
 
 // --- Operators CRUD ---

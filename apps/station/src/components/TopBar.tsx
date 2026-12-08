@@ -5,7 +5,7 @@ export interface TopBarProps {
   stationName: string;
   operator: StationOperatorPublic | null;
   sseConnected: boolean;
-  muted?: boolean;
+  audioMuted?: boolean;
   onToggleMute?: () => void;
   onLogout: () => void;
 }
@@ -14,7 +14,7 @@ export function TopBar({
   stationName,
   operator,
   sseConnected,
-  muted = false,
+  audioMuted = false,
   onToggleMute,
   onLogout,
 }: TopBarProps) {
@@ -57,16 +57,20 @@ export function TopBar({
             <button
               type="button"
               onClick={onToggleMute}
-              aria-label={muted ? "Unmute audio alerts" : "Mute audio alerts"}
-              aria-pressed={muted}
-              className="station-btn-touch flex items-center gap-2 border border-[#374151] bg-[#0D0F13] px-4 text-xs font-semibold text-[#CBD5E1] hover:border-[#F97316]"
+              aria-pressed={audioMuted}
+              aria-label={audioMuted ? "Unmute audio feedback" : "Mute audio feedback"}
+              className={`station-btn-touch flex items-center gap-2 border px-4 text-sm font-semibold ${
+                audioMuted
+                  ? "border-[#374151] bg-[#0D0F13] text-[#94A3B8]"
+                  : "border-[#374151] bg-[#0D0F13] text-[#F1F5F9] hover:border-[#F97316]"
+              }`}
             >
-              {muted ? (
+              {audioMuted ? (
                 <VolumeX className="h-5 w-5 text-[#94A3B8]" aria-hidden="true" />
               ) : (
                 <Volume2 className="h-5 w-5 text-[#10B981]" aria-hidden="true" />
               )}
-              <span>{muted ? "Muted" : "Audio On"}</span>
+              <span>{audioMuted ? "Muted" : "Audio"}</span>
             </button>
           )}
 
