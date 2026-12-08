@@ -25,9 +25,9 @@ use zetik_crypto::{CompositeSigningKey, Ed25519TlsKey, SuiteId, verify_hmac_sha2
 use zetik_edge::{
     ApiKeyScope, EdgeEvent, EdgeServer, EdgeServerConfig, EdgeStore, EdgeStoreConfig,
     IssuedPairingKey, ManualClock, OdooWebhookConfigResponse, OdooWebhookPayload,
-    PairExchangeResponse, ScaleWeightSnapshot, SsccAllocateRequest, SsccAllocateResponse,
-    SystemClock, UpsertOdooWebhookRequest, VirtualScaleReading, WEBHOOK_EVENT_HEADER,
-    WEBHOOK_SIGNATURE_HEADER, WEBHOOK_TIMESTAMP_HEADER,
+    PairExchangeResponse, RfidTagRecord, ScaleWeightSnapshot, SsccAllocateRequest,
+    SsccAllocateResponse, SystemClock, UpsertOdooWebhookRequest, VirtualScaleReading,
+    WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER, WEBHOOK_TIMESTAMP_HEADER,
 };
 use zetik_gs1::validate_sscc;
 use zetik_spool::{
@@ -1182,7 +1182,7 @@ fn edge_event_contract_fixtures_match_odoo_consumer() {
     let fixtures: serde_json::Value =
         serde_json::from_str(&raw).expect("parse shared Odoo contract fixtures");
 
-    let cases: [(&str, EdgeEvent); 4] = [
+    let cases: [(&str, EdgeEvent); 5] = [
         (
             "printer_faulted",
             EdgeEvent::PrinterFaulted {
@@ -1222,6 +1222,22 @@ fn edge_event_contract_fixtures_match_odoo_consumer() {
                 job_id: "job_01JCONTRACT".to_owned(),
                 pool_id: "pool-dock-a".to_owned(),
                 total_labels: 4,
+                rfid: Vec::new(),
+            },
+        ),
+        (
+            "job_completed_rfid",
+            EdgeEvent::JobCompleted {
+                job_id: "job_01JCONTRACTRFID".to_owned(),
+                pool_id: "pool-dock-a".to_owned(),
+                total_labels: 1,
+                rfid: vec![RfidTagRecord {
+                    sequence: 0,
+                    sscc: "006141410000000012".to_owned(),
+                    epc_hex: "3154257BF400000001000000".to_owned(),
+                    tid_hex: Some("E280116012345678".to_owned()),
+                    attempts: 1,
+                }],
             },
         ),
     ];

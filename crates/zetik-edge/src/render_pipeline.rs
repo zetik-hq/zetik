@@ -319,6 +319,8 @@ pub(crate) fn render_preview(
 
 /// Compiles `doc` with `variables` into a native printer command stream (ZPL II, TSPL2, etc.).
 ///
+/// `job_config` carries per-label hardware parameters such as the RFID encode job.
+///
 /// # Errors
 ///
 /// Returns [`EdgeError::BadRequest`] if DPI is unsupported or rendering/compilation fails.
@@ -327,6 +329,7 @@ pub(crate) fn compile_label_stream(
     variables: &serde_json::Value,
     dpi: u32,
     format: PayloadFormat,
+    job_config: &PrintJobConfig,
 ) -> Result<CompiledLabelStream, EdgeError> {
     let head_profile = thermal_profile_for_dpi(dpi)?;
     let (eval_ctx, _) = build_eval_context(doc, variables);
@@ -342,7 +345,7 @@ pub(crate) fn compile_label_stream(
         PayloadFormat::Dpl => BackendTarget::Dpl,
         PayloadFormat::Pdf => BackendTarget::PdfA2b,
     };
-    let payload = compile(&quantized_pages, target, &PrintJobConfig::default()).map_err(|err| {
+    let payload = compile(&quantized_pages, target, job_config).map_err(|err| {
         EdgeError::BadRequest(format!("thermal backend compilation failed: {err}"))
     })?;
 

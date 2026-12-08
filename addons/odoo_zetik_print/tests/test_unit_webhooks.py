@@ -251,6 +251,24 @@ class TestWebhookHmacVerification(unittest.TestCase):
         job = parse_webhook_event(json.dumps(fixtures["job_completed"]).encode("utf-8"))
         self.assertEqual(job.job_id, "job_01JCONTRACT")
         self.assertEqual(job.pool_id, "pool-dock-a")
+        self.assertEqual(job.rfid_tags, [])
+
+        rfid_job = parse_webhook_event(
+            json.dumps(fixtures["job_completed_rfid"]).encode("utf-8")
+        )
+        self.assertEqual(rfid_job.job_id, "job_01JCONTRACTRFID")
+        self.assertEqual(
+            rfid_job.rfid_tags,
+            [
+                {
+                    "sequence": 0,
+                    "sscc": "006141410000000012",
+                    "epc": "3154257BF400000001000000",
+                    "tid": "E280116012345678",
+                    "attempts": 1,
+                }
+            ],
+        )
 
 
 if __name__ == "__main__":

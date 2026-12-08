@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use zetik_spool::{FailoverRecord, PrinterSnapshot, WearAlert};
 
 use crate::match_verify::{MatchVerifyClearedEvent, MatchVerifyLockedEvent};
+use crate::rfid::RfidTagRecord;
 use crate::scale::ScaleWeightSnapshot;
 use crate::station::StationStateSnapshot;
 
@@ -102,6 +103,11 @@ pub enum EdgeEvent {
         pool_id: String,
         /// Total labels printed in the job.
         total_labels: usize,
+        /// RFID tags encoded and verified for the job's labels, in label order.
+        ///
+        /// Empty, and omitted from JSON, when the template encodes no RFID tag.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rfid: Vec<RfidTagRecord>,
     },
     /// A zero-SSH post-quantum tele-maintenance session became active (shows amber banner).
     AssistSessionStarted {

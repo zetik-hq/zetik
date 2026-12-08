@@ -84,6 +84,14 @@ class WebhookEvent:
         return str(val).strip() if val else None
 
     @property
+    def rfid_tags(self) -> list[dict[str, Any]]:
+        """Verified RFID tags of a `job_completed` event; empty for non-RFID jobs."""
+        tags = self.data.get("rfid")
+        if not isinstance(tags, list):
+            return []
+        return [tag for tag in tags if isinstance(tag, dict)]
+
+    @property
     def reason(self) -> str | None:
         val = (
             self.data.get("reason")

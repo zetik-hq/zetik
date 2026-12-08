@@ -19,6 +19,7 @@ pub mod models;
 pub mod mqtt;
 pub mod pairing;
 pub mod render_pipeline;
+pub mod rfid;
 pub mod scale;
 pub mod server;
 pub mod sscc;
@@ -111,6 +112,8 @@ pub use render_pipeline::{
     PreviewDiagnostic, PreviewResponse, SUPPORTED_THERMAL_DPI, TemplateCanvasSchema,
     TemplateSchemaResponse, TemplateVariableSchema, decode_label_document,
 };
+#[doc(inline)]
+pub use rfid::RfidTagRecord;
 #[doc(inline)]
 pub use scale::{
     CreateScaleInput, DEFAULT_SCALE_BAUD_RATE, DEFAULT_SCALE_DATA_BITS,
