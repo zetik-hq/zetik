@@ -19,10 +19,16 @@ import {
   type BinaryDownloader,
   type ExportFormValues,
 } from "../../lib/exporters.js";
+import { rfidTargetWarnings, type RfidTargetWarning } from "../../lib/rfid-target-warnings.js";
 import { useStudioStore } from "../../store/StudioStoreProvider.js";
 import { isRfidEpcBlocking } from "../../store/studio-store.js";
 
 const DPI_OPTIONS: readonly SupportedDpi[] = [203, 300, 600];
+
+const RFID_WARNING_KEYS = {
+  pdf_ignored: "exportRfidPdfIgnored",
+  verify_unsupported: "exportRfidVerifyUnsupported",
+} as const satisfies Record<RfidTargetWarning, string>;
 
 export interface ExportDialogProps {
   open: boolean;
@@ -82,6 +88,7 @@ export function ExportDialog({
   };
 
   const isPdf = form.target === "pdf_a2b";
+  const rfidWarnings = rfidTargetWarnings(document.rfid, form.target);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -401,6 +408,18 @@ export function ExportDialog({
               )}
             </div>
           )}
+
+          {rfidWarnings.map((warning) => (
+            <div
+              key={warning}
+              data-testid="export-rfid-warning"
+              data-warning={warning}
+              role="status"
+              className="rounded-[var(--radius-control)] border border-[var(--color-thermal-orange)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--text-primary)]"
+            >
+              {t(RFID_WARNING_KEYS[warning])}
+            </div>
+          ))}
 
           {statusMessage && (
             <div

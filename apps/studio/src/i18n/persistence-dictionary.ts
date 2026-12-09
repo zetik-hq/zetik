@@ -16,6 +16,10 @@ export const PERSISTENCE_DICTIONARY = {
     exportOffsetXLabel: "Offset X (mm)",
     exportOffsetYLabel: "Offset Y (mm)",
     exportForceRasterLabel: "Force full raster bitmap",
+    exportRfidPdfIgnored:
+      "PDF/A-2b has no RFID encoder: the RFID config is ignored and no tag is written.",
+    exportRfidVerifyUnsupported:
+      "This printer language cannot read the tag back: turn off verify after write or pick ZPL II.",
     exportPdfLayoutLabel: "PDF/A-2b Page Layout",
     exportPdfSingle: "Single label",
     exportPdfMultiUp: "A4 Multi-up sheet",
@@ -68,6 +72,10 @@ export const PERSISTENCE_DICTIONARY = {
     exportOffsetXLabel: "Decalage X (mm)",
     exportOffsetYLabel: "Decalage Y (mm)",
     exportForceRasterLabel: "Forcer rasterisation complete",
+    exportRfidPdfIgnored:
+      "Le PDF/A-2b n'a pas d'encodeur RFID : la config RFID est ignoree et aucun tag n'est ecrit.",
+    exportRfidVerifyUnsupported:
+      "Ce langage d'imprimante ne relit pas le tag : desactivez la verification ou choisissez ZPL II.",
     exportPdfLayoutLabel: "Mise en page PDF/A-2b",
     exportPdfSingle: "Etiquette unique",
     exportPdfMultiUp: "Planche A4 multi-poses",

@@ -148,21 +148,6 @@ fn rfid_job_rejects_multiple_copies_of_one_epc() {
     assert!(matches!(err, BackendError::InvalidJobConfig { .. }));
 }
 
-#[test]
-fn rfid_job_is_rejected_outside_zpl2() {
-    let config = rfid_config(RfidEncodeJob::new(SSCC96_EPC_HEX));
-    for target in [
-        BackendTarget::Tspl2,
-        BackendTarget::Sbpl,
-        BackendTarget::Dpl,
-        BackendTarget::PdfA2b,
-    ] {
-        let err = compile(&blank_label(), target, &config)
-            .expect_err("RFID encoding is ZPL-only for now");
-        assert!(matches!(err, BackendError::InvalidJobConfig { .. }));
-    }
-}
-
 /// Fixture access password; real ones are derived per tag on the edge.
 const FIXTURE_ACCESS_PASSWORD: u32 = 0x1A2B_3C4D;
 
@@ -231,6 +216,23 @@ fn access_password_never_appears_in_debug_or_json() {
         debug.contains("REDACTED"),
         "debug must mark redaction: {debug}"
     );
+}
+
+#[test]
+fn locked_job_is_refused_on_backends_without_an_epc_lock() {
+    let config = rfid_config(locked_job());
+    for target in [
+        BackendTarget::Tspl2,
+        BackendTarget::Sbpl,
+        BackendTarget::Dpl,
+    ] {
+        let err = compile(&blank_label(), target, &config)
+            .expect_err("an unlocked tag must not be printed silently");
+        assert!(
+            matches!(err, BackendError::UnsupportedFeature { .. }),
+            "{target:?}: {err:?}"
+        );
+    }
 }
 
 #[test]
