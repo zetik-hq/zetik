@@ -72,7 +72,7 @@ use crate::render_pipeline::{
     PreviewResponse, TemplateSchemaResponse, compile_label_stream, decode_label_document,
     extract_template_schema, render_preview,
 };
-use crate::rfid::{JobLabels, RfidPrintJob, RfidTagRecord};
+use crate::rfid::{JobLabels, RfidPlanRequest, RfidPrintJob, RfidTagRecord};
 use crate::rfid_dispatch::{RfidDispatchContext, RfidDispatchOutcome, dispatch_rfid_job};
 use crate::rfid_lock::RfidLockSecret;
 use crate::rfid_reconcile::RfidReconciler;
@@ -452,14 +452,14 @@ impl EdgeServer {
         let pool_dpi = resolve_pool_dpi(self, &params.pool_id);
         let compiled_doc = load_compiled_template_doc(self, params.template_commit_id.as_deref())?;
         let label_count = usize::try_from(params.quantity).unwrap_or(1);
-        let rfid_job = RfidPrintJob::plan(
-            compiled_doc.as_ref(),
-            false,
-            PayloadFormat::Zpl2,
-            pool_dpi,
-            vec![params.variables.clone(); label_count],
-            self.inner.config.rfid_lock_secret.as_ref(),
-        )?;
+        let rfid_job = RfidPrintJob::plan(RfidPlanRequest {
+            doc: compiled_doc.as_ref(),
+            has_raw_payload: false,
+            format: PayloadFormat::Zpl2,
+            dpi: pool_dpi,
+            items: vec![params.variables.clone(); label_count],
+            lock_secret: self.inner.config.rfid_lock_secret.as_ref(),
+        })?;
         if let Some(job) = rfid_job {
             return Ok((
                 vars_sha512_hex,
@@ -2802,14 +2802,14 @@ async fn print_single_handler(
     };
 
     let label_count = usize::try_from(req.quantity).unwrap_or(1);
-    let rfid_job = RfidPrintJob::plan(
-        compiled_doc.as_ref(),
-        req.raw_payload.is_some(),
-        req.format,
-        pool_dpi,
-        vec![req.variables.clone(); label_count],
-        server.inner.config.rfid_lock_secret.as_ref(),
-    )?;
+    let rfid_job = RfidPrintJob::plan(RfidPlanRequest {
+        doc: compiled_doc.as_ref(),
+        has_raw_payload: req.raw_payload.is_some(),
+        format: req.format,
+        dpi: pool_dpi,
+        items: vec![req.variables.clone(); label_count],
+        lock_secret: server.inner.config.rfid_lock_secret.as_ref(),
+    })?;
     let labels = if let Some(job) = rfid_job {
         JobLabels::Rfid(Box::new(job))
     } else {
@@ -2883,17 +2883,18 @@ async fn print_batch_handler(
         .map_err(|_| EdgeError::BadRequest("batch size exceeds u32::MAX".to_owned()))?;
     let pool_dpi = resolve_pool_dpi(&server, &req.pool_id);
     let compiled_doc = load_compiled_template_doc(&server, req.template_commit_id.as_deref())?;
-    let rfid_job = RfidPrintJob::plan(
-        compiled_doc.as_ref(),
-        req.items.iter().any(|item| item.raw_payload.is_some()),
-        req.format,
-        pool_dpi,
-        req.items
+    let rfid_job = RfidPrintJob::plan(RfidPlanRequest {
+        doc: compiled_doc.as_ref(),
+        has_raw_payload: req.items.iter().any(|item| item.raw_payload.is_some()),
+        format: req.format,
+        dpi: pool_dpi,
+        items: req
+            .items
             .iter()
             .map(|item| item.variables.clone())
             .collect(),
-        server.inner.config.rfid_lock_secret.as_ref(),
-    )?;
+        lock_secret: server.inner.config.rfid_lock_secret.as_ref(),
+    })?;
     let labels = if let Some(job) = rfid_job {
         JobLabels::Rfid(Box::new(job))
     } else {

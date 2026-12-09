@@ -201,6 +201,23 @@ pub(crate) enum RfidTagOutcome {
     },
 }
 
+/// What a print request hands to [`RfidPrintJob::plan`].
+#[derive(Debug)]
+pub(crate) struct RfidPlanRequest<'a> {
+    /// Compiled template document, when the request names one.
+    pub(crate) doc: Option<&'a LabelDocument>,
+    /// Whether any label carries a raw printer payload instead of a template.
+    pub(crate) has_raw_payload: bool,
+    /// Printer language the job compiles to.
+    pub(crate) format: PayloadFormat,
+    /// Print head resolution of the target pool.
+    pub(crate) dpi: u32,
+    /// Per-label variables, one entry per label.
+    pub(crate) items: Vec<serde_json::Value>,
+    /// Edge key that derives the access password of `lock_epc` templates.
+    pub(crate) lock_secret: Option<&'a RfidLockSecret>,
+}
+
 impl RfidPrintJob {
     /// Returns an RFID job when `doc` asks for EPC encoding on a thermal target.
     ///
@@ -221,14 +238,15 @@ impl RfidPrintJob {
     /// starts with `rfid <code>`, the [`zetik_render::RfidEpcError::code`].
     /// Returns [`EdgeError::Conflict`] when the template sets `lock_epc` but the
     /// edge has no RFID lock secret.
-    pub(crate) fn plan(
-        doc: Option<&LabelDocument>,
-        has_raw_payload: bool,
-        format: PayloadFormat,
-        dpi: u32,
-        items: Vec<serde_json::Value>,
-        lock_secret: Option<&RfidLockSecret>,
-    ) -> Result<Option<Self>, EdgeError> {
+    pub(crate) fn plan(request: RfidPlanRequest<'_>) -> Result<Option<Self>, EdgeError> {
+        let RfidPlanRequest {
+            doc,
+            has_raw_payload,
+            format,
+            dpi,
+            items,
+            lock_secret,
+        } = request;
         let Some(doc) = doc else {
             return Ok(None);
         };
@@ -717,14 +735,14 @@ mod tests {
         doc: &LabelDocument,
         format: PayloadFormat,
     ) -> Result<Option<RfidPrintJob>, EdgeError> {
-        RfidPrintJob::plan(
-            Some(doc),
-            false,
+        RfidPrintJob::plan(RfidPlanRequest {
+            doc: Some(doc),
+            has_raw_payload: false,
             format,
-            203,
-            vec![serde_json::Value::Null],
-            None,
-        )
+            dpi: 203,
+            items: vec![serde_json::Value::Null],
+            lock_secret: None,
+        })
     }
 
     #[test]
@@ -733,14 +751,14 @@ mod tests {
         doc.rfid.as_mut().expect("rfid config").lock_epc = true;
         let secret = RfidLockSecret::from_bytes([7; crate::RFID_LOCK_SECRET_LEN]);
         let plan = |format| {
-            RfidPrintJob::plan(
-                Some(&doc),
-                false,
+            RfidPrintJob::plan(RfidPlanRequest {
+                doc: Some(&doc),
+                has_raw_payload: false,
                 format,
-                203,
-                vec![serde_json::Value::Null],
-                Some(&secret),
-            )
+                dpi: 203,
+                items: vec![serde_json::Value::Null],
+                lock_secret: Some(&secret),
+            })
         };
         assert!(plan(PayloadFormat::Zpl2).expect("zpl").is_some());
         for format in [
