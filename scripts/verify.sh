@@ -2,45 +2,134 @@
 set -euo pipefail
 
 # Complete local mirror of the GitHub Actions CI pipeline.
-# Pass `--rust-only` to skip frontend pnpm checks in Rust-only worktrees.
+#
+# Usage: bash scripts/verify.sh [--rust-only] [--from <step>]
+#
+#   --rust-only     Skip the frontend pnpm and Playwright steps (Rust-only worktrees).
+#   --from <step>   Skip every step before <step> and resume there. <step> is a step
+#                   number (1-11) or its short name (fmt, clippy, test, doctest, deny,
+#                   policy, cross, frontend, e2e, odoo, guards). VERIFY_FROM=<step> in
+#                   the environment does the same.
+#
+# The default runs every step and exits non-zero on the first failure. On failure the
+# script prints the failed step and the command that resumes from it.
+
+STEP_COUNT=11
+STEP_SLUGS=(_ fmt clippy test doctest deny policy cross frontend e2e odoo guards)
+STEP_TITLES=(
+  _
+  "Rust formatting"
+  "Clippy (zero warnings)"
+  "Unit & integration tests"
+  "Doc tests"
+  "cargo-deny (advisories, bans, licenses, sources)"
+  "Open Core boundary, no-float & M-TYPES-SEND guards"
+  "Cross-compile targets (musl x86_64/aarch64 + wasm32)"
+  "Frontend wasm build, lint, typecheck, tests & build (pnpm)"
+  "Full-stack Air-Gap Playwright E2E suite (Studio, Web Portal, Edge UI, Zetik Station)"
+  "Odoo connector unit, JS/OWL, and v16-v19 packaging/RelaxNG checks"
+  "Workflow trigger & secret-scan guards"
+)
+
+usage_error() {
+  echo "ERROR: $1" >&2
+  echo "Usage: bash scripts/verify.sh [--rust-only] [--from <1-${STEP_COUNT}|${STEP_SLUGS[*]:1}>]" >&2
+  exit 2
+}
+
+resolve_step() {
+  local wanted="$1"
+  if [[ "$wanted" =~ ^[0-9]+$ ]]; then
+    if ((wanted >= 1 && wanted <= STEP_COUNT)); then
+      echo "$wanted"
+      return 0
+    fi
+    return 1
+  fi
+  local i
+  for ((i = 1; i <= STEP_COUNT; i++)); do
+    if [ "${STEP_SLUGS[$i]}" = "$wanted" ]; then
+      echo "$i"
+      return 0
+    fi
+  done
+  return 1
+}
 
 RUST_ONLY=false
-for arg in "$@"; do
-  case "$arg" in
+FROM_RAW="${VERIFY_FROM:-1}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
     --rust-only) RUST_ONLY=true ;;
-    *)
-      echo "ERROR: unknown argument: $arg (supported: --rust-only)" >&2
-      exit 2
+    --from)
+      [ "$#" -ge 2 ] || usage_error "--from needs a step number or name"
+      FROM_RAW="$2"
+      shift
       ;;
+    --from=*) FROM_RAW="${1#--from=}" ;;
+    *) usage_error "unknown argument: $1" ;;
   esac
+  shift
 done
 
-echo "==> 1/11 Rust formatting"
-cargo fmt --all -- --check
+FROM_STEP="$(resolve_step "$FROM_RAW")" || usage_error "unknown step: $FROM_RAW"
 
-echo "==> 2/11 Clippy (zero warnings)"
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-
-echo "==> 3/11 Unit & integration tests"
-cargo test --workspace --all-features
-
-echo "==> 4/11 Doc tests"
-cargo test --doc --workspace
-
-echo "==> 5/11 cargo-deny (advisories, bans, licenses, sources)"
-cargo deny check advisories bans licenses sources
-
-echo "==> 6/11 Open Core boundary & no-float guards"
-bash scripts/check-open-core-boundary.sh
-
-echo "==> 7/11 Cross-compile targets (musl x86_64/aarch64 + wasm32)"
+CURRENT_STEP=0
 MUSL_CC_TMPDIR=""
-cleanup_musl_cc() {
+
+on_exit() {
+  local status=$?
   if [ -n "$MUSL_CC_TMPDIR" ] && [ -d "$MUSL_CC_TMPDIR" ]; then
     rm -rf "$MUSL_CC_TMPDIR"
   fi
+  if [ "$status" -ne 0 ] && [ "$CURRENT_STEP" -gt 0 ]; then
+    local resume_args=(--from "${STEP_SLUGS[$CURRENT_STEP]}")
+    if [ "$RUST_ONLY" = true ]; then
+      resume_args=(--rust-only "${resume_args[@]}")
+    fi
+    echo "" >&2
+    echo "FAILED at step ${CURRENT_STEP}/${STEP_COUNT}: ${STEP_TITLES[$CURRENT_STEP]} (exit ${status})" >&2
+    echo "Resume after fixing with: bash scripts/verify.sh ${resume_args[*]}" >&2
+  fi
 }
-trap cleanup_musl_cc EXIT
+trap on_exit EXIT
+
+# Announces step $1 and returns 0 when it must run, 1 when --from skips it.
+step() {
+  local n="$1"
+  if ((n < FROM_STEP)); then
+    echo "==> ${n}/${STEP_COUNT} ${STEP_TITLES[$n]} [${STEP_SLUGS[$n]}] (skipped: --from ${FROM_RAW})"
+    return 1
+  fi
+  CURRENT_STEP="$n"
+  echo "==> ${n}/${STEP_COUNT} ${STEP_TITLES[$n]} [${STEP_SLUGS[$n]}]"
+  return 0
+}
+
+if step 1; then
+  cargo fmt --all -- --check
+fi
+
+if step 2; then
+  cargo clippy --workspace --all-targets --all-features -- -D warnings
+fi
+
+if step 3; then
+  cargo test --workspace --all-features
+fi
+
+if step 4; then
+  cargo test --doc --workspace
+fi
+
+if step 5; then
+  cargo deny check advisories bans licenses sources
+fi
+
+if step 6; then
+  bash scripts/check-open-core-boundary.sh
+  bash scripts/check-types-send.sh
+fi
 
 configure_musl_cc() {
   local arch="$1"
@@ -78,75 +167,86 @@ WRAPPER_EOF
   fi
 }
 
-configure_musl_cc x86_64
-configure_musl_cc aarch64
-cargo check --workspace --target x86_64-unknown-linux-musl
-cargo check --workspace --target aarch64-unknown-linux-musl
-cargo build --target wasm32-unknown-unknown \
-  -p zetik-crypto \
-  -p zetik-ir \
-  -p zetik-gs1 \
-  -p zetik-expr \
-  -p zetik-render \
-  -p zetik-backends \
-  -p zetik-wasm
-
-echo "==> 8/11 Frontend wasm build, lint, typecheck, tests & build (pnpm)"
-if [ "$RUST_ONLY" = true ]; then
-  echo "    Skipped (--rust-only)"
-elif [ "${CI:-}" != "true" ] && [ -f .git ] && [ ! -d node_modules ]; then
-  echo "    Skipped (secondary git worktree without node_modules; run from main checkout or install deps to check frontend)"
-else
-  pnpm build:wasm
-  pnpm lint
-  pnpm typecheck
-  pnpm test
-  VITE_STUDIO_URL=http://127.0.0.1:4173/ pnpm build
-  echo "    Checking air-gap bundle hygiene (zero external CDN/font/script links)"
-  bash scripts/check-airgap-bundles.sh
+if step 7; then
+  configure_musl_cc x86_64
+  configure_musl_cc aarch64
+  cargo check --workspace --target x86_64-unknown-linux-musl
+  cargo check --workspace --target aarch64-unknown-linux-musl
+  cargo build --target wasm32-unknown-unknown \
+    -p zetik-crypto \
+    -p zetik-ir \
+    -p zetik-gs1 \
+    -p zetik-expr \
+    -p zetik-render \
+    -p zetik-backends \
+    -p zetik-wasm
 fi
 
-echo "==> 9/11 Full-stack Air-Gap Playwright E2E suite (Studio, Web Portal, Edge UI, Zetik Station)"
-if [ "$RUST_ONLY" = true ]; then
-  echo "    Skipped (--rust-only)"
-elif [ "${CI:-}" != "true" ] && [ -f .git ] && [ ! -d node_modules ]; then
-  echo "    Skipped (secondary git worktree without node_modules; run from main checkout or install deps to check E2E)"
-else
-  pnpm build:edge-bins
-  pnpm exec playwright test
-fi
-
-echo "==> 10/11 Odoo connector unit, JS/OWL, and v16-v19 packaging/RelaxNG checks"
-for addon in odoo_zetik_print odoo_zetik_print_delivery odoo_zetik_print_mrp odoo_zetik_print_barcode; do
-  if [ -d "addons/${addon}/tests" ]; then
-    echo "    Python unit tests: ${addon}"
-    if command -v pytest >/dev/null 2>&1; then
-      python3 -m pytest -q "addons/${addon}/tests"/test_unit_*.py
-    else
-      python3 -m unittest discover -s "addons/${addon}/tests" -p "test_unit_*.py" -v
-    fi
+if step 8; then
+  if [ "$RUST_ONLY" = true ]; then
+    echo "    Skipped (--rust-only)"
+  elif [ "${CI:-}" != "true" ] && [ -f .git ] && [ ! -d node_modules ]; then
+    echo "    Skipped (secondary git worktree without node_modules; run from main checkout or install deps to check frontend)"
+  else
+    pnpm build:wasm
+    pnpm lint
+    pnpm typecheck
+    pnpm test
+    VITE_STUDIO_URL=http://127.0.0.1:4173/ pnpm build
+    echo "    Checking air-gap bundle hygiene (zero external CDN/font/script links)"
+    bash scripts/check-airgap-bundles.sh
   fi
-done
-if command -v node >/dev/null 2>&1; then
-  echo "    JS/OWL pure-logic tests (node --test)"
-  node --test addons/*/tests_js/*.mjs
-else
-  echo "    Note: node not installed; skipping addons/*/tests_js/*.mjs"
 fi
 
-echo "==> 11/11 Workflow trigger & secret-scan guards"
-if grep -rnE '^[[:space:]]*pull_request_target:' .github/workflows/; then
-  echo "ERROR: pull_request_target trigger is disallowed in .github/workflows/" >&2
-  exit 1
-fi
-GITLEAKS_BIN="$(command -v gitleaks || true)"
-if [ -z "$GITLEAKS_BIN" ] && [ -x "$HOME/.local/bin/gitleaks" ]; then
-  GITLEAKS_BIN="$HOME/.local/bin/gitleaks"
-fi
-if [ -n "$GITLEAKS_BIN" ]; then
-  "$GITLEAKS_BIN" git --redact --log-opts="origin/main..HEAD"
-else
-  echo "    Note: gitleaks not installed locally; PR Hygiene CI runs gitleaks on pull requests."
+if step 9; then
+  if [ "$RUST_ONLY" = true ]; then
+    echo "    Skipped (--rust-only)"
+  elif [ "${CI:-}" != "true" ] && [ -f .git ] && [ ! -d node_modules ]; then
+    echo "    Skipped (secondary git worktree without node_modules; run from main checkout or install deps to check E2E)"
+  else
+    pnpm build:edge-bins
+    pnpm exec playwright test
+  fi
 fi
 
-echo "ALL CHECKS PASSED."
+if step 10; then
+  for addon in odoo_zetik_print odoo_zetik_print_delivery odoo_zetik_print_mrp odoo_zetik_print_barcode; do
+    if [ -d "addons/${addon}/tests" ]; then
+      echo "    Python unit tests: ${addon}"
+      if command -v pytest >/dev/null 2>&1; then
+        python3 -m pytest -q "addons/${addon}/tests"/test_unit_*.py
+      else
+        python3 -m unittest discover -s "addons/${addon}/tests" -p "test_unit_*.py" -v
+      fi
+    fi
+  done
+  if command -v node >/dev/null 2>&1; then
+    echo "    JS/OWL pure-logic tests (node --test)"
+    node --test addons/*/tests_js/*.mjs
+  else
+    echo "    Note: node not installed; skipping addons/*/tests_js/*.mjs"
+  fi
+fi
+
+if step 11; then
+  if grep -rnE '^[[:space:]]*pull_request_target:' .github/workflows/; then
+    echo "ERROR: pull_request_target trigger is disallowed in .github/workflows/" >&2
+    exit 1
+  fi
+  GITLEAKS_BIN="$(command -v gitleaks || true)"
+  if [ -z "$GITLEAKS_BIN" ] && [ -x "$HOME/.local/bin/gitleaks" ]; then
+    GITLEAKS_BIN="$HOME/.local/bin/gitleaks"
+  fi
+  if [ -n "$GITLEAKS_BIN" ]; then
+    "$GITLEAKS_BIN" git --redact --log-opts="origin/main..HEAD"
+  else
+    echo "    Note: gitleaks not installed locally; PR Hygiene CI runs gitleaks on pull requests."
+  fi
+fi
+
+CURRENT_STEP=0
+if ((FROM_STEP > 1)); then
+  echo "ALL CHECKS PASSED (steps ${FROM_STEP}-${STEP_COUNT}; earlier steps skipped by --from)."
+else
+  echo "ALL CHECKS PASSED."
+fi

@@ -1,71 +1,21 @@
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { installAirGapGuard } from "./airgap-guard.js";
+import {
+  allocateFreeTcpPort,
+  spawnDrained,
+  stopProcess,
+  waitForHttpReady,
+  withHarnessRetry,
+} from "./harness.js";
 
 const REPO_ROOT = process.cwd();
 const TARGET_DEBUG_DIR = path.join(REPO_ROOT, "target", "debug");
 const EDGE_BIN = path.join(TARGET_DEBUG_DIR, "zetik-edge");
 const PRINTER_SIM_BIN = path.join(TARGET_DEBUG_DIR, "zetik-printer-sim");
-
-async function allocateFreeTcpPort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const address = srv.address();
-      if (!address || typeof address === "string") {
-        srv.close();
-        reject(new Error("Failed to allocate loopback TCP port"));
-        return;
-      }
-      const { port } = address;
-      srv.close((err) => {
-        if (err) reject(err);
-        else resolve(port);
-      });
-    });
-  });
-}
-
-async function waitForHttpReady(url: string, timeoutMs = 15_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  let lastError = "not ready";
-  while (Date.now() < deadline) {
-    try {
-      const resp = await fetch(url);
-      if (resp.ok) {
-        return;
-      }
-      lastError = `HTTP ${resp.status}`;
-    } catch (err) {
-      lastError = err instanceof Error ? err.message : String(err);
-    }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error(`Timed out waiting for ${url} (${lastError})`);
-}
-
-function stopProcess(child: ChildProcess | null): Promise<void> {
-  if (!child || child.killed || child.exitCode !== null) {
-    return Promise.resolve();
-  }
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      resolve();
-    }, 3_000);
-    child.once("exit", () => {
-      clearTimeout(timer);
-      resolve();
-    });
-    child.kill("SIGTERM");
-  });
-}
 
 interface LiveEdgeHarness {
   tmpDir: string;
@@ -85,7 +35,10 @@ async function startLiveEdgeHarness(): Promise<LiveEdgeHarness> {
       `Missing compiled binaries (${EDGE_BIN}, ${PRINTER_SIM_BIN}). Run pnpm build:edge-bins first.`,
     );
   }
+  return withHarnessRetry(startLiveEdgeHarnessOnce);
+}
 
+async function startLiveEdgeHarnessOnce(): Promise<LiveEdgeHarness> {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "zetik-edge-e2e-"));
   const dbPath = path.join(tmpDir, "edge.db");
   const watchedDir = path.join(tmpDir, "erp-drop");
@@ -111,63 +64,51 @@ async function startLiveEdgeHarness(): Promise<LiveEdgeHarness> {
 
   const processes: ChildProcess[] = [];
 
-  const sim1 = spawn(
-    PRINTER_SIM_BIN,
-    [
-      "--name",
-      "Printer 01",
-      "--tcp-addr",
-      `127.0.0.1:${printer1TcpPort}`,
-      "--snmp-addr",
-      `127.0.0.1:${printer1SnmpPort}`,
-      "--http-addr",
-      `127.0.0.1:${printer1HttpPort}`,
-    ],
-    { stdio: "pipe" },
-  );
-  processes.push(sim1);
+  const sim1 = spawnDrained(PRINTER_SIM_BIN, [
+    "--name",
+    "Printer 01",
+    "--tcp-addr",
+    `127.0.0.1:${printer1TcpPort}`,
+    "--snmp-addr",
+    `127.0.0.1:${printer1SnmpPort}`,
+    "--http-addr",
+    `127.0.0.1:${printer1HttpPort}`,
+  ]);
+  processes.push(sim1.child);
 
-  const sim2 = spawn(
-    PRINTER_SIM_BIN,
-    [
-      "--name",
-      "Printer 02",
-      "--tcp-addr",
-      `127.0.0.1:${printer2TcpPort}`,
-      "--snmp-addr",
-      `127.0.0.1:${printer2SnmpPort}`,
-      "--http-addr",
-      `127.0.0.1:${printer2HttpPort}`,
-    ],
-    { stdio: "pipe" },
-  );
-  processes.push(sim2);
+  const sim2 = spawnDrained(PRINTER_SIM_BIN, [
+    "--name",
+    "Printer 02",
+    "--tcp-addr",
+    `127.0.0.1:${printer2TcpPort}`,
+    "--snmp-addr",
+    `127.0.0.1:${printer2SnmpPort}`,
+    "--http-addr",
+    `127.0.0.1:${printer2HttpPort}`,
+  ]);
+  processes.push(sim2.child);
 
-  const edgeProc = spawn(
-    EDGE_BIN,
-    [
-      "serve",
-      "--bind",
-      `127.0.0.1:${edgePort}`,
-      "--db",
-      dbPath,
-      "--watched-folder-scan-ms",
-      "100",
-      "--watched-folder-stability-ms",
-      "50",
-      "--loopback-relay",
-    ],
-    { stdio: "pipe" },
-  );
-  processes.push(edgeProc);
+  const edgeProc = spawnDrained(EDGE_BIN, [
+    "serve",
+    "--bind",
+    `127.0.0.1:${edgePort}`,
+    "--db",
+    dbPath,
+    "--watched-folder-scan-ms",
+    "100",
+    "--watched-folder-stability-ms",
+    "50",
+    "--loopback-relay",
+  ]);
+  processes.push(edgeProc.child);
 
   const edgeOrigin = `http://127.0.0.1:${edgePort}`;
 
   try {
     await Promise.all([
-      waitForHttpReady(`http://127.0.0.1:${printer1HttpPort}/status`),
-      waitForHttpReady(`http://127.0.0.1:${printer2HttpPort}/status`),
-      waitForHttpReady(`${edgeOrigin}/healthz`),
+      waitForHttpReady(`http://127.0.0.1:${printer1HttpPort}/status`, sim1),
+      waitForHttpReady(`http://127.0.0.1:${printer2HttpPort}/status`, sim2),
+      waitForHttpReady(`${edgeOrigin}/healthz`, edgeProc),
     ]);
   } catch (err) {
     await Promise.all(processes.map((p) => stopProcess(p)));
@@ -194,6 +135,8 @@ async function teardownHarness(harness: LiveEdgeHarness): Promise<void> {
 }
 
 test.describe("Zetik Edge Screen 4 Fleet Supervision Cockpit E2E (live zetik-edge, 100% air-gap)", () => {
+  // Harness startup alone may take up to HARNESS_READY_TIMEOUT_MS on a loaded machine.
+  test.describe.configure({ timeout: 180_000 });
   test("verifies admin login, scoped API key, live SSE failover, Amber/Red wear bars, Watched Folder archival, and zetik-assist Kill Switch + ledger integrity", async ({
     context,
     page,
@@ -491,21 +434,27 @@ test.describe("Zetik Edge Screen 4 Fleet Supervision Cockpit E2E (live zetik-edg
       expect(verifyBody.valid).toBe(true);
       expect(verifyBody.total_entries).toBeGreaterThanOrEqual(4);
 
-      const entriesResp = await page.request.get(
-        `${harness.edgeOrigin}/api/v1/ledger/entries`,
-      );
-      expect(entriesResp.ok()).toBe(true);
-      const entries = (await entriesResp.json()) as Array<{ event_type: string }>;
-      expect(
-        entries.some((entry) => entry.event_type === "SUPPORT_ASSIST_ACTION"),
-      ).toBe(true);
+      // The assist action is ledgered after the kill switch returns, so poll for it.
+      await expect
+        .poll(async () => {
+          const entriesResp = await page.request.get(
+            `${harness.edgeOrigin}/api/v1/ledger/entries`,
+          );
+          expect(entriesResp.ok()).toBe(true);
+          const entries = (await entriesResp.json()) as Array<{ event_type: string }>;
+          return entries.some((entry) => entry.event_type === "SUPPORT_ASSIST_ACTION");
+        })
+        .toBe(true);
 
+      // The edge keeps appending (failover jobs, watched-folder prints) while the CLI
+      // opens the database, so an exact count match raced. The ledger is append-only:
+      // the later CLI read must see at least every entry the REST read verified.
       const cliOut = execFileSync(EDGE_BIN, ["verify-ledger", "--db", harness.dbPath], {
         encoding: "utf8",
       });
       const cliReport = JSON.parse(cliOut) as { valid: boolean; total_entries: number };
       expect(cliReport.valid).toBe(true);
-      expect(cliReport.total_entries).toBe(verifyBody.total_entries);
+      expect(cliReport.total_entries).toBeGreaterThanOrEqual(verifyBody.total_entries);
 
       // 8. Enforce strict air-gap invariant: zero external browser network requests.
       airGap.assertZeroExternalRequests();

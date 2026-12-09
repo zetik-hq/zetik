@@ -704,7 +704,11 @@ fn compile_is_deterministic_across_all_dpis_and_rotations() {
     }
 }
 
+// Wall-clock budgets fail on a loaded machine regardless of code quality, so the
+// default gate skips this test. Measure it on an idle machine in release mode:
+// `cargo test --release -p zetik-backends --test zpl_backend -- --ignored budget`
 #[test]
+#[ignore = "wall-clock budget; run with `cargo test --release -p zetik-backends -- --ignored budget`"]
 fn representative_gs1_inco_label_compiles_under_2ms_budget() {
     use std::time::Instant;
 

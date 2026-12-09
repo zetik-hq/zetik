@@ -224,11 +224,25 @@ function createMatchVerifyMockClient() {
   };
 }
 
+/**
+ * Replays a scanner burst with a frozen clock.
+ *
+ * The HID hook frames a burst by inter-key timing (80 ms). With the real clock a GC
+ * pause or a starved worker inside this loop split the burst, the scan was dropped,
+ * and IMPRIMER never armed. Freezing `performance.now` for the burst keeps the
+ * framing deterministic.
+ */
 function dispatchHidBurst(payload: string) {
-  for (const ch of payload) {
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: ch, bubbles: true }));
+  const frozen = performance.now() + 1;
+  const nowSpy = vi.spyOn(performance, "now").mockReturnValue(frozen);
+  try {
+    for (const ch of payload) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: ch, bubbles: true }));
+    }
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  } finally {
+    nowSpy.mockRestore();
   }
-  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
 }
 
 describe("Match & Verify UI & Global HID Capture (Issue #72)", () => {

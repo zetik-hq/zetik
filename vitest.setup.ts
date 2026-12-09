@@ -1,6 +1,11 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterEach } from "vitest";
+
+// findBy*/waitFor default to 1000 ms, which a loaded machine overruns before the
+// first mocked promise settles. Keep the wait generous; assertions still fail fast
+// once the expected state is reached.
+configure({ asyncUtilTimeout: 5000 });
 
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();

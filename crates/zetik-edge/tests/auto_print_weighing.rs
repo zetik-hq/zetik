@@ -25,7 +25,7 @@ use zetik_edge::{
     StationWorkOrderStatus, SystemClock, UpsertStationProductInput, UpsertStationProfileInput,
     UpsertStationWorkOrderInput, WeightToleranceBounds, format_gs1_310n,
 };
-use zetik_spool::{PoolRole, VirtualPrinter, VirtualPrinterConfig};
+use zetik_spool::{PoolRole, VirtualPrinter, VirtualPrinterConfig, VirtualPrinterHandle};
 
 fn assert_send_sync<T: Send + Sync>() {}
 
@@ -58,6 +58,19 @@ fn auto_print_public_types_are_send_and_sync() {
     assert_send_sync::<AutoPrintAction>();
     assert_send_sync::<AutoPrintStateMachine>();
     assert_send_sync::<AutoPrintTriggeredEvent>();
+    assert_send_sync::<zetik_edge::AutoPrintStep>();
+}
+
+#[test]
+fn remaining_crate_root_types_are_send_and_sync() {
+    assert_send_sync::<zetik_edge::AssistExtendRequest>();
+    assert_send_sync::<zetik_edge::AssistKillRequest>();
+    assert_send_sync::<zetik_edge::AssistStartRequest>();
+    assert_send_sync::<zetik_edge::EdgePrintRequest>();
+    assert_send_sync::<zetik_edge::Migration>();
+    assert_send_sync::<zetik_edge::MqttPrinterWearSnapshot>();
+    assert_send_sync::<zetik_edge::PrinterRfidCalibration>();
+    assert_send_sync::<zetik_edge::PrinterVoidLogEntry>();
 }
 
 #[test]
@@ -336,6 +349,66 @@ async fn http_request(
         headers: head,
         body: resp_body,
     }
+}
+
+/// Upper bound for any single wait on the asynchronous weighing pipeline.
+///
+/// The scale poller, debounce timer, and spooler all run on background tasks. On a
+/// loaded CI runner or a parallel `cargo test` they can lag by seconds, so waits poll
+/// for the observable outcome with this generous deadline instead of sleeping for a
+/// fixed time and asserting.
+const PIPELINE_DEADLINE: Duration = Duration::from_secs(20);
+
+/// Delay between two polls of an observable outcome.
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Polls the station state endpoint until `weighing_phase` equals `expected`.
+async fn wait_for_phase(addr: SocketAddr, cookie: &str, expected: &str) {
+    let mut last = serde_json::Value::Null;
+    let reached = tokio::time::timeout(PIPELINE_DEADLINE, async {
+        loop {
+            let state = http_request(
+                addr,
+                "GET",
+                "/api/v1/stations/station-weigh-1/state",
+                None,
+                &[("Cookie", cookie)],
+            )
+            .await
+            .json();
+            if state["weighing_phase"] == expected {
+                break;
+            }
+            last = state["weighing_phase"].clone();
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    })
+    .await;
+    assert!(
+        reached.is_ok(),
+        "weighing_phase never reached {expected}; last seen {last}"
+    );
+}
+
+/// Polls the virtual printer until it holds exactly `expected` labels.
+async fn wait_for_label_count(printer: &VirtualPrinterHandle, expected: usize) -> Vec<Vec<u8>> {
+    let mut labels = Vec::new();
+    let reached = tokio::time::timeout(PIPELINE_DEADLINE, async {
+        loop {
+            labels = printer.printed_labels().await;
+            if labels.len() >= expected {
+                break;
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    })
+    .await;
+    assert!(
+        reached.is_ok(),
+        "printer never reached {expected} labels; holds {}",
+        labels.len()
+    );
+    labels
 }
 
 struct MockSicsScale {
@@ -641,36 +714,18 @@ async fn end_to_end_auto_print_debounce_tolerance_hysteresis_gs1_310n_and_ledger
 
     // 4. Out-of-tolerance (180 g < 240 g) & Overload must NEVER trigger printing
     mock_scale.set_frame("S S     180.0 g\r\n");
+    wait_for_phase(addr, &station_cookie, "OUT_OF_TOLERANCE").await;
+    // Hold past the 120 ms debounce so a wrongly armed print would have fired.
     tokio::time::sleep(Duration::from_millis(220)).await;
     assert_eq!(printer.printed_labels().await.len(), 0);
-    let state_oot = http_request(
-        addr,
-        "GET",
-        "/api/v1/stations/station-weigh-1/state",
-        None,
-        &[("Cookie", &station_cookie)],
-    )
-    .await
-    .json();
-    assert_eq!(state_oot["weighing_phase"], "OUT_OF_TOLERANCE");
 
     mock_scale.set_frame("S +\r\n");
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    wait_for_phase(addr, &station_cookie, "SCALE_FAULT").await;
     assert_eq!(printer.printed_labels().await.len(), 0);
-    let state_fault = http_request(
-        addr,
-        "GET",
-        "/api/v1/stations/station-weigh-1/state",
-        None,
-        &[("Cookie", &station_cookie)],
-    )
-    .await
-    .json();
-    assert_eq!(state_fault["weighing_phase"], "SCALE_FAULT");
 
     // 5. Place valid 252.0 g tray -> debounces 120 ms -> prints exactly 1 label with GS1 3103000252
     mock_scale.set_frame("S S     252.0 g\r\n");
-    let first_evt = tokio::time::timeout(Duration::from_secs(3), async {
+    let first_evt = tokio::time::timeout(PIPELINE_DEADLINE, async {
         loop {
             if let Ok(EdgeEvent::AutoPrintTriggered(evt)) = events_sub.recv().await {
                 break *evt;
@@ -686,7 +741,9 @@ async fn end_to_end_auto_print_debounce_tolerance_hysteresis_gs1_310n_and_ledger
     assert_eq!(first_evt.gs1_310n_ai, "3103");
     assert_eq!(first_evt.gs1_310n_value, "000252");
 
-    // Wait > 2x debounce with tray STILL on platter -> zero duplicate labels!
+    // Wait for the first label, then > 2x debounce with tray STILL on platter -> zero
+    // duplicate labels!
+    wait_for_label_count(&printer, 1).await;
     tokio::time::sleep(Duration::from_millis(320)).await;
     let labels_after_first = printer.printed_labels().await;
     assert_eq!(
@@ -701,10 +758,12 @@ async fn end_to_end_auto_print_debounce_tolerance_hysteresis_gs1_310n_and_ledger
     );
 
     // 6. Remove tray (0.0 g <= zero_return_mg) -> re-arms -> place second tray (260.0 g) -> cycle 2
+    // The second tray must only land once the poller has observed the zero return;
+    // a fixed sleep raced the poller under load and left the machine disarmed.
     mock_scale.set_frame("S S       0.0 g\r\n");
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    wait_for_phase(addr, &station_cookie, "IDLE").await;
     mock_scale.set_frame("S S     260.0 g\r\n");
-    let second_evt = tokio::time::timeout(Duration::from_secs(3), async {
+    let second_evt = tokio::time::timeout(PIPELINE_DEADLINE, async {
         loop {
             if let Ok(EdgeEvent::AutoPrintTriggered(evt)) = events_sub.recv().await
                 && evt.cycle_id == 2
@@ -718,7 +777,7 @@ async fn end_to_end_auto_print_debounce_tolerance_hysteresis_gs1_310n_and_ledger
     assert_eq!(second_evt.weight_net_mg, 260_000);
     assert_eq!(second_evt.gs1_310n_value, "000260");
 
-    let labels_after_second = printer.printed_labels().await;
+    let labels_after_second = wait_for_label_count(&printer, 2).await;
     assert_eq!(labels_after_second.len(), 2);
     let zpl_2 = String::from_utf8_lossy(&labels_after_second[1]);
     assert!(
@@ -803,7 +862,7 @@ async fn end_to_end_auto_print_debounce_tolerance_hysteresis_gs1_310n_and_ledger
     .await;
     assert_eq!(tare_ok.status, 200);
     let mut got_tare = false;
-    for _ in 0..50 {
+    for _ in 0..1_000 {
         if mock_scale.received_commands().iter().any(|c| c == "T") {
             got_tare = true;
             break;

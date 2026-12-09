@@ -1,10 +1,17 @@
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { installAirGapGuard } from "./airgap-guard.js";
+import {
+  allocateFreeTcpPort,
+  spawnDrained,
+  stopProcess,
+  waitForHttpReady,
+  withHarnessRetry,
+} from "./harness.js";
 
 const REPO_ROOT = process.cwd();
 const TARGET_DEBUG_DIR = path.join(REPO_ROOT, "target", "debug");
@@ -15,60 +22,23 @@ const PRINTER_SIM_BIN = path.join(TARGET_DEBUG_DIR, "zetik-printer-sim");
 const SAMPLE_PRODUCT_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
-async function allocateFreeTcpPort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const address = srv.address();
-      if (!address || typeof address === "string") {
-        srv.close();
-        reject(new Error("Failed to allocate loopback TCP port"));
-        return;
-      }
-      const { port } = address;
-      srv.close((err) => {
-        if (err) reject(err);
-        else resolve(port);
-      });
-    });
-  });
-}
-
-async function waitForHttpReady(url: string, timeoutMs = 15_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  let lastError = "not ready";
-  while (Date.now() < deadline) {
-    try {
-      const resp = await fetch(url);
-      if (resp.ok) {
-        return;
-      }
-      lastError = `HTTP ${resp.status}`;
-    } catch (err) {
-      lastError = err instanceof Error ? err.message : String(err);
+/**
+ * Types a keyboard-wedge scan as one in-page burst.
+ *
+ * The Station HID hook frames a scan by an 80 ms inter-key gap. `page.keyboard.type`
+ * pays a CDP round trip per key, which a loaded machine stretched past 80 ms, so
+ * the burst split and Match & Verify never reached "Armed". Dispatching every key
+ * inside one `evaluate` keeps the burst atomic, as a real scanner delivers it.
+ */
+async function scanHidBurst(page: Page, payload: string): Promise<void> {
+  await page.evaluate((text) => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
     }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error(`Timed out waiting for ${url} (${lastError})`);
-}
-
-function stopProcess(child: ChildProcess | null): Promise<void> {
-  if (!child || child.killed || child.exitCode !== null) {
-    return Promise.resolve();
-  }
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      resolve();
-    }, 3_000);
-    child.once("exit", () => {
-      clearTimeout(timer);
-      resolve();
-    });
-    child.kill("SIGTERM");
-  });
+    for (const key of [...text, "Enter"]) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    }
+  }, payload);
 }
 
 /**
@@ -159,7 +129,10 @@ async function startStationHarness(): Promise<StationE2EHarness> {
       `Missing compiled binaries (${EDGE_BIN}, ${PRINTER_SIM_BIN}). Run pnpm build:edge-bins first.`,
     );
   }
+  return withHarnessRetry(startStationHarnessOnce);
+}
 
+async function startStationHarnessOnce(): Promise<StationE2EHarness> {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "zetik-station-e2e-"));
   const dbPath = path.join(tmpDir, "edge.db");
 
@@ -175,35 +148,33 @@ async function startStationHarness(): Promise<StationE2EHarness> {
 
   const processes: ChildProcess[] = [];
 
-  const sim = spawn(
-    PRINTER_SIM_BIN,
-    [
-      "--name",
-      "Line 1 Thermal Printer",
-      "--tcp-addr",
-      `127.0.0.1:${printerTcpPort}`,
-      "--snmp-addr",
-      `127.0.0.1:${printerSnmpPort}`,
-      "--http-addr",
-      `127.0.0.1:${printerHttpPort}`,
-    ],
-    { stdio: "pipe" },
-  );
-  processes.push(sim);
+  const sim = spawnDrained(PRINTER_SIM_BIN, [
+    "--name",
+    "Line 1 Thermal Printer",
+    "--tcp-addr",
+    `127.0.0.1:${printerTcpPort}`,
+    "--snmp-addr",
+    `127.0.0.1:${printerSnmpPort}`,
+    "--http-addr",
+    `127.0.0.1:${printerHttpPort}`,
+  ]);
+  processes.push(sim.child);
 
-  const edgeProc = spawn(
-    EDGE_BIN,
-    ["serve", "--bind", `127.0.0.1:${edgePort}`, "--db", dbPath],
-    { stdio: "pipe" },
-  );
-  processes.push(edgeProc);
+  const edgeProc = spawnDrained(EDGE_BIN, [
+    "serve",
+    "--bind",
+    `127.0.0.1:${edgePort}`,
+    "--db",
+    dbPath,
+  ]);
+  processes.push(edgeProc.child);
 
   const edgeOrigin = `http://127.0.0.1:${edgePort}`;
 
   try {
     await Promise.all([
-      waitForHttpReady(`http://127.0.0.1:${printerHttpPort}/status`),
-      waitForHttpReady(`${edgeOrigin}/healthz`),
+      waitForHttpReady(`http://127.0.0.1:${printerHttpPort}/status`, sim),
+      waitForHttpReady(`${edgeOrigin}/healthz`, edgeProc),
     ]);
   } catch (err) {
     await Promise.all(processes.map((p) => stopProcess(p)));
@@ -237,6 +208,8 @@ async function fetchPrinterLabelCount(printerHttpPort: number): Promise<number> 
 }
 
 test.describe("Zetik Station Full-Stack Kiosk E2E DoD (live zetik-edge, SICS scale, 1024x768 touch, 100% air-gap)", () => {
+  // Harness startup alone may take up to HARNESS_READY_TIMEOUT_MS on a loaded machine.
+  test.describe.configure({ timeout: 180_000 });
   test.use({
     viewport: { width: 1024, height: 768 },
     hasTouch: true,
@@ -543,13 +516,7 @@ test.describe("Zetik Station Full-Stack Kiosk E2E DoD (live zetik-edge, SICS sca
       await expect(page.getByRole("button", { name: "IMPRIMER" })).toBeDisabled();
 
       // 5. Simulate focus-free USB HID keyboard-wedge mismatch scan -> Safety Red full-screen lock.
-      await page.evaluate(() => {
-        if (document.activeElement instanceof HTMLElement) {
-          document.activeElement.blur();
-        }
-      });
-      await page.keyboard.type("(01)03760999999999(10)WRONG-LOT", { delay: 5 });
-      await page.keyboard.press("Enter");
+      await scanHidBurst(page, "(01)03760999999999(10)WRONG-LOT");
 
       const lockOverlay = page.getByTestId("match-verify-lock-overlay");
       await expect(lockOverlay).toBeVisible();
@@ -574,13 +541,7 @@ test.describe("Zetik Station Full-Stack Kiosk E2E DoD (live zetik-edge, SICS sca
       await expect(lockOverlay).toHaveCount(0);
 
       // 6. Scan matching raw-material tote barcode -> Pre-Print Match & Verify arms station.
-      await page.evaluate(() => {
-        if (document.activeElement instanceof HTMLElement) {
-          document.activeElement.blur();
-        }
-      });
-      await page.keyboard.type("(01)03760123456789(10)LOT-26-441A", { delay: 5 });
-      await page.keyboard.press("Enter");
+      await scanHidBurst(page, "(01)03760123456789(10)LOT-26-441A");
 
       await expect(page.getByTestId("match-verify-status")).toContainText(
         "Match & Verify Armed",
@@ -679,7 +640,9 @@ test.describe("Zetik Station Full-Stack Kiosk E2E DoD (live zetik-edge, SICS sca
       });
       const cliReport = JSON.parse(cliOut) as { valid: boolean; total_entries: number };
       expect(cliReport.valid).toBe(true);
-      expect(cliReport.total_entries).toBe(verifyBody.total_entries);
+      // Append-only ledger: background auto-print and heartbeat writes may land between
+      // the REST read and the CLI read, so the later read may only grow.
+      expect(cliReport.total_entries).toBeGreaterThanOrEqual(verifyBody.total_entries);
 
       // 10. Assert strict air-gap invariant: zero external browser requests.
       airGap.assertZeroExternalRequests();

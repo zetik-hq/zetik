@@ -23,6 +23,8 @@ fn simulator_types_are_send_and_sync() {
     assert_send_sync::<SnmpStatus>();
     assert_send_sync::<VirtualPrinterConfig>();
     assert_send_sync::<VirtualPrinterHandle>();
+    assert_send_sync::<zetik_spool::SnmpValue>();
+    assert_send_sync::<zetik_spool::VirtualPrinter>();
 }
 
 #[tokio::test]
