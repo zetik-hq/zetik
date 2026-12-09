@@ -549,117 +549,35 @@ export function createHttpStationApiClient(baseUrl = ""): StationApiClient {
       source.onerror = () => {
         handlers.onConnectionChange(false);
       };
-      source.addEventListener("station_state", (event) => {
-        try {
-          const parsed = JSON.parse((event as MessageEvent<string>).data) as StationStateSnapshot & {
-            type?: string;
-          };
-          handlers.onStationState(parsed);
-        } catch {
-          // ignore malformed event payload
-        }
-      });
-      source.addEventListener("match_verify_locked", (event) => {
-        try {
-          const parsed = JSON.parse((event as MessageEvent<string>).data) as MatchVerifyLockedEvent;
-          handlers.onMatchVerifyLocked?.(parsed);
-        } catch {
-          // ignore malformed event payload
-        }
-      });
-      source.addEventListener("match_verify_cleared", (event) => {
-        try {
-          const parsed = JSON.parse((event as MessageEvent<string>).data) as MatchVerifyClearedEvent;
-          handlers.onMatchVerifyCleared?.(parsed);
-        } catch {
-          // ignore malformed event payload
-        }
-      });
-      source.addEventListener("rfid_voided", (event) => {
-        if (!handlers.onRfidVoided) {
+      // Forwards one named SSE event to its handler, skipping malformed payloads.
+      const listen = <T>(name: string, handler: ((payload: T) => void) | undefined) => {
+        if (!handler) {
           return;
         }
-        try {
-          const parsed = JSON.parse((event as MessageEvent<string>).data) as RfidVoidedEvent;
-          handlers.onRfidVoided(parsed);
-        } catch {
-          // ignore malformed event payload
-        }
-      });
-      source.addEventListener("rfid_failover", (event) => {
-        if (!handlers.onRfidFailover) {
-          return;
-        }
-        try {
-          const parsed = JSON.parse((event as MessageEvent<string>).data) as RfidFailoverEvent;
-          handlers.onRfidFailover(parsed);
-        } catch {
-          // ignore malformed event payload
-        }
-      });
-      source.addEventListener("rfid_paused", (event) => {
-        if (!handlers.onRfidPaused) {
-          return;
-        }
-        try {
-          const parsed = JSON.parse((event as MessageEvent<string>).data) as RfidPausedEvent;
-          handlers.onRfidPaused(parsed);
-        } catch {
-          // ignore malformed event payload
-        }
-      });
-      source.addEventListener("rfid_reconciliation_required", (event) => {
-        if (!handlers.onRfidReconciliationRequired) {
-          return;
-        }
-        try {
-          const parsed = JSON.parse(
-            (event as MessageEvent<string>).data,
-          ) as RfidReconciliationRequiredEvent;
-          handlers.onRfidReconciliationRequired(parsed);
-        } catch {
-          // ignore malformed event payload
-        }
-      });
-      source.addEventListener("rfid_reconciliation_resolved", (event) => {
-        if (!handlers.onRfidReconciliationResolved) {
-          return;
-        }
-        try {
-          const parsed = JSON.parse(
-            (event as MessageEvent<string>).data,
-          ) as RfidReconciliationResolvedEvent;
-          handlers.onRfidReconciliationResolved(parsed);
-        } catch {
-          // ignore malformed event payload
-        }
-      });
-      source.addEventListener("scale_weight", (event) => {
-        if (!handlers.onScaleWeight) {
-          return;
-        }
-        try {
-          const parsed = JSON.parse((event as MessageEvent<string>).data) as ScaleWeightSnapshot & {
-            type?: string;
-          };
-          handlers.onScaleWeight(parsed);
-        } catch {
-          // ignore malformed event payload
-        }
-      });
-      source.addEventListener("auto_print_triggered", (event) => {
-        if (!handlers.onAutoPrintTriggered) {
-          return;
-        }
-        try {
-          const parsed = JSON.parse(
-            (event as MessageEvent<string>).data,
-          ) as AutoPrintTriggeredEvent & { type?: string };
-          handlers.onAutoPrintTriggered(parsed);
-        } catch {
-          // ignore malformed event payload
-        }
-      });
+        source.addEventListener(name, (event) => {
+          try {
+            handler(JSON.parse((event as MessageEvent<string>).data) as T);
+          } catch {
+            // ignore malformed event payload
+          }
+        });
+      };
+      listen<StationStateSnapshot>("station_state", handlers.onStationState);
+      listen<MatchVerifyLockedEvent>("match_verify_locked", handlers.onMatchVerifyLocked);
+      listen<MatchVerifyClearedEvent>("match_verify_cleared", handlers.onMatchVerifyCleared);
+      listen<RfidVoidedEvent>("rfid_voided", handlers.onRfidVoided);
+      listen<RfidFailoverEvent>("rfid_failover", handlers.onRfidFailover);
+      listen<RfidPausedEvent>("rfid_paused", handlers.onRfidPaused);
+      listen<RfidReconciliationRequiredEvent>(
+        "rfid_reconciliation_required",
+        handlers.onRfidReconciliationRequired,
+      );
+      listen<RfidReconciliationResolvedEvent>(
+        "rfid_reconciliation_resolved",
+        handlers.onRfidReconciliationResolved,
+      );
+      listen<ScaleWeightSnapshot>("scale_weight", handlers.onScaleWeight);
+      listen<AutoPrintTriggeredEvent>("auto_print_triggered", handlers.onAutoPrintTriggered);
       return () => {
         source.close();
       };
