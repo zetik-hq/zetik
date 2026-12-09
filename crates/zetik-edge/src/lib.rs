@@ -120,7 +120,7 @@ pub use render_pipeline::{
 #[doc(inline)]
 pub use rfid::{MAX_CONSECUTIVE_VOIDS, RfidReadBackStatus, RfidTagRecord};
 #[doc(inline)]
-pub use rfid_lock::{RFID_LOCK_SECRET_LEN, RfidLockSecret};
+pub use rfid_lock::{RFID_LOCK_SECRET_LEN, RfidLockSecret, default_rfid_lock_key_path};
 #[doc(inline)]
 pub use rfid_reconcile::{RfidDecision, RfidPendingDecision};
 #[doc(inline)]

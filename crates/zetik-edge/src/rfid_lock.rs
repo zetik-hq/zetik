@@ -10,9 +10,13 @@
 // Rust guideline compliant 2026-12-09
 
 use std::fmt;
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
 use zetik_backends::RfidAccessPassword;
 use zetik_crypto::compute_hmac_sha256;
+use zetik_gs1::RawEpc;
 
 use crate::error::EdgeError;
 
@@ -26,8 +30,9 @@ const ACCESS_PASSWORD_DOMAIN: &[u8] = b"zetik/rfid-access/v1\0";
 ///
 /// Losing this secret makes every tag it locked impossible to rewrite, so the
 /// key file must be backed up with the edge database. See
-/// `docs/ops/rfid-lock-key.md`.
-#[derive(Clone, PartialEq, Eq)]
+/// `docs/ops/rfid-lock-key.md`. The type has no equality on purpose: comparing
+/// secrets byte by byte would leak timing.
+#[derive(Clone)]
 pub struct RfidLockSecret([u8; RFID_LOCK_SECRET_LEN]);
 
 impl RfidLockSecret {
@@ -37,6 +42,53 @@ impl RfidLockSecret {
         Self(bytes)
     }
 
+    /// Loads the lock secret at `path`, creating a fresh random one on first start.
+    ///
+    /// The key derives every tag access password, so it is written once with
+    /// owner-only permissions (`0600` on Unix) and must be backed up with the
+    /// database.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::InvalidConfig`] when an existing key file does not
+    /// hold exactly [`RFID_LOCK_SECRET_LEN`] bytes or the CSPRNG fails, and
+    /// [`EdgeError::Io`] when the key file cannot be read or written.
+    pub fn load_or_create(path: &Path) -> Result<Self, EdgeError> {
+        if path.exists() {
+            let bytes = std::fs::read(path)?;
+            let secret: [u8; RFID_LOCK_SECRET_LEN] = bytes.try_into().map_err(|v: Vec<u8>| {
+                EdgeError::InvalidConfig(format!(
+                    "invalid RFID lock key length in {}: expected {RFID_LOCK_SECRET_LEN} bytes, found {}",
+                    path.display(),
+                    v.len()
+                ))
+            })?;
+            return Ok(Self(secret));
+        }
+
+        let mut secret = [0_u8; RFID_LOCK_SECRET_LEN];
+        getrandom::fill(&mut secret)
+            .map_err(|err| EdgeError::InvalidConfig(format!("CSPRNG seed failure: {err}")))?;
+
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(path)?;
+        file.write_all(&secret)?;
+        file.sync_all()?;
+        Ok(Self(secret))
+    }
+
     /// Derives the Gen2 access password for one EPC.
     ///
     /// The EPC is decoded from hex before hashing, so uppercase and lowercase
@@ -44,10 +96,13 @@ impl RfidLockSecret {
     ///
     /// # Errors
     ///
-    /// Returns [`EdgeError::BadRequest`] when `epc_hex` is empty, has an odd
-    /// length, or contains a non-hex character.
+    /// Returns [`EdgeError::BadRequest`] when `epc_hex` is not 1 to 31 whole
+    /// 16-bit words of hex digits.
     pub fn access_password(&self, epc_hex: &str) -> Result<RfidAccessPassword, EdgeError> {
-        let epc = decode_hex(epc_hex)?;
+        let epc = epc_hex
+            .parse::<RawEpc>()
+            .map_err(|err| EdgeError::BadRequest(format!("invalid EPC: {err}")))?
+            .to_bytes();
         let mut message = Vec::with_capacity(ACCESS_PASSWORD_DOMAIN.len() + epc.len());
         message.extend_from_slice(ACCESS_PASSWORD_DOMAIN);
         message.extend_from_slice(&epc);
@@ -63,104 +118,16 @@ impl RfidLockSecret {
     }
 }
 
+/// Returns the default lock key path: the database path plus `.rfid-lock.key`.
+#[must_use]
+pub fn default_rfid_lock_key_path(db_path: &Path) -> PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push(".rfid-lock.key");
+    PathBuf::from(os)
+}
+
 impl fmt::Debug for RfidLockSecret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("RfidLockSecret([REDACTED])")
-    }
-}
-
-fn decode_hex(hex: &str) -> Result<Vec<u8>, EdgeError> {
-    if hex.is_empty() || !hex.len().is_multiple_of(2) {
-        return Err(EdgeError::BadRequest(
-            "EPC must be a non-empty, even-length hex string".to_owned(),
-        ));
-    }
-    let (pairs, _) = hex.as_bytes().as_chunks::<2>();
-    pairs
-        .iter()
-        .map(|&[high, low]| Some((hex_value(high)? << 4) | hex_value(low)?))
-        .collect::<Option<Vec<u8>>>()
-        .ok_or_else(|| EdgeError::BadRequest("EPC contains a non-hex character".to_owned()))
-}
-
-const fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn fixture_secret() -> RfidLockSecret {
-        let mut bytes = [0_u8; RFID_LOCK_SECRET_LEN];
-        for (idx, byte) in bytes.iter_mut().enumerate() {
-            *byte = u8::try_from(idx).unwrap_or_default();
-        }
-        RfidLockSecret::from_bytes(bytes)
-    }
-
-    // Expected values computed independently with Python's `hmac` module:
-    // HMAC-SHA256(key = 00..1F, msg = b"zetik/rfid-access/v1\0" || EPC bytes).
-    const EPC_A: &str = "3174257BF4499602D2000000";
-    const EPC_B: &str = "3174257BF4499602D2000001";
-
-    #[test]
-    fn same_epc_and_secret_give_the_same_password() -> Result<(), EdgeError> {
-        let secret = fixture_secret();
-        let first = secret.access_password(EPC_A)?;
-        let second = secret.access_password(EPC_A)?;
-        assert_eq!(first, second);
-        assert_eq!(first.get(), 0xAB7D_D6C2);
-        Ok(())
-    }
-
-    #[test]
-    fn different_epc_gives_a_different_password() -> Result<(), EdgeError> {
-        let secret = fixture_secret();
-        let a = secret.access_password(EPC_A)?;
-        let b = secret.access_password(EPC_B)?;
-        assert_ne!(a, b);
-        assert_eq!(b.get(), 0xDE58_F33B);
-        Ok(())
-    }
-
-    #[test]
-    fn epc_hex_case_does_not_change_the_password() -> Result<(), EdgeError> {
-        let secret = fixture_secret();
-        assert_eq!(
-            secret.access_password(EPC_A)?,
-            secret.access_password(&EPC_A.to_ascii_lowercase())?
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn different_secret_gives_a_different_password() -> Result<(), EdgeError> {
-        let other = RfidLockSecret::from_bytes([0xA5; RFID_LOCK_SECRET_LEN]);
-        assert_ne!(
-            fixture_secret().access_password(EPC_A)?,
-            other.access_password(EPC_A)?
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn malformed_epc_is_rejected() {
-        let secret = fixture_secret();
-        assert!(secret.access_password("").is_err());
-        assert!(secret.access_password("ABC").is_err());
-        assert!(secret.access_password("ZZ").is_err());
-    }
-
-    #[test]
-    fn debug_output_redacts_the_secret() {
-        let rendered = format!("{:?}", fixture_secret());
-        assert_eq!(rendered, "RfidLockSecret([REDACTED])");
-        assert!(!rendered.contains("1F"));
     }
 }

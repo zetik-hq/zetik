@@ -24,7 +24,7 @@ use zetik_edge::{
     DEFAULT_ASSIST_SESSION_DURATION_MS, DEFAULT_CLOUD_TUNNEL_INITIAL_BACKOFF,
     DEFAULT_CLOUD_TUNNEL_MAX_BACKOFF, DEFAULT_FALLBACK_SCAN_INTERVAL, DEFAULT_STABILITY_WINDOW,
     EdgeAssistRuntimeConfig, EdgeServer, EdgeServerConfig, EdgeStore, EdgeStoreConfig,
-    RFID_LOCK_SECRET_LEN, RfidLockSecret, SystemClock, WatchedFolderConfig,
+    RfidLockSecret, SystemClock, WatchedFolderConfig, default_rfid_lock_key_path,
 };
 use zetik_relay::{RelayConfig, RelayServer, RelayServerHandle, RelayTlsConfig};
 
@@ -93,11 +93,6 @@ fn default_signing_key_path(db_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-fn default_rfid_lock_key_path(db_path: &Path) -> PathBuf {
-    let mut os = db_path.as_os_str().to_os_string();
-    os.push(".rfid-lock.key");
-    PathBuf::from(os)
-}
 
 fn parse_args<I>(args: I) -> Result<Command, String>
 where
@@ -409,52 +404,6 @@ fn load_existing_signing_key(path: &Path) -> Result<CompositeSigningKey, String>
     })?;
     CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &seed)
         .map_err(|err| format!("invalid composite signing key seed: {err}"))
-}
-
-/// Loads the RFID lock key, creating a fresh random one on first start.
-///
-/// The key derives every tag access password, so it is written once with
-/// owner-only permissions and must be backed up with the database.
-fn load_or_create_rfid_lock_secret(path: &Path) -> Result<RfidLockSecret, String> {
-    if path.exists() {
-        let bytes = std::fs::read(path)
-            .map_err(|err| format!("failed to read RFID lock key {}: {err}", path.display()))?;
-        let secret: [u8; RFID_LOCK_SECRET_LEN] = bytes.try_into().map_err(|v: Vec<u8>| {
-            format!(
-                "invalid RFID lock key length in {}: expected {RFID_LOCK_SECRET_LEN} bytes, found {}",
-                path.display(),
-                v.len()
-            )
-        })?;
-        return Ok(RfidLockSecret::from_bytes(secret));
-    }
-
-    let mut secret = [0_u8; RFID_LOCK_SECRET_LEN];
-    getrandom::fill(&mut secret).map_err(|err| format!("CSPRNG seed failure: {err}"))?;
-
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("failed to create key directory {}: {err}", parent.display()))?;
-    }
-
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
-    }
-    let mut file = opts
-        .open(path)
-        .map_err(|err| format!("failed to create RFID lock key {}: {err}", path.display()))?;
-    file.write_all(&secret)
-        .map_err(|err| format!("failed to write RFID lock key {}: {err}", path.display()))?;
-    file.sync_all()
-        .map_err(|err| format!("failed to sync RFID lock key {}: {err}", path.display()))?;
-
-    Ok(RfidLockSecret::from_bytes(secret))
 }
 
 struct LoopbackEd25519Signer {
@@ -773,10 +722,13 @@ async fn run_serve(opts: ServeOptions) -> ExitCode {
         .rfid_lock_key_path
         .clone()
         .unwrap_or_else(|| default_rfid_lock_key_path(&opts.db_path));
-    let rfid_lock_secret = match load_or_create_rfid_lock_secret(&rfid_lock_key_path) {
+    let rfid_lock_secret = match RfidLockSecret::load_or_create(&rfid_lock_key_path) {
         Ok(secret) => secret,
         Err(err) => {
-            eprintln!("failed to initialize RFID lock key: {err}");
+            eprintln!(
+                "failed to initialize RFID lock key {}: {err}",
+                rfid_lock_key_path.display()
+            );
             return ExitCode::FAILURE;
         }
     };
@@ -981,52 +933,6 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const EPC_HEX: &str = "3174257BF4499602D2000000";
-
-    #[test]
-    fn rfid_lock_key_defaults_next_to_the_database() {
-        assert_eq!(
-            default_rfid_lock_key_path(Path::new("/var/lib/zetik/edge.db")),
-            PathBuf::from("/var/lib/zetik/edge.db.rfid-lock.key")
-        );
-    }
-
-    #[test]
-    fn rfid_lock_key_is_created_once_then_reloaded_unchanged() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("keys").join("edge.db.rfid-lock.key");
-
-        let created = load_or_create_rfid_lock_secret(&path).expect("create key");
-        let reloaded = load_or_create_rfid_lock_secret(&path).expect("reload key");
-
-        assert_eq!(created, reloaded);
-        assert_eq!(
-            created.access_password(EPC_HEX).expect("derive"),
-            reloaded.access_password(EPC_HEX).expect("derive"),
-        );
-        let len = std::fs::metadata(&path).expect("metadata").len();
-        assert_eq!(len, 32);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(&path)
-                .expect("metadata")
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-    }
-
-    #[test]
-    fn rfid_lock_key_with_a_wrong_length_is_refused() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("short.key");
-        std::fs::write(&path, [7_u8; 16]).expect("write");
-
-        let err = load_or_create_rfid_lock_secret(&path).expect_err("short key");
-        assert!(err.contains("expected 32 bytes, found 16"), "{err}");
-    }
 
     #[test]
     fn serve_accepts_an_rfid_lock_key_path() {

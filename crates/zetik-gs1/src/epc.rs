@@ -528,6 +528,30 @@ impl RawEpc {
         self.0.clone()
     }
 
+    /// Returns the EPC bank bytes, most significant first.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use zetik_gs1::RawEpc;
+    ///
+    /// let raw: RawEpc = "e280abcd".parse().expect("two whole words");
+    /// assert_eq!(raw.to_bytes(), vec![0xE2, 0x80, 0xAB, 0xCD]);
+    /// ```
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        // `from_str` only admits hex digits in whole words, so every pair decodes.
+        let (pairs, _) = self.0.as_bytes().as_chunks::<2>();
+        pairs
+            .iter()
+            .map(|&[high, low]| {
+                let high = crate::digital_link::decode_hex_nibble(high).unwrap_or_default();
+                let low = crate::digital_link::decode_hex_nibble(low).unwrap_or_default();
+                (high << 4) | low
+            })
+            .collect()
+    }
+
     /// Returns the EPC length in bits.
     #[must_use]
     pub fn bit_len(&self) -> usize {
