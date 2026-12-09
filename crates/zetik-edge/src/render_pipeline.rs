@@ -1,6 +1,6 @@
 //! Real `zetik-ir` -> `zetik-expr` -> `zetik-gs1` -> `zetik-render` -> `zetik-backends` pipeline.
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 use serde::{Deserialize, Serialize};
 use zetik_backends::{BackendTarget, PrintJobConfig, compile_with_warnings};
@@ -174,6 +174,17 @@ pub(crate) fn thermal_profile_for_dpi(dpi: u32) -> Result<ThermalHeadProfile, Ed
     }
 }
 
+/// Maps a spooler payload format to the backend that compiles it.
+pub(crate) const fn backend_target(format: PayloadFormat) -> BackendTarget {
+    match format {
+        PayloadFormat::Zpl2 => BackendTarget::Zpl2,
+        PayloadFormat::Tspl2 => BackendTarget::Tspl2,
+        PayloadFormat::Sbpl => BackendTarget::Sbpl,
+        PayloadFormat::Dpl => BackendTarget::Dpl,
+        PayloadFormat::Pdf => BackendTarget::PdfA2b,
+    }
+}
+
 /// Extracts [`TemplateSchemaResponse`] from a template record and its active [`LabelDocument`].
 #[must_use]
 pub(crate) fn extract_template_schema(
@@ -338,16 +349,10 @@ pub(crate) fn compile_label_stream(
         prepare_label(doc, &eval_ctx, head_profile, &resolver).map_err(|err| {
             EdgeError::BadRequest(format!("thermal layout preparation failed: {err}"))
         })?;
-    let target = match format {
-        PayloadFormat::Zpl2 => BackendTarget::Zpl2,
-        PayloadFormat::Tspl2 => BackendTarget::Tspl2,
-        PayloadFormat::Sbpl => BackendTarget::Sbpl,
-        PayloadFormat::Dpl => BackendTarget::Dpl,
-        PayloadFormat::Pdf => BackendTarget::PdfA2b,
-    };
-    let compiled = compile_with_warnings(&quantized_pages, target, job_config).map_err(|err| {
-        EdgeError::BadRequest(format!("thermal backend compilation failed: {err}"))
-    })?;
+    let compiled = compile_with_warnings(&quantized_pages, backend_target(format), job_config)
+        .map_err(|err| {
+            EdgeError::BadRequest(format!("thermal backend compilation failed: {err}"))
+        })?;
     for warning in &compiled.warnings {
         tracing::warn!(%warning, "backend compiled the label with a warning");
     }

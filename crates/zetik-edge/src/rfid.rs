@@ -23,7 +23,7 @@ use zetik_spool::{LabelUnit, PayloadFormat, RfidReadBack};
 use crate::cbor::CborValue;
 use crate::error::EdgeError;
 use crate::models::PrinterRfidCalibration;
-use crate::render_pipeline::{build_eval_context, compile_label_stream};
+use crate::render_pipeline::{backend_target, build_eval_context, compile_label_stream};
 use crate::rfid_lock::RfidLockSecret;
 use crate::sscc::SsccAllocateRequest;
 use crate::store::EdgeStore;
@@ -235,15 +235,16 @@ impl RfidPrintJob {
         let Some(config) = doc.rfid.as_ref() else {
             return Ok(None);
         };
-        if has_raw_payload || format == PayloadFormat::Pdf {
+        let target = backend_target(format);
+        if has_raw_payload || !target.encodes_rfid() {
             return Ok(None);
         }
-        if config.verify_after_write && format != PayloadFormat::Zpl2 {
+        if config.verify_after_write && !target.supports_rfid_read_back() {
             return Err(EdgeError::BadRequest(format!(
                 "rfid.verify_after_write is only supported on ZPL2, not {format:?}"
             )));
         }
-        if config.lock_epc && format != PayloadFormat::Zpl2 {
+        if config.lock_epc && !target.supports_rfid_lock() {
             return Err(EdgeError::BadRequest(format!(
                 "rfid.lock_epc is only supported on ZPL2, not {format:?}"
             )));
@@ -455,8 +456,8 @@ impl RfidPrintJob {
     /// Read-back is mandatory wherever the printer language can report it:
     /// every ZPL2 tag is verified, whatever `verify_after_write` says. The
     /// other thermal languages rely on the printer's own retry and VOID.
-    pub(crate) fn verifies(&self) -> bool {
-        self.format == PayloadFormat::Zpl2
+    pub(crate) const fn verifies(&self) -> bool {
+        backend_target(self.format).supports_rfid_read_back()
     }
 }
 

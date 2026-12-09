@@ -28,6 +28,7 @@ const DPI_OPTIONS: readonly SupportedDpi[] = [203, 300, 600];
 const RFID_WARNING_KEYS = {
   pdf_ignored: "exportRfidPdfIgnored",
   verify_unsupported: "exportRfidVerifyUnsupported",
+  lock_unsupported: "exportRfidLockUnsupported",
 } as const satisfies Record<RfidTargetWarning, string>;
 
 export interface ExportDialogProps {

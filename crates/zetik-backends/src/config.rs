@@ -1,6 +1,6 @@
 //! Target backend selection, print job configuration, and multi-up sheet layout types.
 
-// Rust guideline compliant 2026-10-09
+// Rust guideline compliant 2026-12-09
 
 use std::str::FromStr;
 
@@ -58,6 +58,29 @@ impl BackendTarget {
             Self::Dpl => "dpl",
             Self::PdfA2b => "pdf_a2b",
         }
+    }
+
+    /// Whether this target drives an RFID encoder that writes the EPC.
+    ///
+    /// PDF/A-2b has no encoder, so its RFID job is ignored.
+    #[must_use]
+    pub const fn encodes_rfid(self) -> bool {
+        !matches!(self, Self::PdfA2b)
+    }
+
+    /// Whether this target can read a tag back after writing it.
+    ///
+    /// Only ZPL II reports the written EPC and TID (`^HV`). TSPL2, SBPL and
+    /// DPL rely on the printer's own retry and VOID.
+    #[must_use]
+    pub const fn supports_rfid_read_back(self) -> bool {
+        matches!(self, Self::Zpl2)
+    }
+
+    /// Whether this target can lock the EPC bank behind an access password.
+    #[must_use]
+    pub const fn supports_rfid_lock(self) -> bool {
+        matches!(self, Self::Zpl2)
     }
 }
 

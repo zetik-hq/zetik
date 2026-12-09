@@ -3,7 +3,7 @@
 //! `zetik-backends` compiles quantized [`zetik_render::QuantizedLabel`] plans into
 //! driverless native printer streams parameterized by [`PrintJobConfig`].
 
-// Rust guideline compliant 2026-10-09
+// Rust guideline compliant 2026-12-09
 
 mod common;
 mod config;
@@ -80,23 +80,18 @@ pub fn compile_with_warnings(
 
     let mut warnings = Vec::new();
     if let Some(rfid) = &config.rfid {
-        match target {
-            BackendTarget::Tspl2 | BackendTarget::Sbpl | BackendTarget::Dpl if rfid.read_back => {
-                return Err(BackendError::UnsupportedFeature {
-                    target,
-                    feature: "rfid read-after-write verification",
-                });
-            }
-            BackendTarget::Tspl2 | BackendTarget::Sbpl | BackendTarget::Dpl
-                if rfid.access_password.is_some() =>
-            {
-                return Err(BackendError::UnsupportedFeature {
-                    target,
-                    feature: "rfid EPC lock",
-                });
-            }
-            BackendTarget::PdfA2b => warnings.push(BackendWarning::RfidIgnored { target }),
-            _ => {}
+        if !target.encodes_rfid() {
+            warnings.push(BackendWarning::RfidIgnored { target });
+        } else if rfid.read_back && !target.supports_rfid_read_back() {
+            return Err(BackendError::UnsupportedFeature {
+                target,
+                feature: "rfid read-after-write verification",
+            });
+        } else if rfid.access_password.is_some() && !target.supports_rfid_lock() {
+            return Err(BackendError::UnsupportedFeature {
+                target,
+                feature: "rfid EPC lock",
+            });
         }
     }
 

@@ -30,7 +30,20 @@ describe("rfidTargetWarnings", () => {
     }
   });
 
-  it("reports nothing for ZPL II, which verifies natively", () => {
-    expect(rfidTargetWarnings({ ...SSCC, verify_after_write: true }, "zpl2")).toEqual([]);
+  it("warns that TSPL2, SBPL and DPL cannot lock the EPC", () => {
+    const locked = { ...SSCC, lock_epc: true };
+    for (const target of ["tspl2", "sbpl", "dpl"] as const) {
+      expect(rfidTargetWarnings(locked, target)).toEqual(["lock_unsupported"]);
+      expect(rfidTargetWarnings({ ...locked, verify_after_write: true }, target)).toEqual([
+        "verify_unsupported",
+        "lock_unsupported",
+      ]);
+    }
+  });
+
+  it("reports nothing for ZPL II, which verifies and locks natively", () => {
+    expect(
+      rfidTargetWarnings({ ...SSCC, verify_after_write: true, lock_epc: true }, "zpl2"),
+    ).toEqual([]);
   });
 });

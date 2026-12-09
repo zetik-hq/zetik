@@ -2,7 +2,7 @@
 
 #![expect(clippy::expect_used, reason = "integration tests assert via expect")]
 
-// Rust guideline compliant 2026-10-09
+// Rust guideline compliant 2026-12-09
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -263,6 +263,26 @@ fn rfid_on_thermal_targets_reports_no_warning() {
                 .expect("write-only RFID");
         assert_eq!(stream.warnings, [] as [BackendWarning; 0], "{target:?}");
     }
+}
+
+#[test]
+fn only_zpl_reads_back_and_locks_and_only_pdf_skips_the_encoder() {
+    let capabilities = |target: BackendTarget| {
+        (
+            target.encodes_rfid(),
+            target.supports_rfid_read_back(),
+            target.supports_rfid_lock(),
+        )
+    };
+    assert_eq!(capabilities(BackendTarget::Zpl2), (true, true, true));
+    for target in [
+        BackendTarget::Tspl2,
+        BackendTarget::Sbpl,
+        BackendTarget::Dpl,
+    ] {
+        assert_eq!(capabilities(target), (true, false, false), "{target:?}");
+    }
+    assert_eq!(capabilities(BackendTarget::PdfA2b), (false, false, false));
 }
 
 #[test]
