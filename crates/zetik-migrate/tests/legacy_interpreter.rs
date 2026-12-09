@@ -220,6 +220,39 @@ fn stream_without_size_or_elements_is_rejected() {
 }
 
 #[test]
+fn label_over_the_raster_area_bound_is_refused_with_a_typed_error() {
+    // Each side is a legal `^PW`/`^LL` value; together they would need 128 MB of raster.
+    let result = interpret(
+        &parse_zpl(b"^XA^PW32000^LL32000^FO5,4^GB10,6,6^FS^XZ"),
+        ThermalHeadProfile::Dpi203,
+    );
+
+    assert_eq!(
+        result,
+        Err(MigrateError::RasterAreaOutOfRange {
+            width_dots: 32_000,
+            height_dots: 32_000,
+            max_area_dots: 64_000_000,
+        })
+    );
+}
+
+#[test]
+fn text_too_tall_for_the_raster_budget_is_skipped_and_reported() {
+    let render = run("^XA^PW400^LL300^FO5,4^GB10,6,3^FS^FO0,0^A0N,32000,32000^FDW^FS^XZ");
+
+    assert_eq!(kinds(&render), vec![ElementKind::Box]);
+    assert!(render.incomplete);
+    assert_eq!(render.skipped.len(), 1);
+    assert_eq!(render.skipped[0].name, "^FD");
+    assert_eq!(render.skipped[0].reason, SkipReason::UnsupportedParameters);
+    assert_eq!(
+        render.skipped[0].detail,
+        "the label holds more raster data than the import accepts"
+    );
+}
+
+#[test]
 fn same_bytes_always_give_the_same_reference_raster() {
     let zpl = "^XA^PW300^LL120^FO10,10^A0N,30,30^FDLot 42^FS^FO10,50^GB200,3,3^FS\
                ^BY2^FO20,60^BCN,40,N,N,N^FDAb-1^FS^XZ";

@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 use zetik_render::{Bitmap1Bit, DotRect, ThermalHeadProfile, encode_code128_raw};
 
 use crate::field::{
-    Binding, Element, ElementKind, MAX_DOTS, Resolved, Shape, SkipReason, SkippedCommand, in_range,
-    rect_kind, shape_text,
+    Binding, Element, ElementKind, MAX_DOTS, MAX_RASTER_AREA_DOTS, Resolved, Shape, SkipReason,
+    SkippedCommand, in_range, rect_kind, shape_text,
 };
 use crate::language::LegacyLanguage;
 use crate::parser::{LegacyCommand, LegacyStream, SupportLevel, matrix_level};
@@ -349,6 +349,8 @@ struct Resolver<'a> {
     width_dots: Option<i64>,
     height_dots: Option<i64>,
     reference: (i64, i64),
+    /// Glyph dots this label may still hold.
+    raster_budget_dots: i64,
     elements: Vec<Element>,
     skipped: Vec<SkippedCommand>,
 }
@@ -372,6 +374,7 @@ pub(crate) fn resolve_tspl(
         width_dots: None,
         height_dots: None,
         reference: (0, 0),
+        raster_budget_dots: MAX_RASTER_AREA_DOTS,
         elements: Vec::new(),
         skipped: Vec::new(),
     };
@@ -574,8 +577,8 @@ impl Resolver<'_> {
         if text.is_empty() {
             return Ok(());
         }
-        let (glyphs, advance_dots) = shape_text(text, height, self.profile)
-            .ok_or("the text holds a character the substitute font cannot draw")?;
+        let (glyphs, advance_dots) =
+            shape_text(text, height, self.profile, &mut self.raster_budget_dots)?;
         self.elements.push(Element {
             kind: ElementKind::Text,
             reverse: false,

@@ -23,6 +23,16 @@ pub enum MigrateError {
         /// Largest accepted dimension in dots.
         max_dots: i64,
     },
+    /// The label covers more dots than a raster may hold.
+    #[error("label size {width_dots} x {height_dots} dots covers more than {max_area_dots} dots")]
+    RasterAreaOutOfRange {
+        /// Label width in dots.
+        width_dots: i64,
+        /// Label height in dots.
+        height_dots: i64,
+        /// Largest accepted label area in dots.
+        max_area_dots: i64,
+    },
     /// The reference raster could not be allocated or drawn.
     #[error("reference raster could not be drawn: {reason}")]
     Raster {

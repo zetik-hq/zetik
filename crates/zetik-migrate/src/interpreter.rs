@@ -85,6 +85,7 @@ pub struct ReferenceRender {
 ///
 /// Returns [`MigrateError::EmptyLabel`] when the stream declares no size and draws
 /// nothing, [`MigrateError::LabelSizeOutOfRange`] when a dimension exceeds 32 000 dots,
+/// [`MigrateError::RasterAreaOutOfRange`] when the label covers more than 64 000 000 dots,
 /// and [`MigrateError::Raster`] when the raster cannot be allocated.
 pub fn interpret(
     stream: &LegacyStream,

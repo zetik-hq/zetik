@@ -23,6 +23,17 @@ use crate::parser::{LegacyCommand, LegacyStream, SupportLevel};
 
 /// Largest label dimension and field coordinate accepted, in dots (the ZPL `^LL` limit).
 pub(crate) const MAX_DOTS: i64 = 32_000;
+/// Largest label area, and largest total of glyph and graphic dots in one label.
+///
+/// A raster holds one bit per dot, so this is 8 MB: a 8 x 13 inch label at 600 dpi
+/// fits, while two legal `^PW`/`^LL` values can no longer ask for a 128 MB raster.
+pub(crate) const MAX_RASTER_AREA_DOTS: i64 = 64_000_000;
+/// Skip detail of an element that does not fit the raster budget of its label.
+pub(crate) const RASTER_BUDGET_DETAIL: &str =
+    "the label holds more raster data than the import accepts";
+/// Skip detail of a text the substitute font cannot draw.
+pub(crate) const UNDRAWABLE_TEXT_DETAIL: &str =
+    "the text holds a character the substitute font cannot draw";
 /// Substitute for the printer's scalable font 0: the embedded narrow sans face.
 pub(crate) const TEXT_FAMILY: EmbeddedFontFamily = EmbeddedFontFamily::LiberationSansNarrow;
 /// Ascender of the substitute face in font units (`hhea.ascender`).
@@ -272,6 +283,14 @@ impl Resolved {
                 max_dots: MAX_DOTS,
             });
         }
+        // Both sides are at most `MAX_DOTS`, so the product cannot overflow.
+        if width_dots * height_dots > MAX_RASTER_AREA_DOTS {
+            return Err(MigrateError::RasterAreaOutOfRange {
+                width_dots,
+                height_dots,
+                max_area_dots: MAX_RASTER_AREA_DOTS,
+            });
+        }
         Ok(LabelSize {
             width_dots,
             height_dots,
@@ -402,6 +421,8 @@ struct Resolver<'a> {
     orphan_poison: bool,
     /// Graphics downloaded by `~DG`, by normalized object name.
     graphics: BTreeMap<String, Bitmap1Bit>,
+    /// Glyph and graphic dots this label may still hold.
+    raster_budget_dots: i64,
     elements: Vec<Element>,
     skipped: Vec<SkippedCommand>,
 }
@@ -440,6 +461,7 @@ pub(crate) fn resolve_observed(
         field: None,
         orphan_poison: false,
         graphics: BTreeMap::new(),
+        raster_budget_dots: MAX_RASTER_AREA_DOTS,
         elements: Vec::new(),
         skipped: Vec::new(),
     };
@@ -794,7 +816,7 @@ impl<'a> Resolver<'a> {
             );
             return;
         }
-        match decode_graphic(data, total, per_row) {
+        match decode_graphic(data, total, per_row, &mut self.raster_budget_dots) {
             Ok(bitmap) => self.field().content = Some(Content::Graphic { cmd, bitmap }),
             Err(detail) => self.reject(cmd, &detail),
         }
@@ -805,7 +827,7 @@ impl<'a> Resolver<'a> {
         let mut parts = cmd.params.splitn(4, ',');
         let mut next = || parts.next().map(str::trim).unwrap_or_default();
         let (name, total, per_row, data) = (next(), next(), next(), next());
-        match decode_graphic(data, total, per_row) {
+        match decode_graphic(data, total, per_row, &mut self.raster_budget_dots) {
             Ok(bitmap) => {
                 self.graphics.insert(graphic_name(name), bitmap);
             }
@@ -822,10 +844,19 @@ impl<'a> Resolver<'a> {
             return;
         }
         let name = graphic_name(parts.first().copied().unwrap_or_default());
-        match self.graphics.get(&name).cloned() {
-            Some(bitmap) => self.field().content = Some(Content::Graphic { cmd, bitmap }),
-            None => self.reject(cmd, "the graphic is not downloaded in this stream"),
+        let Some(stored) = self.graphics.get(&name) else {
+            self.reject(cmd, "the graphic is not downloaded in this stream");
+            return;
+        };
+        // Each recall holds its own copy of the graphic.
+        let area = i64::from(stored.width_dots()) * i64::from(stored.height_dots());
+        if area > self.raster_budget_dots {
+            self.reject(cmd, RASTER_BUDGET_DETAIL);
+            return;
         }
+        self.raster_budget_dots -= area;
+        let bitmap = stored.clone();
+        self.field().content = Some(Content::Graphic { cmd, bitmap });
     }
 
     fn close_field(&mut self) {
@@ -1057,13 +1088,13 @@ impl<'a> Resolver<'a> {
             );
             return;
         }
-        let Some((glyphs, advance_dots)) = shape_text(text, height, self.profile) else {
-            self.skip(
-                data,
-                SkipReason::UnsupportedParameters,
-                "the text holds a character the substitute font cannot draw",
-            );
-            return;
+        let shaped = shape_text(text, height, self.profile, &mut self.raster_budget_dots);
+        let (glyphs, advance_dots) = match shaped {
+            Ok(shaped) => shaped,
+            Err(detail) => {
+                self.skip(data, SkipReason::UnsupportedParameters, detail);
+                return;
+            }
         };
         self.elements.push(Element {
             kind: ElementKind::Text,
@@ -1084,7 +1115,15 @@ impl<'a> Resolver<'a> {
 }
 
 /// Decodes `^GF`/`~DG` ASCII hexadecimal data into a bitmap `bytes per row * 8` dots wide.
-fn decode_graphic(data: &str, total: &str, per_row: &str) -> Result<Bitmap1Bit, String> {
+///
+/// The graphic is charged to `budget_dots`; one that does not fit is refused before
+/// its data is decoded.
+fn decode_graphic(
+    data: &str,
+    total: &str,
+    per_row: &str,
+    budget_dots: &mut i64,
+) -> Result<Bitmap1Bit, String> {
     let invalid = || "invalid graphic size".to_owned();
     let total: usize = total.parse().map_err(|_| invalid())?;
     let per_row: usize = per_row.parse().map_err(|_| invalid())?;
@@ -1097,6 +1136,11 @@ fn decode_graphic(data: &str, total: &str, per_row: &str) -> Result<Bitmap1Bit, 
     if i64::from(width) > MAX_DOTS || i64::from(height) > MAX_DOTS {
         return Err("graphic size out of range".to_owned());
     }
+    let area = i64::from(width) * i64::from(height);
+    if area > *budget_dots {
+        return Err(RASTER_BUDGET_DETAIL.to_owned());
+    }
+    *budget_dots -= area;
     let bytes = decode_zpl_gfa(data, per_row, rows).map_err(|err| err.to_string())?;
     let mut bitmap = Bitmap1Bit::new(width, height).map_err(|err| err.to_string())?;
     for (row, line) in (0_i64..).zip(bytes.chunks_exact(per_row)) {
@@ -1136,23 +1180,39 @@ pub(crate) fn rect_kind(width: i64, height: i64, thickness: i64, reverse: bool) 
 
 /// Rasterizes one line of text and returns its glyphs and total advance in dots.
 ///
-/// Returns `None` when a character is a control character or cannot be rasterized.
+/// Each glyph is charged to `budget_dots`. Before a glyph is rasterized, twice the
+/// square of the font height must fit the budget: no glyph of the substitute face
+/// covers more, so a glyph the budget cannot hold is never allocated.
+///
+/// # Errors
+///
+/// Returns the skip detail: a character is a control character or cannot be
+/// rasterized, or the glyphs do not fit the budget.
 pub(crate) fn shape_text(
     text: &str,
     height_dots: i64,
     profile: ThermalHeadProfile,
-) -> Option<(Vec<PlacedGlyph>, i64)> {
-    let font_size_um = dots_to_um(height_dots, profile).ok()?;
+    budget_dots: &mut i64,
+) -> Result<(Vec<PlacedGlyph>, i64), &'static str> {
+    let font_size_um = dots_to_um(height_dots, profile).map_err(|_| UNDRAWABLE_TEXT_DETAIL)?;
     let baseline = text_ascender_dots(font_size_um, profile);
+    let glyph_bound = height_dots
+        .checked_mul(height_dots)
+        .and_then(|square| square.checked_mul(2))
+        .ok_or(RASTER_BUDGET_DETAIL)?;
     let mut glyphs = Vec::new();
     let mut pen_x = 0_i64;
     for ch in text.chars() {
         if ch.is_control() || ch == char::REPLACEMENT_CHARACTER {
-            return None;
+            return Err(UNDRAWABLE_TEXT_DETAIL);
         }
-        let glyph =
-            rasterize_glyph(TEXT_FAMILY, FontWeight::Regular, ch, font_size_um, profile).ok()?;
+        if glyph_bound > *budget_dots {
+            return Err(RASTER_BUDGET_DETAIL);
+        }
+        let glyph = rasterize_glyph(TEXT_FAMILY, FontWeight::Regular, ch, font_size_um, profile)
+            .map_err(|_| UNDRAWABLE_TEXT_DETAIL)?;
         if let Some(bitmap) = glyph.bitmap {
+            *budget_dots -= i64::from(bitmap.width_dots()) * i64::from(bitmap.height_dots());
             glyphs.push(PlacedGlyph {
                 dx: pen_x + glyph.bearing_x_dots,
                 dy: baseline + glyph.offset_y_dots,
@@ -1161,7 +1221,7 @@ pub(crate) fn shape_text(
         }
         pen_x += glyph.advance_dots;
     }
-    Some((glyphs, pen_x))
+    Ok((glyphs, pen_x))
 }
 
 /// Tells whether `modules` encodes `text` in Code 128 subset B without any subset switch.

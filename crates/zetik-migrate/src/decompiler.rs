@@ -245,6 +245,7 @@ pub struct Import {
 ///
 /// Returns [`MigrateError::EmptyLabel`] when the stream declares no size and draws
 /// nothing, [`MigrateError::LabelSizeOutOfRange`] when a dimension exceeds 32 000 dots,
+/// [`MigrateError::RasterAreaOutOfRange`] when the label covers more than 64 000 000 dots,
 /// and [`MigrateError::CoordinateOverflow`] when a coordinate does not fit micrometers.
 /// In strict mode, returns [`MigrateError::UnknownCommand`] for the first command outside
 /// the support matrix.
