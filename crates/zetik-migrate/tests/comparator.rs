@@ -412,6 +412,57 @@ fn element_missing_on_one_side_is_not_equivalent() {
 }
 
 #[test]
+fn ink_outside_every_element_is_not_equivalent() {
+    // Both sides list the same box and draw it alike. One side also has a 3 x 3 blot
+    // that no element accounts for, far from the box.
+    let rect = DotRect::new(20, 10, 30, 12);
+    let blot = DotRect::new(90, 40, 3, 3);
+    let elements = [element(ElementKind::Box, rect)];
+    let (clean, blotted) = (filled(&[rect]), filled(&[rect, blot]));
+    for (legacy, zetik) in [(&clean, &blotted), (&blotted, &clean)] {
+        let verdict = compare(
+            &side(legacy, &elements),
+            &side(zetik, &elements),
+            &Tolerances::default(),
+        );
+        assert_eq!(verdict.outcome, Equivalence::NotEquivalent);
+        assert_eq!(verdict.stray_dots_outside_elements, 9);
+        assert!(verdict.layers[0].passed, "the box itself matches");
+    }
+}
+
+#[test]
+fn ink_outside_every_element_passes_when_both_sides_have_it_within_the_tolerance() {
+    let rect = DotRect::new(20, 10, 30, 12);
+    let elements = [element(ElementKind::Box, rect)];
+    let legacy = filled(&[rect, DotRect::new(90, 40, 3, 3)]);
+    for (shift, expected) in [
+        (1, Equivalence::Equivalent),
+        (2, Equivalence::NotEquivalent),
+    ] {
+        let zetik = filled(&[rect, DotRect::new(90 + shift, 40, 3, 3)]);
+        let verdict = compare(
+            &side(&legacy, &elements),
+            &side(&zetik, &elements),
+            &Tolerances::default(),
+        );
+        assert_eq!(verdict.outcome, expected, "shift {shift}");
+    }
+}
+
+#[test]
+fn ink_without_any_element_is_compared() {
+    let blot = filled(&[DotRect::new(5, 5, 4, 4)]);
+    let verdict = compare(
+        &side(&blot, &[]),
+        &side(&blank(), &[]),
+        &Tolerances::default(),
+    );
+    assert_eq!(verdict.outcome, Equivalence::NotEquivalent);
+    assert_eq!(verdict.stray_dots_outside_elements, 16);
+}
+
+#[test]
 fn rasters_of_different_sizes_are_not_equivalent() {
     let legacy_raster = blank();
     let zetik_raster = Bitmap1Bit::new(WIDTH + 1, HEIGHT).expect("raster allocates");

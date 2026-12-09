@@ -15,10 +15,14 @@
 //! Dots that belong to a text or a barcode are left out of the dot rule of the shapes
 //! around them: they are judged by their own layer.
 //!
+//! Ink that lies outside every element of both sides is compared too, by the dot rule
+//! over the whole raster. One such dot without a counterpart makes the label not
+//! equivalent ([`EquivalenceVerdict::stray_dots_outside_elements`]).
+//!
 //! An element one side draws from a raster copy ([`DrawnElement::rasterized`], set for a
 //! raster fallback) is judged by the dot rule whatever its kind, and masks nothing.
 
-// Rust guideline compliant 2026-10-09
+// Rust guideline compliant 2026-12-09
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -152,6 +156,10 @@ pub struct EquivalenceVerdict {
     pub tolerances: Tolerances,
     /// `false` when the two rasters do not have the same size in dots.
     pub label_size_matches: bool,
+    /// Count of black dots outside every element that the other raster does not have
+    /// within [`Tolerances::shape_dots`], both directions added. Zero when none.
+    #[serde(default)]
+    pub stray_dots_outside_elements: u64,
     /// Result per layer: legacy elements in drawing order, then Zetik elements that have
     /// no legacy counterpart.
     pub layers: Vec<LayerResult>,
@@ -161,8 +169,9 @@ pub struct EquivalenceVerdict {
 ///
 /// The outcome is [`Equivalence::Incomplete`] as soon as one side is incomplete, whatever
 /// the layers say. Otherwise it is [`Equivalence::Equivalent`] when the rasters have the
-/// same size and every layer passes, and [`Equivalence::NotEquivalent`] in every other
-/// case. An element present on one side only fails.
+/// same size, every layer passes and the ink outside every element matches, and
+/// [`Equivalence::NotEquivalent`] in every other case. An element present on one side
+/// only fails.
 ///
 /// # Examples
 ///
@@ -203,9 +212,13 @@ pub fn compare(
         .map(|element| (element.offset, element))
         .collect();
 
+    // Rectangles a layer answers for: the dots outside all of them belong to no element.
+    let mut claimed = masked.clone();
     let mut layers = Vec::with_capacity(legacy.elements.len());
     for element in legacy.elements {
-        let detail = match unpaired.remove(&element.offset) {
+        let other = unpaired.remove(&element.offset);
+        claimed.push(other.map_or(element.bounds, |other| union(element.bounds, other.bounds)));
+        let detail = match other {
             Some(other) => {
                 let pair = Pair {
                     legacy: element,
@@ -220,15 +233,24 @@ pub fn compare(
     }
     // Remaining Zetik elements, in source order.
     for element in unpaired.into_values() {
+        claimed.push(element.bounds);
         let detail = "the legacy stream draws no element at this position".to_owned();
         layers.push(layer_result(element, rule(element), Some(detail)));
     }
+    claimed.retain(|rect| !is_empty(*rect));
 
+    let reach = i64::from(tolerances.shape_dots);
+    let stray_dots_outside_elements =
+        stray_dots_outside(legacy.raster, zetik.raster, reach, &claimed)
+            + stray_dots_outside(zetik.raster, legacy.raster, reach, &claimed);
     let label_size_matches = legacy.raster.width_dots() == zetik.raster.width_dots()
         && legacy.raster.height_dots() == zetik.raster.height_dots();
     let outcome = if legacy.incomplete || zetik.incomplete {
         Equivalence::Incomplete
-    } else if label_size_matches && layers.iter().all(|layer| layer.passed) {
+    } else if label_size_matches
+        && stray_dots_outside_elements == 0
+        && layers.iter().all(|layer| layer.passed)
+    {
         Equivalence::Equivalent
     } else {
         Equivalence::NotEquivalent
@@ -237,6 +259,7 @@ pub fn compare(
         outcome,
         tolerances: *tolerances,
         label_size_matches,
+        stray_dots_outside_elements,
         layers,
     }
 }
@@ -398,6 +421,35 @@ pub(crate) fn union(a: DotRect, b: DotRect) -> DotRect {
 
 fn covers(rect: DotRect, x: i64, y: i64) -> bool {
     x >= rect.x && x < rect.right() && y >= rect.y && y < rect.bottom()
+}
+
+/// Counts the black dots of `from` outside every `claimed` rectangle that have no black
+/// dot of `to` within `reach` dots horizontally and vertically.
+fn stray_dots_outside(from: &Bitmap1Bit, to: &Bitmap1Bit, reach: i64, claimed: &[DotRect]) -> u64 {
+    let stride = from.row_stride_bytes();
+    if stride == 0 {
+        return 0;
+    }
+    let width = i64::from(from.width_dots());
+    let mut stray = 0_u64;
+    for (y, row) in (0_i64..).zip(from.as_bytes().chunks(stride)) {
+        // Most of a label is blank: only the bytes that hold ink are looked at dot by dot.
+        for (first_x, _) in (0_i64..)
+            .step_by(8)
+            .zip(row)
+            .filter(|&(_, &byte)| byte != 0)
+        {
+            for x in first_x..(first_x + 8).min(width) {
+                if !from.get_dot(x, y) || claimed.iter().any(|rect| covers(*rect, x, y)) {
+                    continue;
+                }
+                let matched = (y - reach..=y + reach)
+                    .any(|ny| (x - reach..=x + reach).any(|nx| to.get_dot(nx, ny)));
+                stray += u64::from(!matched);
+            }
+        }
+    }
+    stray
 }
 
 /// Counts the black dots of `from` inside `region` that have no black dot of `to` within
