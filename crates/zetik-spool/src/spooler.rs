@@ -1,6 +1,6 @@
 //! High-availability bounded-window thermal printer pool spooler.
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -210,7 +210,10 @@ impl SpoolerConfig {
 }
 
 /// Single label unit submitted to a [`PrinterPoolSpooler`] burst.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Debug` prints the payload length only: an RFID payload can carry a tag
+/// access password, which must never reach logs.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LabelUnit {
     /// Monotonic sequence number within the print burst.
     pub sequence: u64,
@@ -228,6 +231,19 @@ pub struct LabelUnit {
     /// [`BurstReport::rfid_read_backs`].
     #[serde(default)]
     pub rfid_read_back: bool,
+}
+
+impl std::fmt::Debug for LabelUnit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LabelUnit")
+            .field("sequence", &self.sequence)
+            .field("format", &self.format)
+            .field("payload_len", &self.payload.len())
+            .field("height_um", &self.height_um)
+            .field("gap_um", &self.gap_um)
+            .field("rfid_read_back", &self.rfid_read_back)
+            .finish()
+    }
 }
 
 /// EPC and TID that a printer read back from an encoded UHF tag.

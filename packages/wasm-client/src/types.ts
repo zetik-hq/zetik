@@ -42,6 +42,11 @@ export interface RfidSpec {
   void_pattern_on_fail?: boolean;
   /** EPC filter value, 0 to 7. A non-zero value requires `ir_version` "1.1". */
   filter_value?: number;
+  /**
+   * Locks the EPC bank behind a per-tag access password derived on the edge. `true` requires
+   * `ir_version` "1.1"; the edge refuses to print it without an RFID lock key.
+   */
+  lock_epc?: boolean;
 }
 
 /**

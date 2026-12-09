@@ -27,8 +27,8 @@ pub use config::{
 pub use error::BackendError;
 #[doc(inline)]
 pub use rfid::{
-    DEFAULT_RFID_MAX_ATTEMPTS, MAX_RFID_ATTEMPTS, MAX_RFID_WRITE_POWER, RfidEncodeJob,
-    is_valid_encode_position,
+    DEFAULT_RFID_MAX_ATTEMPTS, MAX_RFID_ATTEMPTS, MAX_RFID_WRITE_POWER, RfidAccessPassword,
+    RfidEncodeJob, is_valid_encode_position,
 };
 #[doc(inline)]
 pub use warning::{BackendWarning, CompiledStream};
@@ -59,9 +59,11 @@ pub fn compile(
 /// Compiles quantized labels and reports the parts of the job `target` ignored.
 ///
 /// RFID support depends on the target:
-/// - ZPL II writes the EPC, retries natively, strikes VOID and can read the tag back.
+/// - ZPL II writes the EPC, retries natively, strikes VOID, can read the tag back
+///   and can lock the EPC bank behind an access password.
 /// - TSPL2, SBPL and DPL write the EPC and rely on the printer's native VOID.
-///   Read-after-write verification ([`RfidEncodeJob::read_back`]) is rejected there.
+///   Read-after-write verification ([`RfidEncodeJob::read_back`]) and the EPC lock
+///   ([`RfidEncodeJob::access_password`]) are rejected there.
 /// - PDF/A-2b has no encoder: the RFID job is ignored with [`BackendWarning::RfidIgnored`].
 ///
 /// # Errors
@@ -83,6 +85,14 @@ pub fn compile_with_warnings(
                 return Err(BackendError::UnsupportedFeature {
                     target,
                     feature: "rfid read-after-write verification",
+                });
+            }
+            BackendTarget::Tspl2 | BackendTarget::Sbpl | BackendTarget::Dpl
+                if rfid.access_password.is_some() =>
+            {
+                return Err(BackendError::UnsupportedFeature {
+                    target,
+                    feature: "rfid EPC lock",
                 });
             }
             BackendTarget::PdfA2b => warnings.push(BackendWarning::RfidIgnored { target }),

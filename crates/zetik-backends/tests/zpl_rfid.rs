@@ -6,7 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use zetik_backends::{BackendError, BackendTarget, PrintJobConfig, RfidEncodeJob, compile};
+use zetik_backends::{
+    BackendError, BackendTarget, PrintJobConfig, RfidAccessPassword, RfidEncodeJob, compile,
+};
 use zetik_expr::EvalContext;
 use zetik_ir::{Canvas, DocumentId, IrVersion, LabelDocument, MediaType, Orientation};
 use zetik_render::{EmptyAssetResolver, QuantizedLabel, ThermalHeadProfile, prepare_label};
@@ -19,6 +21,7 @@ const SSCC96_GOLDEN: &str = include_str!("golden/rfid/sscc96_zpl2.zpl");
 
 const fn assert_send_sync<T: Send + Sync>() {}
 const _: () = assert_send_sync::<RfidEncodeJob>();
+const _: () = assert_send_sync::<RfidAccessPassword>();
 
 fn blank_label() -> Vec<QuantizedLabel> {
     let doc = LabelDocument {
@@ -190,6 +193,93 @@ fn rfid_job_rejects_multiple_copies_of_one_epc() {
     let err = compile(&blank_label(), BackendTarget::Zpl2, &config)
         .expect_err("copies > 1 would write one serial to several tags");
     assert!(matches!(err, BackendError::InvalidJobConfig { .. }));
+}
+
+/// Fixture access password; real ones are derived per tag on the edge.
+const FIXTURE_ACCESS_PASSWORD: u32 = 0x1A2B_3C4D;
+
+fn locked_job() -> RfidEncodeJob {
+    RfidEncodeJob {
+        access_password: RfidAccessPassword::new(FIXTURE_ACCESS_PASSWORD),
+        ..RfidEncodeJob::new(SSCC96_EPC_HEX)
+    }
+}
+
+#[test]
+fn locked_job_writes_access_password_then_locks_epc_bank_after_epc_write() {
+    let bytes = compile(
+        &blank_label(),
+        BackendTarget::Zpl2,
+        &rfid_config(locked_job()),
+    )
+    .expect("compile");
+    let zpl = String::from_utf8(bytes).expect("ASCII ZPL");
+    let expected = "^RFW,H,,,A^FD3174257BF4499602D2000000^FS\n\
+                    ^RFW,H,P^FD1A2B3C4D,00000000^FS\n\
+                    ^RLM,L,L,L,U^FS\n";
+    assert!(
+        zpl.contains(expected),
+        "expected EPC write, password write and lock in order: {zpl}"
+    );
+}
+
+#[test]
+fn unlocked_job_never_writes_passwords_or_locks() {
+    let bytes = compile(
+        &blank_label(),
+        BackendTarget::Zpl2,
+        &rfid_config(RfidEncodeJob::new(SSCC96_EPC_HEX)),
+    )
+    .expect("compile");
+    let zpl = String::from_utf8(bytes).expect("ASCII ZPL");
+    assert!(
+        !zpl.contains("^RFW,H,P"),
+        "no password write expected: {zpl}"
+    );
+    assert!(!zpl.contains("^RLM"), "no lock expected: {zpl}");
+}
+
+#[test]
+fn zero_access_password_is_rejected_because_it_cannot_lock() {
+    assert_eq!(RfidAccessPassword::new(0), None);
+}
+
+#[test]
+fn access_password_never_appears_in_debug_or_json() {
+    let job = locked_job();
+    let debug = format!("{job:?}");
+    let json = serde_json::to_string(&job).expect("serialize job");
+    for rendered in [&debug, &json] {
+        assert!(
+            !rendered.to_ascii_uppercase().contains("1A2B3C4D"),
+            "hex leak: {rendered}"
+        );
+        assert!(
+            !rendered.contains(&FIXTURE_ACCESS_PASSWORD.to_string()),
+            "decimal leak: {rendered}"
+        );
+    }
+    assert!(
+        debug.contains("REDACTED"),
+        "debug must mark redaction: {debug}"
+    );
+}
+
+#[test]
+fn locked_job_is_refused_on_backends_without_an_epc_lock() {
+    let config = rfid_config(locked_job());
+    for target in [
+        BackendTarget::Tspl2,
+        BackendTarget::Sbpl,
+        BackendTarget::Dpl,
+    ] {
+        let err = compile(&blank_label(), target, &config)
+            .expect_err("an unlocked tag must not be printed silently");
+        assert!(
+            matches!(err, BackendError::UnsupportedFeature { .. }),
+            "{target:?}: {err:?}"
+        );
+    }
 }
 
 #[test]

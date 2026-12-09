@@ -57,6 +57,20 @@ pub struct RfidConfig {
         deserialize_with = "deserialize_filter_value"
     )]
     pub filter_value: u8,
+    /// Whether the edge write-locks the EPC bank with a per-tag access password (IR 1.1).
+    ///
+    /// Defaults to `false` and is omitted from canonical JSON when `false`, so
+    /// unlocked documents keep their `commit_id`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lock_epc: bool,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes the field by reference"
+)]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Highest EPC filter value (3-bit field, GS1 TDS 2.3).

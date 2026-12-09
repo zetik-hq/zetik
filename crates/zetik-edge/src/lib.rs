@@ -21,6 +21,7 @@ pub mod pairing;
 pub mod render_pipeline;
 pub mod rfid;
 mod rfid_dispatch;
+pub mod rfid_lock;
 pub mod rfid_reconcile;
 pub mod scale;
 pub mod server;
@@ -118,6 +119,8 @@ pub use render_pipeline::{
 };
 #[doc(inline)]
 pub use rfid::{MAX_CONSECUTIVE_VOIDS, RfidReadBackStatus, RfidTagRecord};
+#[doc(inline)]
+pub use rfid_lock::{RFID_LOCK_SECRET_LEN, RfidLockSecret};
 #[doc(inline)]
 pub use rfid_reconcile::{RfidDecision, RfidPendingDecision};
 #[doc(inline)]

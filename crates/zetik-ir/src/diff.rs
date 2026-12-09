@@ -480,6 +480,15 @@ fn diff_rfid(entries: &mut Vec<DiffEntry>, old: Option<&RfidConfig>, new: Option
                 &new_rfid.filter_value,
                 ToString::to_string,
             );
+            diff_field_eq(
+                entries,
+                s,
+                "rfid",
+                "lock_epc",
+                &old_rfid.lock_epc,
+                &new_rfid.lock_epc,
+                ToString::to_string,
+            );
         }
     }
 }

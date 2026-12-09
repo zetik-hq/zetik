@@ -2,6 +2,9 @@
 
 // Rust guideline compliant 2026-10-09
 
+use std::fmt;
+use std::num::NonZeroU32;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::BackendError;
@@ -47,6 +50,43 @@ pub struct RfidEncodeJob {
     /// bottom. Up to four digits follow the direction letter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encode_position: Option<String>,
+    /// Access password that locks the EPC bank after the write; `None` leaves it open.
+    ///
+    /// The password is a per-tag secret, so it is never serialized: a job that
+    /// round-trips through JSON loses it and prints an unlocked tag.
+    #[serde(skip)]
+    pub access_password: Option<RfidAccessPassword>,
+}
+
+/// Gen2 access password that write-locks the EPC bank of one tag.
+///
+/// The value is never zero: Gen2 treats `00000000` as "no password", which
+/// would make the lock ineffective. Its [`Debug`] output is redacted so the
+/// password never reaches logs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RfidAccessPassword(NonZeroU32);
+
+impl RfidAccessPassword {
+    /// Wraps a 32-bit access password, or returns `None` for zero.
+    #[must_use]
+    pub const fn new(value: u32) -> Option<Self> {
+        match NonZeroU32::new(value) {
+            Some(value) => Some(Self(value)),
+            None => None,
+        }
+    }
+
+    /// Returns the raw 32-bit password for transpilation into printer commands.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0.get()
+    }
+}
+
+impl fmt::Debug for RfidAccessPassword {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RfidAccessPassword([REDACTED])")
+    }
 }
 
 /// Highest RFID write power accepted by Zebra `^RW` (`0..=30`).
@@ -88,6 +128,7 @@ impl RfidEncodeJob {
             read_back: true,
             write_power: None,
             encode_position: None,
+            access_password: None,
         }
     }
 

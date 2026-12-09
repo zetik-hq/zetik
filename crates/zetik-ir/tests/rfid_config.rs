@@ -83,6 +83,53 @@ fn v1_0_document_rejects_filter_value() {
 }
 
 #[test]
+fn v1_1_document_accepts_lock_epc() {
+    let json = document_json(
+        "1.1",
+        r#"{"scheme": "sscc_96", "gs1_company_prefix": "0614141", "serial_expr": "sscc", "lock_epc": true}"#,
+    );
+
+    let doc = LabelDocument::from_json(&json).expect("valid IR 1.1 document");
+
+    assert_eq!(doc.rfid.map(|rfid| rfid.lock_epc), Some(true));
+}
+
+#[test]
+fn unlocked_rfid_config_keeps_its_canonical_json_and_commit_id() {
+    let json = document_json(
+        "1.1",
+        r#"{"scheme": "sscc_96", "gs1_company_prefix": "0614141", "serial_expr": "sscc"}"#,
+    );
+    let explicit_false = document_json(
+        "1.1",
+        r#"{"scheme": "sscc_96", "gs1_company_prefix": "0614141", "serial_expr": "sscc", "lock_epc": false}"#,
+    );
+
+    let doc = LabelDocument::from_json(&json).expect("valid document");
+    let doc_false = LabelDocument::from_json(&explicit_false).expect("valid document");
+
+    assert_eq!(doc.rfid.as_ref().map(|rfid| rfid.lock_epc), Some(false));
+    let canonical = doc.to_canonical_json().expect("canonical JSON");
+    assert!(!canonical.contains("lock_epc"));
+    assert_eq!(
+        canonical,
+        doc_false.to_canonical_json().expect("canonical JSON")
+    );
+}
+
+#[test]
+fn v1_0_document_rejects_lock_epc() {
+    let json = document_json(
+        "1.0",
+        r#"{"scheme": "sscc_96", "serial_expr": "sscc", "lock_epc": true}"#,
+    );
+
+    let err = LabelDocument::from_json(&json).expect_err("IR 1.0 has no lock_epc");
+
+    assert!(matches!(err, IrError::JsonDeserialization { .. }));
+}
+
+#[test]
 fn rfid_config_still_rejects_unknown_fields() {
     let json = document_json(
         "1.1",

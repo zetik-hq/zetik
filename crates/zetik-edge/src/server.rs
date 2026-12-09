@@ -72,6 +72,7 @@ use crate::render_pipeline::{
 };
 use crate::rfid::{JobLabels, RfidPrintJob, RfidTagRecord};
 use crate::rfid_dispatch::{RfidDispatchContext, RfidDispatchOutcome, dispatch_rfid_job};
+use crate::rfid_lock::RfidLockSecret;
 use crate::rfid_reconcile::RfidReconciler;
 use crate::scale::manager::ScaleManager;
 use crate::scale::{
@@ -134,6 +135,11 @@ pub struct EdgeServerConfig {
     pub webhook_tls_root_certs_der: Vec<Vec<u8>>,
     /// Optional persistent outbound Cloud tunnel configuration for Odoo.sh / Cloud mode.
     pub cloud_tunnel: Option<CloudTunnelConfig>,
+    /// Edge-local secret that derives per-tag RFID access passwords.
+    ///
+    /// Templates with `rfid.lock_epc` are refused while this is `None`.
+    /// Its `Debug` output is redacted.
+    pub rfid_lock_secret: Option<RfidLockSecret>,
 }
 
 impl Default for EdgeServerConfig {
@@ -153,6 +159,7 @@ impl Default for EdgeServerConfig {
             webhook_retry_backoff: DEFAULT_WEBHOOK_RETRY_BACKOFF,
             webhook_tls_root_certs_der: Vec::new(),
             cloud_tunnel: None,
+            rfid_lock_secret: None,
         }
     }
 }
@@ -449,6 +456,7 @@ impl EdgeServer {
             PayloadFormat::Zpl2,
             pool_dpi,
             vec![params.variables.clone(); label_count],
+            self.inner.config.rfid_lock_secret.as_ref(),
         )?;
         if let Some(job) = rfid_job {
             let job = job.with_calibration(resolve_pool_rfid_calibration(self, &params.pool_id));
@@ -2792,6 +2800,7 @@ async fn print_single_handler(
         req.format,
         pool_dpi,
         vec![req.variables.clone(); label_count],
+        server.inner.config.rfid_lock_secret.as_ref(),
     )?;
     let labels = if let Some(job) = rfid_job {
         let calibration = resolve_pool_rfid_calibration(&server, &req.pool_id);
@@ -2876,6 +2885,7 @@ async fn print_batch_handler(
             .iter()
             .map(|item| item.variables.clone())
             .collect(),
+        server.inner.config.rfid_lock_secret.as_ref(),
     )?;
     let labels = if let Some(job) = rfid_job {
         let calibration = resolve_pool_rfid_calibration(&server, &req.pool_id);

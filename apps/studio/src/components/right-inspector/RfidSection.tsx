@@ -43,7 +43,10 @@ function isKnownErrorCode(code: string): code is KnownErrorCode {
 const INPUT_CLASS =
   "h-7 rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-xs text-[var(--text-primary)]";
 
-/** Applies an RFID patch and bumps `ir_version` to "1.1" once a non-zero filter is set. */
+/**
+ * Applies an RFID patch and bumps `ir_version` to "1.1" once a non-zero filter or an EPC lock is
+ * set. Default values are dropped so an untouched document keeps serializing as IR 1.0.
+ */
 function patchRfid(doc: LabelDocument, patch: Partial<RfidSpec>): LabelDocument {
   if (!doc.rfid) {
     return doc;
@@ -52,7 +55,10 @@ function patchRfid(doc: LabelDocument, patch: Partial<RfidSpec>): LabelDocument 
   if (rfid.filter_value === 0) {
     delete rfid.filter_value;
   }
-  const needsV11 = (rfid.filter_value ?? 0) !== 0;
+  if (rfid.lock_epc === false) {
+    delete rfid.lock_epc;
+  }
+  const needsV11 = (rfid.filter_value ?? 0) !== 0 || rfid.lock_epc === true;
   return {
     ...doc,
     ir_version: needsV11 ? "1.1" : doc.ir_version,
@@ -117,6 +123,7 @@ export function RfidSection({ client }: { client?: WasmClient } = {}) {
   const rfid = document.rfid;
   const schemeId = useId();
   const filterId = useId();
+  const lockId = useId();
 
   if (!rfid) {
     return null;
@@ -188,6 +195,23 @@ export function RfidSection({ client }: { client?: WasmClient } = {}) {
           testId="rfid-serial-expr-input"
           onCommit={(serial_expr) => update({ serial_expr })}
         />
+
+        <div className="flex flex-col gap-0.5">
+          <label htmlFor={lockId} className="flex items-center gap-2 text-xs text-[var(--text-primary)]">
+            <input
+              id={lockId}
+              type="checkbox"
+              data-testid="rfid-lock-epc-toggle"
+              aria-describedby={`${lockId}-hint`}
+              checked={rfid.lock_epc ?? false}
+              onChange={(e) => update({ lock_epc: e.target.checked })}
+            />
+            <span>{t("labelRfidLockEpc")}</span>
+          </label>
+          <p id={`${lockId}-hint`} className="pl-5 text-[11px] text-[var(--text-muted)]">
+            {t("rfidLockEpcHint")}
+          </p>
+        </div>
 
         <RfidEpcPreview outcome={rfidEpc} />
       </div>
