@@ -9,6 +9,7 @@ use std::process::Command;
 
 use serde_json::Value;
 use zetik_edge::{EdgeError, LegacyImportOutcome, LegacyImportRequest, import_legacy_file};
+use zetik_migrate::Equivalence;
 
 const BOX_AND_UNKNOWN: &str = "^XA^PW400^LL240^FO5,4^GB10,6,3^FS^XX1^XZ";
 
@@ -169,5 +170,89 @@ fn cli_import_rejects_an_unknown_print_density() {
         .expect("binary runs");
 
     assert_eq!(output.status.code(), Some(2));
+    assert!(!dir.path().join("carton.ir.json").exists());
+}
+
+#[test]
+fn report_file_carries_the_verdict_and_the_result_per_layer() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("carton.zpl");
+    fs::write(&input, "^XA^PW400^LL240^FO5,4^GB10,6,3^FS^XZ").expect("write input");
+
+    let outcome = import_legacy_file(&LegacyImportRequest::new(&input)).expect("import succeeds");
+
+    assert_eq!(outcome.verdict, Equivalence::Equivalent);
+    let report = read_json(&outcome.report_path);
+    assert_eq!(report["verdict"]["outcome"], "equivalent");
+    assert_eq!(report["verdict"]["tolerances"]["shape_dots"], 1);
+    assert_eq!(report["verdict"]["tolerances"]["text_dots"], 2);
+    assert_eq!(report["verdict"]["layers"][0]["kind"], "box");
+    assert_eq!(report["verdict"]["layers"][0]["rule"], "dots");
+    assert_eq!(report["verdict"]["layers"][0]["passed"], true);
+}
+
+#[test]
+fn label_with_an_unknown_command_is_reported_incomplete() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("carton.zpl");
+    fs::write(&input, BOX_AND_UNKNOWN).expect("write input");
+
+    let outcome = import_legacy_file(&LegacyImportRequest::new(&input)).expect("import succeeds");
+
+    assert_eq!(outcome.verdict, Equivalence::Incomplete);
+    assert_eq!(
+        read_json(&outcome.report_path)["verdict"]["outcome"],
+        "incomplete"
+    );
+}
+
+#[test]
+fn strict_import_fails_on_an_unknown_command_and_writes_nothing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("carton.zpl");
+    fs::write(&input, BOX_AND_UNKNOWN).expect("write input");
+
+    let err = import_legacy_file(&LegacyImportRequest::new(&input).with_strict(true))
+        .expect_err("strict mode refuses ^XX");
+
+    assert!(matches!(err, EdgeError::BadRequest(_)), "{err}");
+    assert!(err.to_string().contains("^XX"), "{err}");
+    assert!(!dir.path().join("carton.ir.json").exists());
+    assert!(!dir.path().join("carton.report.json").exists());
+}
+
+#[test]
+fn cli_import_prints_the_verdict() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("carton.zpl");
+    fs::write(&input, "^XA^PW400^LL240^FO5,4^GB10,6,3^FS^XZ").expect("write input");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_zetik-edge"))
+        .arg("import")
+        .arg(&input)
+        .output()
+        .expect("binary runs");
+
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).expect("utf-8 stdout");
+    assert!(stdout.contains("verdict: equivalent"), "{stdout}");
+}
+
+#[test]
+fn cli_strict_import_fails_on_an_unknown_command() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("carton.zpl");
+    fs::write(&input, BOX_AND_UNKNOWN).expect("write input");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_zetik-edge"))
+        .arg("import")
+        .arg(&input)
+        .arg("--strict")
+        .output()
+        .expect("binary runs");
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).expect("utf-8 stderr");
+    assert!(stderr.contains("unknown command ^XX"), "{stderr}");
     assert!(!dir.path().join("carton.ir.json").exists());
 }

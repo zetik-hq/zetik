@@ -17,6 +17,7 @@ use zetik_ir::{
 };
 use zetik_render::{DotRect, ThermalHeadProfile};
 
+use crate::comparator::{EquivalenceVerdict, Tolerances};
 use crate::error::MigrateError;
 use crate::field::{
     Element, ElementKind, LabelSize, Shape, SkipReason, SkippedCommand, TEXT_FAMILY, dots_to_um,
@@ -31,15 +32,21 @@ pub struct ImportOptions {
     pub profile: ThermalHeadProfile,
     /// Identifier given to the imported document.
     pub document_id: DocumentId,
+    /// `true` to refuse a stream that holds a command outside the support matrix.
+    pub strict: bool,
+    /// Tolerances of the equivalence verdict.
+    pub tolerances: Tolerances,
 }
 
 impl ImportOptions {
-    /// Creates options for the default print density, 203 dpi.
+    /// Creates lenient options for 203 dpi with the default tolerances.
     #[must_use]
     pub const fn new(document_id: DocumentId) -> Self {
         Self {
             profile: ThermalHeadProfile::Dpi203,
             document_id,
+            strict: false,
+            tolerances: Tolerances::STARTING,
         }
     }
 
@@ -47,6 +54,23 @@ impl ImportOptions {
     #[must_use]
     pub const fn with_profile(mut self, profile: ThermalHeadProfile) -> Self {
         self.profile = profile;
+        self
+    }
+
+    /// Turns strict mode on or off.
+    ///
+    /// In strict mode the first command outside the support matrix is an error. In
+    /// lenient mode, the default, it is skipped and marks the label incomplete.
+    #[must_use]
+    pub const fn with_strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
+    }
+
+    /// Sets the tolerances of the equivalence verdict.
+    #[must_use]
+    pub const fn with_tolerances(mut self, tolerances: Tolerances) -> Self {
+        self.tolerances = tolerances;
         self
     }
 }
@@ -85,6 +109,12 @@ pub struct ImportReport {
     pub native_elements: Vec<NativeElement>,
     /// Commands left out of the document, in source order.
     pub skipped_commands: Vec<SkippedCommand>,
+    /// Equivalence verdict with the result per layer.
+    ///
+    /// Filled by [`import`](crate::import); `None` when the document was not compared
+    /// with the legacy stream.
+    #[serde(default)]
+    pub verdict: Option<EquivalenceVerdict>,
 }
 
 /// Result of one legacy import.
@@ -117,7 +147,18 @@ pub struct Import {
 /// Returns [`MigrateError::EmptyLabel`] when the stream declares no size and draws
 /// nothing, [`MigrateError::LabelSizeOutOfRange`] when a dimension exceeds 32 000 dots,
 /// and [`MigrateError::CoordinateOverflow`] when a coordinate does not fit micrometers.
+/// In strict mode, returns [`MigrateError::UnknownCommand`] for the first command outside
+/// the support matrix.
 pub fn decompile(stream: &LegacyStream, options: &ImportOptions) -> Result<Import, MigrateError> {
+    if options.strict
+        && let Some(unknown) = stream.unsupported().next()
+    {
+        return Err(MigrateError::UnknownCommand {
+            name: unknown.name.clone(),
+            offset: unknown.offset,
+            line: unknown.line,
+        });
+    }
     let profile = options.profile;
     let resolved = resolve(stream, profile);
     let size = resolved.label_size()?;
@@ -175,6 +216,7 @@ pub fn decompile(stream: &LegacyStream, options: &ImportOptions) -> Result<Impor
         incomplete: !builder.skipped.is_empty(),
         native_elements,
         skipped_commands: builder.skipped,
+        verdict: None,
     };
     Ok(Import { document, report })
 }
