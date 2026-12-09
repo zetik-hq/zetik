@@ -8,6 +8,7 @@
 mod audit;
 mod compile;
 mod error;
+mod ndef;
 mod options;
 mod preview;
 mod rfid;
@@ -23,6 +24,8 @@ pub use audit::{
 pub use compile::compile_to_printer_lang_inner;
 #[doc(inline)]
 pub use error::WasmError;
+#[doc(inline)]
+pub use ndef::preview_ndef_uri_inner;
 #[doc(inline)]
 pub use options::{
     AuditLabelOptions, AuditStringOptions, CompileOptions, DEFAULT_DPI, PreviewOptions,
@@ -103,4 +106,15 @@ pub fn preview_rfid_epc(doc_json: &str, data_json: &str) -> Result<String, JsErr
 #[wasm_bindgen]
 pub fn decode_epc(hex: &str) -> Result<String, JsError> {
     decode_epc_inner(hex).map_err(|err| JsError::new(&err.to_string()))
+}
+
+/// Previews the NFC NDEF URI record carrying a GS1 Digital Link, as JSON.
+///
+/// An invalid link yields `{"status":"invalid","code",...}`, not an error.
+///
+/// # Errors
+/// Returns a JavaScript `Error` if the outcome cannot be serialized.
+#[wasm_bindgen]
+pub fn preview_ndef_uri(digital_link: &str) -> Result<String, JsError> {
+    preview_ndef_uri_inner(digital_link).map_err(|err| JsError::new(&err.to_string()))
 }

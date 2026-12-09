@@ -104,7 +104,7 @@ export function RightInspectorPanel({ client }: RightInspectorPanelProps) {
               <IncoAutoShrinkSection layer={selectedLayer} />
             )}
           </fieldset>
-          <RfidSection />
+          <RfidSection {...(client !== undefined ? { client } : {})} />
         </TabsContent>
 
         <TabsContent
