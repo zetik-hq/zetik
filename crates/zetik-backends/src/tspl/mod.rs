@@ -13,6 +13,7 @@ use zetik_render::{
 use crate::common::{rotated_anchor_top_left, scale_darkness, write_gs1_payload};
 use crate::config::PrintJobConfig;
 use crate::error::BackendError;
+use crate::rfid::RfidEncodeJob;
 
 /// Maximum TSPL2 `DENSITY` burn level (`0..=15`).
 ///
@@ -83,10 +84,36 @@ fn emit_label_tspl(
         }
     }
 
-    let mut trailer = String::with_capacity(32);
+    let mut trailer = String::with_capacity(96);
+    if let Some(rfid) = &config.rfid {
+        emit_rfid_write(&mut trailer, rfid);
+    }
     let _ = write!(trailer, "PRINT {},1\r\n", config.copies);
     out.extend_from_slice(trailer.as_bytes());
     Ok(())
+}
+
+/// Emits the TSC RFID retry count, the native VOID overstrike and the EPC write.
+///
+/// `SET RFIDRETRY` sets how many fresh tags the encoder tries. `SET RFIDVOID` makes the
+/// printer strike a failed label with VOID on its own (`ON` keeps the printer's VOID
+/// length, a number sets it in dot rows). `RFIDWRITE H,0,<bits>,EPC,"<hex>"` writes the
+/// EPC bank from bit 0. TSPL2 returns no per-tag result, so no read-back is emitted.
+/// The EPC hex was validated by [`RfidEncodeJob::validate`], so it cannot inject commands.
+fn emit_rfid_write(out: &mut String, rfid: &RfidEncodeJob) {
+    let _ = write!(out, "SET RFIDRETRY {}\r\n", rfid.max_attempts);
+    match rfid.void_length_dots {
+        Some(dots) => {
+            let _ = write!(out, "SET RFIDVOID {dots}\r\n");
+        }
+        None => out.push_str("SET RFIDVOID ON\r\n"),
+    }
+    let _ = write!(
+        out,
+        "RFIDWRITE H,0,{},EPC,\"{}\"\r\n",
+        rfid.epc_len_bits(),
+        rfid.epc_hex.to_ascii_uppercase()
+    );
 }
 
 fn emit_layer(out: &mut Vec<u8>, layer: &QuantizedLayer) -> Result<(), BackendError> {

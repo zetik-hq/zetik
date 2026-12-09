@@ -13,6 +13,7 @@ use zetik_render::{
 use crate::common::{rotated_anchor_top_left, scale_darkness, write_gs1_payload};
 use crate::config::PrintJobConfig;
 use crate::error::BackendError;
+use crate::rfid::RfidEncodeJob;
 
 /// ASCII Escape (`0x1B`) command introducer in Sato SBPL.
 const ESC: u8 = 0x1B;
@@ -89,10 +90,26 @@ fn emit_label_sbpl(
         }
     }
 
-    let mut trailer = String::with_capacity(24);
+    let mut trailer = String::with_capacity(96);
+    if let Some(rfid) = &config.rfid {
+        emit_rfid_write(&mut trailer, rfid);
+    }
     let _ = write!(trailer, "\x1BQ{}\x1BZ", config.copies);
     out.extend_from_slice(trailer.as_bytes());
     Ok(())
+}
+
+/// Emits the SATO RFID retry/VOID setup and the EPC write.
+///
+/// `ESC IP0r:<n>,v:<dots>;` sets the retry count and the VOID overstrike length the
+/// printer applies on its own after the last failed attempt (`0` keeps the printer
+/// default). `ESC IP0e:h,epc:<hex>;` writes the EPC bank in hex. SBPL returns no per-tag
+/// result, so no read-back is emitted. The EPC hex was validated by
+/// [`RfidEncodeJob::validate`], so it cannot inject commands.
+fn emit_rfid_write(out: &mut String, rfid: &RfidEncodeJob) {
+    let void_dots = rfid.void_length_dots.unwrap_or(0);
+    let _ = write!(out, "\x1BIP0r:{},v:{void_dots};", rfid.max_attempts);
+    let _ = write!(out, "\x1BIP0e:h,epc:{};", rfid.epc_hex.to_ascii_uppercase());
 }
 
 fn emit_layer(out: &mut Vec<u8>, layer: &QuantizedLayer) -> Result<(), BackendError> {
