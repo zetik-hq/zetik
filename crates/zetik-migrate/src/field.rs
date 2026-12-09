@@ -1,0 +1,1272 @@
+//! Field resolution shared by the legacy interpreter and the decompiler.
+//!
+//! Walks a parsed command list once, tracks the printer state the supported subset needs
+//! (label size, label home, default font, barcode defaults, the open field) and produces
+//! resolved elements in dot coordinates plus the list of skipped commands. Both the
+//! interpreter and the decompiler consume this single resolution so they can never
+//! disagree on what a stream means.
+
+// Rust guideline compliant 2026-10-09
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use zetik_backends::decode_zpl_gfa;
+use zetik_render::{
+    Bitmap1Bit, DotRect, EmbeddedFontFamily, FontWeight, ThermalHeadProfile, encode_code128_raw,
+    rasterize_glyph,
+};
+
+use crate::error::MigrateError;
+use crate::language::LegacyLanguage;
+use crate::parser::{LegacyCommand, LegacyStream, SupportLevel};
+
+/// Largest label dimension and field coordinate accepted, in dots (the ZPL `^LL` limit).
+pub(crate) const MAX_DOTS: i64 = 32_000;
+/// Largest label area, and largest total of glyph and graphic dots in one label.
+///
+/// A raster holds one bit per dot, so this is 8 MB: a 8 x 13 inch label at 600 dpi
+/// fits, while two legal `^PW`/`^LL` values can no longer ask for a 128 MB raster.
+pub(crate) const MAX_RASTER_AREA_DOTS: i64 = 64_000_000;
+/// Skip detail of an element that does not fit the raster budget of its label.
+pub(crate) const RASTER_BUDGET_DETAIL: &str =
+    "the label holds more raster data than the import accepts";
+/// Skip detail of a text the substitute font cannot draw.
+pub(crate) const UNDRAWABLE_TEXT_DETAIL: &str =
+    "the text holds a character the substitute font cannot draw";
+/// Substitute for the printer's scalable font 0: the embedded narrow sans face.
+pub(crate) const TEXT_FAMILY: EmbeddedFontFamily = EmbeddedFontFamily::LiberationSansNarrow;
+/// Ascender of the substitute face in font units (`hhea.ascender`).
+const TEXT_ASCENDER_UNITS: i128 = 1916;
+/// Descender depth of the substitute face in font units (`-hhea.descender`).
+const TEXT_DESCENDER_UNITS: i128 = 434;
+/// Units per em of the substitute face (`head.unitsPerEm`).
+const TEXT_UNITS_PER_EM: i128 = 2048;
+/// Modules in one Code 128 symbol character.
+const CODE128_CHAR_MODULES: usize = 11;
+/// Modules in the Code 128 stop pattern.
+const CODE128_STOP_MODULES: usize = 13;
+/// Code 128 Start B pattern (symbol value 104), `true` = bar.
+const CODE128_START_B: [bool; CODE128_CHAR_MODULES] = [
+    true, true, false, true, false, false, true, false, false, false, false,
+];
+/// Printer default narrow-bar width in dots (`^BY` default).
+const DEFAULT_MODULE_DOTS: i64 = 2;
+/// Printer default bar height in dots (`^BY` default).
+const DEFAULT_BAR_HEIGHT_DOTS: i64 = 10;
+/// Largest narrow-bar width a barcode accepts (ZPL `^BY`, TSPL `BARCODE`), in dots.
+pub(crate) const MAX_MODULE_DOTS: i64 = 10;
+/// Largest field number `^FN` accepts.
+const MAX_FIELD_NUMBER: u32 = 9_999;
+
+/// Kind of a drawn or imported label element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ElementKind {
+    /// Text in a scalable font.
+    Text,
+    /// Horizontal or vertical line.
+    Line,
+    /// Filled or outlined box.
+    Box,
+    /// Box printed in reverse: it inverts the dots already below it.
+    ReverseArea,
+    /// Linear barcode.
+    Barcode,
+    /// Bitmap image carried by the stream itself, such as `^GF` data.
+    Graphic,
+}
+
+/// Why a legacy command was skipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    /// The command is outside the support matrix.
+    UnknownCommand,
+    /// The command is supported, but not with these parameters.
+    UnsupportedParameters,
+    /// The command belongs to a field whose type or format command was skipped.
+    DependsOnSkipped,
+    /// The command comes after the end of the first label format.
+    OutsideFormat,
+    /// The element is drawn in the reference raster but has no native IR equivalent.
+    NotNative,
+}
+
+/// One skipped legacy command with its source position.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedCommand {
+    /// Command name including its prefix, such as `^GF`.
+    pub name: String,
+    /// Byte offset of the command prefix in the source.
+    pub offset: usize,
+    /// One-based source line of the command.
+    pub line: u32,
+    /// Why the command was skipped.
+    pub reason: SkipReason,
+    /// Human-readable detail for the migration report.
+    pub detail: String,
+}
+
+impl SkippedCommand {
+    pub(crate) fn new(cmd: &LegacyCommand, reason: SkipReason, detail: &str) -> Self {
+        Self {
+            name: cmd.name.clone(),
+            offset: cmd.offset,
+            line: cmd.line,
+            reason,
+            detail: detail.to_owned(),
+        }
+    }
+}
+
+/// Legacy serialization settings of a counter field (`^SN` or `^SF`).
+///
+/// The IR only references a counter pool, so these settings are carried in the import
+/// report for whoever configures that pool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyCounter {
+    /// Value printed on the first label.
+    pub start: String,
+    /// Increment or decrement applied per label, as written in the stream.
+    pub increment: String,
+    /// `^SF` mask string; `None` for `^SN`.
+    pub mask: Option<String>,
+    /// `true` when `^SN` asks for leading zeros.
+    pub leading_zeros: bool,
+}
+
+/// What makes a field variable in the legacy stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Binding {
+    /// `^FN` field number: the data is supplied per print.
+    FieldNumber(u32),
+    /// `^SN` or `^SF` serialization: the printer counts per label.
+    Counter(LegacyCounter),
+    /// Field data that differs across the streams of a structure group; the number is the
+    /// one-based rank of the field among the data fields of the stream.
+    Observed(u32),
+}
+
+/// One glyph bitmap placed relative to the field origin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PlacedGlyph {
+    pub(crate) dx: i64,
+    pub(crate) dy: i64,
+    pub(crate) bitmap: Bitmap1Bit,
+}
+
+/// Geometry of a resolved element in dot coordinates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Shape {
+    /// `^GB` box: outer rectangle and border thickness.
+    Rect { rect: DotRect, thickness: i64 },
+    /// Single-line text whose character cell starts at `(x, y)`.
+    Text {
+        x: i64,
+        y: i64,
+        height_dots: i64,
+        advance_dots: i64,
+        text: String,
+        glyphs: Vec<PlacedGlyph>,
+    },
+    /// Code 128 bars whose top-left corner is `(x, y)`.
+    Barcode {
+        x: i64,
+        y: i64,
+        module_dots: i64,
+        height_dots: i64,
+        data: String,
+        modules: Vec<bool>,
+    },
+    /// Stream-embedded bitmap whose top-left corner is `(x, y)`.
+    ///
+    /// `command` names the legacy command that carries the image, so another language can
+    /// reuse the shape for its own bitmap commands.
+    Graphic {
+        x: i64,
+        y: i64,
+        bitmap: Bitmap1Bit,
+        command: String,
+    },
+}
+
+/// One resolved element with the source position of the command that draws it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Element {
+    pub(crate) kind: ElementKind,
+    pub(crate) reverse: bool,
+    pub(crate) offset: usize,
+    pub(crate) line: u32,
+    pub(crate) shape: Shape,
+    /// Set when the field is variable; `None` for static fields.
+    pub(crate) binding: Option<Binding>,
+}
+
+impl Element {
+    /// Bounding box of the dots the element draws, before clipping to the label.
+    ///
+    /// Text without any ink has an empty box at its field origin.
+    pub(crate) fn bounds(&self) -> DotRect {
+        match &self.shape {
+            Shape::Rect { rect, .. } => *rect,
+            Shape::Graphic { x, y, bitmap, .. } => DotRect::new(
+                *x,
+                *y,
+                i64::from(bitmap.width_dots()),
+                i64::from(bitmap.height_dots()),
+            ),
+            Shape::Barcode {
+                x,
+                y,
+                module_dots,
+                height_dots,
+                modules,
+                ..
+            } => DotRect::new(*x, *y, module_count(modules) * module_dots, *height_dots),
+            Shape::Text { x, y, glyphs, .. } => {
+                let mut ink: Option<(i64, i64, i64, i64)> = None;
+                for glyph in glyphs {
+                    let left = x + glyph.dx;
+                    let top = y + glyph.dy;
+                    let right = left + i64::from(glyph.bitmap.width_dots());
+                    let bottom = top + i64::from(glyph.bitmap.height_dots());
+                    ink = Some(ink.map_or((left, top, right, bottom), |(l, t, r, b)| {
+                        (l.min(left), t.min(top), r.max(right), b.max(bottom))
+                    }));
+                }
+                ink.map_or(DotRect::new(*x, *y, 0, 0), |(l, t, r, b)| {
+                    DotRect::new(l, t, r - l, b - t)
+                })
+            }
+        }
+    }
+}
+
+/// Result of resolving one legacy stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Resolved {
+    pub(crate) width_dots: Option<i64>,
+    pub(crate) height_dots: Option<i64>,
+    pub(crate) elements: Vec<Element>,
+    pub(crate) skipped: Vec<SkippedCommand>,
+}
+
+/// Label size in dots, with flags telling which dimension was inferred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LabelSize {
+    pub(crate) width_dots: i64,
+    pub(crate) height_dots: i64,
+    pub(crate) width_inferred: bool,
+    pub(crate) height_inferred: bool,
+}
+
+impl Resolved {
+    /// Returns the declared label size, falling back to the extent of the drawn elements.
+    pub(crate) fn label_size(&self) -> Result<LabelSize, MigrateError> {
+        let mut right = 0_i64;
+        let mut bottom = 0_i64;
+        for element in &self.elements {
+            let bounds = element.bounds();
+            right = right.max(bounds.x + bounds.width);
+            bottom = bottom.max(bounds.y + bounds.height);
+        }
+        let width_dots = self.width_dots.unwrap_or(right);
+        let height_dots = self.height_dots.unwrap_or(bottom);
+        if width_dots <= 0 || height_dots <= 0 {
+            return Err(MigrateError::EmptyLabel);
+        }
+        if width_dots > MAX_DOTS || height_dots > MAX_DOTS {
+            return Err(MigrateError::LabelSizeOutOfRange {
+                width_dots,
+                height_dots,
+                max_dots: MAX_DOTS,
+            });
+        }
+        // Both sides are at most `MAX_DOTS`, so the product cannot overflow.
+        if width_dots * height_dots > MAX_RASTER_AREA_DOTS {
+            return Err(MigrateError::RasterAreaOutOfRange {
+                width_dots,
+                height_dots,
+                max_area_dots: MAX_RASTER_AREA_DOTS,
+            });
+        }
+        Ok(LabelSize {
+            width_dots,
+            height_dots,
+            width_inferred: self.width_dots.is_none(),
+            height_inferred: self.height_dots.is_none(),
+        })
+    }
+}
+
+/// Converts dots to the smallest whole micrometer count that covers them.
+///
+/// Rounding up keeps the value stable through both rounding and flooring back to dots,
+/// because one micrometer is far below half a dot at every supported density.
+pub(crate) fn dots_to_um(dots: i64, profile: ThermalHeadProfile) -> Result<i64, MigrateError> {
+    let nm = i128::from(dots) * i128::from(profile.dot_pitch_nm());
+    let um = nm.div_euclid(1_000) + i128::from(nm.rem_euclid(1_000) != 0);
+    i64::try_from(um).map_err(|_| MigrateError::CoordinateOverflow)
+}
+
+/// Splits a `^GB` box into the disjoint rectangles it paints.
+///
+/// A border at least half as thick as the shorter side fills the whole box; otherwise the
+/// box is four border strips around a white interior.
+pub(crate) fn ink_rects(rect: DotRect, thickness: i64) -> Vec<DotRect> {
+    if thickness * 2 >= rect.width.min(rect.height) {
+        return vec![rect];
+    }
+    let inner_height = rect.height - 2 * thickness;
+    vec![
+        DotRect::new(rect.x, rect.y, rect.width, thickness),
+        DotRect::new(
+            rect.x,
+            rect.y + rect.height - thickness,
+            rect.width,
+            thickness,
+        ),
+        DotRect::new(rect.x, rect.y + thickness, thickness, inner_height),
+        DotRect::new(
+            rect.x + rect.width - thickness,
+            rect.y + thickness,
+            thickness,
+            inner_height,
+        ),
+    ]
+}
+
+/// Scales a font-unit distance of the substitute face to dots at `font_size_um`.
+fn font_units_to_dots(units: i128, font_size_um: i64, profile: ThermalHeadProfile) -> i64 {
+    let num = units * i128::from(font_size_um) * 1_000;
+    let den = TEXT_UNITS_PER_EM * i128::from(profile.dot_pitch_nm());
+    let rounded = (2 * num + den).div_euclid(2 * den);
+    i64::try_from(rounded).unwrap_or(i64::MAX)
+}
+
+/// Distance from the top of a text cell to its baseline, in dots.
+pub(crate) fn text_ascender_dots(font_size_um: i64, profile: ThermalHeadProfile) -> i64 {
+    font_units_to_dots(TEXT_ASCENDER_UNITS, font_size_um, profile).max(1)
+}
+
+/// Distance from the baseline to the bottom of a text cell, in dots.
+pub(crate) fn text_descender_dots(font_size_um: i64, profile: ThermalHeadProfile) -> i64 {
+    font_units_to_dots(TEXT_DESCENDER_UNITS, font_size_um, profile).max(0)
+}
+
+fn module_count(modules: &[bool]) -> i64 {
+    i64::try_from(modules.len()).unwrap_or(i64::MAX)
+}
+
+/// How `^BC` selects Code 128 subsets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubsetMode {
+    /// Mode N: the printer stays in subset B unless the data switches explicitly.
+    PlainB,
+    /// Mode A: the printer packs the data automatically.
+    Automatic,
+}
+
+#[derive(Debug, Clone)]
+enum Content<'a> {
+    Rect {
+        cmd: &'a LegacyCommand,
+        width: i64,
+        height: i64,
+        thickness: i64,
+    },
+    Barcode {
+        cmd: &'a LegacyCommand,
+        height: i64,
+        mode: SubsetMode,
+    },
+    Graphic {
+        cmd: &'a LegacyCommand,
+        bitmap: Bitmap1Bit,
+    },
+}
+
+/// Serialization command of the open field.
+#[derive(Debug, Clone)]
+struct Serial<'a> {
+    cmd: &'a LegacyCommand,
+    counter: LegacyCounter,
+}
+
+#[derive(Debug, Clone)]
+struct OpenField<'a> {
+    x: i64,
+    y: i64,
+    reverse: bool,
+    poisoned: bool,
+    font_height: Option<i64>,
+    content: Option<Content<'a>>,
+    data: Option<&'a LegacyCommand>,
+    number: Option<(u32, &'a LegacyCommand)>,
+    serial: Option<Serial<'a>>,
+}
+
+struct Resolver<'a> {
+    /// Data commands whose field is variable by observation, by byte offset.
+    observed: &'a BTreeMap<usize, u32>,
+    profile: ThermalHeadProfile,
+    width_dots: Option<i64>,
+    height_dots: Option<i64>,
+    home: (i64, i64),
+    default_font_height: Option<i64>,
+    module_dots: i64,
+    bar_height_dots: i64,
+    field: Option<OpenField<'a>>,
+    orphan_poison: bool,
+    /// Graphics downloaded by `~DG`, by normalized object name.
+    graphics: BTreeMap<String, Bitmap1Bit>,
+    /// Glyph and graphic dots this label may still hold.
+    raster_budget_dots: i64,
+    elements: Vec<Element>,
+    skipped: Vec<SkippedCommand>,
+}
+
+/// Resolves a parsed stream into drawable elements and skipped commands.
+///
+/// A TSPL stream is resolved by the TSPL module; the rest of this function is ZPL.
+/// Only the first label format (up to the first `^XZ`) is resolved; later commands are
+/// reported as [`SkipReason::OutsideFormat`].
+pub(crate) fn resolve(stream: &LegacyStream, profile: ThermalHeadProfile) -> Resolved {
+    resolve_observed(stream, profile, &BTreeMap::new())
+}
+
+/// Resolves a stream like [`resolve`] and binds the fields listed in `observed`.
+///
+/// `observed` maps the byte offset of a data command (`^FD`, or a TSPL `TEXT` or
+/// `BARCODE`) to the rank of its field. Such a field becomes [`Binding::Observed`] unless
+/// the stream already makes it variable with `^FN`, `^SN` or `^SF`.
+pub(crate) fn resolve_observed(
+    stream: &LegacyStream,
+    profile: ThermalHeadProfile,
+    observed: &BTreeMap<usize, u32>,
+) -> Resolved {
+    if stream.language == LegacyLanguage::Tspl {
+        return crate::tspl::resolve_tspl(stream, profile, observed);
+    }
+    let mut resolver = Resolver {
+        observed,
+        profile,
+        width_dots: None,
+        height_dots: None,
+        home: (0, 0),
+        default_font_height: None,
+        module_dots: DEFAULT_MODULE_DOTS,
+        bar_height_dots: DEFAULT_BAR_HEIGHT_DOTS,
+        field: None,
+        orphan_poison: false,
+        graphics: BTreeMap::new(),
+        raster_budget_dots: MAX_RASTER_AREA_DOTS,
+        elements: Vec::new(),
+        skipped: Vec::new(),
+    };
+    let mut ended = false;
+    for cmd in &stream.commands {
+        if ended {
+            if cmd.support != SupportLevel::Ignored {
+                resolver.skip(
+                    cmd,
+                    SkipReason::OutsideFormat,
+                    "after the first label format",
+                );
+            }
+            continue;
+        }
+        match cmd.support {
+            SupportLevel::Ignored => {}
+            SupportLevel::Unsupported => {
+                resolver.skip(
+                    cmd,
+                    SkipReason::UnknownCommand,
+                    "outside the support matrix",
+                );
+                resolver.poison();
+            }
+            SupportLevel::Native => {
+                if cmd.name == "^XZ" {
+                    resolver.close_field();
+                    ended = true;
+                } else {
+                    resolver.apply(cmd);
+                }
+            }
+        }
+    }
+    resolver.close_field();
+    resolver.skipped.sort_by_key(|s| s.offset);
+    Resolved {
+        width_dots: resolver.width_dots,
+        height_dots: resolver.height_dots,
+        elements: resolver.elements,
+        skipped: resolver.skipped,
+    }
+}
+
+impl<'a> Resolver<'a> {
+    fn skip(&mut self, cmd: &LegacyCommand, reason: SkipReason, detail: &str) {
+        self.skipped.push(SkippedCommand::new(cmd, reason, detail));
+    }
+
+    /// Marks the open field (or the next implicitly opened one) as not drawable.
+    fn poison(&mut self) {
+        match &mut self.field {
+            Some(field) => field.poisoned = true,
+            None => self.orphan_poison = true,
+        }
+    }
+
+    fn reject(&mut self, cmd: &LegacyCommand, detail: &str) {
+        self.skip(cmd, SkipReason::UnsupportedParameters, detail);
+        self.poison();
+    }
+
+    /// Returns the open field, opening one at the label home when none is open.
+    fn field(&mut self) -> &mut OpenField<'a> {
+        let home = self.home;
+        let poisoned = std::mem::take(&mut self.orphan_poison);
+        self.field.get_or_insert(OpenField {
+            x: home.0,
+            y: home.1,
+            reverse: false,
+            poisoned,
+            font_height: None,
+            content: None,
+            data: None,
+            number: None,
+            serial: None,
+        })
+    }
+
+    fn apply(&mut self, cmd: &'a LegacyCommand) {
+        let parts: Vec<&str> = cmd.params.split(',').map(str::trim).collect();
+        match cmd.name.as_str() {
+            "^PW" => match int_at(&parts, 0) {
+                Ok(Some(width)) if width > 0 => self.width_dots = Some(width),
+                _ => self.skip(
+                    cmd,
+                    SkipReason::UnsupportedParameters,
+                    "invalid print width",
+                ),
+            },
+            "^LL" => match int_at(&parts, 0) {
+                Ok(Some(height)) if height > 0 => self.height_dots = Some(height),
+                _ => self.skip(
+                    cmd,
+                    SkipReason::UnsupportedParameters,
+                    "invalid label length",
+                ),
+            },
+            "^LH" => match origin(&parts) {
+                Some(home) => self.home = home,
+                None => self.skip(cmd, SkipReason::UnsupportedParameters, "invalid label home"),
+            },
+            "^FO" => {
+                self.close_field();
+                self.orphan_poison = false;
+                let home = self.home;
+                let at = origin(&parts);
+                let field = self.field();
+                if let Some((x, y)) = at {
+                    field.x = home.0 + x;
+                    field.y = home.1 + y;
+                } else {
+                    field.poisoned = true;
+                    self.skip(
+                        cmd,
+                        SkipReason::UnsupportedParameters,
+                        "invalid field origin",
+                    );
+                }
+            }
+            "^FR" => self.field().reverse = true,
+            "^FD" => self.field().data = Some(cmd),
+            "^FS" => {
+                self.field();
+                self.close_field();
+            }
+            "^CF" => self.apply_default_font(cmd, &parts),
+            "^A" => self.apply_font(cmd, &parts),
+            "^GB" => self.apply_box(cmd, &parts),
+            "^BY" => self.apply_barcode_defaults(cmd, &parts),
+            "^BC" => self.apply_code128(cmd, &parts),
+            "^FN" => self.apply_field_number(cmd),
+            "^SN" => self.apply_serial_number(cmd, &parts),
+            "^SF" => self.apply_serial_format(cmd, &parts),
+            "^GF" => self.apply_graphic_field(cmd),
+            "~DG" => self.apply_download_graphic(cmd),
+            "^XG" => self.apply_recall_graphic(cmd, &parts),
+            _ => {}
+        }
+    }
+
+    fn apply_default_font(&mut self, cmd: &LegacyCommand, parts: &[&str]) {
+        let height = int_at(parts, 1).ok().flatten().or(self.default_font_height);
+        let width = int_at(parts, 2);
+        let scalable = parts.first().is_some_and(|font| *font == "0");
+        match (scalable, height, width) {
+            (true, Some(h), Ok(w)) if valid_font_size(h, w) => self.default_font_height = Some(h),
+            _ => {
+                self.default_font_height = None;
+                self.skip(
+                    cmd,
+                    SkipReason::UnsupportedParameters,
+                    "only scalable font 0 with equal height and width is supported",
+                );
+            }
+        }
+    }
+
+    fn apply_font(&mut self, cmd: &LegacyCommand, parts: &[&str]) {
+        let designator = parts.first().copied().unwrap_or_default();
+        let mut chars = designator.chars();
+        let font = chars.next();
+        let orientation = chars.as_str();
+        let height = int_at(parts, 1).ok().flatten().or(self.default_font_height);
+        let width = int_at(parts, 2);
+        let upright = orientation.is_empty() || orientation.eq_ignore_ascii_case("N");
+        match (font, upright, height, width) {
+            (Some('0'), true, Some(h), Ok(w)) if valid_font_size(h, w) => {
+                self.field().font_height = Some(h);
+            }
+            _ => {
+                self.field();
+                self.reject(
+                    cmd,
+                    "only upright scalable font 0 with equal height and width is supported",
+                );
+            }
+        }
+    }
+
+    fn apply_box(&mut self, cmd: &'a LegacyCommand, parts: &[&str]) {
+        self.field();
+        let (Ok(width), Ok(height), Ok(thickness), Ok(rounding)) = (
+            int_at(parts, 0),
+            int_at(parts, 1),
+            int_at(parts, 2),
+            int_at(parts, 4),
+        ) else {
+            self.reject(cmd, "invalid box dimensions");
+            return;
+        };
+        let color = parts.get(3).copied().unwrap_or_default();
+        if !(color.is_empty() || color.eq_ignore_ascii_case("B")) {
+            self.reject(cmd, "white boxes are not supported");
+            return;
+        }
+        if rounding.unwrap_or(0) != 0 {
+            self.reject(cmd, "rounded corners are not supported");
+            return;
+        }
+        let thickness = thickness.unwrap_or(1);
+        let width = width.unwrap_or(thickness).max(thickness);
+        let height = height.unwrap_or(thickness).max(thickness);
+        if thickness < 1 || width > MAX_DOTS || height > MAX_DOTS {
+            self.reject(cmd, "box dimensions out of range");
+            return;
+        }
+        self.field().content = Some(Content::Rect {
+            cmd,
+            width,
+            height,
+            thickness,
+        });
+    }
+
+    fn apply_barcode_defaults(&mut self, cmd: &LegacyCommand, parts: &[&str]) {
+        let (Ok(module), Ok(height)) = (int_at(parts, 0), int_at(parts, 2)) else {
+            self.skip(
+                cmd,
+                SkipReason::UnsupportedParameters,
+                "invalid barcode defaults",
+            );
+            return;
+        };
+        let module = module.unwrap_or(self.module_dots);
+        let height = height.unwrap_or(self.bar_height_dots);
+        if !(1..=MAX_MODULE_DOTS).contains(&module) || !(1..=MAX_DOTS).contains(&height) {
+            self.skip(
+                cmd,
+                SkipReason::UnsupportedParameters,
+                "barcode defaults out of range",
+            );
+            return;
+        }
+        self.module_dots = module;
+        self.bar_height_dots = height;
+    }
+
+    fn apply_code128(&mut self, cmd: &'a LegacyCommand, parts: &[&str]) {
+        self.field();
+        let flag = |idx: usize| {
+            parts
+                .get(idx)
+                .copied()
+                .unwrap_or_default()
+                .to_ascii_uppercase()
+        };
+        let Ok(height) = int_at(parts, 1) else {
+            self.reject(cmd, "invalid bar height");
+            return;
+        };
+        let height = height.unwrap_or(self.bar_height_dots);
+        if !(1..=MAX_DOTS).contains(&height) {
+            self.reject(cmd, "bar height out of range");
+            return;
+        }
+        if !matches!(flag(0).as_str(), "" | "N") {
+            self.reject(cmd, "rotated barcodes are not supported");
+            return;
+        }
+        // The interpretation line prints by default; only an explicit `N` turns it off.
+        if flag(2) != "N" {
+            self.reject(cmd, "the interpretation line is not supported");
+            return;
+        }
+        if !matches!(flag(4).as_str(), "" | "N") {
+            self.reject(cmd, "the UCC check digit is not supported");
+            return;
+        }
+        let mode = match flag(5).as_str() {
+            "" | "N" => SubsetMode::PlainB,
+            "A" => SubsetMode::Automatic,
+            _ => {
+                self.reject(cmd, "only subset modes N and A are supported");
+                return;
+            }
+        };
+        self.field().content = Some(Content::Barcode { cmd, height, mode });
+    }
+
+    /// `^FN<n>`: the field takes its data per print. A quoted prompt after the number is
+    /// dropped.
+    fn apply_field_number(&mut self, cmd: &'a LegacyCommand) {
+        let digits: String = cmd
+            .params
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        match digits.parse::<u32>() {
+            Ok(number) if number <= MAX_FIELD_NUMBER => {
+                self.field().number = Some((number, cmd));
+            }
+            _ => {
+                self.field();
+                self.reject(cmd, "invalid field number");
+            }
+        }
+    }
+
+    /// `^SN start,increment,leading zeros`: the start value is the field data.
+    fn apply_serial_number(&mut self, cmd: &'a LegacyCommand, parts: &[&str]) {
+        let start = parts.first().copied().unwrap_or_default();
+        if start.is_empty() {
+            self.field();
+            self.reject(cmd, "serialization without a start value");
+            return;
+        }
+        let increment = parts.get(1).copied().filter(|p| !p.is_empty());
+        let leading_zeros = parts.get(2).is_some_and(|z| z.eq_ignore_ascii_case("Y"));
+        self.field().serial = Some(Serial {
+            cmd,
+            counter: LegacyCounter {
+                start: start.to_owned(),
+                increment: increment.unwrap_or("1").to_owned(),
+                mask: None,
+                leading_zeros,
+            },
+        });
+    }
+
+    /// `^SF mask,increment`: serializes the `^FD` data of the same field.
+    fn apply_serial_format(&mut self, cmd: &'a LegacyCommand, parts: &[&str]) {
+        let mask = parts.first().copied().unwrap_or_default();
+        if mask.is_empty() {
+            self.field();
+            self.reject(cmd, "serialization without a mask");
+            return;
+        }
+        let increment = parts.get(1).copied().filter(|p| !p.is_empty());
+        self.field().serial = Some(Serial {
+            cmd,
+            counter: LegacyCounter {
+                start: String::new(),
+                increment: increment.unwrap_or("1").to_owned(),
+                mask: Some(mask.to_owned()),
+                leading_zeros: false,
+            },
+        });
+    }
+
+    /// `^GF format,binary bytes,field bytes,bytes per row,data`.
+    fn apply_graphic_field(&mut self, cmd: &'a LegacyCommand) {
+        self.field();
+        let mut parts = cmd.params.splitn(5, ',');
+        let mut next = || parts.next().map(str::trim).unwrap_or_default();
+        let (format, _binary, total, per_row, data) = (next(), next(), next(), next(), next());
+        if !format.eq_ignore_ascii_case("A") {
+            self.reject(
+                cmd,
+                "only ASCII hexadecimal graphics (format A) are supported",
+            );
+            return;
+        }
+        match decode_graphic(data, total, per_row, &mut self.raster_budget_dots) {
+            Ok(bitmap) => self.field().content = Some(Content::Graphic { cmd, bitmap }),
+            Err(detail) => self.reject(cmd, &detail),
+        }
+    }
+
+    /// `~DG name,total bytes,bytes per row,data`: stores a graphic for a later `^XG`.
+    fn apply_download_graphic(&mut self, cmd: &LegacyCommand) {
+        let mut parts = cmd.params.splitn(4, ',');
+        let mut next = || parts.next().map(str::trim).unwrap_or_default();
+        let (name, total, per_row, data) = (next(), next(), next(), next());
+        match decode_graphic(data, total, per_row, &mut self.raster_budget_dots) {
+            Ok(bitmap) => {
+                self.graphics.insert(graphic_name(name), bitmap);
+            }
+            Err(detail) => self.skip(cmd, SkipReason::UnsupportedParameters, &detail),
+        }
+    }
+
+    /// `^XG name,x magnification,y magnification`: draws a graphic stored by `~DG`.
+    fn apply_recall_graphic(&mut self, cmd: &'a LegacyCommand, parts: &[&str]) {
+        self.field();
+        let unscaled = |idx: usize| matches!(int_at(parts, idx), Ok(None | Some(1)));
+        if !(unscaled(1) && unscaled(2)) {
+            self.reject(cmd, "magnified graphics are not supported");
+            return;
+        }
+        let name = graphic_name(parts.first().copied().unwrap_or_default());
+        let Some(stored) = self.graphics.get(&name) else {
+            self.reject(cmd, "the graphic is not downloaded in this stream");
+            return;
+        };
+        // Each recall holds its own copy of the graphic.
+        let area = i64::from(stored.width_dots()) * i64::from(stored.height_dots());
+        if area > self.raster_budget_dots {
+            self.reject(cmd, RASTER_BUDGET_DETAIL);
+            return;
+        }
+        self.raster_budget_dots -= area;
+        let bitmap = stored.clone();
+        self.field().content = Some(Content::Graphic { cmd, bitmap });
+    }
+
+    fn close_field(&mut self) {
+        let Some(field) = self.field.take() else {
+            return;
+        };
+        let content_cmd = match &field.content {
+            Some(
+                Content::Rect { cmd, .. }
+                | Content::Barcode { cmd, .. }
+                | Content::Graphic { cmd, .. },
+            ) => Some(*cmd),
+            None => None,
+        };
+        let serial_cmd = field.serial.as_ref().map(|serial| serial.cmd);
+        if field.poisoned {
+            for cmd in content_cmd.into_iter().chain(field.data).chain(serial_cmd) {
+                self.skip(
+                    cmd,
+                    SkipReason::DependsOnSkipped,
+                    "its field holds a skipped command",
+                );
+            }
+            return;
+        }
+        // Field data and what makes it variable. `^SN` carries its own data; `^SF`
+        // serializes the `^FD` data; a bare `^FN` field has no data in this stream.
+        let (data, binding): (Option<(&LegacyCommand, &str)>, Option<Binding>) =
+            match (&field.serial, field.data, field.number) {
+                (Some(serial), fd, _) if serial.counter.mask.is_none() || fd.is_some() => {
+                    let mut counter = serial.counter.clone();
+                    let source = match fd.filter(|_| counter.mask.is_some()) {
+                        Some(fd) => {
+                            counter.start.clone_from(&fd.params);
+                            fd
+                        }
+                        None => serial.cmd,
+                    };
+                    let text = if counter.mask.is_some() {
+                        source.params.as_str()
+                    } else {
+                        serial.counter.start.as_str()
+                    };
+                    (Some((source, text)), Some(Binding::Counter(counter)))
+                }
+                (_, Some(fd), number) => (
+                    Some((fd, fd.params.as_str())),
+                    number.map(|(n, _)| Binding::FieldNumber(n)).or_else(|| {
+                        self.observed
+                            .get(&fd.offset)
+                            .map(|rank| Binding::Observed(*rank))
+                    }),
+                ),
+                (_, None, Some((n, cmd))) => (Some((cmd, "")), Some(Binding::FieldNumber(n))),
+                (_, None, None) => (None, None),
+            };
+        if let (Some(serial), false) = (&field.serial, matches!(binding, Some(Binding::Counter(_))))
+        {
+            self.skip(
+                serial.cmd,
+                SkipReason::UnsupportedParameters,
+                "serialization without field data",
+            );
+        }
+        match (&field.content, data) {
+            (
+                Some(Content::Rect {
+                    cmd,
+                    width,
+                    height,
+                    thickness,
+                }),
+                _,
+            ) => self.push_rect(&field, cmd, *width, *height, *thickness),
+            (Some(Content::Graphic { cmd, bitmap }), _) => self.push_graphic(&field, cmd, bitmap),
+            (Some(Content::Barcode { cmd, height, mode }), Some((data, text))) => {
+                self.push_barcode(&field, cmd, data, text, binding, (*height, *mode));
+            }
+            (None, Some((data, text))) => self.push_text(&field, data, text, binding),
+            (Some(Content::Barcode { .. }) | None, None) => {}
+        }
+    }
+
+    fn push_graphic(&mut self, field: &OpenField<'_>, cmd: &LegacyCommand, bitmap: &Bitmap1Bit) {
+        if !in_range(field.x, field.y) {
+            self.skip(
+                cmd,
+                SkipReason::UnsupportedParameters,
+                "field origin out of range",
+            );
+            return;
+        }
+        self.elements.push(Element {
+            kind: ElementKind::Graphic,
+            reverse: field.reverse,
+            offset: cmd.offset,
+            line: cmd.line,
+            shape: Shape::Graphic {
+                x: field.x,
+                y: field.y,
+                bitmap: bitmap.clone(),
+                command: cmd.name.clone(),
+            },
+            binding: None,
+        });
+    }
+
+    fn push_rect(
+        &mut self,
+        field: &OpenField<'_>,
+        cmd: &LegacyCommand,
+        width: i64,
+        height: i64,
+        thickness: i64,
+    ) {
+        if !in_range(field.x, field.y) {
+            self.skip(
+                cmd,
+                SkipReason::UnsupportedParameters,
+                "field origin out of range",
+            );
+            return;
+        }
+        self.elements.push(Element {
+            kind: rect_kind(width, height, thickness, field.reverse),
+            reverse: field.reverse,
+            offset: cmd.offset,
+            line: cmd.line,
+            shape: Shape::Rect {
+                rect: DotRect::new(field.x, field.y, width, height),
+                thickness,
+            },
+            binding: None,
+        });
+    }
+
+    fn push_barcode(
+        &mut self,
+        field: &OpenField<'_>,
+        cmd: &LegacyCommand,
+        data: &LegacyCommand,
+        text: &str,
+        binding: Option<Binding>,
+        (height, mode): (i64, SubsetMode),
+    ) {
+        if text.is_empty() && binding.is_some() {
+            self.skip(
+                cmd,
+                SkipReason::UnsupportedParameters,
+                "a variable barcode needs sample data to be sized",
+            );
+            return;
+        }
+        let reject = |this: &mut Self, detail: &str| {
+            this.skip(cmd, SkipReason::UnsupportedParameters, detail);
+            this.skip(
+                data,
+                SkipReason::DependsOnSkipped,
+                "its barcode was skipped",
+            );
+        };
+        if !in_range(field.x, field.y) {
+            reject(self, "field origin out of range");
+            return;
+        }
+        // `>` introduces subset and function codes in Code 128 field data.
+        let plain = !text.is_empty()
+            && text
+                .bytes()
+                .all(|b| (0x20..=0x7E).contains(&b) && b != b'>');
+        if !plain {
+            reject(
+                self,
+                "barcode data must be printable ASCII without `>` codes",
+            );
+            return;
+        }
+        let Ok(symbol) = encode_code128_raw("legacy", text) else {
+            reject(self, "barcode data cannot be encoded");
+            return;
+        };
+        if mode == SubsetMode::PlainB && !is_plain_subset_b(text, &symbol.modules) {
+            reject(
+                self,
+                "mode N keeps subset B, which the Zetik encoder would compact differently",
+            );
+            return;
+        }
+        self.elements.push(Element {
+            kind: ElementKind::Barcode,
+            reverse: field.reverse,
+            offset: cmd.offset,
+            line: cmd.line,
+            shape: Shape::Barcode {
+                x: field.x,
+                y: field.y,
+                module_dots: self.module_dots,
+                height_dots: height,
+                data: text.to_owned(),
+                modules: symbol.modules,
+            },
+            binding,
+        });
+    }
+
+    fn push_text(
+        &mut self,
+        field: &OpenField<'_>,
+        data: &LegacyCommand,
+        text: &str,
+        binding: Option<Binding>,
+    ) {
+        if text.is_empty() && binding.is_none() {
+            return;
+        }
+        let Some(height) = field.font_height.or(self.default_font_height) else {
+            self.skip(
+                data,
+                SkipReason::UnsupportedParameters,
+                "no scalable font is selected for this text",
+            );
+            return;
+        };
+        if !in_range(field.x, field.y) {
+            self.skip(
+                data,
+                SkipReason::UnsupportedParameters,
+                "field origin out of range",
+            );
+            return;
+        }
+        let shaped = shape_text(text, height, self.profile, &mut self.raster_budget_dots);
+        let (glyphs, advance_dots) = match shaped {
+            Ok(shaped) => shaped,
+            Err(detail) => {
+                self.skip(data, SkipReason::UnsupportedParameters, detail);
+                return;
+            }
+        };
+        self.elements.push(Element {
+            kind: ElementKind::Text,
+            reverse: field.reverse,
+            offset: data.offset,
+            line: data.line,
+            shape: Shape::Text {
+                x: field.x,
+                y: field.y,
+                height_dots: height,
+                advance_dots,
+                text: text.to_owned(),
+                glyphs,
+            },
+            binding,
+        });
+    }
+}
+
+/// Decodes `^GF`/`~DG` ASCII hexadecimal data into a bitmap `bytes per row * 8` dots wide.
+///
+/// The graphic is charged to `budget_dots`; one that does not fit is refused before
+/// its data is decoded.
+fn decode_graphic(
+    data: &str,
+    total: &str,
+    per_row: &str,
+    budget_dots: &mut i64,
+) -> Result<Bitmap1Bit, String> {
+    let invalid = || "invalid graphic size".to_owned();
+    let total: usize = total.parse().map_err(|_| invalid())?;
+    let per_row: usize = per_row.parse().map_err(|_| invalid())?;
+    if per_row == 0 || total == 0 || !total.is_multiple_of(per_row) {
+        return Err(invalid());
+    }
+    let rows = total / per_row;
+    let width = u32::try_from(per_row * 8).map_err(|_| invalid())?;
+    let height = u32::try_from(rows).map_err(|_| invalid())?;
+    if i64::from(width) > MAX_DOTS || i64::from(height) > MAX_DOTS {
+        return Err("graphic size out of range".to_owned());
+    }
+    let area = i64::from(width) * i64::from(height);
+    if area > *budget_dots {
+        return Err(RASTER_BUDGET_DETAIL.to_owned());
+    }
+    *budget_dots -= area;
+    let bytes = decode_zpl_gfa(data, per_row, rows).map_err(|err| err.to_string())?;
+    let mut bitmap = Bitmap1Bit::new(width, height).map_err(|err| err.to_string())?;
+    for (row, line) in (0_i64..).zip(bytes.chunks_exact(per_row)) {
+        for (col, byte) in (0_i64..).zip(line) {
+            for bit in 0..8_u8 {
+                // The most significant bit is the leftmost dot.
+                if byte & (0x80 >> bit) != 0 {
+                    bitmap.set_dot(col * 8 + i64::from(bit), row, true);
+                }
+            }
+        }
+    }
+    Ok(bitmap)
+}
+
+/// Normalizes a stored graphic name: no device prefix, no `.GRF` extension, upper case.
+fn graphic_name(raw: &str) -> String {
+    let upper = raw.trim().to_ascii_uppercase();
+    let object = upper.rsplit(':').next().unwrap_or_default();
+    object.strip_suffix(".GRF").unwrap_or(object).to_owned()
+}
+
+/// Names the kind of a rectangle from its size, border thickness and reverse flag.
+///
+/// A rectangle no thicker than its border in one direction only is a line.
+pub(crate) fn rect_kind(width: i64, height: i64, thickness: i64, reverse: bool) -> ElementKind {
+    let is_line =
+        (height <= thickness && width > thickness) || (width <= thickness && height > thickness);
+    if reverse {
+        ElementKind::ReverseArea
+    } else if is_line {
+        ElementKind::Line
+    } else {
+        ElementKind::Box
+    }
+}
+
+/// Rasterizes one line of text and returns its glyphs and total advance in dots.
+///
+/// Each glyph is charged to `budget_dots`. Before a glyph is rasterized, twice the
+/// square of the font height must fit the budget: no glyph of the substitute face
+/// covers more, so a glyph the budget cannot hold is never allocated.
+///
+/// # Errors
+///
+/// Returns the skip detail: a character is a control character or cannot be
+/// rasterized, or the glyphs do not fit the budget.
+pub(crate) fn shape_text(
+    text: &str,
+    height_dots: i64,
+    profile: ThermalHeadProfile,
+    budget_dots: &mut i64,
+) -> Result<(Vec<PlacedGlyph>, i64), &'static str> {
+    let font_size_um = dots_to_um(height_dots, profile).map_err(|_| UNDRAWABLE_TEXT_DETAIL)?;
+    let baseline = text_ascender_dots(font_size_um, profile);
+    let glyph_bound = height_dots
+        .checked_mul(height_dots)
+        .and_then(|square| square.checked_mul(2))
+        .ok_or(RASTER_BUDGET_DETAIL)?;
+    let mut glyphs = Vec::new();
+    let mut pen_x = 0_i64;
+    for ch in text.chars() {
+        if ch.is_control() || ch == char::REPLACEMENT_CHARACTER {
+            return Err(UNDRAWABLE_TEXT_DETAIL);
+        }
+        if glyph_bound > *budget_dots {
+            return Err(RASTER_BUDGET_DETAIL);
+        }
+        let glyph = rasterize_glyph(TEXT_FAMILY, FontWeight::Regular, ch, font_size_um, profile)
+            .map_err(|_| UNDRAWABLE_TEXT_DETAIL)?;
+        if let Some(bitmap) = glyph.bitmap {
+            *budget_dots -= i64::from(bitmap.width_dots()) * i64::from(bitmap.height_dots());
+            glyphs.push(PlacedGlyph {
+                dx: pen_x + glyph.bearing_x_dots,
+                dy: baseline + glyph.offset_y_dots,
+                bitmap,
+            });
+        }
+        pen_x += glyph.advance_dots;
+    }
+    Ok((glyphs, pen_x))
+}
+
+/// Tells whether `modules` encodes `text` in Code 128 subset B without any subset switch.
+///
+/// The check uses only the encoder's output: the symbol must have exactly one character
+/// per data byte, start with Start B, and every data character must carry the same bars
+/// as when it is encoded alone (where no compaction is possible).
+fn is_plain_subset_b(text: &str, modules: &[bool]) -> bool {
+    let expected = CODE128_CHAR_MODULES * (text.len() + 2) + CODE128_STOP_MODULES;
+    if modules.len() != expected || modules[..CODE128_CHAR_MODULES] != CODE128_START_B {
+        return false;
+    }
+    text.char_indices().all(|(idx, ch)| {
+        let mut buf = [0_u8; 4];
+        let Ok(single) = encode_code128_raw("legacy", ch.encode_utf8(&mut buf)) else {
+            return false;
+        };
+        let at = CODE128_CHAR_MODULES * (idx + 1);
+        single
+            .modules
+            .get(CODE128_CHAR_MODULES..2 * CODE128_CHAR_MODULES)
+            == modules.get(at..at + CODE128_CHAR_MODULES)
+    })
+}
+
+/// Reads the integer at `idx`: `Ok(None)` when absent or empty, `Err` when malformed.
+fn int_at(parts: &[&str], idx: usize) -> Result<Option<i64>, ()> {
+    match parts.get(idx) {
+        None | Some(&"") => Ok(None),
+        Some(raw) => raw.parse::<i64>().map(Some).map_err(|_| ()),
+    }
+}
+
+/// Reads an `x,y` pair that defaults to zero and must stay inside the label range.
+fn origin(parts: &[&str]) -> Option<(i64, i64)> {
+    let x = int_at(parts, 0).ok()?.unwrap_or(0);
+    let y = int_at(parts, 1).ok()?.unwrap_or(0);
+    in_range(x, y).then_some((x, y))
+}
+
+pub(crate) fn in_range(x: i64, y: i64) -> bool {
+    (0..=MAX_DOTS).contains(&x) && (0..=MAX_DOTS).contains(&y)
+}
+
+/// Accepts a font height in range whose width is absent, zero or equal to the height.
+fn valid_font_size(height: i64, width: Option<i64>) -> bool {
+    (1..=MAX_DOTS).contains(&height) && width.is_none_or(|w| w == 0 || w == height)
+}

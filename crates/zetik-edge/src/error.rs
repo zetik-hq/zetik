@@ -85,6 +85,10 @@ pub enum EdgeError {
     #[error("edge store writer actor is closed")]
     ActorClosed,
 
+    /// The edge produced a result it cannot return; the request itself is not at fault.
+    #[error("internal error: {0}")]
+    Internal(String),
+
     /// Underlying filesystem or OS I/O error.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

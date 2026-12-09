@@ -42,6 +42,22 @@ jobs:
       - name: Run documentation tests
         run: cargo test --doc --workspace
 
+  golden-corpus:
+    name: golden-corpus
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run the golden corpus and publish its figures in the job summary
+        run: |
+          set -euo pipefail
+          GOLDEN_CORPUS_SUMMARY="$GITHUB_STEP_SUMMARY" \
+            cargo test -p zetik-migrate --test golden_corpus -- --ignored --nocapture
+
   policy-and-boundary:
     name: policy-and-boundary
     runs-on: ubuntu-latest
@@ -103,6 +119,7 @@ jobs:
           -p zetik-expr
           -p zetik-render
           -p zetik-backends
+          -p zetik-migrate
           -p zetik-wasm
 
   frontend:

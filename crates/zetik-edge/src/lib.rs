@@ -12,8 +12,11 @@ pub mod entitlement;
 pub mod error;
 pub mod events;
 pub mod ledger;
+pub mod legacy_batch;
+pub mod legacy_import;
 pub mod match_verify;
 mod match_verify_routes;
+mod migrate_routes;
 pub mod migrations;
 pub mod models;
 pub mod mqtt;
@@ -26,6 +29,13 @@ pub mod rfid_lock;
 pub mod rfid_reconcile;
 pub mod scale;
 pub mod server;
+pub mod shadow;
+mod shadow_campaign;
+mod shadow_certificate;
+mod shadow_certificate_pdf;
+mod shadow_routes;
+mod shadow_sink;
+mod shadow_store;
 pub mod sscc;
 pub mod station;
 pub mod station_reprint;
@@ -79,6 +89,13 @@ pub use ledger::{
     RFID_RECONCILIATION_DECIDED_EVENT_TYPE, RFID_RECONCILIATION_REQUIRED_EVENT_TYPE,
     SEAL_CHECKPOINT_EVENT_TYPE, SUPPORT_ASSIST_ACTION_EVENT_TYPE, SealReason, VOID_RFID_EVENT_TYPE,
 };
+#[doc(inline)]
+pub use legacy_batch::{
+    LegacyBatchFailure, LegacyBatchGroupOutcome, LegacyBatchImportOutcome,
+    LegacyBatchImportRequest, import_legacy_folder,
+};
+#[doc(inline)]
+pub use legacy_import::{LegacyImportOutcome, LegacyImportRequest, import_legacy_file};
 #[doc(inline)]
 pub use match_verify::{
     MATCH_VERIFY_FAILED_EVENT_TYPE, MATCH_VERIFY_UNLOCKED_EVENT_TYPE, MatchVerifyClearedEvent,
@@ -139,6 +156,17 @@ pub use server::{
     EdgeServerHandle, EdgeSubscriptionError, LedgerEntryView, LedgerVerifyResponse, PoolOverview,
     PrintJobResponse,
 };
+#[doc(inline)]
+pub use shadow::{
+    CreateShadowCampaignInput, CreateShadowSinkInput, DEFAULT_SHADOW_MAINTENANCE_INTERVAL,
+    DEFAULT_SHADOW_PURGE_DELAY, DEFAULT_SHADOW_SINK_DPI, DEFAULT_SHADOW_SINK_IDLE_TIMEOUT,
+    DEFAULT_SHADOW_SINK_MAX_SESSIONS, DEFAULT_SHADOW_SIZE_CAP_BYTES, NewShadowCapture,
+    SetShadowWatchedFolderInput, ShadowCampaignRecord, ShadowCampaignStatus, ShadowCaptureOutcome,
+    ShadowCaptureRecord, ShadowComparisonSummary, ShadowLanguage, ShadowPurgeReport,
+    ShadowReplyMode, ShadowSinkRecord, ShadowVerdict,
+};
+#[doc(inline)]
+pub use shadow_certificate::ShadowSampleImage;
 #[doc(inline)]
 pub use sscc::{
     DEFAULT_SSCC_COMPANY_PREFIX, DEFAULT_SSCC_LEASE_BLOCK_SIZE, DEFAULT_SSCC_POOL_ID,

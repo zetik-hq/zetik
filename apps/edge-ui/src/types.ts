@@ -286,7 +286,15 @@ export type EdgeEvent =
       duration_ms: number;
     }
   | ({ type: "scale_weight" } & ScaleWeightSnapshot)
-  | ({ type: "station_state" } & StationStateSnapshot);
+  | ({ type: "station_state" } & StationStateSnapshot)
+  | {
+      type: "shadow_capture_stopped";
+      campaign_id: string;
+      site_id: string;
+      size_cap_bytes: number;
+      captured_bytes: number;
+      stopped_at: string;
+    };
 
 export interface AutoPrintConfig {
   enabled: boolean;

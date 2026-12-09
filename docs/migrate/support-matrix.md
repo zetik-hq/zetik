@@ -1,0 +1,54 @@
+# Legacy import support matrix
+
+Version 1.1.1. Generated from the `zetik-migrate` parser table; do not edit by hand.
+
+- `native`: the command is interpreted. Its element becomes native layers when the document model can express it exactly; otherwise that one element becomes a raster layer covering only its own area (a raster fallback), listed in the import report.
+- `ignored`: the command is dropped without a report entry. The importer and the reference interpreter both leave it out, so it cannot change a verdict. On a real printer it can still change the print: see the coverage column.
+- Any command not listed is unsupported: it is skipped, listed in the import report, and the label is flagged incomplete.
+
+Variable fields (`^FN`, `^SN`, `^SF`) never fall back to raster. No other field becomes a variable in a single import.
+
+| Language | Command | Level | Coverage |
+| --- | --- | --- | --- |
+| ZPL | `^XA` | native | Start of the label format. |
+| ZPL | `^XZ` | native | End of the label format. Only the first format of a stream is imported. |
+| ZPL | `^PW` | native | Print width in dots. |
+| ZPL | `^LL` | native | Label length in dots. |
+| ZPL | `^LH` | native | Label home offset. |
+| ZPL | `^FO` | native | Field origin. |
+| ZPL | `^FD` | native | Field data. |
+| ZPL | `^FS` | native | Field separator. |
+| ZPL | `^FR` | native | Reverse field. Native over blank media and over boxes; otherwise a raster fallback. |
+| ZPL | `^A` | native | Upright scalable font 0 with equal height and width, drawn with a substitute face. |
+| ZPL | `^CF` | native | Default font: scalable font 0 with equal height and width. |
+| ZPL | `^GB` | native | Black box or line with square corners. |
+| ZPL | `^BY` | native | Barcode module width and height defaults. |
+| ZPL | `^BC` | native | Upright Code 128 without interpretation line, subset modes N and A. |
+| ZPL | `^GF` | native | Embedded graphic in ASCII hexadecimal (format A), imported as a graphic layer. |
+| ZPL | `~DG` | native | Graphic download in ASCII hexadecimal, kept for a later ^XG of the same stream. |
+| ZPL | `^XG` | native | Recall of a graphic downloaded in the same stream, without magnification. |
+| ZPL | `^FN` | native | Field number: the field becomes a string variable; ^FD in the field is its sample. |
+| ZPL | `^SN` | native | Serialization data: the field becomes a counter reference. |
+| ZPL | `^SF` | native | Serialization of the ^FD data: the field becomes a counter reference. |
+| ZPL | `^FX` | ignored | Comment. |
+| ZPL | `^PQ` | ignored | Print quantity: one label is imported. |
+| ZPL | `^CI` | ignored | Character set selection: field data is always read as UTF-8. A printer set to another character set prints bytes outside ASCII differently, and the verdict does not show it. |
+| TSPL | `SIZE` | native | Label width and length, in inches, millimeters or dots. |
+| TSPL | `REFERENCE` | native | Reference point offset. |
+| TSPL | `DIRECTION` | native | Print direction 0 or 1 without mirroring; the label is imported upright. |
+| TSPL | `CLS` | native | Clears the image buffer. |
+| TSPL | `PRINT` | native | End of the label. Only the first label of a stream is imported. |
+| TSPL | `BAR` | native | Black bar. |
+| TSPL | `BOX` | native | Box outline with square corners. |
+| TSPL | `REVERSE` | native | Reversed area. Native over blank media and over boxes; otherwise a raster fallback. |
+| TSPL | `TEXT` | native | Upright scalable text with equal height and width, drawn with a substitute face. |
+| TSPL | `BARCODE` | native | Upright Code 128 without human-readable line. |
+| TSPL | `BITMAP` | native | Embedded image, imported as a graphic layer. Modes 1 (OR) and 2 (XOR); mode 0 (OVERWRITE) only where nothing was drawn before. |
+| TSPL | `GAP` | ignored | Gap between labels. |
+| TSPL | `BLINE` | ignored | Black mark between labels. |
+| TSPL | `OFFSET` | ignored | Feed after each label. |
+| TSPL | `SPEED` | ignored | Print speed. |
+| TSPL | `DENSITY` | ignored | Print darkness. |
+| TSPL | `SET` | ignored | Printer settings. |
+| TSPL | `CODEPAGE` | ignored | Character set selection: text is always read as UTF-8. A printer set to another code page prints bytes outside ASCII differently, and the verdict does not show it. |
+| TSPL | `COUNTRY` | ignored | Keyboard country code. |

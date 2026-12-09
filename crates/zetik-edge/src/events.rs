@@ -232,6 +232,19 @@ pub enum EdgeEvent {
     MatchVerifyCleared(MatchVerifyClearedEvent),
     /// Server-side Auto-Print on Stable Weight dispatched a catch-weight label.
     AutoPrintTriggered(Box<AutoPrintTriggeredEvent>),
+    /// A shadow campaign reached its size cap and stopped capturing streams.
+    ShadowCaptureStopped {
+        /// Shadow campaign whose capture stopped.
+        campaign_id: String,
+        /// Site the campaign observes.
+        site_id: String,
+        /// Size cap of the campaign in received bytes.
+        size_cap_bytes: u64,
+        /// Bytes captured before the stop.
+        captured_bytes: u64,
+        /// UTC RFC 3339 timestamp at which capture stopped.
+        stopped_at: String,
+    },
 }
 
 impl EdgeEvent {
@@ -258,6 +271,7 @@ impl EdgeEvent {
             Self::MatchVerifyLocked(_) => "match_verify_locked",
             Self::MatchVerifyCleared(_) => "match_verify_cleared",
             Self::AutoPrintTriggered(_) => "auto_print_triggered",
+            Self::ShadowCaptureStopped { .. } => "shadow_capture_stopped",
         }
     }
 }

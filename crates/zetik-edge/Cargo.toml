@@ -13,7 +13,9 @@ axum = { workspace = true, features = ["http1", "json", "matched-path", "query",
 csv = { workspace = true }
 futures-util = { workspace = true, features = ["io", "sink", "std"] }
 getrandom = { workspace = true }
+miniz_oxide = { workspace = true, features = ["with-alloc"] }
 notify = { workspace = true }
+pdf-writer = { workspace = true }
 png = { workspace = true }
 rcgen = { workspace = true }
 roxmltree = { workspace = true, features = ["std"] }
@@ -38,6 +40,7 @@ zetik-crypto = { workspace = true }
 zetik-expr = { workspace = true }
 zetik-gs1 = { workspace = true }
 zetik-ir = { workspace = true }
+zetik-migrate = { workspace = true }
 zetik-relay = { workspace = true }
 zetik-render = { workspace = true }
 zetik-spool = { workspace = true }

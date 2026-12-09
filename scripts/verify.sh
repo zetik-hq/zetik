@@ -7,15 +7,15 @@ set -euo pipefail
 #
 #   --rust-only     Skip the frontend pnpm and Playwright steps (Rust-only worktrees).
 #   --from <step>   Skip every step before <step> and resume there. <step> is a step
-#                   number (1-11) or its short name (fmt, clippy, test, doctest, deny,
-#                   policy, cross, frontend, e2e, odoo, guards). VERIFY_FROM=<step> in
-#                   the environment does the same.
+#                   number (1-12) or its short name (fmt, clippy, test, doctest, deny,
+#                   policy, cross, frontend, e2e, odoo, guards, corpus).
+#                   VERIFY_FROM=<step> in the environment does the same.
 #
 # The default runs every step and exits non-zero on the first failure. On failure the
 # script prints the failed step and the command that resumes from it.
 
-STEP_COUNT=11
-STEP_SLUGS=(_ fmt clippy test doctest deny policy cross frontend e2e odoo guards)
+STEP_COUNT=12
+STEP_SLUGS=(_ fmt clippy test doctest deny policy cross frontend e2e odoo guards corpus)
 STEP_TITLES=(
   _
   "Rust formatting"
@@ -29,6 +29,7 @@ STEP_TITLES=(
   "Full-stack Air-Gap Playwright E2E suite (Studio, Web Portal, Edge UI, Zetik Station)"
   "Odoo connector unit, JS/OWL, and v16-v19 packaging/RelaxNG checks"
   "Workflow trigger & secret-scan guards"
+  "Golden corpus (legacy streams imported in strict mode and judged)"
 )
 
 usage_error() {
@@ -179,6 +180,7 @@ if step 7; then
     -p zetik-expr \
     -p zetik-render \
     -p zetik-backends \
+    -p zetik-migrate \
     -p zetik-wasm
 fi
 
@@ -242,6 +244,10 @@ if step 11; then
   else
     echo "    Note: gitleaks not installed locally; PR Hygiene CI runs gitleaks on pull requests."
   fi
+fi
+
+if step 12; then
+  cargo test -p zetik-migrate --test golden_corpus -- --ignored --nocapture
 fi
 
 CURRENT_STEP=0

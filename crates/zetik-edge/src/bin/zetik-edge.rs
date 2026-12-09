@@ -21,11 +21,14 @@ use zetik_assist::{AssistTlsConfig, HttpProxyConfig, RelayEndpoint};
 use zetik_crypto::{CompositeSigningKey, Ed25519TlsKey, SuiteId};
 use zetik_edge::{
     ADMIN_SESSION_COOKIE_NAME, CloudTunnelConfig, CloudTunnelTlsConfig,
-    DEFAULT_ASSIST_SESSION_DURATION_MS, DEFAULT_CLOUD_TUNNEL_INITIAL_BACKOFF,
-    DEFAULT_CLOUD_TUNNEL_MAX_BACKOFF, DEFAULT_FALLBACK_SCAN_INTERVAL, DEFAULT_STABILITY_WINDOW,
+    CommunityEntitlementProvider, DEFAULT_ASSIST_SESSION_DURATION_MS,
+    DEFAULT_CLOUD_TUNNEL_INITIAL_BACKOFF, DEFAULT_CLOUD_TUNNEL_MAX_BACKOFF,
+    DEFAULT_FALLBACK_SCAN_INTERVAL, DEFAULT_SHADOW_PURGE_DELAY, DEFAULT_STABILITY_WINDOW,
     EdgeAssistRuntimeConfig, EdgeServer, EdgeServerConfig, EdgeStore, EdgeStoreConfig,
-    RfidLockSecret, SystemClock, WatchedFolderConfig, default_rfid_lock_key_path,
+    LegacyBatchImportRequest, LegacyImportRequest, RfidLockSecret, SystemClock,
+    WatchedFolderConfig, default_rfid_lock_key_path, import_legacy_file, import_legacy_folder,
 };
+use zetik_migrate::Equivalence;
 use zetik_relay::{RelayConfig, RelayServer, RelayServerHandle, RelayTlsConfig};
 
 /// Default HTTP/SSE bind address for the local `zetik-edge` daemon.
@@ -51,6 +54,8 @@ enum Command {
         signing_key_path: Option<PathBuf>,
     },
     Assist(AssistCliCommand),
+    Import(LegacyImportRequest),
+    ImportBatch(LegacyBatchImportRequest),
 }
 
 struct ServeOptions {
@@ -60,6 +65,8 @@ struct ServeOptions {
     rfid_lock_key_path: Option<PathBuf>,
     watched_folder_scan_ms: Option<u64>,
     watched_folder_stability_ms: Option<u64>,
+    shadow_purge_delay_days: Option<u64>,
+    shadow_drop_root: Option<PathBuf>,
     loopback_relay: bool,
     relay_url: Option<String>,
     relay_ca_der: Option<PathBuf>,
@@ -112,6 +119,14 @@ where
             let _ = iter.next();
             return parse_assist_args(iter);
         }
+        "import" => {
+            let _ = iter.next();
+            return parse_import_args(iter);
+        }
+        "import-batch" => {
+            let _ = iter.next();
+            return parse_import_batch_args(iter);
+        }
         "serve" => {
             let _ = iter.next();
         }
@@ -130,6 +145,8 @@ impl Default for ServeOptions {
             rfid_lock_key_path: None,
             watched_folder_scan_ms: None,
             watched_folder_stability_ms: None,
+            shadow_purge_delay_days: None,
+            shadow_drop_root: None,
             loopback_relay: false,
             relay_url: None,
             relay_ca_der: None,
@@ -246,6 +263,172 @@ fn require_value<I: Iterator<Item = String>>(iter: &mut I, flag: &str) -> Result
         .ok_or_else(|| format!("missing value for {flag}"))
 }
 
+fn parse_import_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, String> {
+    let mut input: Option<PathBuf> = None;
+    let mut dpi: Option<u16> = None;
+    let mut ir_path: Option<PathBuf> = None;
+    let mut report_path: Option<PathBuf> = None;
+    let mut strict = false;
+
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--dpi" => {
+                let raw = require_value(&mut iter, &arg)?;
+                dpi = Some(
+                    raw.parse()
+                        .map_err(|_| format!("invalid value '{raw}' for --dpi"))?,
+                );
+            }
+            "--out-ir" => ir_path = Some(PathBuf::from(require_value(&mut iter, &arg)?)),
+            "--out-report" => report_path = Some(PathBuf::from(require_value(&mut iter, &arg)?)),
+            "--strict" => strict = true,
+            other if other.starts_with("--") => return Err(format!("unknown argument '{other}'")),
+            _ if input.is_some() => return Err("import takes a single input file".to_owned()),
+            _ => input = Some(PathBuf::from(arg)),
+        }
+    }
+
+    let input = input.ok_or_else(|| "import requires an input file".to_owned())?;
+    let mut request = LegacyImportRequest::new(input).with_strict(strict);
+    if let Some(dpi) = dpi {
+        request = request.with_dpi(dpi);
+    }
+    if let Some(path) = ir_path {
+        request = request.with_ir_path(path);
+    }
+    if let Some(path) = report_path {
+        request = request.with_report_path(path);
+    }
+    Ok(Command::Import(request))
+}
+
+fn parse_import_batch_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, String> {
+    let mut input: Option<PathBuf> = None;
+    let mut dpi: Option<u16> = None;
+    let mut output: Option<PathBuf> = None;
+    let mut strict = false;
+
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--dpi" => {
+                let raw = require_value(&mut iter, &arg)?;
+                dpi = Some(
+                    raw.parse()
+                        .map_err(|_| format!("invalid value '{raw}' for --dpi"))?,
+                );
+            }
+            "--out" => output = Some(PathBuf::from(require_value(&mut iter, &arg)?)),
+            "--strict" => strict = true,
+            other if other.starts_with("--") => return Err(format!("unknown argument '{other}'")),
+            _ if input.is_some() => return Err("import-batch takes a single folder".to_owned()),
+            _ => input = Some(PathBuf::from(arg)),
+        }
+    }
+
+    let input = input.ok_or_else(|| "import-batch requires a folder".to_owned())?;
+    let mut request = LegacyBatchImportRequest::new(input).with_strict(strict);
+    if let Some(dpi) = dpi {
+        request = request.with_dpi(dpi);
+    }
+    if let Some(path) = output {
+        request = request.with_output_dir(path);
+    }
+    Ok(Command::ImportBatch(request))
+}
+
+const fn verdict_label(verdict: Equivalence) -> &'static str {
+    match verdict {
+        Equivalence::Equivalent => "equivalent",
+        Equivalence::NotEquivalent => "not equivalent",
+        Equivalence::Incomplete => "incomplete",
+    }
+}
+
+/// Runs a batch import under the license policy of this binary.
+///
+/// The binary carries the Community policy until a license provider is wired in, so
+/// the command is refused with the name of the edition it needs.
+fn run_import_batch(request: &LegacyBatchImportRequest) -> ExitCode {
+    let outcome = match import_legacy_folder(request, &CommunityEntitlementProvider) {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            eprintln!("batch import failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "batch import: {} stream(s), {} label structure(s), {} failed",
+        outcome.sources.len(),
+        outcome.groups.len(),
+        outcome.failures.len()
+    );
+    for group in &outcome.groups {
+        let variables = group
+            .report
+            .fields
+            .iter()
+            .filter(|field| field.variable.is_some())
+            .count();
+        println!(
+            "template: {} ({} stream(s), {} field(s), {variables} variable(s))",
+            group.ir_path.display(),
+            group.files.len(),
+            group.report.fields.len()
+        );
+        for (file, stream) in group.files.iter().zip(&group.report.streams) {
+            let verdict = stream
+                .report
+                .verdict
+                .as_ref()
+                .map_or(Equivalence::Incomplete, |verdict| verdict.outcome);
+            println!("  {}: {}", file.display(), verdict_label(verdict));
+        }
+        for note in &group.report.notes {
+            println!("  note: {note}");
+        }
+        println!("  group report: {}", group.report_path.display());
+    }
+    for failure in &outcome.failures {
+        println!("failed: {}: {}", failure.file.display(), failure.error);
+    }
+    println!("batch report: {}", outcome.report_path.display());
+    ExitCode::SUCCESS
+}
+
+fn run_import(request: &LegacyImportRequest) -> ExitCode {
+    match import_legacy_file(request) {
+        Ok(outcome) => {
+            let status = if outcome.incomplete {
+                "incomplete"
+            } else {
+                "complete"
+            };
+            println!(
+                "import {status} ({}): {} native element(s), {} raster fallback(s), {} skipped command(s)",
+                outcome.language,
+                outcome.native_elements,
+                outcome.raster_fallbacks,
+                outcome.skipped_commands
+            );
+            println!("verdict: {}", verdict_label(outcome.verdict));
+            println!("ir document: {}", outcome.ir_path.display());
+            println!("import report: {}", outcome.report_path.display());
+            if let Some(assets_dir) = &outcome.assets_dir {
+                println!(
+                    "image assets: {} file(s) in {}",
+                    outcome.asset_files,
+                    assets_dir.display()
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("import failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn parse_serve_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, String> {
     let mut opts = ServeOptions::default();
 
@@ -286,6 +469,28 @@ fn parse_serve_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, 
                     .parse::<u64>()
                     .map_err(|err| format!("invalid --watched-folder-scan-ms '{raw}': {err}"))?;
                 opts.watched_folder_scan_ms = Some(ms.max(10));
+            }
+            "--shadow-purge-delay-days" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --shadow-purge-delay-days".to_owned())?;
+                let days = raw
+                    .parse::<u64>()
+                    .map_err(|err| format!("invalid --shadow-purge-delay-days '{raw}': {err}"))?;
+                opts.shadow_purge_delay_days = Some(days);
+            }
+            "--shadow-drop-root" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --shadow-drop-root".to_owned())?;
+                let root = PathBuf::from(raw);
+                if !root.is_absolute() {
+                    return Err(format!(
+                        "invalid --shadow-drop-root '{}': the path must be absolute",
+                        root.display()
+                    ));
+                }
+                opts.shadow_drop_root = Some(root);
             }
             "--watched-folder-stability-ms" => {
                 let raw = iter
@@ -328,6 +533,8 @@ fn print_help() {
            zetik-edge [serve] [OPTIONS]\n\
            zetik-edge verify-ledger --db <PATH> [--signing-key <PATH>]\n\
            zetik-edge assist <start|status|kill> [ASSIST OPTIONS]\n\
+           zetik-edge import <FILE.zpl|FILE.tspl|FILE.prn> [--dpi <203|300|600>] [--out-ir <PATH>] [--out-report <PATH>] [--strict]\n\
+           zetik-edge import-batch <DIR> [--dpi <203|300|600>] [--out <DIR>] [--strict]   (Pro edition)\n\
          \n\
          SERVE OPTIONS:\n\
            --bind <IP:PORT>                    HTTP/SSE listen address (default: 127.0.0.1:4175)\n\
@@ -336,6 +543,8 @@ fn print_help() {
            --rfid-lock-key <PATH>              RFID tag access password key path (default: <db>.rfid-lock.key)\n\
            --watched-folder-scan-ms <MS>       Fallback watched folder scan interval in ms\n\
            --watched-folder-stability-ms <MS>  Minimum file stability window in ms\n\
+           --shadow-purge-delay-days <DAYS>    Days raw shadow captures are kept after a campaign closes (default: 30)\n\
+           --shadow-drop-root <DIR>            Only directory shadow watched folders may sit under (default: none, watched folders refused)\n\
            --loopback-relay                    Spawn an in-process loopback zetik-relay for zetik-assist\n\
            --relay-url <URL>                   External zetik-relay WSS/HTTPS URL (e.g. wss://relay.zetik.io:443)\n\
            --relay-ca-der <PATH>               Optional DER root CA certificate for --relay-url\n\
@@ -345,6 +554,19 @@ fn print_help() {
            --cloud-tunnel-url <URL>            Outbound Cloud relay URL (defaults to --relay-url when token is set)\n\
            --cloud-tunnel-token <TOKEN>        Persistent node tunnel token (or set ZETIK_CLOUD_TUNNEL_TOKEN)\n\
            --cloud-relay-public-url <URL>      Optional public HTTPS relay base URL advertised in Pairing Keys\n\
+         \n\
+         IMPORT-BATCH OUTPUT (in --out, default <DIR>/zetik-import):\n\
+           structure-<n>.ir.json               One template per label structure: streams with the same\n\
+                                               commands and parameters, different field data\n\
+           structure-<n>.report.json           Fields, variables and one verdict per stream of the group\n\
+           batch.report.json                   Source files, groups and failed streams\n\
+         \n\
+         IMPORT OUTPUT:\n\
+           <stem>.ir.json                      IR document, next to the input (or --out-ir)\n\
+           <stem>.report.json                  Import report with the verdict (or --out-report)\n\
+           <stem>.ir.assets/legacy/<id>.pbm    One binary PBM per embedded graphic or raster fallback;\n\
+                                               the IR references it as asset `legacy/<id>`. The directory\n\
+                                               is the IR path with its extension replaced by `assets`.\n\
          \n\
          ASSIST OPTIONS:\n\
            --url <URL>                         Daemon base URL (default: http://127.0.0.1:4175)\n\
@@ -863,6 +1085,12 @@ async fn run_serve(opts: ServeOptions) -> ExitCode {
         public_edge_url: opts.public_edge_url,
         cloud_tunnel: cloud_tunnel_cfg,
         rfid_lock_secret: Some(rfid_lock_secret),
+        shadow_purge_delay: opts
+            .shadow_purge_delay_days
+            .map_or(DEFAULT_SHADOW_PURGE_DELAY, |days| {
+                Duration::from_secs(days.saturating_mul(24 * 60 * 60))
+            }),
+        shadow_drop_root: opts.shadow_drop_root,
         ..EdgeServerConfig::default()
     };
 
@@ -925,6 +1153,8 @@ async fn main() -> ExitCode {
             signing_key_path,
         } => run_verify_ledger(db_path, signing_key_path),
         Command::Assist(assist_cmd) => run_assist_cli(assist_cmd).await,
+        Command::Import(request) => run_import(&request),
+        Command::ImportBatch(request) => run_import_batch(&request),
         Command::Serve(opts) => run_serve(*opts).await,
     }
 }
@@ -945,5 +1175,24 @@ mod tests {
             panic!("expected the serve command");
         };
         assert_eq!(opts.rfid_lock_key_path, Some(PathBuf::from("/k")));
+    }
+
+    #[test]
+    fn serve_accepts_only_an_absolute_shadow_drop_root() {
+        let serve = |root: &str| {
+            parse_args([
+                "serve".to_owned(),
+                "--shadow-drop-root".to_owned(),
+                root.to_owned(),
+            ])
+        };
+        let Command::Serve(opts) = serve("/srv/zetik-drop").expect("parse") else {
+            panic!("expected the serve command");
+        };
+        assert_eq!(
+            opts.shadow_drop_root,
+            Some(PathBuf::from("/srv/zetik-drop"))
+        );
+        assert!(serve("zetik-drop").is_err(), "a relative root is refused");
     }
 }
