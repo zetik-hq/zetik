@@ -137,6 +137,13 @@ pub enum Gs1Error {
         /// Rule the serial broke.
         violation: SgtinSerialViolation,
     },
+
+    /// NFC NDEF URI record bytes were malformed or could not be encoded.
+    #[error("invalid NDEF URI record: {reason}")]
+    InvalidNdef {
+        /// Human-readable reason the NDEF record is invalid.
+        reason: String,
+    },
 }
 
 /// Rule an SGTIN-96 serial number broke.

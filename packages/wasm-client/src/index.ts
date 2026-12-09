@@ -48,6 +48,7 @@ export type {
   LineLayer,
   MediaType,
   MonochromeGraphicLayer,
+  NdefOutcome,
   OrthogonalRotation,
   OverlayBox,
   OverlayKind,

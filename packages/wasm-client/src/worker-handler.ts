@@ -2,6 +2,7 @@ import type {
   EpcOutcome,
   Gs1AuditReport,
   LabelAuditReport,
+  NdefOutcome,
   OverlayBox,
   WorkerRequest,
   WorkerResponse,
@@ -136,6 +137,17 @@ export function handleWorkerRequest(
           ok: true,
           method: "decodeEpc",
           result: JSON.parse(outcomeJson) as EpcOutcome,
+        });
+        return;
+      }
+
+      case "previewNdefUri": {
+        const outcomeJson = wasm.preview_ndef_uri(request.digitalLink);
+        postMessage({
+          id: request.id,
+          ok: true,
+          method: "previewNdefUri",
+          result: JSON.parse(outcomeJson) as NdefOutcome,
         });
         return;
       }
