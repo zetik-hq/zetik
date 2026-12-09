@@ -57,7 +57,8 @@ async fn print_burst(handle: &VirtualPrinterHandle, labels: &[&str]) -> String {
 
     let mut raw = Vec::new();
     let mut buf = [0_u8; 512];
-    while raw.iter().filter(|&&b| b == 0x03).count() < 3 {
+    // Three ETX-terminated `~HS` frames split the reply into four parts.
+    while raw.split(|&b| b == 0x03).count() < 4 {
         let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
             .await
             .expect("read timeout")
