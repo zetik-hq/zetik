@@ -47,6 +47,7 @@ fn config(scheme: RfidScheme, prefix: Option<&str>, serial_expr: &str, filter: u
         verify_after_write: true,
         void_pattern_on_fail: false,
         filter_value: filter,
+        lock_epc: false,
     }
 }
 

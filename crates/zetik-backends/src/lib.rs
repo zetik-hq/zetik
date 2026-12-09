@@ -25,7 +25,7 @@ pub use config::{
 #[doc(inline)]
 pub use error::BackendError;
 #[doc(inline)]
-pub use rfid::{DEFAULT_RFID_MAX_ATTEMPTS, MAX_RFID_ATTEMPTS, RfidEncodeJob};
+pub use rfid::{DEFAULT_RFID_MAX_ATTEMPTS, MAX_RFID_ATTEMPTS, RfidAccessPassword, RfidEncodeJob};
 #[doc(inline)]
 pub use zpl::{decode_zpl_gfa, encode_zpl_gfa};
 

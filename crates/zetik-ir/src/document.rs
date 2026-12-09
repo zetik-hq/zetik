@@ -68,14 +68,22 @@ impl LabelDocument {
 
     /// Rejects fields that the declared `ir_version` does not define.
     fn check_version_features(&self) -> Result<(), IrError> {
-        let uses_v1_1_rfid = self
-            .rfid
-            .as_ref()
-            .is_some_and(|rfid| rfid.filter_value != 0);
-        if self.ir_version == IrVersion::V1_0 && uses_v1_1_rfid {
-            return Err(IrError::JsonDeserialization {
-                message: "rfid.filter_value requires ir_version \"1.1\"".to_owned(),
-            });
+        if self.ir_version != IrVersion::V1_0 {
+            return Ok(());
+        }
+        if let Some(rfid) = &self.rfid {
+            let v1_1_field = if rfid.filter_value != 0 {
+                Some("filter_value")
+            } else if rfid.lock_epc {
+                Some("lock_epc")
+            } else {
+                None
+            };
+            if let Some(field) = v1_1_field {
+                return Err(IrError::JsonDeserialization {
+                    message: format!("rfid.{field} requires ir_version \"1.1\""),
+                });
+            }
         }
         Ok(())
     }

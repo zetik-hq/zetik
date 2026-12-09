@@ -33,6 +33,24 @@ fn rfid_types_are_send_and_sync() {
     assert_send_sync::<RfidReadBack>();
 }
 
+#[test]
+fn label_unit_debug_shows_the_payload_length_not_its_bytes() {
+    // A locked RFID label carries the tag access password in its payload.
+    let payload = b"^XA^RFW,H,P^FD1A2B3C4D,00000000^FS^XZ".to_vec();
+    let label = LabelUnit {
+        sequence: 7,
+        format: PayloadFormat::Zpl2,
+        payload,
+        height_um: 50_000,
+        gap_um: 3_000,
+        rfid_read_back: true,
+    };
+    let rendered = format!("{label:?}");
+    assert!(rendered.contains("payload_len: 37"), "{rendered}");
+    assert!(!rendered.contains("1A2B3C4D"), "{rendered}");
+    assert!(!rendered.contains("RFW"), "{rendered}");
+}
+
 #[tokio::test]
 async fn simulator_encodes_golden_stream_and_answers_hv_with_epc_and_seeded_tid() {
     let handle = VirtualPrinter::spawn(

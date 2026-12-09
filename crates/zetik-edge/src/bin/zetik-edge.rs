@@ -4,7 +4,7 @@
 //! transactional Watched Folders, MQTT UNS bridges, and optional loopback or
 //! external `zetik-relay` tele-maintenance.
 
-// Rust guideline compliant 2026-10-09
+// Rust guideline compliant 2026-12-09
 
 use std::fs::OpenOptions;
 use std::io::Write as _;
@@ -23,8 +23,8 @@ use zetik_edge::{
     ADMIN_SESSION_COOKIE_NAME, CloudTunnelConfig, CloudTunnelTlsConfig,
     DEFAULT_ASSIST_SESSION_DURATION_MS, DEFAULT_CLOUD_TUNNEL_INITIAL_BACKOFF,
     DEFAULT_CLOUD_TUNNEL_MAX_BACKOFF, DEFAULT_FALLBACK_SCAN_INTERVAL, DEFAULT_STABILITY_WINDOW,
-    EdgeAssistRuntimeConfig, EdgeServer, EdgeServerConfig, EdgeStore, EdgeStoreConfig, SystemClock,
-    WatchedFolderConfig,
+    EdgeAssistRuntimeConfig, EdgeServer, EdgeServerConfig, EdgeStore, EdgeStoreConfig,
+    RFID_LOCK_SECRET_LEN, RfidLockSecret, SystemClock, WatchedFolderConfig,
 };
 use zetik_relay::{RelayConfig, RelayServer, RelayServerHandle, RelayTlsConfig};
 
@@ -45,7 +45,7 @@ const SIGNING_KEY_SEED_LEN: usize = 64;
 
 enum Command {
     Help,
-    Serve(ServeOptions),
+    Serve(Box<ServeOptions>),
     VerifyLedger {
         db_path: PathBuf,
         signing_key_path: Option<PathBuf>,
@@ -57,6 +57,7 @@ struct ServeOptions {
     bind_addr: SocketAddr,
     db_path: PathBuf,
     signing_key_path: Option<PathBuf>,
+    rfid_lock_key_path: Option<PathBuf>,
     watched_folder_scan_ms: Option<u64>,
     watched_folder_stability_ms: Option<u64>,
     loopback_relay: bool,
@@ -92,13 +93,19 @@ fn default_signing_key_path(db_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
+fn default_rfid_lock_key_path(db_path: &Path) -> PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push(".rfid-lock.key");
+    PathBuf::from(os)
+}
+
 fn parse_args<I>(args: I) -> Result<Command, String>
 where
     I: IntoIterator<Item = String>,
 {
     let mut iter = args.into_iter().peekable();
     let Some(first) = iter.peek().cloned() else {
-        return Ok(Command::Serve(ServeOptions::default()));
+        return Ok(Command::Serve(Box::default()));
     };
 
     match first.as_str() {
@@ -126,6 +133,7 @@ impl Default for ServeOptions {
             bind_addr: DEFAULT_BIND_ADDR,
             db_path: PathBuf::from(DEFAULT_DB_PATH),
             signing_key_path: None,
+            rfid_lock_key_path: None,
             watched_folder_scan_ms: None,
             watched_folder_stability_ms: None,
             loopback_relay: false,
@@ -238,6 +246,12 @@ fn parse_assist_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command,
     }))
 }
 
+/// Takes the value that follows `flag`, or reports it as missing.
+fn require_value<I: Iterator<Item = String>>(iter: &mut I, flag: &str) -> Result<String, String> {
+    iter.next()
+        .ok_or_else(|| format!("missing value for {flag}"))
+}
+
 fn parse_serve_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, String> {
     let mut opts = ServeOptions::default();
 
@@ -264,6 +278,12 @@ fn parse_serve_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, 
                     .ok_or_else(|| "missing value for --signing-key".to_owned())?;
                 opts.signing_key_path = Some(PathBuf::from(raw));
             }
+            "--rfid-lock-key" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --rfid-lock-key".to_owned())?;
+                opts.rfid_lock_key_path = Some(PathBuf::from(raw));
+            }
             "--watched-folder-scan-ms" => {
                 let raw = iter
                     .next()
@@ -285,59 +305,25 @@ fn parse_serve_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, 
             "--loopback-relay" => {
                 opts.loopback_relay = true;
             }
-            "--relay-url" => {
-                opts.relay_url = Some(
-                    iter.next()
-                        .ok_or_else(|| "missing value for --relay-url".to_owned())?,
-                );
-            }
+            "--relay-url" => opts.relay_url = Some(require_value(&mut iter, &arg)?),
             "--relay-ca-der" => {
-                opts.relay_ca_der =
-                    Some(PathBuf::from(iter.next().ok_or_else(|| {
-                        "missing value for --relay-ca-der".to_owned()
-                    })?));
+                opts.relay_ca_der = Some(PathBuf::from(require_value(&mut iter, &arg)?));
             }
-            "--proxy-url" => {
-                opts.proxy_url = Some(
-                    iter.next()
-                        .ok_or_else(|| "missing value for --proxy-url".to_owned())?,
-                );
-            }
-            "--node-id" => {
-                opts.node_id = Some(
-                    iter.next()
-                        .ok_or_else(|| "missing value for --node-id".to_owned())?,
-                );
-            }
-            "--public-edge-url" => {
-                opts.public_edge_url = Some(
-                    iter.next()
-                        .ok_or_else(|| "missing value for --public-edge-url".to_owned())?,
-                );
-            }
-            "--cloud-tunnel-url" => {
-                opts.cloud_tunnel_url = Some(
-                    iter.next()
-                        .ok_or_else(|| "missing value for --cloud-tunnel-url".to_owned())?,
-                );
-            }
+            "--proxy-url" => opts.proxy_url = Some(require_value(&mut iter, &arg)?),
+            "--node-id" => opts.node_id = Some(require_value(&mut iter, &arg)?),
+            "--public-edge-url" => opts.public_edge_url = Some(require_value(&mut iter, &arg)?),
+            "--cloud-tunnel-url" => opts.cloud_tunnel_url = Some(require_value(&mut iter, &arg)?),
             "--cloud-tunnel-token" => {
-                opts.cloud_tunnel_token = Some(
-                    iter.next()
-                        .ok_or_else(|| "missing value for --cloud-tunnel-token".to_owned())?,
-                );
+                opts.cloud_tunnel_token = Some(require_value(&mut iter, &arg)?);
             }
             "--cloud-relay-public-url" => {
-                opts.cloud_relay_public_url = Some(
-                    iter.next()
-                        .ok_or_else(|| "missing value for --cloud-relay-public-url".to_owned())?,
-                );
+                opts.cloud_relay_public_url = Some(require_value(&mut iter, &arg)?);
             }
             other => return Err(format!("unknown argument '{other}'")),
         }
     }
 
-    Ok(Command::Serve(opts))
+    Ok(Command::Serve(Box::new(opts)))
 }
 
 fn print_help() {
@@ -353,6 +339,7 @@ fn print_help() {
            --bind <IP:PORT>                    HTTP/SSE listen address (default: 127.0.0.1:4175)\n\
            --db <PATH>                         SQLite WAL database path (default: zetik-edge.db)\n\
            --signing-key <PATH>                Persistent PQC signing key seed path (default: <db>.key)\n\
+           --rfid-lock-key <PATH>              RFID tag access password key path (default: <db>.rfid-lock.key)\n\
            --watched-folder-scan-ms <MS>       Fallback watched folder scan interval in ms\n\
            --watched-folder-stability-ms <MS>  Minimum file stability window in ms\n\
            --loopback-relay                    Spawn an in-process loopback zetik-relay for zetik-assist\n\
@@ -422,6 +409,52 @@ fn load_existing_signing_key(path: &Path) -> Result<CompositeSigningKey, String>
     })?;
     CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &seed)
         .map_err(|err| format!("invalid composite signing key seed: {err}"))
+}
+
+/// Loads the RFID lock key, creating a fresh random one on first start.
+///
+/// The key derives every tag access password, so it is written once with
+/// owner-only permissions and must be backed up with the database.
+fn load_or_create_rfid_lock_secret(path: &Path) -> Result<RfidLockSecret, String> {
+    if path.exists() {
+        let bytes = std::fs::read(path)
+            .map_err(|err| format!("failed to read RFID lock key {}: {err}", path.display()))?;
+        let secret: [u8; RFID_LOCK_SECRET_LEN] = bytes.try_into().map_err(|v: Vec<u8>| {
+            format!(
+                "invalid RFID lock key length in {}: expected {RFID_LOCK_SECRET_LEN} bytes, found {}",
+                path.display(),
+                v.len()
+            )
+        })?;
+        return Ok(RfidLockSecret::from_bytes(secret));
+    }
+
+    let mut secret = [0_u8; RFID_LOCK_SECRET_LEN];
+    getrandom::fill(&mut secret).map_err(|err| format!("CSPRNG seed failure: {err}"))?;
+
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create key directory {}: {err}", parent.display()))?;
+    }
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(path)
+        .map_err(|err| format!("failed to create RFID lock key {}: {err}", path.display()))?;
+    file.write_all(&secret)
+        .map_err(|err| format!("failed to write RFID lock key {}: {err}", path.display()))?;
+    file.sync_all()
+        .map_err(|err| format!("failed to sync RFID lock key {}: {err}", path.display()))?;
+
+    Ok(RfidLockSecret::from_bytes(secret))
 }
 
 struct LoopbackEd25519Signer {
@@ -736,6 +769,18 @@ async fn run_serve(opts: ServeOptions) -> ExitCode {
         }
     };
 
+    let rfid_lock_key_path = opts
+        .rfid_lock_key_path
+        .clone()
+        .unwrap_or_else(|| default_rfid_lock_key_path(&opts.db_path));
+    let rfid_lock_secret = match load_or_create_rfid_lock_secret(&rfid_lock_key_path) {
+        Ok(secret) => secret,
+        Err(err) => {
+            eprintln!("failed to initialize RFID lock key: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
     let store = match EdgeStore::open(
         &EdgeStoreConfig::new(opts.db_path),
         signing_key,
@@ -866,6 +911,7 @@ async fn run_serve(opts: ServeOptions) -> ExitCode {
         node_id: opts.node_id,
         public_edge_url: opts.public_edge_url,
         cloud_tunnel: cloud_tunnel_cfg,
+        rfid_lock_secret: Some(rfid_lock_secret),
         ..EdgeServerConfig::default()
     };
 
@@ -928,6 +974,71 @@ async fn main() -> ExitCode {
             signing_key_path,
         } => run_verify_ledger(db_path, signing_key_path),
         Command::Assist(assist_cmd) => run_assist_cli(assist_cmd).await,
-        Command::Serve(opts) => run_serve(opts).await,
+        Command::Serve(opts) => run_serve(*opts).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EPC_HEX: &str = "3174257BF4499602D2000000";
+
+    #[test]
+    fn rfid_lock_key_defaults_next_to_the_database() {
+        assert_eq!(
+            default_rfid_lock_key_path(Path::new("/var/lib/zetik/edge.db")),
+            PathBuf::from("/var/lib/zetik/edge.db.rfid-lock.key")
+        );
+    }
+
+    #[test]
+    fn rfid_lock_key_is_created_once_then_reloaded_unchanged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("keys").join("edge.db.rfid-lock.key");
+
+        let created = load_or_create_rfid_lock_secret(&path).expect("create key");
+        let reloaded = load_or_create_rfid_lock_secret(&path).expect("reload key");
+
+        assert_eq!(created, reloaded);
+        assert_eq!(
+            created.access_password(EPC_HEX).expect("derive"),
+            reloaded.access_password(EPC_HEX).expect("derive"),
+        );
+        let len = std::fs::metadata(&path).expect("metadata").len();
+        assert_eq!(len, 32);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path)
+                .expect("metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn rfid_lock_key_with_a_wrong_length_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("short.key");
+        std::fs::write(&path, [7_u8; 16]).expect("write");
+
+        let err = load_or_create_rfid_lock_secret(&path).expect_err("short key");
+        assert!(err.contains("expected 32 bytes, found 16"), "{err}");
+    }
+
+    #[test]
+    fn serve_accepts_an_rfid_lock_key_path() {
+        let cmd = parse_args([
+            "serve".to_owned(),
+            "--rfid-lock-key".to_owned(),
+            "/k".to_owned(),
+        ])
+        .expect("parse");
+        let Command::Serve(opts) = cmd else {
+            panic!("expected the serve command");
+        };
+        assert_eq!(opts.rfid_lock_key_path, Some(PathBuf::from("/k")));
     }
 }

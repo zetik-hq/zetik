@@ -9,7 +9,7 @@
 //! through [`zetik_render::resolve_rfid_epc`], the resolver the Studio preview
 //! also uses. They allocate no serial.
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 use std::collections::BTreeMap;
 
@@ -23,6 +23,7 @@ use zetik_spool::{LabelUnit, PayloadFormat, RfidReadBack};
 use crate::cbor::CborValue;
 use crate::error::EdgeError;
 use crate::render_pipeline::{build_eval_context, compile_label_stream};
+use crate::rfid_lock::RfidLockSecret;
 use crate::sscc::SsccAllocateRequest;
 use crate::store::EdgeStore;
 
@@ -102,6 +103,8 @@ pub(crate) struct RfidPrintJob {
     items: Vec<serde_json::Value>,
     format: PayloadFormat,
     dpi: u32,
+    /// Edge secret deriving each tag's access password, set for `lock_epc` only.
+    lock_secret: Option<RfidLockSecret>,
 }
 
 /// Where the per-label EPCs of an RFID job come from.
@@ -145,17 +148,23 @@ impl RfidPrintJob {
     /// raw hex EPCs are resolved here, so an invalid serial fails the request
     /// before any label is reserved or printed.
     ///
+    /// `lock_secret` derives the per-tag access password of `lock_epc`
+    /// templates; other templates ignore it.
+    ///
     /// # Errors
     ///
     /// Returns [`EdgeError::BadRequest`] when the SSCC-96 template has no
     /// `gs1_company_prefix`, or an item's EPC cannot be resolved. The message
     /// starts with `rfid <code>`, the [`zetik_render::RfidEpcError::code`].
+    /// Returns [`EdgeError::Conflict`] when the template sets `lock_epc` but the
+    /// edge has no RFID lock secret.
     pub(crate) fn plan(
         doc: Option<&LabelDocument>,
         has_raw_payload: bool,
         format: PayloadFormat,
         dpi: u32,
         items: Vec<serde_json::Value>,
+        lock_secret: Option<&RfidLockSecret>,
     ) -> Result<Option<Self>, EdgeError> {
         let Some(doc) = doc else {
             return Ok(None);
@@ -181,6 +190,15 @@ impl RfidPrintJob {
                     .collect::<Result<_, _>>()?,
             ),
         };
+        let lock_secret = if config.lock_epc {
+            Some(lock_secret.cloned().ok_or_else(|| {
+                EdgeError::Conflict(
+                    "rfid.lock_epc requires an RFID lock key on this edge".to_owned(),
+                )
+            })?)
+        } else {
+            None
+        };
         Ok(Some(Self {
             doc: doc.clone(),
             config: config.clone(),
@@ -188,6 +206,7 @@ impl RfidPrintJob {
             items,
             format,
             dpi,
+            lock_secret,
         }))
     }
 
@@ -315,6 +334,11 @@ impl RfidPrintJob {
     ) -> Result<LabelUnit, EdgeError> {
         let mut encode_job = RfidEncodeJob::new(epc_hex);
         encode_job.read_back = self.config.verify_after_write;
+        encode_job.access_password = self
+            .lock_secret
+            .as_ref()
+            .map(|secret| secret.access_password(epc_hex))
+            .transpose()?;
         let job_config = PrintJobConfig {
             rfid: Some(encode_job),
             ..PrintJobConfig::default()

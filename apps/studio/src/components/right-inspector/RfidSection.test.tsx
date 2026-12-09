@@ -64,6 +64,26 @@ describe("@zetik/studio RFID panel (#79)", () => {
     expect(screen.getByTestId("studio-export-button")).toBeEnabled();
   });
 
+  it("locks the EPC bank on demand and drops the flag again when unchecked (#85)", async () => {
+    const user = userEvent.setup();
+    const store = renderStudio();
+
+    const toggle = screen.getByRole("checkbox", { name: "Lock EPC bank" });
+    expect(toggle).not.toBeChecked();
+    expect(store.getState().document.ir_version).toBe("1.0");
+
+    await user.click(toggle);
+
+    expect(toggle).toBeChecked();
+    expect(store.getState().document.rfid?.lock_epc).toBe(true);
+    expect(store.getState().document.ir_version).toBe("1.1");
+
+    await user.click(toggle);
+
+    expect(toggle).not.toBeChecked();
+    expect(store.getState().document.rfid).not.toHaveProperty("lock_epc");
+  });
+
   it("shows a typed serial error inline and blocks export until it is fixed", async () => {
     const user = userEvent.setup();
     const store = renderStudio();

@@ -21,6 +21,7 @@ pub mod pairing;
 pub mod render_pipeline;
 pub mod rfid;
 mod rfid_dispatch;
+pub mod rfid_lock;
 pub mod scale;
 pub mod server;
 pub mod sscc;
@@ -115,6 +116,8 @@ pub use render_pipeline::{
 };
 #[doc(inline)]
 pub use rfid::{MAX_CONSECUTIVE_VOIDS, RfidTagRecord};
+#[doc(inline)]
+pub use rfid_lock::{RFID_LOCK_SECRET_LEN, RfidLockSecret};
 #[doc(inline)]
 pub use scale::{
     CreateScaleInput, DEFAULT_SCALE_BAUD_RATE, DEFAULT_SCALE_DATA_BITS,

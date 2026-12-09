@@ -165,7 +165,7 @@ impl RfidEpcError {
 /// #     variables: BTreeMap::new(), computed: BTreeMap::new(), fragments: Vec::new(),
 /// #     rfid: Some(RfidConfig { scheme: RfidScheme::RawHex, gs1_company_prefix: None,
 /// #         serial_expr: "payload".to_owned(), verify_after_write: true,
-/// #         void_pattern_on_fail: false, filter_value: 0 }),
+/// #         void_pattern_on_fail: false, filter_value: 0, lock_epc: false }),
 /// #     translations: BTreeMap::new(), layers: Vec::new(),
 /// # };
 /// let data = EvalContext::new().with_var("payload", "e2801160");

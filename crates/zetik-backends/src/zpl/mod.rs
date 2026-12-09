@@ -91,6 +91,10 @@ const ZPL_TID_READ_BYTES: usize = 8;
 
 /// Emits `^RS` retry setup, the `^RFW` EPC write and the optional `^RFR`/`^HV` read-back.
 ///
+/// With an access password, the EPC write is followed by `^RFW,H,P` and `^RLM`, so
+/// the password lands on the same tag that just took the EPC. Placing them after the
+/// EPC write also keeps the EPC as the first `^RFW` payload in the stream.
+///
 /// `^RS` makes the printer retry on fresh tags and strike dead ones with VOID on its own.
 /// `^HV` with the `L` scope answers once per label after those retries, framed as
 /// `EPC:<hex>\r\n` then `TID:<hex>\r\n`. The EPC hex was validated by
@@ -102,6 +106,12 @@ fn emit_rfid_job(out: &mut String, rfid: &crate::RfidEncodeJob) {
         .unwrap_or_default();
     let _ = writeln!(out, "^RS8,,{void_length},{},N", rfid.max_attempts);
     let _ = writeln!(out, "^RFW,H,,,A^FD{}^FS", rfid.epc_hex.to_ascii_uppercase());
+    if let Some(access) = rfid.access_password {
+        // Access password first, then the kill password, left at zero (kill disabled).
+        // Lock kill password, access password and EPC banks; leave USER open.
+        let _ = writeln!(out, "^RFW,H,P^FD{:08X},00000000^FS", access.get());
+        out.push_str("^RLM,L,L,L,U^FS\n");
+    }
     if rfid.read_back {
         let epc_bytes = rfid.epc_len_bytes();
         let epc_chars = epc_bytes.saturating_mul(2);

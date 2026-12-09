@@ -305,6 +305,7 @@ fn variables_fragments_rfid_and_translations_round_trip_bit_exact() {
                 verify_after_write: true,
                 void_pattern_on_fail: true,
                 filter_value: 0,
+                lock_epc: false,
             }),
             translations: translations.clone(),
             layers: Vec::new(),
@@ -633,6 +634,7 @@ fn wire_json_uses_normative_snake_case_tags() {
             verify_after_write: true,
             void_pattern_on_fail: false,
             filter_value: 0,
+            lock_epc: false,
         }),
         translations: BTreeMap::new(),
         layers: vec![
