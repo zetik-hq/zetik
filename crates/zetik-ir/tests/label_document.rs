@@ -81,13 +81,17 @@ fn fragment_ref_rejects_invalid_syntax() {
 }
 
 #[test]
-fn ir_version_accepts_only_v1_0() {
+fn ir_version_accepts_only_v1_0_and_v1_1() {
     assert_eq!(IR_VERSION_V1_0, "1.0");
     let v = IrVersion::from_str("1.0").expect("1.0 must parse");
     assert_eq!(v, IrVersion::V1_0);
     assert_eq!(v.to_string(), "1.0");
+    assert_eq!(
+        IrVersion::from_str("1.1").expect("1.1 must parse"),
+        IrVersion::V1_1
+    );
 
-    for bad in ["", "0.9", "1.1", "2.0"] {
+    for bad in ["", "0.9", "1.2", "2.0"] {
         let err = IrVersion::from_str(bad).expect_err("unsupported version must fail");
         assert!(matches!(err, IrError::UnsupportedIrVersion { .. }));
     }
@@ -300,6 +304,8 @@ fn variables_fragments_rfid_and_translations_round_trip_bit_exact() {
                 serial_expr: "sscc_serial".to_owned(),
                 verify_after_write: true,
                 void_pattern_on_fail: true,
+                filter_value: 0,
+                lock_epc: false,
             }),
             translations: translations.clone(),
             layers: Vec::new(),
@@ -484,7 +490,7 @@ fn all_six_normative_layer_types_round_trip_bit_exact() {
 
 #[test]
 fn rejects_unsupported_ir_version_with_typed_error() {
-    for bad_version in ["0.9", "1.1", "2.0", ""] {
+    for bad_version in ["0.9", "1.2", "2.0", ""] {
         let json = format!(
             r#"{{
                 "ir_version": "{bad_version}",
@@ -627,6 +633,8 @@ fn wire_json_uses_normative_snake_case_tags() {
             serial_expr: "s".to_owned(),
             verify_after_write: true,
             void_pattern_on_fail: false,
+            filter_value: 0,
+            lock_epc: false,
         }),
         translations: BTreeMap::new(),
         layers: vec![

@@ -68,6 +68,7 @@ fn tspl2_emits_media_and_job_headers_from_print_job_config() {
         offset_y_um: -1_000, // -8 dots at 203 dpi
         force_full_raster: false,
         sheet_layout: None,
+        rfid: None,
     };
 
     let bytes = compile(&labels, BackendTarget::Tspl2, &config).expect("compile TSPL2");

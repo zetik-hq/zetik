@@ -9,7 +9,7 @@
 //! automatically with bounded exponential backoff without blocking local REST
 //! or watched-folder printing.
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -212,7 +212,8 @@ pub struct MqttPoolEventPayload {
     pub site_id: String,
     /// Printer pool identifier.
     pub pool_id: String,
-    /// Event kind (`pool_state`, `printer_faulted`, `failover_triggered`, `wear_alert`).
+    /// Event kind (`pool_state`, `printer_faulted`, `failover_triggered`, `wear_alert`,
+    /// `rfid_failover`, `rfid_paused`, `rfid_reconciliation_required`).
     pub event_type: String,
     /// Unix timestamp in milliseconds when the event was emitted.
     pub timestamp_ms: i64,
@@ -759,7 +760,16 @@ async fn handle_edge_event_publish(
             let detail = serde_json::to_value(alert).ok();
             publish_pool_alert_event(ctx, &pool_id, "wear_alert", ts, detail).await;
         }
+        evt @ (EdgeEvent::RfidFailover { .. }
+        | EdgeEvent::RfidPaused { .. }
+        | EdgeEvent::RfidReconciliationRequired(_)) => {
+            if let Some(alert) = RfidTeamLeadAlert::from_event(evt) {
+                publish_pool_alert_event(ctx, &alert.pool_id, alert.kind, ts, alert.detail).await;
+            }
+        }
         EdgeEvent::AssistSessionStarted { .. }
+        | EdgeEvent::RfidVoided { .. }
+        | EdgeEvent::RfidReconciliationResolved { .. }
         | EdgeEvent::AssistSessionExtended { .. }
         | EdgeEvent::AssistSessionEnded { .. }
         | EdgeEvent::ScaleWeight(_)
@@ -768,6 +778,66 @@ async fn handle_edge_event_publish(
         | EdgeEvent::MatchVerifyCleared(_)
         | EdgeEvent::AutoPrintTriggered(_) => {
             // Assist session, scale telemetry, and local station state events remain strictly local to SSE.
+        }
+    }
+}
+
+/// An RFID event the team lead must see on the pool's events topic.
+struct RfidTeamLeadAlert {
+    pool_id: String,
+    kind: &'static str,
+    detail: Option<serde_json::Value>,
+}
+
+impl RfidTeamLeadAlert {
+    /// Builds the alert for an RFID event that needs a person, if any.
+    fn from_event(evt: EdgeEvent) -> Option<Self> {
+        match evt {
+            EdgeEvent::RfidFailover {
+                job_id,
+                pool_id,
+                sscc,
+                consecutive_voids,
+                record,
+            } => Some(Self {
+                // Dead chips forced the job onto another encoder.
+                pool_id,
+                kind: "rfid_failover",
+                detail: Some(serde_json::json!({
+                    "job_id": job_id,
+                    "sscc": sscc,
+                    "consecutive_voids": consecutive_voids,
+                    "from_printer_id": record.from_printer_id,
+                    "to_printer_id": record.to_printer_id,
+                    "at_sequence": record.at_sequence,
+                })),
+            }),
+            EdgeEvent::RfidPaused {
+                job_id,
+                pool_id,
+                printer_id,
+                sequence,
+                sscc,
+                consecutive_voids,
+            } => Some(Self {
+                // The job is stuck until an RFID printer is back.
+                pool_id,
+                kind: "rfid_paused",
+                detail: Some(serde_json::json!({
+                    "job_id": job_id,
+                    "printer_id": printer_id,
+                    "sequence": sequence,
+                    "sscc": sscc,
+                    "consecutive_voids": consecutive_voids,
+                })),
+            }),
+            EdgeEvent::RfidReconciliationRequired(pending) => Some(Self {
+                // A lost read-back holds the job until someone answers.
+                detail: serde_json::to_value(&pending).ok(),
+                pool_id: pending.pool_id,
+                kind: "rfid_reconciliation_required",
+            }),
+            _ => None,
         }
     }
 }

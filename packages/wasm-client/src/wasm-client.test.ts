@@ -213,6 +213,9 @@ describe("@zetik/wasm-client worker protocol", () => {
       audit_gs1_and_dpi: () => "{}",
       audit_gs1_string: () => "{}",
       compile_to_printer_lang: () => new Uint8Array([94, 88, 65]),
+      preview_rfid_epc: () => "{}",
+      decode_epc: () => "{}",
+      preview_ndef_uri: () => "{}",
     };
 
     const postMessage = vi.fn();
@@ -255,6 +258,142 @@ describe("@zetik/wasm-client worker protocol", () => {
     expect(compileResponse.ok).toBe(true);
     expect(compileTransfer).toHaveLength(1);
     expect(compileTransfer[0]).toBeInstanceOf(ArrayBuffer);
+  });
+
+  it("supersedes stale previewRfidEpc requests and resolves the latest EPC outcome", async () => {
+    const worker = new MockWorker();
+    const client = createWorkerWasmClient(() => worker);
+
+    const stale = client.previewRfidEpc("{}", '{"serial":"1"}');
+    const latest = client.previewRfidEpc("{}", '{"serial":"6789"}');
+    await expect(stale).rejects.toThrow(WasmCancelledError);
+
+    const latestReq = worker.posted[1];
+    expect(latestReq).toMatchObject({ method: "previewRfidEpc", dataJson: '{"serial":"6789"}' });
+    if (latestReq) {
+      worker.emitResponse({
+        id: latestReq.id,
+        ok: true,
+        method: "previewRfidEpc",
+        result: {
+          status: "ok",
+          scheme: "sgtin_96",
+          epc_hex: "3074257BF7194E4000001A85",
+          pure_identity_uri: "urn:epc:id:sgtin:0614141.812345.6789",
+          tag_uri: "urn:epc:tag:sgtin-96:3.0614141.812345.6789",
+        },
+      });
+    }
+    await expect(latest).resolves.toMatchObject({
+      status: "ok",
+      epc_hex: "3074257BF7194E4000001A85",
+    });
+
+    const decoded = client.decodeEpc("3074257BF7194E4000001A85");
+    const decodeReq = worker.posted[2];
+    expect(decodeReq).toMatchObject({ method: "decodeEpc", hex: "3074257BF7194E4000001A85" });
+    if (decodeReq) {
+      worker.emitResponse({
+        id: decodeReq.id,
+        ok: true,
+        method: "decodeEpc",
+        result: { status: "invalid", code: "invalid_epc", message: "bad" },
+      });
+    }
+    await expect(decoded).resolves.toEqual({
+      status: "invalid",
+      code: "invalid_epc",
+      message: "bad",
+    });
+
+    const ndef = client.previewNdefUri("https://id.gs1.org/01/09506000134352");
+    const ndefReq = worker.posted[3];
+    expect(ndefReq).toMatchObject({
+      method: "previewNdefUri",
+      digitalLink: "https://id.gs1.org/01/09506000134352",
+    });
+    if (ndefReq) {
+      worker.emitResponse({
+        id: ndefReq.id,
+        ok: true,
+        method: "previewNdefUri",
+        result: { status: "invalid", code: "invalid_digital_link", message: "bad" },
+      });
+    }
+    await expect(ndef).resolves.toEqual({
+      status: "invalid",
+      code: "invalid_digital_link",
+      message: "bad",
+    });
+    client.dispose();
+  });
+
+  it("parses the wasm EPC preview and decode JSON in handleWorkerRequest", () => {
+    const previewJson = JSON.stringify({
+      status: "invalid",
+      code: "serial_leading_zero",
+      message: "invalid SGTIN-96 serial `06789`",
+    });
+    const decodeJson = JSON.stringify({
+      status: "ok",
+      scheme: "raw_hex",
+      epc_hex: "E2801160",
+      pure_identity_uri: null,
+      tag_uri: "urn:epc:raw:32.xE2801160",
+    });
+    const ndefJson = JSON.stringify({
+      status: "ok",
+      uri: "https://id.gs1.org/01/09506000134352",
+      ndef_hex: "D1011D550469642E6773312E6F72672F30312F3039353036303030313334333532",
+      identifier_code: 4,
+      short_record: true,
+      byte_length: 33,
+      signed: false,
+    });
+    const mockWasm: ZetikWasmModule = {
+      render_preview_rgba: () => {
+        throw new Error("unused");
+      },
+      audit_gs1_and_dpi: () => "{}",
+      audit_gs1_string: () => "{}",
+      compile_to_printer_lang: () => new Uint8Array(),
+      preview_rfid_epc: (docJson, dataJson) =>
+        docJson === "doc" && dataJson === "data" ? previewJson : "{}",
+      decode_epc: (hex) => (hex === "E2801160" ? decodeJson : "{}"),
+      preview_ndef_uri: (link) => (link === "https://id.gs1.org/01/09506000134352" ? ndefJson : "{}"),
+    };
+    const postMessage = vi.fn();
+
+    handleWorkerRequest(
+      mockWasm,
+      { id: 7, method: "previewRfidEpc", docJson: "doc", dataJson: "data" },
+      postMessage,
+    );
+    handleWorkerRequest(mockWasm, { id: 8, method: "decodeEpc", hex: "E2801160" }, postMessage);
+    handleWorkerRequest(
+      mockWasm,
+      { id: 9, method: "previewNdefUri", digitalLink: "https://id.gs1.org/01/09506000134352" },
+      postMessage,
+    );
+
+    expect(postMessage.mock.calls[0]?.[0]).toEqual({
+      id: 7,
+      ok: true,
+      method: "previewRfidEpc",
+      result: JSON.parse(previewJson) as unknown,
+    });
+    expect(postMessage.mock.calls[1]?.[0]).toEqual({
+      id: 8,
+      ok: true,
+      method: "decodeEpc",
+      result: JSON.parse(decodeJson) as unknown,
+    });
+    expect(postMessage.mock.calls[2]?.[0]).toEqual({
+      id: 9,
+      ok: true,
+      method: "previewNdefUri",
+      result: JSON.parse(ndefJson) as unknown,
+    });
   });
 });
 
@@ -312,5 +451,76 @@ describe("createFakeWasmClient deterministic test double", () => {
     const pendingBeforeDispose = client.auditGs1String("(01)03456789012340");
     client.dispose();
     await expect(pendingBeforeDispose).rejects.toThrow(WasmCancelledError);
+  });
+
+  it("previews raw hex EPCs and reports SGTIN-96 serial rule violations", async () => {
+    const client = createFakeWasmClient();
+    const rawDoc = {
+      ...SAMPLE_LABEL_DOCUMENT,
+      rfid: { scheme: "raw_hex", serial_expr: "payload" },
+    };
+    await expect(
+      client.previewRfidEpc(JSON.stringify(rawDoc), '{"payload":"e2801160"}'),
+    ).resolves.toEqual({
+      status: "ok",
+      scheme: "raw_hex",
+      epc_hex: "E2801160",
+      pure_identity_uri: null,
+      tag_uri: "urn:epc:raw:32.xE2801160",
+    });
+
+    // GS1 TDS 2.3 SGTIN-96 example.
+    const tdsDoc = {
+      ...SAMPLE_LABEL_DOCUMENT,
+      variables: { gtin: { type: "gs1_gtin14" } },
+      rfid: {
+        scheme: "sgtin_96",
+        gs1_company_prefix: "0614141",
+        serial_expr: "serial",
+        filter_value: 3,
+      },
+    };
+    await expect(
+      client.previewRfidEpc(JSON.stringify(tdsDoc), '{"gtin":"80614141123458","serial":"06789"}'),
+    ).resolves.toMatchObject({ status: "invalid", code: "serial_leading_zero" });
+    await expect(
+      client.previewRfidEpc(
+        JSON.stringify(tdsDoc),
+        '{"gtin":"80614141123458","serial":"6789"}',
+      ),
+    ).resolves.toEqual({
+      status: "ok",
+      scheme: "sgtin_96",
+      epc_hex: "3074257BF7194E4000001A85",
+      pure_identity_uri: "urn:epc:id:sgtin:0614141.812345.6789",
+      tag_uri: "urn:epc:tag:sgtin-96:3.0614141.812345.6789",
+    });
+
+    await expect(client.decodeEpc("E28")).resolves.toMatchObject({
+      status: "invalid",
+      code: "invalid_epc",
+    });
+    client.dispose();
+  });
+
+  it("previews the NFC NDEF URI record of a GS1 Digital Link", async () => {
+    const client = createFakeWasmClient();
+    await expect(
+      client.previewNdefUri("https://id.gs1.org/01/09506000134352?91=ABCD"),
+    ).resolves.toEqual({
+      status: "ok",
+      uri: "https://id.gs1.org/01/09506000134352?91=ABCD",
+      ndef_hex:
+        "D10125550469642E6773312E6F72672F30312F30393530363030303133343335323F39313D41424344",
+      identifier_code: 4,
+      short_record: true,
+      byte_length: 41,
+      signed: true,
+    });
+    await expect(client.previewNdefUri("https://example.com/no-gtin")).resolves.toMatchObject({
+      status: "invalid",
+      code: "invalid_digital_link",
+    });
+    client.dispose();
   });
 });

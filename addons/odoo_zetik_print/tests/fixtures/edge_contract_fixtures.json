@@ -59,5 +59,27 @@
       "pool_id": "pool-dock-a",
       "total_labels": 4
     }
+  },
+  "job_completed_rfid": {
+    "event_id": "wh_contract_job_rfid_1",
+    "event_type": "job_completed",
+    "node_id": "edge-dock-north",
+    "timestamp_utc": "2026-12-08T10:34:00Z",
+    "timestamp_unix": 1765190240,
+    "data": {
+      "type": "job_completed",
+      "job_id": "job_01JCONTRACTRFID",
+      "pool_id": "pool-dock-a",
+      "total_labels": 1,
+      "rfid": [
+        {
+          "sequence": 0,
+          "sscc": "006141410000000012",
+          "epc": "3154257BF400000001000000",
+          "tid": "E280116012345678",
+          "attempts": 1
+        }
+      ]
+    }
   }
 }

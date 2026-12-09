@@ -8,6 +8,7 @@
 mod error;
 mod odometer;
 mod protocol;
+mod sim_rfid;
 mod simulator;
 mod snmp;
 mod spooler;
@@ -21,7 +22,9 @@ pub use odometer::{
     WearThresholds,
 };
 #[doc(inline)]
-pub use protocol::{FaultKind, HostStatus};
+pub use protocol::{FaultKind, HostStatus, RfidCounters};
+#[doc(inline)]
+pub use sim_rfid::{SimulatedTag, VoidedLabel};
 #[doc(inline)]
 pub use simulator::{
     DEFAULT_SNMP_BIND, DEFAULT_TCP_BIND, VirtualPrinter, VirtualPrinterConfig, VirtualPrinterHandle,
@@ -36,8 +39,8 @@ pub use snmp::{
 pub use spooler::{
     BurstReport, DEFAULT_HEAD_LIMIT_MM, DEFAULT_TCP_TIMEOUT, DEFAULT_WINDOW_SIZE, FailoverRecord,
     LabelUnit, MAX_WINDOW_SIZE, PoolRole, PrinterConfig, PrinterHealth, PrinterPoolSpooler,
-    PrinterSnapshot, SpoolEvent, SpoolEventSubscription, SpoolSubscriptionError, SpoolerConfig,
-    WearAlert,
+    PrinterSnapshot, RfidReadBack, SpoolEvent, SpoolEventSubscription, SpoolSubscriptionError,
+    SpoolerConfig, WearAlert,
 };
 #[doc(inline)]
 pub use transport::{PayloadFormat, TransportKind};

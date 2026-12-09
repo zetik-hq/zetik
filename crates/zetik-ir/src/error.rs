@@ -31,8 +31,8 @@ pub enum IrError {
         input: String,
     },
 
-    /// A document declared an `ir_version` other than `"1.0"`.
-    #[error("unsupported ir_version {version:?}; expected \"1.0\"")]
+    /// A document declared an `ir_version` other than `"1.0"` or `"1.1"`.
+    #[error("unsupported ir_version {version:?}; expected \"1.0\" or \"1.1\"")]
     UnsupportedIrVersion {
         /// The unsupported version string encountered in the document.
         version: String,

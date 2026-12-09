@@ -4,15 +4,18 @@ import type {
   AuditStringOptions,
   BarcodeAuditReport,
   CompileOptions,
+  EpcOutcome,
   Gs1AuditReport,
   Gs1ElementReport,
   IrDiagnostic,
   IsoOpticalGrade,
   LabelAuditReport,
   LabelDocument,
+  NdefOutcome,
   OverlayBox,
   PreviewFrameResult,
   PreviewOptions,
+  RfidSpec,
   SupportedDpi,
   WasmClient,
 } from "./types.js";
@@ -175,7 +178,219 @@ function buildFakeDigitalLink(elements: Gs1ElementReport[]): string | null {
   return uri;
 }
 
-type FakeCancellableChannel = "renderPreview" | "auditLabel" | "auditGs1String";
+const MAX_SGTIN96_SERIAL = 2n ** 38n - 1n;
+const COMPANY_PREFIX_BITS = [40, 37, 34, 30, 27, 24, 20] as const;
+const SGTIN_ITEM_BITS = [4, 7, 10, 14, 17, 20, 24] as const;
+const SSCC_SERIAL_BITS = [18, 21, 24, 28, 31, 34, 38] as const;
+
+function invalidEpc(code: string, message: string): EpcOutcome {
+  return { status: "invalid", code, message };
+}
+
+function rawEpcOutcome(value: string): EpcOutcome {
+  const hex = value.trim().toUpperCase();
+  if (!/^[0-9A-F]+$/.test(hex) || hex.length % 4 !== 0 || hex.length > 124) {
+    return invalidEpc("invalid_epc", `"${value}" is not 1 to 31 whole 16-bit words of hex`);
+  }
+  return {
+    status: "ok",
+    scheme: "raw_hex",
+    epc_hex: hex,
+    pure_identity_uri: null,
+    tag_uri: `urn:epc:raw:${hex.length * 4}.x${hex}`,
+  };
+}
+
+/** Packs EPC-96 fields (most significant first) into 24 uppercase hex digits. */
+function packEpc96(fields: ReadonlyArray<readonly [bigint, number]>): string {
+  let word = 0n;
+  for (const [value, bits] of fields) {
+    word = (word << BigInt(bits)) | value;
+  }
+  return word.toString(16).toUpperCase().padStart(24, "0");
+}
+
+function ssccEpcOutcome(rfid: RfidSpec, sscc: string): EpcOutcome {
+  const prefix = rfid.gs1_company_prefix ?? "";
+  if (prefix === "") {
+    return invalidEpc("missing_company_prefix", "rfid.gs1_company_prefix is required for sscc_96");
+  }
+  const partition = 12 - prefix.length;
+  if (
+    partition < 0 ||
+    partition > 6 ||
+    sscc.length !== 18 ||
+    !isValidGs1Mod10(sscc) ||
+    !sscc.startsWith(prefix, 1)
+  ) {
+    return invalidEpc("invalid_epc", `"${sscc}" is not an SSCC under company prefix ${prefix}`);
+  }
+  const serialRef = `${sscc[0] ?? ""}${sscc.slice(1 + prefix.length, 17)}`;
+  const filter = BigInt(rfid.filter_value ?? 0);
+  return {
+    status: "ok",
+    scheme: "sscc_96",
+    epc_hex: packEpc96([
+      [0x31n, 8],
+      [filter, 3],
+      [BigInt(partition), 3],
+      [BigInt(prefix), COMPANY_PREFIX_BITS[partition] ?? 0],
+      [BigInt(serialRef), SSCC_SERIAL_BITS[partition] ?? 0],
+      [0n, 24],
+    ]),
+    pure_identity_uri: `urn:epc:id:sscc:${prefix}.${serialRef}`,
+    tag_uri: `urn:epc:tag:sscc-96:${filter}.${prefix}.${serialRef}`,
+  };
+}
+
+function sgtinEpcOutcome(
+  doc: LabelDocument,
+  rfid: RfidSpec,
+  data: Record<string, unknown>,
+  serial: string,
+): EpcOutcome {
+  const prefix = rfid.gs1_company_prefix ?? "";
+  if (prefix === "") {
+    return invalidEpc("missing_company_prefix", "rfid.gs1_company_prefix is required for sgtin_96");
+  }
+  const gtinVars = Object.entries(doc.variables ?? {}).filter(([, spec]) => spec.type === "gs1_gtin14");
+  const gtinVar = gtinVars[0];
+  if (gtinVar === undefined) {
+    return invalidEpc("missing_gtin_variable", "sgtin_96 needs one gs1_gtin14 variable, the document declares none");
+  }
+  if (gtinVars.length > 1) {
+    return invalidEpc("ambiguous_gtin_variable", `sgtin_96 needs one gs1_gtin14 variable, the document declares ${gtinVars.length}`);
+  }
+  const gtinValue = data[gtinVar[0]];
+  if (gtinValue === undefined || gtinValue === null) {
+    return invalidEpc("missing_gtin_value", `gs1_gtin14 variable \`${gtinVar[0]}\` has no value`);
+  }
+  if (!/^\d+$/.test(serial)) {
+    return invalidEpc("serial_non_numeric", `invalid SGTIN-96 serial \`${serial}\`: not numeric`);
+  }
+  if (serial.length > 1 && serial.startsWith("0")) {
+    return invalidEpc("serial_leading_zero", `invalid SGTIN-96 serial \`${serial}\`: leading zero`);
+  }
+  if (BigInt(serial) > MAX_SGTIN96_SERIAL) {
+    return invalidEpc("serial_too_large", `invalid SGTIN-96 serial \`${serial}\`: above 2^38-1`);
+  }
+  const gtin = String(gtinValue);
+  const partition = 12 - prefix.length;
+  if (
+    gtin.length !== 14 ||
+    !isValidGs1Mod10(gtin) ||
+    partition < 0 ||
+    partition > 6 ||
+    !gtin.startsWith(prefix, 1)
+  ) {
+    return invalidEpc("invalid_gtin", `GTIN "${gtin}" does not carry company prefix ${prefix}`);
+  }
+  const itemRef = `${gtin[0] ?? ""}${gtin.slice(1 + prefix.length, 13)}`;
+  const filter = BigInt(rfid.filter_value ?? 0);
+  return {
+    status: "ok",
+    scheme: "sgtin_96",
+    epc_hex: packEpc96([
+      [0x30n, 8],
+      [filter, 3],
+      [BigInt(partition), 3],
+      [BigInt(prefix), COMPANY_PREFIX_BITS[partition] ?? 0],
+      [BigInt(itemRef), SGTIN_ITEM_BITS[partition] ?? 0],
+      [BigInt(serial), 38],
+    ]),
+    pure_identity_uri: `urn:epc:id:sgtin:${prefix}.${itemRef}.${serial}`,
+    tag_uri: `urn:epc:tag:sgtin-96:${filter}.${prefix}.${itemRef}.${serial}`,
+  };
+}
+
+/**
+ * Resolves an EPC like the wasm `preview_rfid_epc`, except that `serial_expr`
+ * must be a bare variable name: the fake does not evaluate expressions.
+ */
+function previewEpc(doc: LabelDocument, data: Record<string, unknown>): EpcOutcome {
+  const rfid = doc.rfid;
+  if (!rfid) {
+    return invalidEpc("missing_rfid", "document has no rfid block");
+  }
+  // The fake evaluates only a bare variable name or a double-quoted string literal.
+  const literal = /^"([^"\\]*)"$/.exec(rfid.serial_expr.trim());
+  const raw = literal ? literal[1] : data[rfid.serial_expr.trim()];
+  if (raw === undefined || raw === null) {
+    return invalidEpc("serial_expression", `rfid.serial_expr failed: unknown variable ${rfid.serial_expr}`);
+  }
+  const value = String(raw);
+  switch (rfid.scheme) {
+    case "raw_hex":
+      return rawEpcOutcome(value);
+    case "sgtin_96":
+      return sgtinEpcOutcome(doc, rfid, data, value);
+    case "sscc_96":
+      return ssccEpcOutcome(rfid, value);
+  }
+}
+
+/** NFC Forum URI identifier codes, longest prefix first. */
+const NDEF_URI_PREFIXES: ReadonlyArray<readonly [number, string]> = [
+  [0x02, "https://www."],
+  [0x01, "http://www."],
+  [0x04, "https://"],
+  [0x03, "http://"],
+];
+const NDEF_SHORT_RECORD_MAX_PAYLOAD = 0xff;
+
+function toHexByte(value: number): string {
+  return value.toString(16).toUpperCase().padStart(2, "0");
+}
+
+/**
+ * Builds the NDEF URI record of a Digital Link. The fake only checks the URI
+ * shape (http(s) with a 14-digit AI 01); it does not verify GS1 check digits.
+ */
+function previewNdef(digitalLink: string): NdefOutcome {
+  const trimmed = digitalLink.trim();
+  const match = /^(https?:\/\/[^/?#]+)(\/.*)$/i.exec(trimmed);
+  if (!match?.[1] || !match[2] || !/\/01\/\d{14}(?:[/?]|$)/.test(match[2])) {
+    return {
+      status: "invalid",
+      code: "invalid_digital_link",
+      message: `"${digitalLink}" is not a GS1 Digital Link URI`,
+    };
+  }
+  const uri = `${match[1].toLowerCase()}${match[2]}`;
+  const prefix = NDEF_URI_PREFIXES.find(([, text]) => uri.startsWith(text));
+  const identifierCode = prefix?.[0] ?? 0x00;
+  const rest = new TextEncoder().encode(uri.slice(prefix?.[1].length ?? 0));
+  const payloadLength = rest.length + 1;
+  const shortRecord = payloadLength <= NDEF_SHORT_RECORD_MAX_PAYLOAD;
+  const header = shortRecord
+    ? [0xd1, 0x01, payloadLength]
+    : [
+        0xc1,
+        0x01,
+        (payloadLength >>> 24) & 0xff,
+        (payloadLength >>> 16) & 0xff,
+        (payloadLength >>> 8) & 0xff,
+        payloadLength & 0xff,
+      ];
+  const bytes = [...header, 0x55, identifierCode, ...rest];
+  return {
+    status: "ok",
+    uri,
+    ndef_hex: bytes.map(toHexByte).join(""),
+    identifier_code: identifierCode,
+    short_record: shortRecord,
+    byte_length: bytes.length,
+    signed: /[?&]91=/.test(uri),
+  };
+}
+
+type FakeCancellableChannel =
+  | "renderPreview"
+  | "auditLabel"
+  | "auditGs1String"
+  | "previewRfidEpc"
+  | "decodeEpc"
+  | "previewNdefUri";
 
 interface FakePendingEntry {
   channel?: FakeCancellableChannel;
@@ -493,6 +708,22 @@ export function createFakeWasmClient(options: FakeWasmClientOptions = {}): WasmC
             return encoder.encode("%PDF-1.7\n%%EOF\n");
         }
       });
+    },
+
+    previewRfidEpc(docJson: string, dataJson = "{}"): Promise<EpcOutcome> {
+      return runChannel(
+        () => previewEpc(parseLabelDoc(docJson), parseDataJson(dataJson)),
+        "previewRfidEpc",
+      );
+    },
+
+    decodeEpc(hex: string): Promise<EpcOutcome> {
+      // The fake decodes every valid hex string as a raw EPC; GS1 headers are not parsed.
+      return runChannel(() => rawEpcOutcome(hex), "decodeEpc");
+    },
+
+    previewNdefUri(digitalLink: string): Promise<NdefOutcome> {
+      return runChannel(() => previewNdef(digitalLink), "previewNdefUri");
     },
 
     dispose(): void {

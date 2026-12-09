@@ -1,12 +1,13 @@
 //! Target backend selection, print job configuration, and multi-up sheet layout types.
 
-// Rust guideline compliant 2026-10-09
+// Rust guideline compliant 2026-12-09
 
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::BackendError;
+use crate::rfid::RfidEncodeJob;
 
 /// Standard ISO 216 A4 sheet width in micrometers (`210 mm`).
 pub const A4_WIDTH_UM: i64 = 210_000;
@@ -57,6 +58,29 @@ impl BackendTarget {
             Self::Dpl => "dpl",
             Self::PdfA2b => "pdf_a2b",
         }
+    }
+
+    /// Whether this target drives an RFID encoder that writes the EPC.
+    ///
+    /// PDF/A-2b has no encoder, so its RFID job is ignored.
+    #[must_use]
+    pub const fn encodes_rfid(self) -> bool {
+        !matches!(self, Self::PdfA2b)
+    }
+
+    /// Whether this target can read a tag back after writing it.
+    ///
+    /// Only ZPL II reports the written EPC and TID (`^HV`). TSPL2, SBPL and
+    /// DPL rely on the printer's own retry and VOID.
+    #[must_use]
+    pub const fn supports_rfid_read_back(self) -> bool {
+        matches!(self, Self::Zpl2)
+    }
+
+    /// Whether this target can lock the EPC bank behind an access password.
+    #[must_use]
+    pub const fn supports_rfid_lock(self) -> bool {
+        matches!(self, Self::Zpl2)
     }
 }
 
@@ -172,6 +196,9 @@ pub struct PrintJobConfig {
     /// Optional A4 multi-up sheet layout consumed by the `PDF/A-2b` backend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheet_layout: Option<SheetLayout>,
+    /// Optional RFID encode job for the tag inlaid in this label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rfid: Option<RfidEncodeJob>,
 }
 
 impl Default for PrintJobConfig {
@@ -184,6 +211,7 @@ impl Default for PrintJobConfig {
             offset_y_um: 0,
             force_full_raster: false,
             sheet_layout: None,
+            rfid: None,
         }
     }
 }
@@ -218,6 +246,17 @@ impl PrintJobConfig {
         }
         if let Some(layout) = &self.sheet_layout {
             layout.validate()?;
+        }
+        if let Some(rfid) = &self.rfid {
+            rfid.validate()?;
+            if self.copies != 1 {
+                return Err(BackendError::InvalidJobConfig {
+                    reason: format!(
+                        "an rfid job encodes one tag, so copies must be 1, got {}",
+                        self.copies
+                    ),
+                });
+            }
         }
         Ok(())
     }

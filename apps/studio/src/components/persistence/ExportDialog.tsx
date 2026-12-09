@@ -19,9 +19,17 @@ import {
   type BinaryDownloader,
   type ExportFormValues,
 } from "../../lib/exporters.js";
+import { rfidTargetWarnings, type RfidTargetWarning } from "../../lib/rfid-target-warnings.js";
 import { useStudioStore } from "../../store/StudioStoreProvider.js";
+import { isRfidEpcBlocking } from "../../store/studio-store.js";
 
 const DPI_OPTIONS: readonly SupportedDpi[] = [203, 300, 600];
+
+const RFID_WARNING_KEYS = {
+  pdf_ignored: "exportRfidPdfIgnored",
+  verify_unsupported: "exportRfidVerifyUnsupported",
+  lock_unsupported: "exportRfidLockUnsupported",
+} as const satisfies Record<RfidTargetWarning, string>;
 
 export interface ExportDialogProps {
   open: boolean;
@@ -42,6 +50,7 @@ export function ExportDialog({
   const sampleData = useStudioStore((s) => s.sampleData);
   const documentName = useStudioStore((s) => s.documentName);
   const studioDpi = useStudioStore((s) => s.dpi);
+  const rfidBlocking = useStudioStore(isRfidEpcBlocking);
 
   const [form, setForm] = useState<ExportFormValues>(() => createDefaultExportForm(studioDpi));
   const [isCompiling, setIsCompiling] = useState(false);
@@ -80,6 +89,7 @@ export function ExportDialog({
   };
 
   const isPdf = form.target === "pdf_a2b";
+  const rfidWarnings = rfidTargetWarnings(document.rfid, form.target);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -400,6 +410,18 @@ export function ExportDialog({
             </div>
           )}
 
+          {rfidWarnings.map((warning) => (
+            <div
+              key={warning}
+              data-testid="export-rfid-warning"
+              data-warning={warning}
+              role="status"
+              className="rounded-[var(--radius-control)] border border-[var(--color-thermal-orange)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--text-primary)]"
+            >
+              {t(RFID_WARNING_KEYS[warning])}
+            </div>
+          ))}
+
           {statusMessage && (
             <div
               data-testid="export-status-message"
@@ -428,7 +450,7 @@ export function ExportDialog({
               variant="primary"
               size="sm"
               data-testid="export-submit-button"
-              disabled={isCompiling}
+              disabled={isCompiling || rfidBlocking}
               onClick={() => void handleCompile()}
             >
               <Download className="h-3.5 w-3.5" strokeWidth={1.75} />

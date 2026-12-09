@@ -687,4 +687,186 @@ test.describe("Zetik Station Full-Stack Kiosk E2E DoD (live zetik-edge, SICS sca
       await teardownHarness(harness);
     }
   });
+
+  test("voids a dead RFID chip, re-issues its serial, and shows the per-job VOID counter in a Safety Red banner (Issue #80)", async ({
+    context,
+    page,
+    request,
+  }) => {
+    const harness = await startStationHarness();
+    try {
+      const bootstrapResp = await request.post(`${harness.edgeOrigin}/api/v1/auth/bootstrap`, {
+        data: { username: "admin", password: "factory-secret-99" },
+      });
+      expect(bootstrapResp.status()).toBe(201);
+      const loginResp = await request.post(`${harness.edgeOrigin}/api/v1/auth/login`, {
+        data: { username: "admin", password: "factory-secret-99" },
+      });
+      expect(loginResp.status()).toBe(200);
+      const adminCookie = (loginResp.headers()["set-cookie"] ?? "").split(";")[0] ?? "";
+      const adminHeaders = { Cookie: adminCookie };
+
+      const poolResp = await request.post(`${harness.edgeOrigin}/api/v1/pools`, {
+        headers: adminHeaders,
+        data: {
+          id: "pool-rfid",
+          site_id: "site-eu",
+          name: "RFID Pallet Line",
+          failover_policy: "ACTIVE_STANDBY",
+          max_in_flight: 1,
+        },
+      });
+      expect(poolResp.status()).toBe(201);
+
+      const printerResp = await request.post(
+        `${harness.edgeOrigin}/api/v1/pools/pool-rfid/printers`,
+        {
+          headers: adminHeaders,
+          data: {
+            id: "prt-rfid",
+            name: "Zebra ZT411 RFID",
+            host: "127.0.0.1",
+            port: harness.printerTcpPort,
+            protocol: "ZPL",
+            role: "PRIMARY",
+            dpi: 203,
+            head_max_um: 50_000_000,
+          },
+        },
+      );
+      expect(printerResp.status()).toBe(201);
+
+      const tplResp = await request.post(`${harness.edgeOrigin}/api/v1/templates`, {
+        headers: adminHeaders,
+        data: {
+          id: "tpl-pallet",
+          slug: "pallet-sscc96",
+          name: "Pallet SSCC-96",
+          description: "Pallet label with an SSCC-96 RFID inlay",
+        },
+      });
+      expect(tplResp.status()).toBe(201);
+
+      const commitResp = await request.post(
+        `${harness.edgeOrigin}/api/v1/templates/tpl-pallet/commits`,
+        {
+          headers: adminHeaders,
+          data: {
+            ir_payload: {
+              ir_version: "1.1",
+              id: "0194f1a2-7b3c-7def-8012-3456789abc80",
+              canvas: {
+                width_um: 100_000,
+                height_um: 50_000,
+                corner_radius_um: 0,
+                gap_um: 3_000,
+                media_type: "thermal_transfer",
+                orientation: 0,
+              },
+              variables: { sscc: { type: "string", max_length: 18 } },
+              layers: [
+                {
+                  type: "rich_text",
+                  layer_id: "sscc-text",
+                  x_um: 4_000,
+                  y_um: 4_000,
+                  width_um: 92_000,
+                  height_um: 12_000,
+                  rotation: 0,
+                  text_expr: "sscc",
+                  font_family: "sans",
+                  font_size_um: 3_000,
+                  align: "left",
+                },
+              ],
+              rfid: {
+                scheme: "sscc_96",
+                gs1_company_prefix: "0614141",
+                serial_expr: "sscc",
+                verify_after_write: true,
+                void_pattern_on_fail: true,
+                filter_value: 2,
+              },
+            },
+            commit_message: "SSCC-96 RFID pallet",
+            activate: true,
+          },
+        },
+      );
+      expect(commitResp.status()).toBe(201);
+
+      const opResp = await request.post(`${harness.edgeOrigin}/api/v1/station-operators`, {
+        headers: adminHeaders,
+        data: {
+          id: "op-rfid",
+          display_name: "Chloe Bernard",
+          badge: "BADGE-RFID-07",
+          pin: "4321",
+          role: "OPERATOR",
+        },
+      });
+      expect(opResp.status()).toBe(201);
+
+      const stationResp = await request.post(`${harness.edgeOrigin}/api/v1/stations`, {
+        headers: adminHeaders,
+        data: {
+          id: "station-rfid",
+          name: "RFID Pallet Station",
+          template_id: "tpl-pallet",
+          pool_id: "pool-rfid",
+        },
+      });
+      expect(stationResp.status()).toBe(201);
+
+      // The first physical tag (zero-based label 0) carries a dead chip.
+      const faultResp = await fetch(`http://127.0.0.1:${harness.printerHttpPort}/fault`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "dead_chip", at_label: 0 }),
+      });
+      expect(faultResp.ok).toBe(true);
+
+      const airGap = await installAirGapGuard(context, [harness.edgeOrigin]);
+      const stationPageResp = await page.goto(`${harness.edgeOrigin}/station/`, {
+        waitUntil: "domcontentloaded",
+      });
+      expect(stationPageResp?.status()).toBe(200);
+
+      await expect(page.getByText("RFID Pallet Station")).toBeVisible();
+      await page.getByLabel("Badge scan").fill("BADGE-RFID-07");
+      await page.getByRole("button", { name: "Unlock with Badge" }).click();
+      await expect(page.getByText("Chloe Bernard")).toBeVisible();
+
+      const banner = page.getByTestId("rfid-void-banner");
+      await expect(banner).toHaveCount(0);
+
+      await page.getByRole("button", { name: "IMPRIMER" }).click();
+
+      // The dead chip is voided and its serial re-issued on the next physical tag.
+      await expect(banner).toBeVisible();
+      await expect(banner).toHaveAttribute("role", "alert");
+      await expect(banner).toHaveCSS("background-color", "rgb(239, 68, 68)");
+      await expect(page.getByTestId("rfid-void-counter")).toHaveText("VOID 1");
+      await expect(banner).toContainText("Dead chip");
+      await expect.poll(() => fetchPrinterLabelCount(harness.printerHttpPort)).toBe(2);
+
+      const entriesResp = await request.get(
+        `${harness.edgeOrigin}/api/v1/ledger/entries?from_seq=1&limit=100`,
+        { headers: adminHeaders },
+      );
+      expect(entriesResp.ok()).toBe(true);
+      const entries = (await entriesResp.json()) as Array<{ event_type: string }>;
+      expect(entries.filter((e) => e.event_type === "VOID_RFID")).toHaveLength(1);
+
+      const verifyResp = await request.get(`${harness.edgeOrigin}/api/v1/ledger/verify`, {
+        headers: adminHeaders,
+      });
+      expect(verifyResp.ok()).toBe(true);
+      expect(((await verifyResp.json()) as { valid: boolean }).valid).toBe(true);
+
+      airGap.assertZeroExternalRequests();
+    } finally {
+      await teardownHarness(harness);
+    }
+  });
 });

@@ -1,11 +1,14 @@
 //! Live Server-Sent Events (SSE) payloads broadcast by `zetik-edge`.
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 use serde::{Deserialize, Serialize};
 use zetik_spool::{FailoverRecord, PrinterSnapshot, WearAlert};
 
 use crate::match_verify::{MatchVerifyClearedEvent, MatchVerifyLockedEvent};
+use crate::models::is_zero_u32;
+use crate::rfid::{RfidTagRecord, RfidVoidReason};
+use crate::rfid_reconcile::{RfidDecision, RfidPendingDecision};
 use crate::scale::ScaleWeightSnapshot;
 use crate::station::StationStateSnapshot;
 
@@ -102,6 +105,93 @@ pub enum EdgeEvent {
         pool_id: String,
         /// Total labels printed in the job.
         total_labels: usize,
+        /// RFID tags encoded and verified for the job's labels, in label order.
+        ///
+        /// Empty, and omitted from JSON, when the template encodes no RFID tag.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rfid: Vec<RfidTagRecord>,
+        /// Labels voided because their RFID tag failed read-after-write.
+        ///
+        /// Zero, and omitted from JSON, when no tag was voided.
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        void_count: u32,
+    },
+    /// A label was voided because its RFID tag failed read-after-write.
+    ///
+    /// The serial is re-issued on the next tag, so the job keeps a contiguous range.
+    RfidVoided {
+        /// Print job identifier.
+        job_id: String,
+        /// Target printer pool identifier.
+        pool_id: String,
+        /// Zero-based logical label sequence whose tag was voided.
+        sequence: u64,
+        /// 18-digit SSCC that the next tag re-uses, for `sscc_96` labels only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sscc: Option<String>,
+        /// One-based write attempt for this serial.
+        attempt: u32,
+        /// Why the tag was voided.
+        reason: RfidVoidReason,
+        /// EPC the edge asked the printer to write, as uppercase hex.
+        intended_epc: String,
+        /// EPC the printer read back, when it returned one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        read_back_epc: Option<String>,
+        /// Labels voided so far in this job, this one included.
+        void_count: u32,
+    },
+    /// Consecutive dead chips moved an RFID job to an RFID-capable backup printer.
+    ///
+    /// The backup resumes at the serial cursor, so the job keeps a contiguous range.
+    RfidFailover {
+        /// Print job identifier.
+        job_id: String,
+        /// Target printer pool identifier.
+        pool_id: String,
+        /// SSCC the backup re-issues first, for `sscc_96` labels only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sscc: Option<String>,
+        /// Consecutive voided tags that triggered the failover.
+        consecutive_voids: u32,
+        /// Source and target printers, with `at_sequence` as the logical cursor.
+        record: FailoverRecord,
+    },
+    /// Consecutive dead chips paused an RFID job with no RFID-capable backup online.
+    ///
+    /// No label of the job goes to a printer without an RFID encoder.
+    RfidPaused {
+        /// Print job identifier.
+        job_id: String,
+        /// Target printer pool identifier.
+        pool_id: String,
+        /// Printer whose chips kept failing, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        printer_id: Option<String>,
+        /// Zero-based logical label sequence the job stopped at.
+        sequence: u64,
+        /// SSCC still to be issued at the cursor, for `sscc_96` labels only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sscc: Option<String>,
+        /// Consecutive voided tags that triggered the pause.
+        consecutive_voids: u32,
+    },
+    /// A lost read-back the `~RV` counters cannot explain paused an RFID job.
+    ///
+    /// The job waits until an operator confirms or voids the label.
+    RfidReconciliationRequired(RfidPendingDecision),
+    /// An operator confirmed or voided a paused RFID label.
+    RfidReconciliationResolved {
+        /// Answered decision identifier.
+        decision_id: String,
+        /// Resumed print job identifier.
+        job_id: String,
+        /// Target printer pool identifier.
+        pool_id: String,
+        /// Operator answer: `confirm` or `void`.
+        decision: RfidDecision,
+        /// Principal that answered.
+        actor_id: String,
     },
     /// A zero-SSH post-quantum tele-maintenance session became active (shows amber banner).
     AssistSessionStarted {
@@ -155,6 +245,11 @@ impl EdgeEvent {
             Self::OdometerUpdated(_) => "odometer_updated",
             Self::WearAlert { .. } => "wear_alert",
             Self::JobCompleted { .. } => "job_completed",
+            Self::RfidVoided { .. } => "rfid_voided",
+            Self::RfidFailover { .. } => "rfid_failover",
+            Self::RfidPaused { .. } => "rfid_paused",
+            Self::RfidReconciliationRequired(_) => "rfid_reconciliation_required",
+            Self::RfidReconciliationResolved { .. } => "rfid_reconciliation_resolved",
             Self::AssistSessionStarted { .. } => "assist_session_started",
             Self::AssistSessionExtended { .. } => "assist_session_extended",
             Self::AssistSessionEnded { .. } => "assist_session_ended",

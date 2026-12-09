@@ -99,4 +99,38 @@ export function useStudioWasm(client: WasmClient): void {
       }
     };
   }, [client, docJson, dataJson, dpi, validationProfile, isGestureActive, storeApi]);
+
+  // Live EPC preview for the RFID block. It runs on its own latest-wins channel and stays
+  // idle when the document has no RFID block.
+  const rfidJson = useMemo(
+    () => (document.rfid === undefined ? null : JSON.stringify(document.rfid)),
+    [document.rfid],
+  );
+  useEffect(() => {
+    if (rfidJson === null) {
+      storeApi.getState().setRfidEpc(null);
+      return;
+    }
+    let cancelled = false;
+    client.previewRfidEpc(docJson, dataJson).then(
+      (outcome) => {
+        if (!cancelled) {
+          storeApi.getState().setRfidEpc(outcome);
+        }
+      },
+      (err: unknown) => {
+        if (cancelled || isWasmCancelledError(err)) {
+          return;
+        }
+        storeApi.getState().setRfidEpc({
+          status: "invalid",
+          code: "engine_error",
+          message: err instanceof Error ? err.message : String(err),
+        });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [client, docJson, dataJson, rfidJson, storeApi]);
 }

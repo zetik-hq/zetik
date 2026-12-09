@@ -77,9 +77,54 @@ fn emit_label_zpl(
         }
     }
 
+    if let Some(rfid) = &config.rfid {
+        emit_rfid_job(out, rfid);
+    }
+
     let _ = writeln!(out, "^PQ{}", config.copies);
     out.push_str("^XZ\n");
     Ok(())
+}
+
+/// Bytes of the Gen2 TID bank read back for chip identification (96-bit TID).
+const ZPL_TID_READ_BYTES: usize = 8;
+
+/// Emits `^RS` retry setup, the `^RFW` EPC write and the optional `^RFR`/`^HV` read-back.
+///
+/// With an access password, the EPC write is followed by `^RFW,H,P` and `^RLM`, so
+/// the password lands on the same tag that just took the EPC. Placing them after the
+/// EPC write also keeps the EPC as the first `^RFW` payload in the stream.
+///
+/// `^RS` makes the printer retry on fresh tags and strike dead ones with VOID on its own.
+/// `^HV` with the `L` scope answers once per label after those retries, framed as
+/// `EPC:<hex>\r\n` then `TID:<hex>\r\n`. The EPC hex was validated by
+/// [`RfidEncodeJob::validate`](crate::RfidEncodeJob::validate), so it cannot inject commands.
+fn emit_rfid_job(out: &mut String, rfid: &crate::RfidEncodeJob) {
+    let void_length = rfid
+        .void_length_dots
+        .map(|dots| dots.to_string())
+        .unwrap_or_default();
+    if let Some(power) = rfid.write_power {
+        let _ = writeln!(out, "^RW{power},{power}");
+    }
+    let position = rfid.encode_position.as_deref().unwrap_or_default();
+    let _ = writeln!(out, "^RS8,{position},{void_length},{},N", rfid.max_attempts);
+    let _ = writeln!(out, "^RFW,H,,,A^FD{}^FS", rfid.epc_hex.to_ascii_uppercase());
+    if let Some(access) = rfid.access_password {
+        // Access password first, then the kill password, left at zero (kill disabled).
+        // Lock kill password, access password and EPC banks; leave USER open.
+        let _ = writeln!(out, "^RFW,H,P^FD{:08X},00000000^FS", access.get());
+        out.push_str("^RLM,L,L,L,U^FS\n");
+    }
+    if rfid.read_back {
+        let epc_bytes = rfid.epc_len_bytes();
+        let epc_chars = epc_bytes.saturating_mul(2);
+        let tid_chars = ZPL_TID_READ_BYTES.saturating_mul(2);
+        let _ = writeln!(out, "^RFR,H,0,{epc_bytes},E^FN1^FS");
+        let _ = writeln!(out, "^FH_^HV1,{epc_chars},EPC:,_0D_0A,L^FS");
+        let _ = writeln!(out, "^RFR,H,0,{ZPL_TID_READ_BYTES},2^FN2^FS");
+        let _ = writeln!(out, "^FH_^HV2,{tid_chars},TID:,_0D_0A,L^FS");
+    }
 }
 
 fn emit_layer(out: &mut String, layer: &QuantizedLayer) -> Result<(), BackendError> {

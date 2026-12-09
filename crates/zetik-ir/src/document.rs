@@ -10,7 +10,7 @@ use zetik_crypto::compute_content_hash;
 use crate::canvas::Canvas;
 use crate::error::IrError;
 use crate::fragment::{FragmentInclusion, FragmentResolver, resolve_document_fragments};
-use crate::id::{CommitId, DocumentId, IR_VERSION_V1_0, IrVersion};
+use crate::id::{CommitId, DocumentId, IR_VERSION_V1_0, IR_VERSION_V1_1, IrVersion};
 use crate::layer::Layer;
 use crate::rfid::RfidConfig;
 use crate::validate::{ValidationProfile, ValidationReport, validate_document};
@@ -24,7 +24,7 @@ use crate::variable::VariableSpec;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LabelDocument {
-    /// Schema version identifier (must be `"1.0"`).
+    /// Schema version identifier (`"1.0"` or the current `"1.1"`).
     pub ir_version: IrVersion,
     /// Immutable UUID identifying this label template.
     pub id: DocumentId,
@@ -61,7 +61,31 @@ impl LabelDocument {
     /// string value other than `"1.0"`, or [`IrError::JsonDeserialization`] for any
     /// JSON syntax, type, missing-field, or unknown-field violation.
     pub fn from_json(json: impl AsRef<str>) -> Result<Self, IrError> {
-        deserialize_ir_json(json.as_ref())
+        let doc: Self = deserialize_ir_json(json.as_ref())?;
+        doc.check_version_features()?;
+        Ok(doc)
+    }
+
+    /// Rejects fields that the declared `ir_version` does not define.
+    fn check_version_features(&self) -> Result<(), IrError> {
+        if self.ir_version != IrVersion::V1_0 {
+            return Ok(());
+        }
+        if let Some(rfid) = &self.rfid {
+            let v1_1_field = if rfid.filter_value != 0 {
+                Some("filter_value")
+            } else if rfid.lock_epc {
+                Some("lock_epc")
+            } else {
+                None
+            };
+            if let Some(field) = v1_1_field {
+                return Err(IrError::JsonDeserialization {
+                    message: format!("rfid.{field} requires ir_version \"1.1\""),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Serializes this document to compact, key-sorted canonical UTF-8 JSON.
@@ -185,6 +209,7 @@ pub(crate) fn deserialize_ir_json<T: for<'de> Deserialize<'de>>(raw: &str) -> Re
                 serde_json::from_str::<serde_json::Value>(raw)
                 && let Some(serde_json::Value::String(version)) = map.get("ir_version")
                 && version != IR_VERSION_V1_0
+                && version != IR_VERSION_V1_1
             {
                 return Err(IrError::UnsupportedIrVersion {
                     version: version.clone(),

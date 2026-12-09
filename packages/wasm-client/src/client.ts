@@ -3,8 +3,10 @@ import type {
   AuditLabelOptions,
   AuditStringOptions,
   CompileOptions,
+  EpcOutcome,
   Gs1AuditReport,
   LabelAuditReport,
+  NdefOutcome,
   PreviewFrameResult,
   PreviewOptions,
   WasmClient,
@@ -13,7 +15,13 @@ import type {
   WorkerResponse,
 } from "./types.js";
 
-type CancellableChannel = "renderPreview" | "auditLabel" | "auditGs1String";
+type CancellableChannel =
+  | "renderPreview"
+  | "auditLabel"
+  | "auditGs1String"
+  | "previewRfidEpc"
+  | "decodeEpc"
+  | "previewNdefUri";
 
 interface PendingEntry {
   channel?: CancellableChannel;
@@ -70,7 +78,10 @@ export function createWorkerWasmClient(
         return;
       }
       case "auditLabel":
-      case "auditGs1String": {
+      case "auditGs1String":
+      case "previewRfidEpc":
+      case "decodeEpc":
+      case "previewNdefUri": {
         entry.resolve(response.result);
         return;
       }
@@ -192,6 +203,24 @@ export function createWorkerWasmClient(
         dataJson,
         optionsJson: JSON.stringify(options),
       }));
+    },
+
+    previewRfidEpc(docJson: string, dataJson = "{}"): Promise<EpcOutcome> {
+      return enqueue<EpcOutcome>(
+        (id) => ({ id, method: "previewRfidEpc", docJson, dataJson }),
+        "previewRfidEpc",
+      );
+    },
+
+    decodeEpc(hex: string): Promise<EpcOutcome> {
+      return enqueue<EpcOutcome>((id) => ({ id, method: "decodeEpc", hex }), "decodeEpc");
+    },
+
+    previewNdefUri(digitalLink: string): Promise<NdefOutcome> {
+      return enqueue<NdefOutcome>(
+        (id) => ({ id, method: "previewNdefUri", digitalLink }),
+        "previewNdefUri",
+      );
     },
 
     dispose(): void {

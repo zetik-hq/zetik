@@ -4,6 +4,11 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { StationApp } from "./App.js";
 import type {
+  RfidFailoverEvent,
+  RfidPausedEvent,
+  RfidReconciliationRequiredEvent,
+  RfidReconciliationResolvedEvent,
+  RfidVoidedEvent,
   StationApiClient,
   StationProductRecord,
   StationSseHandlers,
@@ -147,6 +152,11 @@ function createMockClient() {
     reprintJob: vi.fn(async () => {
       throw new Error("not used in core test");
     }),
+    decideRfidReconciliation: vi.fn(async (decisionId, decision) => ({
+      decision_id: decisionId,
+      decision,
+      actor_id: "apikey:station-line-1",
+    })),
     subscribeEvents: vi.fn((handlers) => {
       sseHandlers = handlers;
       handlers.onConnectionChange(true);
@@ -159,6 +169,13 @@ function createMockClient() {
   return {
     client,
     emitConnectionChange: (connected: boolean) => sseHandlers?.onConnectionChange(connected),
+    emitRfidVoided: (event: RfidVoidedEvent) => sseHandlers?.onRfidVoided?.(event),
+    emitRfidFailover: (event: RfidFailoverEvent) => sseHandlers?.onRfidFailover?.(event),
+    emitRfidPaused: (event: RfidPausedEvent) => sseHandlers?.onRfidPaused?.(event),
+    emitRfidReconciliationRequired: (event: RfidReconciliationRequiredEvent) =>
+      sseHandlers?.onRfidReconciliationRequired?.(event),
+    emitRfidReconciliationResolved: (event: RfidReconciliationResolvedEvent) =>
+      sseHandlers?.onRfidReconciliationResolved?.(event),
   };
 }
 
@@ -342,6 +359,193 @@ describe("Zetik Station kiosk (Issue #68)", () => {
         batch_note: "LINE-A-SHIFT-2",
         best_before: "2027-06-30",
       },
+    });
+  });
+
+  it("shows the per-job RFID VOID counter in a Safety Red banner and clears it on a clean job (Issue #80)", async () => {
+    const user = userEvent.setup();
+    const { client, emitRfidVoided } = createMockClient();
+
+    render(<StationApp apiClient={client} />);
+    const badgeInput = await screen.findByLabelText(/Badge scan/i);
+    await user.type(badgeInput, "RFID-ALICE-001{Enter}");
+    expect(await screen.findByText("Alice Martin")).toBeInTheDocument();
+
+    const voided = (overrides: Partial<RfidVoidedEvent>): RfidVoidedEvent => ({
+      type: "rfid_voided",
+      job_id: "job_0002",
+      pool_id: "pool-line-1",
+      sequence: 1,
+      sscc: "006141410000000029",
+      attempt: 1,
+      reason: "no_read_back",
+      intended_epc: "3154257BF400000002000000",
+      void_count: 1,
+      ...overrides,
+    });
+
+    // A VOID on another pool's printer is not this station's concern.
+    act(() => {
+      emitRfidVoided(voided({ pool_id: "pool-other" }));
+    });
+    expect(screen.queryByTestId("rfid-void-banner")).not.toBeInTheDocument();
+
+    // The edge streams each VOID while the job prints, then reports the total.
+    vi.mocked(client.printManual).mockImplementationOnce(async () => {
+      emitRfidVoided(voided({ void_count: 1 }));
+      emitRfidVoided(voided({ void_count: 2, attempt: 2 }));
+      return {
+        job_id: "job_0002",
+        status: "COMPLETED",
+        deduplicated: false,
+        total_labels: 1,
+        void_count: 2,
+        ledger_ref: "seq:43",
+      };
+    });
+    await user.click(screen.getByRole("button", { name: /IMPRIMER/i }));
+
+    const banner = await screen.findByTestId("rfid-void-banner");
+    expect(banner).toHaveAttribute("role", "alert");
+    expect(banner.className).toContain("bg-[#EF4444]");
+    expect(banner).toHaveTextContent("job_0002");
+    expect(banner).toHaveTextContent("006141410000000029");
+    expect(screen.getByTestId("rfid-void-counter")).toHaveTextContent("VOID 2");
+
+    // The next job prints every tag on the first try: the banner clears.
+    await user.click(screen.getByRole("button", { name: /IMPRIMER/i }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("rfid-void-banner")).not.toBeInTheDocument();
+    });
+  });
+
+  it("shows a Safety Red banner when an RFID job fails over to a backup printer (Issue #82)", async () => {
+    const user = userEvent.setup();
+    const { client, emitRfidFailover } = createMockClient();
+
+    render(<StationApp apiClient={client} />);
+    const badgeInput = await screen.findByLabelText(/Badge scan/i);
+    await user.type(badgeInput, "RFID-ALICE-001{Enter}");
+    expect(await screen.findByText("Alice Martin")).toBeInTheDocument();
+
+    const failover = (pool_id: string): RfidFailoverEvent => ({
+      type: "rfid_failover",
+      job_id: "job_0003",
+      pool_id,
+      sscc: "006141410000000036",
+      consecutive_voids: 3,
+      record: {
+        from_printer_id: "printer-primary",
+        to_printer_id: "printer-backup",
+        reason: "rfid_consecutive_voids",
+        at_sequence: 1,
+      },
+    });
+
+    act(() => {
+      emitRfidFailover(failover("pool-other"));
+    });
+    expect(screen.queryByTestId("rfid-failover-banner")).not.toBeInTheDocument();
+
+    act(() => {
+      emitRfidFailover(failover("pool-line-1"));
+    });
+    const banner = await screen.findByTestId("rfid-failover-banner");
+    expect(banner).toHaveAttribute("role", "alert");
+    expect(banner.className).toContain("bg-[#EF4444]");
+    expect(banner).toHaveTextContent("job_0003");
+    expect(banner).toHaveTextContent("printer-primary");
+    expect(banner).toHaveTextContent("printer-backup");
+    expect(banner).toHaveTextContent("3 dead chips in a row");
+  });
+
+  it("shows a Safety Red banner when an RFID job pauses with no RFID backup (Issue #82)", async () => {
+    const user = userEvent.setup();
+    const { client, emitRfidPaused } = createMockClient();
+
+    render(<StationApp apiClient={client} />);
+    const badgeInput = await screen.findByLabelText(/Badge scan/i);
+    await user.type(badgeInput, "RFID-ALICE-001{Enter}");
+    expect(await screen.findByText("Alice Martin")).toBeInTheDocument();
+
+    const paused: RfidPausedEvent = {
+      type: "rfid_paused",
+      job_id: "job_0004",
+      pool_id: "pool-line-1",
+      printer_id: "printer-primary",
+      sequence: 0,
+      sscc: "006141410000000029",
+      consecutive_voids: 3,
+    };
+    act(() => {
+      emitRfidPaused(paused);
+    });
+
+    const banner = await screen.findByTestId("rfid-paused-banner");
+    expect(banner).toHaveAttribute("role", "alert");
+    expect(banner.className).toContain("bg-[#EF4444]");
+    expect(banner).toHaveTextContent("RFID JOB PAUSED");
+    expect(banner).toHaveTextContent("job_0004");
+    expect(banner).toHaveTextContent("006141410000000029");
+  });
+
+  it("prompts the operator to confirm or void an unexplained lost RFID read-back (Issue #83)", async () => {
+    const user = userEvent.setup();
+    const { client, emitRfidReconciliationRequired, emitRfidReconciliationResolved } =
+      createMockClient();
+
+    render(<StationApp apiClient={client} />);
+    const badgeInput = await screen.findByLabelText(/Badge scan/i);
+    await user.type(badgeInput, "RFID-ALICE-001{Enter}");
+    expect(await screen.findByText("Alice Martin")).toBeInTheDocument();
+
+    const required = (
+      overrides: Partial<RfidReconciliationRequiredEvent>,
+    ): RfidReconciliationRequiredEvent => ({
+      type: "rfid_reconciliation_required",
+      decision_id: "rfd-1",
+      job_id: "job_0003",
+      pool_id: "pool-line-1",
+      printer_id: "zt411-a",
+      sequence: 4,
+      sscc: "006141410000000043",
+      intended_epc: "3154257BF400000004000000",
+      expected: { valid: 3, void: 0 },
+      observed: { valid: 4, void: 1 },
+      ...overrides,
+    });
+
+    // A decision on another pool's printer is not this station's concern.
+    act(() => {
+      emitRfidReconciliationRequired(required({ pool_id: "pool-other" }));
+    });
+    expect(screen.queryByTestId("rfid-decision-prompt")).not.toBeInTheDocument();
+
+    act(() => {
+      emitRfidReconciliationRequired(required({}));
+    });
+    const prompt = await screen.findByTestId("rfid-decision-prompt");
+    expect(prompt).toHaveAttribute("role", "alertdialog");
+    expect(prompt).toHaveTextContent("job_0003");
+    expect(prompt).toHaveTextContent("006141410000000043");
+    expect(prompt).toHaveTextContent("3154257BF400000004000000");
+
+    await user.click(screen.getByRole("button", { name: /Void the label/i }));
+    expect(client.decideRfidReconciliation).toHaveBeenCalledWith("rfd-1", "void");
+
+    // The edge confirms the recorded choice: the prompt closes.
+    act(() => {
+      emitRfidReconciliationResolved({
+        type: "rfid_reconciliation_resolved",
+        decision_id: "rfd-1",
+        job_id: "job_0003",
+        pool_id: "pool-line-1",
+        decision: "void",
+        actor_id: "apikey:station-line-1",
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("rfid-decision-prompt")).not.toBeInTheDocument();
     });
   });
 });

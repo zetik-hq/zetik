@@ -13,6 +13,7 @@ use zetik_render::{
 use crate::common::{scale_darkness, write_gs1_payload};
 use crate::config::PrintJobConfig;
 use crate::error::BackendError;
+use crate::rfid::RfidEncodeJob;
 
 /// ASCII Start-of-Text (`0x02`) system command prefix in Datamax DPL.
 const STX: char = '\x02';
@@ -124,6 +125,10 @@ fn emit_label_dpl(
         emit_dpl_image_download(out, img);
     }
 
+    if let Some(rfid) = &config.rfid {
+        emit_rfid_setup(out, rfid);
+    }
+
     let _ = write!(out, "{STX}L\r");
     out.push_str("D11\r");
 
@@ -145,10 +150,27 @@ fn emit_label_dpl(
 
     out.push_str(&body);
 
+    if let Some(rfid) = &config.rfid {
+        let _ = write!(out, "rWH{}\r", rfid.epc_hex.to_ascii_uppercase());
+    }
+
     let copies = config.copies.min(9_999);
     let _ = write!(out, "Q{copies:04}\r");
     out.push_str("E\r");
     Ok(())
+}
+
+/// Emits the Datamax RFID retry count and native VOID length system commands.
+///
+/// `<STX>KcRT<n>` sets how many fresh tags the encoder tries. `<STX>KcVL<dots>` sets the
+/// VOID overstrike length; without it the printer keeps its configured VOID. The EPC write
+/// itself (`rWH<hex>`) goes in the label body. DPL returns no per-tag result, so no
+/// read-back is emitted.
+fn emit_rfid_setup(out: &mut String, rfid: &RfidEncodeJob) {
+    let _ = write!(out, "{STX}KcRT{}\r", rfid.max_attempts);
+    if let Some(dots) = rfid.void_length_dots {
+        let _ = write!(out, "{STX}KcVL{dots}\r");
+    }
 }
 
 fn emit_layer(

@@ -1,6 +1,6 @@
 //! High-availability bounded-window thermal printer pool spooler.
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -13,8 +13,9 @@ use tracing::{Level, event};
 
 use crate::error::SpoolError;
 use crate::odometer::{HeadOdometer, WearAlertLevel, WearThresholds};
+use crate::protocol::RfidCounters;
 use crate::snmp::{SnmpStatus, query_snmp_status};
-use crate::transport::{PayloadFormat, Tcp9100Connection, TransportKind};
+use crate::transport::{PayloadFormat, ProbeReply, Tcp9100Connection, TransportKind};
 
 /// Default `SNMPv2c` community string used for Printer-MIB health polling.
 const DEFAULT_SNMP_COMMUNITY: &str = "public";
@@ -72,6 +73,12 @@ pub struct PrinterConfig {
     pub head_limit_mm: i64,
     /// Preventive maintenance wear thresholds (Amber/Red).
     pub wear_thresholds: WearThresholds,
+    /// Whether the printer carries a calibrated UHF RFID encoder.
+    ///
+    /// Once any pool member is flagged, labels that need an RFID read-back
+    /// only go to flagged printers, and RFID failover only targets them.
+    #[serde(default)]
+    pub rfid_capable: bool,
 }
 
 impl PrinterConfig {
@@ -91,6 +98,7 @@ impl PrinterConfig {
             snmp_addr: None,
             head_limit_mm: DEFAULT_HEAD_LIMIT_MM,
             wear_thresholds: WearThresholds::DEFAULT,
+            rfid_capable: false,
         }
     }
 
@@ -123,6 +131,13 @@ impl PrinterConfig {
     #[must_use]
     pub const fn with_wear_thresholds(mut self, thresholds: WearThresholds) -> Self {
         self.wear_thresholds = thresholds;
+        self
+    }
+
+    /// Flags whether the printer can encode and read back RFID tags.
+    #[must_use]
+    pub const fn with_rfid_capable(mut self, rfid_capable: bool) -> Self {
+        self.rfid_capable = rfid_capable;
         self
     }
 }
@@ -195,7 +210,10 @@ impl SpoolerConfig {
 }
 
 /// Single label unit submitted to a [`PrinterPoolSpooler`] burst.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Debug` prints the payload length only: an RFID payload can carry a tag
+/// access password, which must never reach logs.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LabelUnit {
     /// Monotonic sequence number within the print burst.
     pub sequence: u64,
@@ -207,7 +225,63 @@ pub struct LabelUnit {
     pub height_um: i64,
     /// Inter-label gap in integer micrometers (`canvas.gap_um`).
     pub gap_um: i64,
+    /// Whether `payload` asks the printer for an EPC/TID `^HV` read-back.
+    ///
+    /// Read-back lines are matched to such labels in print order and reported in
+    /// [`BurstReport::rfid_read_backs`].
+    #[serde(default)]
+    pub rfid_read_back: bool,
 }
+
+impl std::fmt::Debug for LabelUnit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LabelUnit")
+            .field("sequence", &self.sequence)
+            .field("format", &self.format)
+            .field("payload_len", &self.payload.len())
+            .field("height_um", &self.height_um)
+            .field("gap_um", &self.gap_um)
+            .field("rfid_read_back", &self.rfid_read_back)
+            .finish()
+    }
+}
+
+/// EPC and TID that a printer read back from an encoded UHF tag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RfidReadBack {
+    /// EPC bank contents read back after the write, as uppercase hex.
+    pub epc_hex: String,
+    /// Factory TID of the chip as uppercase hex, when the printer returned it.
+    pub tid_hex: Option<String>,
+}
+
+impl RfidReadBack {
+    /// Groups `EPC:` and `TID:` read-back lines into one entry per tag.
+    ///
+    /// Each `EPC:` line opens a tag; a following `TID:` line completes it.
+    /// Unrelated lines are ignored.
+    fn parse_lines(lines: &[String]) -> Vec<Self> {
+        let mut tags: Vec<Self> = Vec::new();
+        for line in lines {
+            if let Some(epc) = line.strip_prefix("EPC:") {
+                tags.push(Self {
+                    epc_hex: epc.trim().to_ascii_uppercase(),
+                    tid_hex: None,
+                });
+            } else if let Some(tid) = line.strip_prefix("TID:")
+                && let Some(last) = tags.last_mut()
+                && last.tid_hex.is_none()
+            {
+                last.tid_hex = Some(tid.trim().to_ascii_uppercase());
+            }
+        }
+        tags
+    }
+}
+
+/// Lines a printer sends back per RFID label: one `EPC:` and one `TID:` line.
+const READ_BACK_LINES_PER_LABEL: usize = 2;
 
 /// Record of an automatic failover transition executed during a burst.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -338,6 +412,10 @@ pub struct BurstReport {
     pub failovers: Vec<FailoverRecord>,
     /// Preventive wear alerts emitted during the burst.
     pub wear_alerts: Vec<WearAlert>,
+    /// RFID read-back per label sequence, for labels flagged `rfid_read_back`.
+    ///
+    /// A printed RFID label without an entry got no read-back from the printer.
+    pub rfid_read_backs: BTreeMap<u64, RfidReadBack>,
     /// End-to-end wall-clock duration of the burst.
     pub elapsed: Duration,
 }
@@ -411,14 +489,35 @@ struct PoolState {
 }
 
 impl PoolState {
-    fn select_next_printer(&mut self) -> Option<usize> {
+    /// Picks the next online printer, restricted to RFID encoders when `needs_rfid`.
+    ///
+    /// The RFID restriction only applies once some pool member is flagged
+    /// `rfid_capable`, so pools without any RFID calibration keep their
+    /// historical scheduling.
+    fn select_next_printer(&mut self, needs_rfid: bool) -> Option<usize> {
+        let (idx, load_balanced) = self.peek_next_printer(needs_rfid)?;
+        if load_balanced {
+            self.lb_cursor = self.lb_cursor.wrapping_add(1);
+        }
+        Some(idx)
+    }
+
+    /// Returns the printer [`Self::select_next_printer`] would pick, without moving the cursor.
+    ///
+    /// The flag tells whether the pick came from the load-balanced round-robin.
+    fn peek_next_printer(&self, needs_rfid: bool) -> Option<(usize, bool)> {
+        let rfid_only = needs_rfid && self.printers.iter().any(|p| p.config.rfid_capable);
+        let eligible = |p: &ManagedPrinter, role: PoolRole| {
+            p.config.role == role && p.is_online() && (!rfid_only || p.config.rfid_capable)
+        };
+
         // 1. Prefer an online Primary printer.
         if let Some(idx) = self
             .printers
             .iter()
-            .position(|p| p.config.role == PoolRole::Primary && p.is_online())
+            .position(|p| eligible(p, PoolRole::Primary))
         {
-            return Some(idx);
+            return Some((idx, false));
         }
 
         // 2. Round-robin across online LoadBalanced printers.
@@ -426,20 +525,17 @@ impl PoolState {
             .printers
             .iter()
             .enumerate()
-            .filter_map(|(i, p)| {
-                (p.config.role == PoolRole::LoadBalanced && p.is_online()).then_some(i)
-            })
+            .filter_map(|(i, p)| eligible(p, PoolRole::LoadBalanced).then_some(i))
             .collect();
         if !lb_indices.is_empty() {
-            let pick = lb_indices[self.lb_cursor % lb_indices.len()];
-            self.lb_cursor = self.lb_cursor.wrapping_add(1);
-            return Some(pick);
+            return Some((lb_indices[self.lb_cursor % lb_indices.len()], true));
         }
 
         // 3. Fall back to an online StandbyFailover printer.
         self.printers
             .iter()
-            .position(|p| p.config.role == PoolRole::StandbyFailover && p.is_online())
+            .position(|p| eligible(p, PoolRole::StandbyFailover))
+            .map(|idx| (idx, false))
     }
 }
 
@@ -538,6 +634,18 @@ impl PrinterPoolSpooler {
         st.printers.iter().map(ManagedPrinter::snapshot).collect()
     }
 
+    /// Returns the printer the next dispatch would pick, without consuming the pick.
+    ///
+    /// `needs_rfid` restricts the pick to RFID encoders, as an RFID label does.
+    /// Lets a caller compile a label for the printer that will print it. A
+    /// failover during that dispatch can still move it to another printer.
+    /// Returns `None` when no printer is online.
+    pub async fn next_printer_id(&self, needs_rfid: bool) -> Option<String> {
+        let st = self.state.lock().await;
+        st.peek_next_printer(needs_rfid)
+            .map(|(idx, _)| st.printers[idx].config.id.clone())
+    }
+
     /// Marks a previously faulted printer back online after operator recovery.
     ///
     /// # Errors
@@ -556,6 +664,40 @@ impl PrinterPoolSpooler {
         Ok(())
     }
 
+    /// Reads the cumulative `~RV` RFID counters of one pool printer.
+    ///
+    /// The query reuses the printer's TCP 9100 connection, opening it when
+    /// needed. A failed query drops the connection but leaves the printer's
+    /// health unchanged.
+    ///
+    /// # Errors
+    /// Returns [`SpoolError::InvalidConfig`] if `printer_id` is not in the pool,
+    /// or a transport, timeout or protocol error when the printer does not answer.
+    pub async fn read_rfid_counters(&self, printer_id: &str) -> Result<RfidCounters, SpoolError> {
+        let mut st = self.state.lock().await;
+        let printer = st
+            .printers
+            .iter_mut()
+            .find(|p| p.config.id == printer_id)
+            .ok_or_else(|| {
+                SpoolError::InvalidConfig(format!("unknown printer_id '{printer_id}'"))
+            })?;
+        printer.ensure_connected(self.config.tcp_timeout).await?;
+        let result = match printer.connection.as_mut() {
+            Some(conn) => {
+                conn.query_rfid_counters(self.config.tcp_timeout, self.config.probe_timeout)
+                    .await
+            }
+            None => Err(SpoolError::Protocol(
+                "missing active TCP connection".to_owned(),
+            )),
+        };
+        if result.is_err() {
+            printer.connection = None;
+        }
+        result
+    }
+
     /// Manually faults `from_printer_id` and fails traffic over to a healthy peer.
     ///
     /// # Errors
@@ -566,13 +708,44 @@ impl PrinterPoolSpooler {
         from_printer_id: &str,
         reason: &str,
     ) -> Result<FailoverRecord, SpoolError> {
-        let started = Instant::now();
         let normalized_reason = if reason.trim().is_empty() {
             "Manual operator failover".to_owned()
         } else {
             reason.trim().to_owned()
         };
+        self.fail_over(from_printer_id, normalized_reason, 0, false)
+            .await
+    }
 
+    /// Faults an RFID printer after dead chips and fails over to an RFID-capable peer.
+    ///
+    /// Only online printers flagged `rfid_capable` qualify as targets, with a
+    /// `StandbyFailover` member preferred. `at_sequence` is the logical label
+    /// cursor the target resumes at. When no target qualifies, the source
+    /// printer stays online and untouched, so the caller can pause the job.
+    ///
+    /// # Errors
+    /// Returns [`SpoolError::InvalidConfig`] if `from_printer_id` is unknown, or
+    /// [`SpoolError::PoolExhausted`] if no other online RFID-capable printer exists.
+    pub async fn trigger_rfid_failover(
+        &self,
+        from_printer_id: &str,
+        reason: &str,
+        at_sequence: u64,
+    ) -> Result<FailoverRecord, SpoolError> {
+        self.fail_over(from_printer_id, reason.trim().to_owned(), at_sequence, true)
+            .await
+    }
+
+    /// Faults `from_printer_id`, picks an online peer and broadcasts the transition.
+    async fn fail_over(
+        &self,
+        from_printer_id: &str,
+        reason: String,
+        at_sequence: u64,
+        rfid_only: bool,
+    ) -> Result<FailoverRecord, SpoolError> {
+        let started = Instant::now();
         let record = {
             let mut st = self.state.lock().await;
             let from_idx = st
@@ -583,19 +756,21 @@ impl PrinterPoolSpooler {
                     SpoolError::InvalidConfig(format!("unknown printer_id '{from_printer_id}'"))
                 })?;
 
+            let candidate = |idx: usize, p: &ManagedPrinter| {
+                idx != from_idx
+                    && matches!(p.health, PrinterHealth::Online)
+                    && (!rfid_only || p.config.rfid_capable)
+            };
             let target_idx = st
                 .printers
                 .iter()
                 .enumerate()
-                .find(|(idx, p)| {
-                    *idx != from_idx
-                        && matches!(p.health, PrinterHealth::Online)
-                        && p.config.role == PoolRole::StandbyFailover
-                })
+                .find(|(idx, p)| candidate(*idx, p) && p.config.role == PoolRole::StandbyFailover)
                 .or_else(|| {
-                    st.printers.iter().enumerate().find(|(idx, p)| {
-                        *idx != from_idx && matches!(p.health, PrinterHealth::Online)
-                    })
+                    st.printers
+                        .iter()
+                        .enumerate()
+                        .find(|(idx, p)| candidate(*idx, p))
                 })
                 .map(|(idx, _)| idx)
                 .ok_or_else(|| SpoolError::PoolExhausted {
@@ -604,7 +779,7 @@ impl PrinterPoolSpooler {
 
             let to_printer_id = st.printers[target_idx].config.id.clone();
             st.printers[from_idx].health = PrinterHealth::Faulted {
-                reason: normalized_reason.clone(),
+                reason: reason.clone(),
             };
             st.printers[from_idx].connection = None;
 
@@ -612,11 +787,12 @@ impl PrinterPoolSpooler {
             FailoverRecord {
                 from_printer_id: from_printer_id.to_owned(),
                 to_printer_id,
-                reason: normalized_reason.clone(),
-                at_sequence: 0,
+                reason: reason.clone(),
+                at_sequence,
                 failover_latency_ms: latency_ms,
             }
         };
+        let normalized_reason = reason;
 
         let _ = self.events.send(SpoolEvent::PrinterFaulted {
             printer_id: record.from_printer_id.clone(),
@@ -645,12 +821,14 @@ impl PrinterPoolSpooler {
         let mut printed_by_printer: BTreeMap<String, usize> = BTreeMap::new();
         let mut failovers = Vec::new();
         let mut wear_alerts = Vec::new();
+        let mut rfid_read_backs: BTreeMap<u64, RfidReadBack> = BTreeMap::new();
         let mut cursor = 0usize;
         let mut pending_failover: Option<PendingFailover> = None;
 
         while cursor < labels.len() {
             let mut st = self.state.lock().await;
-            let Some(printer_idx) = st.select_next_printer() else {
+            let needs_rfid = labels[cursor].rfid_read_back;
+            let Some(printer_idx) = st.select_next_printer(needs_rfid) else {
                 return Err(SpoolError::PoolExhausted {
                     pool_id: self.config.pool_id.clone(),
                 });
@@ -691,13 +869,34 @@ impl PrinterPoolSpooler {
             }
 
             let wire = concat_window_payload(window);
+            let expected_read_back_lines = window
+                .iter()
+                .filter(|label| label.rfid_read_back)
+                .count()
+                .saturating_mul(READ_BACK_LINES_PER_LABEL);
             let probe_result = send_window(
                 &mut st.printers[printer_idx],
                 &wire,
+                expected_read_back_lines,
                 self.config.tcp_timeout,
                 self.config.probe_timeout,
             )
             .await;
+            let probe_result = probe_result.map(|reply| {
+                let printed = if reply.status.is_healthy() {
+                    window.len()
+                } else {
+                    window
+                        .len()
+                        .saturating_sub(unprinted_in_window(&reply.status, window.len()))
+                };
+                assign_read_backs(
+                    &window[..printed],
+                    &reply.read_back_lines,
+                    &mut rfid_read_backs,
+                );
+                reply.status
+            });
 
             match probe_result {
                 Ok(status) if status.is_healthy() => {
@@ -712,10 +911,9 @@ impl PrinterPoolSpooler {
                 }
                 Ok(status) => {
                     let reason = status.fault_reason().unwrap_or("hardware_fault").to_owned();
-                    let unprinted = usize::try_from(status.labels_remaining_in_batch)
-                        .unwrap_or(window.len())
-                        .clamp(1, window.len());
-                    let succeeded = window.len().saturating_sub(unprinted);
+                    let succeeded = window
+                        .len()
+                        .saturating_sub(unprinted_in_window(&status, window.len()));
 
                     if succeeded > 0 {
                         record_printed_labels(
@@ -757,6 +955,7 @@ impl PrinterPoolSpooler {
             printed_by_printer,
             failovers,
             wear_alerts,
+            rfid_read_backs,
             elapsed: burst_start.elapsed(),
         })
     }
@@ -806,14 +1005,41 @@ async fn probe_snmp_fault(printer: &ManagedPrinter, timeout: Duration) -> Option
         .fault_reason()
 }
 
+/// Number of labels of a faulted window that the printer did not print (at least one).
+fn unprinted_in_window(status: &crate::protocol::HostStatus, window_len: usize) -> usize {
+    usize::try_from(status.labels_remaining_in_batch)
+        .unwrap_or(window_len)
+        .clamp(1, window_len)
+}
+
+/// Matches read-back lines, in order, to the printed labels flagged `rfid_read_back`.
+///
+/// The seam for per-label RFID outcomes: a flagged label left without a
+/// read-back stays absent from `read_backs`.
+fn assign_read_backs(
+    printed: &[LabelUnit],
+    lines: &[String],
+    read_backs: &mut BTreeMap<u64, RfidReadBack>,
+) {
+    let tags = RfidReadBack::parse_lines(lines);
+    let flagged = printed.iter().filter(|label| label.rfid_read_back);
+    for (label, tag) in flagged.zip(tags) {
+        read_backs.insert(label.sequence, tag);
+    }
+}
+
 async fn send_window(
     printer: &mut ManagedPrinter,
     wire: &[u8],
+    expected_read_back_lines: usize,
     tcp_timeout: Duration,
     probe_timeout: Duration,
-) -> Result<crate::protocol::HostStatus, SpoolError> {
+) -> Result<ProbeReply, SpoolError> {
     match printer.connection.as_mut() {
-        Some(conn) => conn.send_and_probe(wire, tcp_timeout, probe_timeout).await,
+        Some(conn) => {
+            conn.send_and_probe(wire, expected_read_back_lines, tcp_timeout, probe_timeout)
+                .await
+        }
         None => Err(SpoolError::Protocol(
             "missing active TCP connection".to_owned(),
         )),

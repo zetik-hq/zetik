@@ -13,6 +13,10 @@ import {
   type ControlledReprintRequest,
   type ControlledReprintResponse,
   type MatchVerifyLockInfo,
+  type RfidDecision,
+  type RfidFailoverAlert,
+  type RfidReconciliationRequiredEvent,
+  type RfidVoidState,
   type ScaleWeightSnapshot,
   type StationApiClient,
   type StationKioskSummary,
@@ -30,6 +34,9 @@ import { ControlledReprintModal } from "./components/ControlledReprintModal.js";
 import { MatchVerifyLockOverlay } from "./components/MatchVerifyLockOverlay.js";
 import { MatchVerifyStatusCard } from "./components/MatchVerifyStatusCard.js";
 import { OperatorAuthGate } from "./components/OperatorAuthGate.js";
+import { RfidDecisionPrompt } from "./components/RfidDecisionPrompt.js";
+import { RfidFailoverBanner } from "./components/RfidFailoverBanner.js";
+import { RfidVoidBanner } from "./components/RfidVoidBanner.js";
 import { TopBar } from "./components/TopBar.js";
 import { WeighingZone } from "./components/WeighingZone.js";
 import { WorkOrderPickerModal } from "./components/WorkOrderPickerModal.js";
@@ -67,6 +74,11 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
   const [preview, setPreview] = useState<StationPreviewResponse | null>(null);
   const [quantity, setQuantity] = useState<number>(1);
   const [lastPrint, setLastPrint] = useState<StationPrintResponse | null>(null);
+  const [rfidVoids, setRfidVoids] = useState<RfidVoidState | null>(null);
+  const [rfidFailover, setRfidFailover] = useState<RfidFailoverAlert | null>(null);
+  const [rfidDecision, setRfidDecision] = useState<RfidReconciliationRequiredEvent | null>(null);
+  const [rfidDecisionBusy, setRfidDecisionBusy] = useState<boolean>(false);
+  const [rfidDecisionError, setRfidDecisionError] = useState<string | null>(null);
   const [stationProfile, setStationProfile] = useState<StationProfileRecord | null>(null);
   const [reprintOpen, setReprintOpen] = useState<boolean>(false);
   const [recentJobs, setRecentJobs] = useState<StationPrintJobSummary[]>([]);
@@ -83,6 +95,8 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
   const prevStableRef = useRef<boolean>(false);
   const boundScaleIdRef = useRef<string | null>(null);
   boundScaleIdRef.current = stationState?.scale_id ?? null;
+  const boundPoolIdRef = useRef<string | null>(null);
+  boundPoolIdRef.current = stationState?.pool_id ?? null;
 
   // Initial kiosk discovery
   useEffect(() => {
@@ -224,6 +238,39 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
           );
           audio.playVerifySuccess();
         }
+      },
+      onRfidVoided: (event) => {
+        if (boundPoolIdRef.current && event.pool_id === boundPoolIdRef.current) {
+          setRfidVoids({
+            job_id: event.job_id,
+            void_count: event.void_count,
+            sscc: event.sscc ?? null,
+            reason: event.reason,
+          });
+          audio.playAlertTone();
+        }
+      },
+      onRfidFailover: (event) => {
+        if (boundPoolIdRef.current && event.pool_id === boundPoolIdRef.current) {
+          setRfidFailover({ kind: "failover", event });
+          audio.playAlertTone();
+        }
+      },
+      onRfidPaused: (event) => {
+        if (boundPoolIdRef.current && event.pool_id === boundPoolIdRef.current) {
+          setRfidFailover({ kind: "paused", event });
+          audio.playAlertTone();
+        }
+      },
+      onRfidReconciliationRequired: (event) => {
+        if (boundPoolIdRef.current && event.pool_id === boundPoolIdRef.current) {
+          setRfidDecision(event);
+          setRfidDecisionError(null);
+          audio.playAlertTone();
+        }
+      },
+      onRfidReconciliationResolved: (event) => {
+        setRfidDecision((prev) => (prev?.decision_id === event.decision_id ? null : prev));
       },
       onScaleWeight: (incoming) => {
         if (boundScaleIdRef.current && incoming.scale_id === boundScaleIdRef.current) {
@@ -371,18 +418,50 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
     }
   };
 
+  // The print request stays open while the edge waits for this decision, so
+  // the prompt keeps its own busy flag instead of the shared print one.
+  const handleRfidDecision = async (decision: RfidDecision) => {
+    const pending = rfidDecision;
+    if (!pending || rfidDecisionBusy || !client.decideRfidReconciliation) {
+      return;
+    }
+    setRfidDecisionBusy(true);
+    setRfidDecisionError(null);
+    try {
+      await client.decideRfidReconciliation(pending.decision_id, decision);
+      setRfidDecision((prev) => (prev?.decision_id === pending.decision_id ? null : prev));
+    } catch (err) {
+      setRfidDecisionError(err instanceof Error ? err.message : "Failed to record the decision");
+    } finally {
+      setRfidDecisionBusy(false);
+    }
+  };
+
   const handlePrint = async () => {
     if (!selectedStationId || busy) {
       return;
     }
     setBusy(true);
     setErrorMessage(null);
+    setRfidVoids(null);
+    setRfidFailover(null);
     try {
       const printPayload = activeOperatorVariables
         ? { quantity, variables: activeOperatorVariables }
         : { quantity };
       const result = await client.printManual(selectedStationId, printPayload);
       setLastPrint(result);
+      const voidCount = result.void_count ?? 0;
+      setRfidVoids((prev) =>
+        voidCount > 0
+          ? {
+              job_id: result.job_id,
+              void_count: voidCount,
+              sscc: prev?.job_id === result.job_id ? prev.sscc : null,
+              reason: prev?.job_id === result.job_id ? prev.reason : null,
+            }
+          : null,
+      );
       setLastAutoPrint(null);
       audio.playPrintChime();
       setStationState((prev) =>
@@ -611,6 +690,14 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
         />
       ) : (
         <main className="grid flex-1 grid-cols-1 gap-5 p-5 lg:grid-cols-12">
+          <RfidFailoverBanner alert={rfidFailover} />
+          <RfidVoidBanner voids={rfidVoids} />
+          <RfidDecisionPrompt
+            pending={rfidDecision}
+            errorMessage={rfidDecisionError}
+            busy={rfidDecisionBusy}
+            onDecide={(decision) => void handleRfidDecision(decision)}
+          />
           {errorMessage && (
             <div
               role="status"

@@ -6,7 +6,7 @@
     reason = "end-to-end loopback broker and edge integration scenarios"
 )]
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -21,11 +21,11 @@ use tokio::task::JoinHandle;
 use zetik_crypto::{CompositeSigningKey, SuiteId};
 use zetik_edge::{
     ApiKeyScope, CreatePrinterEndpointInput, CreatePrinterPoolInput, DEFAULT_EVENTS_TOPIC_TEMPLATE,
-    DEFAULT_SUBSCRIBE_TOPIC_TEMPLATE, DEFAULT_TELEMETRY_TOPIC_TEMPLATE, EdgeError, EdgeServer,
-    EdgeServerConfig, EdgeStore, EdgeStoreConfig, ManualClock, MqttBridgeConfig, MqttBridgeHandle,
-    MqttBridgeMetrics, MqttConfigRecord, MqttPoolEventPayload, MqttPoolTelemetry, MqttPrintRequest,
-    UpsertMqttConfigInput, extract_pool_from_topic, resolve_topic_template,
-    subscription_filter_from_template,
+    DEFAULT_SUBSCRIBE_TOPIC_TEMPLATE, DEFAULT_TELEMETRY_TOPIC_TEMPLATE, EdgeError, EdgeEvent,
+    EdgeServer, EdgeServerConfig, EdgeStore, EdgeStoreConfig, ManualClock, MqttBridgeConfig,
+    MqttBridgeHandle, MqttBridgeMetrics, MqttConfigRecord, MqttPoolEventPayload, MqttPoolTelemetry,
+    MqttPrintRequest, RfidPendingDecision, UpsertMqttConfigInput, extract_pool_from_topic,
+    resolve_topic_template, subscription_filter_from_template,
 };
 use zetik_spool::{FaultKind, PoolRole, VirtualPrinter, VirtualPrinterConfig};
 
@@ -756,6 +756,84 @@ async fn mqtt_publishes_pool_telemetry_and_retained_failover_events() {
     http_handle.shutdown().await;
     primary.shutdown().await;
     standby.shutdown().await;
+}
+
+#[tokio::test]
+async fn rfid_reconciliation_required_publishes_a_team_lead_alert() {
+    let dir = TempDir::new().expect("tempdir");
+    let clock = Arc::new(ManualClock::new(1_733_640_200_000));
+    let store = EdgeStore::open(
+        &EdgeStoreConfig::new(dir.path().join("edge-mqtt-rfid.db")),
+        test_signing_key(0x55),
+        clock.clone(),
+    )
+    .expect("open EdgeStore");
+    store
+        .create_printer_pool(CreatePrinterPoolInput {
+            id: Some("line-r".to_owned()),
+            site_id: "plant-r".to_owned(),
+            name: "Line R".to_owned(),
+            failover_policy: "ACTIVE_STANDBY".to_owned(),
+            max_in_flight: 1,
+        })
+        .expect("create pool");
+    let server = EdgeServer::new(store.clone(), clock, EdgeServerConfig::default())
+        .expect("create EdgeServer");
+
+    let broker = LoopbackMqttBroker::start().await;
+    let mqtt_cfg = store
+        .upsert_mqtt_config(
+            UpsertMqttConfigInput::new(
+                "plant-r-uns",
+                broker.addr().ip().to_string(),
+                broker.addr().port(),
+                "zetik-edge-rfid",
+            )
+            .with_site_id("plant-r")
+            .with_enabled(true),
+        )
+        .expect("persist mqtt config");
+    let bridge = MqttBridgeHandle::spawn(server.clone(), MqttBridgeConfig::new(mqtt_cfg))
+        .expect("spawn mqtt bridge");
+    wait_until(Duration::from_secs(5), || {
+        broker
+            .published()
+            .iter()
+            .any(|m| m.topic == "zetik/plant-r/line-r/events")
+    })
+    .await;
+
+    server.publish_event(EdgeEvent::RfidReconciliationRequired(RfidPendingDecision {
+        decision_id: "rfd-1".to_owned(),
+        job_id: "job-1".to_owned(),
+        pool_id: "line-r".to_owned(),
+        printer_id: Some("vp-rfid".to_owned()),
+        sequence: 4,
+        sscc: Some("006141410000000012".to_owned()),
+        intended_epc: "3114257BF4000000000C0000".to_owned(),
+        expected: None,
+        observed: None,
+    }));
+
+    wait_until(Duration::from_secs(5), || {
+        broker.published().iter().any(|m| {
+            m.topic == "zetik/plant-r/line-r/events"
+                && m.qos == 1
+                && serde_json::from_slice::<MqttPoolEventPayload>(&m.payload).is_ok_and(|e| {
+                    e.event_type == "rfid_reconciliation_required"
+                        && e.detail.as_ref().is_some_and(|d| {
+                            d["decision_id"] == "rfd-1"
+                                && d["job_id"] == "job-1"
+                                && d["sequence"] == 4
+                                && d["sscc"] == "006141410000000012"
+                        })
+                })
+        })
+    })
+    .await;
+
+    bridge.shutdown().await;
+    broker.shutdown().await;
 }
 
 #[tokio::test]

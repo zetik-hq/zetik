@@ -105,6 +105,7 @@ fn compile_emits_zpl_job_headers_from_print_job_config() {
         offset_y_um: 1_000, // 8 dots at 203 dpi
         force_full_raster: false,
         sheet_layout: Some(SheetLayout::default()),
+        rfid: None,
     };
 
     let bytes = compile(&labels, BackendTarget::Zpl2, &config).expect("compile ZPL");

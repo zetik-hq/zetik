@@ -1,6 +1,8 @@
 import type {
+  EpcOutcome,
   Gs1AuditReport,
   LabelAuditReport,
+  NdefOutcome,
   OverlayBox,
   WorkerRequest,
   WorkerResponse,
@@ -114,6 +116,39 @@ export function handleWorkerRequest(
           },
           [buffer],
         );
+        return;
+      }
+
+      case "previewRfidEpc": {
+        const outcomeJson = wasm.preview_rfid_epc(request.docJson, request.dataJson);
+        postMessage({
+          id: request.id,
+          ok: true,
+          method: "previewRfidEpc",
+          result: JSON.parse(outcomeJson) as EpcOutcome,
+        });
+        return;
+      }
+
+      case "decodeEpc": {
+        const outcomeJson = wasm.decode_epc(request.hex);
+        postMessage({
+          id: request.id,
+          ok: true,
+          method: "decodeEpc",
+          result: JSON.parse(outcomeJson) as EpcOutcome,
+        });
+        return;
+      }
+
+      case "previewNdefUri": {
+        const outcomeJson = wasm.preview_ndef_uri(request.digitalLink);
+        postMessage({
+          id: request.id,
+          ok: true,
+          method: "previewNdefUri",
+          result: JSON.parse(outcomeJson) as NdefOutcome,
+        });
         return;
       }
     }

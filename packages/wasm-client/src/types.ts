@@ -32,13 +32,64 @@ export interface FragmentInclusion {
   bindings?: Record<string, string>;
 }
 
+export type RfidScheme = "sscc_96" | "sgtin_96" | "raw_hex";
+
 export interface RfidSpec {
-  scheme: "sscc_96" | "sgtin_96" | "raw_hex";
+  scheme: RfidScheme;
   gs1_company_prefix?: string;
   serial_expr: string;
   verify_after_write?: boolean;
   void_pattern_on_fail?: boolean;
+  /** EPC filter value, 0 to 7. A non-zero value requires `ir_version` "1.1". */
+  filter_value?: number;
+  /**
+   * Locks the EPC bank behind a per-tag access password derived on the edge. `true` requires
+   * `ir_version` "1.1"; the edge refuses to print it without an RFID lock key.
+   */
+  lock_epc?: boolean;
 }
+
+/**
+ * Outcome of resolving or decoding an EPC.
+ *
+ * `invalid.code` is a stable identifier such as `serial_leading_zero`,
+ * `serial_too_large`, `serial_non_numeric`, `missing_company_prefix` or `invalid_epc`.
+ */
+export type EpcOutcome =
+  | {
+      status: "ok";
+      scheme: RfidScheme;
+      epc_hex: string;
+      pure_identity_uri: string | null;
+      tag_uri: string | null;
+    }
+  | {
+      status: "invalid";
+      code: string;
+      message: string;
+    };
+
+/** NFC NDEF URI record preview built from a GS1 Digital Link. */
+export type NdefOutcome =
+  | {
+      status: "ok";
+      /** Canonical Digital Link URI carried by the record. */
+      uri: string;
+      /** Whole NDEF record (header, type, payload) as uppercase hex. */
+      ndef_hex: string;
+      /** NFC Forum URI identifier code (0x00 to 0x04). */
+      identifier_code: number;
+      /** True when the record uses the 1-byte short-record length field. */
+      short_record: boolean;
+      byte_length: number;
+      /** True when the link carries the AI 91 KMAC tag. */
+      signed: boolean;
+    }
+  | {
+      status: "invalid";
+      code: string;
+      message: string;
+    };
 
 export type IncoLanguage = "fr" | "en" | "de" | "es" | "it" | "nl";
 export type IncoEmphasis = "bold" | "underline" | "bold_underline" | "uppercase";
@@ -170,7 +221,7 @@ export type LabelLayer =
   | DynamicTableLayer;
 
 export interface LabelDocument {
-  ir_version: "1.0";
+  ir_version: "1.0" | "1.1";
   id: string;
   canvas: CanvasSpec;
   variables?: Record<string, VariableSpec>;
@@ -359,6 +410,12 @@ export interface WasmClient {
   ): Promise<LabelAuditReport>;
   auditGs1String(rawInput: string, options?: AuditStringOptions): Promise<Gs1AuditReport>;
   compile(docJson: string, dataJson: string, options: CompileOptions): Promise<Uint8Array>;
+  /** Resolves the EPC the document's RFID block encodes for one data record. */
+  previewRfidEpc(docJson: string, dataJson?: string): Promise<EpcOutcome>;
+  /** Decodes an EPC bank hex string (SSCC-96, SGTIN-96 or raw). */
+  decodeEpc(hex: string): Promise<EpcOutcome>;
+  /** Builds the NFC NDEF URI record of a GS1 Digital Link (KMAC tag included). */
+  previewNdefUri(digitalLink: string): Promise<NdefOutcome>;
   dispose(): void;
 }
 
@@ -386,6 +443,9 @@ export interface ZetikWasmModule {
     data_json: string,
     options_json: string,
   ): Uint8Array;
+  preview_rfid_epc(doc_json: string, data_json: string): string;
+  decode_epc(hex: string): string;
+  preview_ndef_uri(digital_link: string): string;
 }
 
 export type WorkerRequest =
@@ -415,6 +475,22 @@ export type WorkerRequest =
       docJson: string;
       dataJson: string;
       optionsJson: string;
+    }
+  | {
+      id: number;
+      method: "previewRfidEpc";
+      docJson: string;
+      dataJson: string;
+    }
+  | {
+      id: number;
+      method: "decodeEpc";
+      hex: string;
+    }
+  | {
+      id: number;
+      method: "previewNdefUri";
+      digitalLink: string;
     };
 
 export interface TransferablePreviewPayload {
@@ -449,6 +525,18 @@ export type WorkerResponse =
       ok: true;
       method: "compile";
       result: ArrayBuffer;
+    }
+  | {
+      id: number;
+      ok: true;
+      method: "previewRfidEpc" | "decodeEpc";
+      result: EpcOutcome;
+    }
+  | {
+      id: number;
+      ok: true;
+      method: "previewNdefUri";
+      result: NdefOutcome;
     }
   | {
       id: number;

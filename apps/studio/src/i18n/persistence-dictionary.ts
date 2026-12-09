@@ -4,6 +4,7 @@ export const PERSISTENCE_DICTIONARY = {
     importButton: "Import",
     saveJsonButton: ".zetik.json",
     exportButton: "Export",
+    exportBlockedRfid: "Export is blocked: the RFID EPC is invalid.",
     exportTitle: "Export to Printer / PDF/A-2b",
     exportDescription:
       "Compile the active Zetik IR label locally via zetik-wasm with zero cloud round-trips.",
@@ -15,6 +16,12 @@ export const PERSISTENCE_DICTIONARY = {
     exportOffsetXLabel: "Offset X (mm)",
     exportOffsetYLabel: "Offset Y (mm)",
     exportForceRasterLabel: "Force full raster bitmap",
+    exportRfidPdfIgnored:
+      "PDF/A-2b has no RFID encoder: the RFID config is ignored and no tag is written.",
+    exportRfidVerifyUnsupported:
+      "This printer language cannot read the tag back: turn off verify after write or pick ZPL II.",
+    exportRfidLockUnsupported:
+      "This printer language cannot lock the EPC: turn off EPC lock or pick ZPL II.",
     exportPdfLayoutLabel: "PDF/A-2b Page Layout",
     exportPdfSingle: "Single label",
     exportPdfMultiUp: "A4 Multi-up sheet",
@@ -55,6 +62,7 @@ export const PERSISTENCE_DICTIONARY = {
     importButton: "Importer",
     saveJsonButton: ".zetik.json",
     exportButton: "Exporter",
+    exportBlockedRfid: "Export bloque : l'EPC RFID est invalide.",
     exportTitle: "Exporter vers imprimante / PDF/A-2b",
     exportDescription:
       "Compile l'etiquette Zetik IR localement via zetik-wasm sans aucun appel reseau.",
@@ -66,6 +74,12 @@ export const PERSISTENCE_DICTIONARY = {
     exportOffsetXLabel: "Decalage X (mm)",
     exportOffsetYLabel: "Decalage Y (mm)",
     exportForceRasterLabel: "Forcer rasterisation complete",
+    exportRfidPdfIgnored:
+      "Le PDF/A-2b n'a pas d'encodeur RFID : la config RFID est ignoree et aucun tag n'est ecrit.",
+    exportRfidVerifyUnsupported:
+      "Ce langage d'imprimante ne relit pas le tag : desactivez la verification ou choisissez ZPL II.",
+    exportRfidLockUnsupported:
+      "Ce langage d'imprimante ne verrouille pas l'EPC : desactivez le verrouillage ou choisissez ZPL II.",
     exportPdfLayoutLabel: "Mise en page PDF/A-2b",
     exportPdfSingle: "Etiquette unique",
     exportPdfMultiUp: "Planche A4 multi-poses",

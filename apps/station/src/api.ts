@@ -178,8 +178,113 @@ export interface StationPrintResponse {
   job_id: string;
   status: string;
   deduplicated: boolean;
+  /** Verified labels only; voided RFID labels are counted in `void_count`. */
   total_labels: number;
+  /** RFID labels voided on this job; omitted by the edge when zero. */
+  void_count?: number;
   ledger_ref: string | null;
+}
+
+export type RfidVoidReason = "no_read_back" | "epc_mismatch" | "operator_void";
+
+/** One voided RFID label, streamed as the `rfid_voided` SSE event. */
+export interface RfidVoidedEvent {
+  type?: "rfid_voided";
+  job_id: string;
+  pool_id: string;
+  sequence: number;
+  /** Re-issued SSCC; absent for SGTIN-96 and raw hex labels. */
+  sscc?: string;
+  attempt: number;
+  reason: RfidVoidReason;
+  intended_epc: string;
+  read_back_epc?: string;
+  void_count: number;
+}
+
+/** Failover record carried by the `rfid_failover` SSE event. */
+export interface RfidFailoverRecord {
+  from_printer_id: string;
+  to_printer_id: string;
+  reason: string;
+  at_sequence: number;
+}
+
+/** RFID job moved to a backup printer after consecutive dead chips. */
+export interface RfidFailoverEvent {
+  type?: "rfid_failover";
+  job_id: string;
+  pool_id: string;
+  sscc?: string;
+  consecutive_voids: number;
+  record: RfidFailoverRecord;
+}
+
+/** RFID job paused because no RFID-capable backup printer is online. */
+export interface RfidPausedEvent {
+  type?: "rfid_paused";
+  job_id: string;
+  pool_id: string;
+  printer_id?: string;
+  sequence: number;
+  sscc?: string;
+  consecutive_voids: number;
+}
+
+/** Failover or pause alert shown by the Station RFID failover banner. */
+export type RfidFailoverAlert =
+  | { kind: "failover"; event: RfidFailoverEvent }
+  | { kind: "paused"; event: RfidPausedEvent };
+
+/** Cumulative `~RV` encode counters of one RFID printer. */
+export interface RfidCounters {
+  valid: number;
+  void: number;
+}
+
+/** Operator choice for a lost read-back the counters could not explain. */
+export type RfidDecision = "confirm" | "void";
+
+/** Lost read-back awaiting an operator decision, streamed as `rfid_reconciliation_required`. */
+export interface RfidReconciliationRequiredEvent {
+  type?: "rfid_reconciliation_required";
+  decision_id: string;
+  job_id: string;
+  pool_id: string;
+  printer_id?: string;
+  sequence: number;
+  /** Serial at stake; absent for SGTIN-96 and raw hex labels. */
+  sscc?: string;
+  intended_epc: string;
+  /** Counters the edge expected before the label, when known. */
+  expected?: RfidCounters;
+  /** Counters the printer reported after the label, when readable. */
+  observed?: RfidCounters;
+}
+
+/** Recorded operator decision, streamed as `rfid_reconciliation_resolved`. */
+export interface RfidReconciliationResolvedEvent {
+  type?: "rfid_reconciliation_resolved";
+  decision_id: string;
+  job_id: string;
+  pool_id: string;
+  decision: RfidDecision;
+  actor_id: string;
+}
+
+/** Edge acknowledgement of a recorded decision. */
+export interface RfidDecisionResponse {
+  decision_id: string;
+  decision: RfidDecision;
+  actor_id: string;
+}
+
+/** Per-job VOID state shown by the Station banner. */
+export interface RfidVoidState {
+  job_id: string;
+  void_count: number;
+  sscc: string | null;
+  reason: RfidVoidReason | null;
 }
 
 export interface StationProfileRecord {
@@ -246,6 +351,11 @@ export interface StationSseHandlers {
   onMatchVerifyCleared?: (event: MatchVerifyClearedEvent) => void;
   onScaleWeight?: (snapshot: ScaleWeightSnapshot) => void;
   onAutoPrintTriggered?: (event: AutoPrintTriggeredEvent) => void;
+  onRfidVoided?: (event: RfidVoidedEvent) => void;
+  onRfidFailover?: (event: RfidFailoverEvent) => void;
+  onRfidPaused?: (event: RfidPausedEvent) => void;
+  onRfidReconciliationRequired?: (event: RfidReconciliationRequiredEvent) => void;
+  onRfidReconciliationResolved?: (event: RfidReconciliationResolvedEvent) => void;
   onConnectionChange: (connected: boolean) => void;
 }
 
@@ -285,6 +395,10 @@ export interface StationApiClient {
     stationId: string,
     credentials: { badge?: string; pin?: string; operator_id?: string; note?: string },
   ) => Promise<MatchVerifyUnlockResponse>;
+  decideRfidReconciliation?: (
+    decisionId: string,
+    decision: RfidDecision,
+  ) => Promise<RfidDecisionResponse>;
   subscribeEvents(handlers: StationSseHandlers): () => void;
 }
 
@@ -415,6 +529,14 @@ export function createHttpStationApiClient(baseUrl = ""): StationApiClient {
           body: JSON.stringify(credentials),
         },
       ),
+    decideRfidReconciliation: (decisionId, decision) =>
+      request<RfidDecisionResponse>(
+        `/api/v1/rfid/decisions/${encodeURIComponent(decisionId)}`,
+        {
+          method: "POST",
+          body: JSON.stringify({ decision }),
+        },
+      ),
     subscribeEvents: (handlers) => {
       if (typeof EventSource === "undefined") {
         handlers.onConnectionChange(false);
@@ -427,58 +549,35 @@ export function createHttpStationApiClient(baseUrl = ""): StationApiClient {
       source.onerror = () => {
         handlers.onConnectionChange(false);
       };
-      source.addEventListener("station_state", (event) => {
-        try {
-          const parsed = JSON.parse((event as MessageEvent<string>).data) as StationStateSnapshot & {
-            type?: string;
-          };
-          handlers.onStationState(parsed);
-        } catch {
-          // ignore malformed event payload
-        }
-      });
-      source.addEventListener("match_verify_locked", (event) => {
-        try {
-          const parsed = JSON.parse((event as MessageEvent<string>).data) as MatchVerifyLockedEvent;
-          handlers.onMatchVerifyLocked?.(parsed);
-        } catch {
-          // ignore malformed event payload
-        }
-      });
-      source.addEventListener("match_verify_cleared", (event) => {
-        try {
-          const parsed = JSON.parse((event as MessageEvent<string>).data) as MatchVerifyClearedEvent;
-          handlers.onMatchVerifyCleared?.(parsed);
-        } catch {
-          // ignore malformed event payload
-        }
-      });
-      source.addEventListener("scale_weight", (event) => {
-        if (!handlers.onScaleWeight) {
+      // Forwards one named SSE event to its handler, skipping malformed payloads.
+      const listen = <T>(name: string, handler: ((payload: T) => void) | undefined) => {
+        if (!handler) {
           return;
         }
-        try {
-          const parsed = JSON.parse((event as MessageEvent<string>).data) as ScaleWeightSnapshot & {
-            type?: string;
-          };
-          handlers.onScaleWeight(parsed);
-        } catch {
-          // ignore malformed event payload
-        }
-      });
-      source.addEventListener("auto_print_triggered", (event) => {
-        if (!handlers.onAutoPrintTriggered) {
-          return;
-        }
-        try {
-          const parsed = JSON.parse(
-            (event as MessageEvent<string>).data,
-          ) as AutoPrintTriggeredEvent & { type?: string };
-          handlers.onAutoPrintTriggered(parsed);
-        } catch {
-          // ignore malformed event payload
-        }
-      });
+        source.addEventListener(name, (event) => {
+          try {
+            handler(JSON.parse((event as MessageEvent<string>).data) as T);
+          } catch {
+            // ignore malformed event payload
+          }
+        });
+      };
+      listen<StationStateSnapshot>("station_state", handlers.onStationState);
+      listen<MatchVerifyLockedEvent>("match_verify_locked", handlers.onMatchVerifyLocked);
+      listen<MatchVerifyClearedEvent>("match_verify_cleared", handlers.onMatchVerifyCleared);
+      listen<RfidVoidedEvent>("rfid_voided", handlers.onRfidVoided);
+      listen<RfidFailoverEvent>("rfid_failover", handlers.onRfidFailover);
+      listen<RfidPausedEvent>("rfid_paused", handlers.onRfidPaused);
+      listen<RfidReconciliationRequiredEvent>(
+        "rfid_reconciliation_required",
+        handlers.onRfidReconciliationRequired,
+      );
+      listen<RfidReconciliationResolvedEvent>(
+        "rfid_reconciliation_resolved",
+        handlers.onRfidReconciliationResolved,
+      );
+      listen<ScaleWeightSnapshot>("scale_weight", handlers.onScaleWeight);
+      listen<AutoPrintTriggeredEvent>("auto_print_triggered", handlers.onAutoPrintTriggered);
       return () => {
         source.close();
       };

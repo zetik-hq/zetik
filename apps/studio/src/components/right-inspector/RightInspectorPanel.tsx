@@ -8,6 +8,7 @@ import { isLayerLocked } from "../../store/studio-store.js";
 import { DlcFormulaWizardSection } from "./DlcFormulaWizardSection.js";
 import { GeometryTypographySection } from "./GeometryTypographySection.js";
 import { IncoAutoShrinkSection, IncoLegalFloorBanner } from "./IncoAutoShrinkSection.js";
+import { RfidSection } from "./RfidSection.js";
 import { SkuCatalogStepperSection } from "./SkuCatalogStepperSection.js";
 
 export interface RightInspectorPanelProps {
@@ -103,6 +104,7 @@ export function RightInspectorPanel({ client }: RightInspectorPanelProps) {
               <IncoAutoShrinkSection layer={selectedLayer} />
             )}
           </fieldset>
+          <RfidSection {...(client !== undefined ? { client } : {})} />
         </TabsContent>
 
         <TabsContent

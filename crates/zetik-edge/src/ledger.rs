@@ -1,6 +1,6 @@
 //! Append-only `print_ledger` chaining, periodic PQC sealing, and integrity verification.
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 use std::collections::BTreeMap;
 
@@ -33,6 +33,26 @@ pub const SUPPORT_ASSIST_ACTION_EVENT_TYPE: &str = "SUPPORT_ASSIST_ACTION";
 
 /// Canonical event type for controlled reprint audit entries on Zetik Station.
 pub const LABEL_REPRINTED_EVENT_TYPE: &str = "LABEL_REPRINTED";
+
+/// Canonical event type for a label voided by an RFID read-after-write failure.
+///
+/// One row per dead attempt; the verified tag lands in the `PRINT_COMPLETED` row.
+pub const VOID_RFID_EVENT_TYPE: &str = "VOID_RFID";
+
+/// Canonical event type for the labels a job verified before it paused.
+///
+/// Carries the same fields as `PRINT_COMPLETED`, plus the pause `reason`. It
+/// does not bind the idempotency key, so a resumed job can still complete.
+pub const PRINT_PAUSED_EVENT_TYPE: &str = "PRINT_PAUSED";
+
+/// Canonical event type for a lost read-back the `~RV` counters cannot explain.
+///
+/// The job pauses until the operator answers; the answer lands in a
+/// [`RFID_RECONCILIATION_DECIDED_EVENT_TYPE`] row.
+pub const RFID_RECONCILIATION_REQUIRED_EVENT_TYPE: &str = "RFID_RECONCILIATION_REQUIRED";
+
+/// Canonical event type for the operator's confirm or void on a paused label.
+pub const RFID_RECONCILIATION_DECIDED_EVENT_TYPE: &str = "RFID_RECONCILIATION_DECIDED";
 
 /// Actor identifier recorded on daemon-generated periodic PQC seal checkpoints.
 const SYSTEM_SEAL_ACTOR: &str = "system:zetik-edge";

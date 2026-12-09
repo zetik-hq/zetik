@@ -609,7 +609,155 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "010_station_reprint_jobs",
         sql: MIGRATION_010_STATION_REPRINT_JOBS,
     },
+    Migration {
+        version: 11,
+        name: "011_printer_rfid_calibration",
+        sql: MIGRATION_011_PRINTER_RFID_CALIBRATION,
+    },
+    Migration {
+        version: 12,
+        name: "012_print_job_paused_status",
+        sql: MIGRATION_012_PRINT_JOB_PAUSED_STATUS,
+    },
 ];
+
+/// Migration v12: `PAUSED` print job status for RFID jobs left without an encoder.
+const MIGRATION_012_PRINT_JOB_PAUSED_STATUS: &str = r"
+CREATE TABLE print_jobs_bak (
+    id TEXT PRIMARY KEY,
+    idempotency_key TEXT NOT NULL,
+    payload_hash BLOB NOT NULL,
+    template_commit_id TEXT,
+    pool_id TEXT NOT NULL,
+    printer_endpoint_id TEXT,
+    quantity INTEGER NOT NULL,
+    printed_count INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    source TEXT NOT NULL,
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+INSERT INTO print_jobs_bak (
+    id, idempotency_key, payload_hash, template_commit_id, pool_id, printer_endpoint_id,
+    quantity, printed_count, status, source, error_message, created_at, updated_at
+)
+SELECT
+    id, idempotency_key, payload_hash, template_commit_id, pool_id, printer_endpoint_id,
+    quantity, printed_count, status, source, error_message, created_at, updated_at
+FROM print_jobs;
+
+CREATE TABLE station_print_jobs_bak (
+    job_id TEXT PRIMARY KEY,
+    station_id TEXT NOT NULL,
+    pool_id TEXT NOT NULL,
+    template_commit_id TEXT,
+    variables_json TEXT NOT NULL,
+    quantity INTEGER NOT NULL,
+    work_order_id TEXT,
+    of_number TEXT,
+    sku TEXT,
+    locked_lot TEXT,
+    operator_id TEXT,
+    reprint_count INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+INSERT INTO station_print_jobs_bak (
+    job_id, station_id, pool_id, template_commit_id, variables_json, quantity, work_order_id,
+    of_number, sku, locked_lot, operator_id, reprint_count, created_at, updated_at
+)
+SELECT
+    job_id, station_id, pool_id, template_commit_id, variables_json, quantity, work_order_id,
+    of_number, sku, locked_lot, operator_id, reprint_count, created_at, updated_at
+FROM station_print_jobs;
+
+DROP TABLE station_print_jobs;
+DROP TABLE print_jobs;
+
+CREATE TABLE print_jobs (
+    id TEXT PRIMARY KEY,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    payload_hash BLOB NOT NULL CHECK (length(payload_hash) = 32),
+    template_commit_id TEXT REFERENCES template_commits(id) ON DELETE RESTRICT,
+    pool_id TEXT NOT NULL REFERENCES printer_pools(id) ON DELETE RESTRICT,
+    printer_endpoint_id TEXT REFERENCES printer_endpoints(id) ON DELETE RESTRICT,
+    quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity >= 1),
+    printed_count INTEGER NOT NULL DEFAULT 0 CHECK (printed_count >= 0),
+    status TEXT NOT NULL DEFAULT 'QUEUED'
+        CHECK (status IN ('QUEUED', 'DISPATCHING', 'PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED')),
+    source TEXT NOT NULL DEFAULT 'REST'
+        CHECK (source IN ('REST', 'WATCHED_FOLDER', 'MQTT', 'CLI', 'UI')),
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_print_jobs_pool_status ON print_jobs(pool_id, status);
+
+INSERT INTO print_jobs (
+    id, idempotency_key, payload_hash, template_commit_id, pool_id, printer_endpoint_id,
+    quantity, printed_count, status, source, error_message, created_at, updated_at
+)
+SELECT
+    id, idempotency_key, payload_hash, template_commit_id, pool_id, printer_endpoint_id,
+    quantity, printed_count, status, source, error_message, created_at, updated_at
+FROM print_jobs_bak;
+
+CREATE TABLE station_print_jobs (
+    job_id TEXT PRIMARY KEY REFERENCES print_jobs(id) ON DELETE CASCADE,
+    station_id TEXT NOT NULL REFERENCES station_profiles(id) ON DELETE CASCADE,
+    pool_id TEXT NOT NULL REFERENCES printer_pools(id) ON DELETE RESTRICT,
+    template_commit_id TEXT REFERENCES template_commits(id) ON DELETE RESTRICT,
+    variables_json TEXT NOT NULL,
+    quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity >= 1),
+    work_order_id TEXT,
+    of_number TEXT,
+    sku TEXT,
+    locked_lot TEXT,
+    operator_id TEXT,
+    reprint_count INTEGER NOT NULL DEFAULT 0 CHECK (reprint_count >= 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_station_print_jobs_station_created
+    ON station_print_jobs(station_id, created_at DESC);
+
+INSERT INTO station_print_jobs (
+    job_id, station_id, pool_id, template_commit_id, variables_json, quantity, work_order_id,
+    of_number, sku, locked_lot, operator_id, reprint_count, created_at, updated_at
+)
+SELECT
+    job_id, station_id, pool_id, template_commit_id, variables_json, quantity, work_order_id,
+    of_number, sku, locked_lot, operator_id, reprint_count, created_at, updated_at
+FROM station_print_jobs_bak;
+
+DROP TABLE station_print_jobs_bak;
+DROP TABLE print_jobs_bak;
+";
+
+/// Migration v11: per-printer RFID calibration; existing printers get the defaults.
+const MIGRATION_011_PRINTER_RFID_CALIBRATION: &str = r"
+ALTER TABLE printer_endpoints
+    ADD COLUMN rfid_capable INTEGER NOT NULL DEFAULT 0 CHECK (rfid_capable IN (0, 1));
+ALTER TABLE printer_endpoints
+    ADD COLUMN rfid_max_attempts INTEGER NOT NULL DEFAULT 3
+        CHECK (rfid_max_attempts BETWEEN 1 AND 10);
+ALTER TABLE printer_endpoints
+    ADD COLUMN rfid_void_length_dots INTEGER
+        CHECK (rfid_void_length_dots IS NULL OR rfid_void_length_dots > 0);
+ALTER TABLE printer_endpoints
+    ADD COLUMN rfid_write_power INTEGER
+        CHECK (rfid_write_power IS NULL OR rfid_write_power BETWEEN 0 AND 30);
+ALTER TABLE printer_endpoints
+    ADD COLUMN rfid_encode_position TEXT;
+ALTER TABLE printer_endpoints
+    ADD COLUMN rfid_max_consecutive_voids INTEGER NOT NULL DEFAULT 3
+        CHECK (rfid_max_consecutive_voids >= 1);
+";
 
 /// Migration v10: station print job snapshots for exact controlled reprint and cap enforcement.
 const MIGRATION_010_STATION_REPRINT_JOBS: &str = r"

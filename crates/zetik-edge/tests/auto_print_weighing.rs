@@ -468,9 +468,13 @@ async fn end_to_end_auto_print_debounce_tolerance_hysteresis_gs1_310n_and_ledger
     .expect("open store");
 
     // 1. Virtual TCP 9100 printer + loopback SICS scale emulator
-    let printer = VirtualPrinter::spawn(VirtualPrinterConfig::new("WEIGH-PRN"))
-        .await
-        .expect("spawn virtual printer");
+    let printer = VirtualPrinter::spawn(
+        VirtualPrinterConfig::new("WEIGH-PRN")
+            .with_tcp_bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .with_snmp_bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)),
+    )
+    .await
+    .expect("spawn virtual printer");
     let printer_addr = printer.tcp_addr();
     let mock_scale = MockSicsScale::spawn("S S       0.0 g\r\n").await;
 

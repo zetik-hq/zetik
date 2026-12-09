@@ -280,9 +280,13 @@ async fn match_verify_end_to_end_pre_print_post_print_lock_supervisor_unlock_and
     )
     .expect("store");
 
-    let printer = VirtualPrinter::spawn(VirtualPrinterConfig::new("MV-PRN"))
-        .await
-        .expect("spawn virtual printer");
+    let printer = VirtualPrinter::spawn(
+        VirtualPrinterConfig::new("MV-PRN")
+            .with_tcp_bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .with_snmp_bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)),
+    )
+    .await
+    .expect("spawn virtual printer");
     let printer_addr = printer.tcp_addr();
 
     store

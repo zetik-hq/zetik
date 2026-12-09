@@ -121,4 +121,45 @@ pub enum Gs1Error {
     /// Constant-time `KMAC256` verification of an AI `91` authentication tag failed.
     #[error("AI 91 authentication tag verification failed")]
     AuthTagVerificationFailed,
+
+    /// EPC binary encoding input, hex string, or decoded EPC bank was invalid.
+    #[error("invalid EPC: {reason}")]
+    InvalidEpc {
+        /// Human-readable reason the EPC input or bank content is invalid.
+        reason: String,
+    },
+
+    /// SGTIN-96 serial number violated the TDS 2.3 numeric serial rules.
+    #[error("invalid SGTIN-96 serial `{serial}`: {violation}")]
+    InvalidSgtinSerial {
+        /// Offending serial string.
+        serial: String,
+        /// Rule the serial broke.
+        violation: SgtinSerialViolation,
+    },
+
+    /// NFC NDEF URI record bytes were malformed or could not be encoded.
+    #[error("invalid NDEF URI record: {reason}")]
+    InvalidNdef {
+        /// Human-readable reason the NDEF record is invalid.
+        reason: String,
+    },
+}
+
+/// Rule an SGTIN-96 serial number broke.
+///
+/// TDS 2.3 restricts the 38-bit SGTIN-96 serial to a decimal integer
+/// without leading zeros, so it can be decoded back to the same string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
+pub enum SgtinSerialViolation {
+    /// Serial is empty or holds a character other than an ASCII digit.
+    #[error("serial must contain only ASCII digits")]
+    NonNumeric,
+    /// Serial has more than one digit and starts with `0`.
+    #[error("serial must not start with a leading zero")]
+    LeadingZero,
+    /// Serial exceeds 2^38 - 1 (274877906943).
+    #[error("serial exceeds 274877906943 (2^38 - 1)")]
+    TooLarge,
 }

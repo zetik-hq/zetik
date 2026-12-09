@@ -399,6 +399,8 @@ fn rfid_changes_are_detected() {
         serial_expr: "serial_var".to_owned(),
         verify_after_write: true,
         void_pattern_on_fail: false,
+        filter_value: 0,
+        lock_epc: false,
     });
 
     let mut new = old.clone();
@@ -408,6 +410,8 @@ fn rfid_changes_are_detected() {
         serial_expr: "serial_var_2".to_owned(),
         verify_after_write: true,
         void_pattern_on_fail: true,
+        filter_value: 0,
+        lock_epc: true,
     });
 
     let diff = structural_diff(&old, &new);
@@ -439,6 +443,13 @@ fn rfid_changes_are_detected() {
             &DiffEntry {
                 section: DiffSection::Rfid,
                 path: "rfid.void_pattern_on_fail".to_owned(),
+                kind: DiffKind::Modified,
+                before: Some("false".to_owned()),
+                after: Some("true".to_owned()),
+            },
+            &DiffEntry {
+                section: DiffSection::Rfid,
+                path: "rfid.lock_epc".to_owned(),
                 kind: DiffKind::Modified,
                 before: Some("false".to_owned()),
                 after: Some("true".to_owned()),

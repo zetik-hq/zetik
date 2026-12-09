@@ -1,9 +1,9 @@
 //! Real `zetik-ir` -> `zetik-expr` -> `zetik-gs1` -> `zetik-render` -> `zetik-backends` pipeline.
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 use serde::{Deserialize, Serialize};
-use zetik_backends::{BackendTarget, PrintJobConfig, compile};
+use zetik_backends::{BackendTarget, PrintJobConfig, compile_with_warnings};
 use zetik_expr::{CivilDate, EvalContext, Expression, Value};
 use zetik_gs1::{validate_element, validate_gtin};
 use zetik_ir::{
@@ -174,6 +174,17 @@ pub(crate) fn thermal_profile_for_dpi(dpi: u32) -> Result<ThermalHeadProfile, Ed
     }
 }
 
+/// Maps a spooler payload format to the backend that compiles it.
+pub(crate) const fn backend_target(format: PayloadFormat) -> BackendTarget {
+    match format {
+        PayloadFormat::Zpl2 => BackendTarget::Zpl2,
+        PayloadFormat::Tspl2 => BackendTarget::Tspl2,
+        PayloadFormat::Sbpl => BackendTarget::Sbpl,
+        PayloadFormat::Dpl => BackendTarget::Dpl,
+        PayloadFormat::Pdf => BackendTarget::PdfA2b,
+    }
+}
+
 /// Extracts [`TemplateSchemaResponse`] from a template record and its active [`LabelDocument`].
 #[must_use]
 pub(crate) fn extract_template_schema(
@@ -319,6 +330,8 @@ pub(crate) fn render_preview(
 
 /// Compiles `doc` with `variables` into a native printer command stream (ZPL II, TSPL2, etc.).
 ///
+/// `job_config` carries per-label hardware parameters such as the RFID encode job.
+///
 /// # Errors
 ///
 /// Returns [`EdgeError::BadRequest`] if DPI is unsupported or rendering/compilation fails.
@@ -327,6 +340,7 @@ pub(crate) fn compile_label_stream(
     variables: &serde_json::Value,
     dpi: u32,
     format: PayloadFormat,
+    job_config: &PrintJobConfig,
 ) -> Result<CompiledLabelStream, EdgeError> {
     let head_profile = thermal_profile_for_dpi(dpi)?;
     let (eval_ctx, _) = build_eval_context(doc, variables);
@@ -335,19 +349,16 @@ pub(crate) fn compile_label_stream(
         prepare_label(doc, &eval_ctx, head_profile, &resolver).map_err(|err| {
             EdgeError::BadRequest(format!("thermal layout preparation failed: {err}"))
         })?;
-    let target = match format {
-        PayloadFormat::Zpl2 => BackendTarget::Zpl2,
-        PayloadFormat::Tspl2 => BackendTarget::Tspl2,
-        PayloadFormat::Sbpl => BackendTarget::Sbpl,
-        PayloadFormat::Dpl => BackendTarget::Dpl,
-        PayloadFormat::Pdf => BackendTarget::PdfA2b,
-    };
-    let payload = compile(&quantized_pages, target, &PrintJobConfig::default()).map_err(|err| {
-        EdgeError::BadRequest(format!("thermal backend compilation failed: {err}"))
-    })?;
+    let compiled = compile_with_warnings(&quantized_pages, backend_target(format), job_config)
+        .map_err(|err| {
+            EdgeError::BadRequest(format!("thermal backend compilation failed: {err}"))
+        })?;
+    for warning in &compiled.warnings {
+        tracing::warn!(%warning, "backend compiled the label with a warning");
+    }
 
     Ok(CompiledLabelStream {
-        payload,
+        payload: compiled.bytes,
         height_um: doc.canvas.height_um,
         gap_um: doc.canvas.gap_um,
     })
@@ -383,7 +394,10 @@ fn collect_ir_diagnostics(
         .collect()
 }
 
-fn build_eval_context(
+/// Binds template variables from `variables` into an expression context.
+///
+/// Returns diagnostics for declared variables that are missing or invalid.
+pub(crate) fn build_eval_context(
     doc: &LabelDocument,
     variables: &serde_json::Value,
 ) -> (EvalContext, Vec<PreviewDiagnostic>) {

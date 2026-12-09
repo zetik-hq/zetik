@@ -467,6 +467,7 @@ fn compile_pdf_a2b_a4_sheet_layout_imposes_multi_up_slots_and_paginates_sheets()
     let config = PrintJobConfig {
         copies: 10,
         sheet_layout: Some(SheetLayout::default()),
+        rfid: None,
         ..PrintJobConfig::default()
     };
 
