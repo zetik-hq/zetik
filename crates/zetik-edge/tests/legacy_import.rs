@@ -123,6 +123,24 @@ fn stream_without_a_label_is_rejected_and_writes_nothing() {
 }
 
 #[test]
+fn source_file_over_the_size_limit_is_refused_before_it_is_read() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("huge.zpl");
+    // A sparse file: only its length matters, the import must not read it.
+    fs::File::create(&input)
+        .and_then(|file| file.set_len(4 * 1024 * 1024 + 1))
+        .expect("create input");
+
+    let err = import_legacy_file(&LegacyImportRequest::new(&input)).expect_err("file too large");
+
+    assert!(
+        matches!(&err, EdgeError::BadRequest(message) if message.contains("4194304 bytes")),
+        "{err}"
+    );
+    assert!(!dir.path().join("huge.ir.json").exists());
+}
+
+#[test]
 fn missing_source_file_is_an_io_error() {
     let dir = tempfile::tempdir().expect("temp dir");
     let err = import_legacy_file(&LegacyImportRequest::new(dir.path().join("absent.zpl")))

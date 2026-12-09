@@ -26,6 +26,7 @@ use zetik_render::ThermalHeadProfile;
 
 use crate::entitlement::EdgeCapability;
 use crate::error::EdgeError;
+use crate::legacy_import::read_bounded;
 use crate::server::EdgeServer;
 use crate::shadow::{
     DEFAULT_SHADOW_SINK_DPI, NewShadowCapture, ShadowCampaignRecord, ShadowCampaignStatus,
@@ -39,6 +40,11 @@ const HOST_STATUS_QUERY: &[u8] = b"~HS";
 /// ZPL start-of-label command, used to tell ZPL from TSPL in a dropped file.
 const ZPL_LABEL_START: &[u8] = b"^XA";
 
+/// Largest dropped file that becomes a capture, in bytes.
+///
+/// The same bound as the bytes a sink session buffers for one capture.
+const MAX_DROPPED_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
 /// Shortest interval the maintenance task accepts between two passes.
 const MIN_MAINTENANCE_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -47,7 +53,8 @@ const MIN_MAINTENANCE_INTERVAL: Duration = Duration::from_millis(10);
 pub(crate) struct SeenFile {
     len: u64,
     modified: Option<SystemTime>,
-    /// True once this exact file content became a capture but could not be removed.
+    /// True once this exact file content was dealt with and stays in the folder: it
+    /// became a capture but could not be removed, or it is too large to be one.
     captured: bool,
 }
 
@@ -237,7 +244,8 @@ impl EdgeServer {
     /// A file becomes a capture once two scans in a row see it with the same size
     /// and modification time, so a file still being written is left alone. A
     /// captured file is removed from the folder. Hidden files, `.tmp` and `.part`
-    /// files, empty files and directories are ignored. Returns the number of
+    /// files, empty files and directories are ignored. A file over 16 MiB is never
+    /// read: it is logged once and left in the folder. Returns the number of
     /// captures stored. Does nothing when the license policy does not enable
     /// shadow campaigns.
     ///
@@ -341,6 +349,18 @@ impl EdgeServer {
                 now_seen.insert(path, observed);
                 continue;
             }
+            if observed.len > MAX_DROPPED_FILE_BYTES {
+                event!(
+                    Level::WARN,
+                    campaign_id = %campaign.id,
+                    size_bytes = observed.len,
+                    max_bytes = MAX_DROPPED_FILE_BYTES,
+                    "dropped file is too large to be a capture and is left in the folder"
+                );
+                observed.captured = true;
+                now_seen.insert(path, observed);
+                continue;
+            }
             match self.capture_dropped_file(campaign, &path, observed.len) {
                 Ok(Some(true)) => stored += 1,
                 Ok(Some(false)) => {
@@ -376,8 +396,10 @@ impl EdgeServer {
         path: &Path,
         expected_len: u64,
     ) -> Result<Option<bool>, EdgeError> {
-        let stream = match fs::read(path) {
-            Ok(stream) => stream,
+        // The read stops at the size the scan saw, so a file that grew is not loaded.
+        let stream = match read_bounded(path, expected_len) {
+            Ok(Some(stream)) => stream,
+            Ok(None) => return Ok(None),
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(err.into()),
         };

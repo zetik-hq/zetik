@@ -208,6 +208,32 @@ async fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
 }
 
 #[test]
+fn dropped_file_over_the_size_limit_is_left_in_place_and_never_read() {
+    let rig = rig();
+    let folder = rig.drop_folder();
+    let campaign = rig.open_campaign_watching(&folder);
+
+    // A sparse file one byte over the 16 MiB limit of a dropped file.
+    let huge = folder.join("huge.zpl");
+    fs::File::create(&huge)
+        .and_then(|file| file.set_len(16 * 1024 * 1024 + 1))
+        .expect("drop oversized file");
+    fs::write(folder.join("carton.zpl"), BOX_LABEL).expect("drop ZPL file");
+
+    assert_eq!(
+        rig.scan_until_stable(),
+        1,
+        "only the small file is captured"
+    );
+    assert_eq!(rig.server.scan_shadow_watched_folders().expect("scan"), 0);
+
+    let captures = rig.captures(&campaign.id);
+    assert_eq!(captures.len(), 1, "{captures:?}");
+    assert_eq!(captures[0].sha256, BOX_LABEL_SHA256);
+    assert!(huge.exists(), "the oversized file stays in the folder");
+}
+
+#[test]
 fn file_dropped_in_the_watched_folder_becomes_a_capture() {
     let rig = rig();
     let folder = rig.drop_folder();

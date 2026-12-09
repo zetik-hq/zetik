@@ -3,6 +3,7 @@
 // Rust guideline compliant 2026-10-09
 
 use std::fs;
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,6 +17,25 @@ use crate::error::EdgeError;
 
 /// Print density assumed when the caller gives none, in dots per inch.
 const DEFAULT_DPI: u16 = 203;
+
+/// Largest legacy stream file an import reads, in bytes.
+pub(crate) const MAX_LEGACY_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Reads a file of at most `max_bytes` bytes.
+///
+/// Returns `None`, without reading the content, when the file is longer. The read
+/// itself is bounded too, so a file that grows after the size check cannot use more
+/// memory than the limit.
+pub(crate) fn read_bounded(path: &Path, max_bytes: u64) -> std::io::Result<Option<Vec<u8>>> {
+    let file = fs::File::open(path)?;
+    if file.metadata()?.len() > max_bytes {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= max_bytes).then_some(bytes))
+}
 
 /// Describes one legacy label file to import and where to write the results.
 ///
@@ -150,14 +170,19 @@ pub struct LegacyImportOutcome {
 /// # Errors
 ///
 /// Returns [`EdgeError::BadRequest`] when the print density is not 203, 300 or
-/// 600 dpi, when the language of the file cannot be told from its extension or its
+/// 600 dpi, when the file is longer than 4 MiB, when the language of the file cannot be told from its extension or its
 /// content, when the stream holds no importable label, or when strict mode meets an
 /// unknown command. Returns
 /// [`EdgeError::Io`] when the source cannot be read or an output cannot be written.
 pub fn import_legacy_file(request: &LegacyImportRequest) -> Result<LegacyImportOutcome, EdgeError> {
     let profile = profile_for(request.dpi)?;
 
-    let bytes = fs::read(&request.input)?;
+    let Some(bytes) = read_bounded(&request.input, MAX_LEGACY_FILE_BYTES)? else {
+        return Err(EdgeError::BadRequest(format!(
+            "'{}' is too large; a legacy label file is at most {MAX_LEGACY_FILE_BYTES} bytes",
+            request.input.display()
+        )));
+    };
     let language = language_of(&request.input, &bytes)?;
     let import = import_stream(&bytes, language, profile, request.strict)?;
     let verdict = import

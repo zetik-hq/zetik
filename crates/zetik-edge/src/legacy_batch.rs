@@ -21,7 +21,9 @@ use zetik_migrate::{
 
 use crate::entitlement::{EdgeCapability, EntitlementProvider, require_capability};
 use crate::error::EdgeError;
-use crate::legacy_import::{asset_file, language_of, new_document_id, profile_for};
+use crate::legacy_import::{
+    MAX_LEGACY_FILE_BYTES, asset_file, language_of, new_document_id, profile_for, read_bounded,
+};
 
 /// Print density assumed when the caller gives none, in dots per inch.
 const DEFAULT_DPI: u16 = 203;
@@ -30,7 +32,12 @@ const DEFAULT_DPI: u16 = 203;
 const MAX_FOLDER_STREAMS: usize = 1000;
 
 /// Largest legacy stream file read from a folder, in bytes.
-const MAX_FOLDER_STREAM_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_FOLDER_STREAM_BYTES: u64 = MAX_LEGACY_FILE_BYTES;
+
+/// Most bytes the legacy stream files of one folder hold together.
+///
+/// A file over [`MAX_FOLDER_STREAM_BYTES`] is never read and does not count.
+const MAX_FOLDER_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Name of the feature in the refusal message of a lower edition.
 pub(crate) const BATCH_FEATURE: &str = "batch imports";
@@ -276,7 +283,8 @@ struct BatchReportFile<'a> {
 /// Returns [`EdgeError::Forbidden`] naming the required edition when `entitlement`
 /// does not enable [`EdgeCapability::BatchImport`]. Returns [`EdgeError::BadRequest`]
 /// when the print density is not 203, 300 or 600 dpi, when the folder holds no legacy
-/// stream file, or when it holds more than 1000 of them. Returns [`EdgeError::Io`] when
+/// stream file, when it holds more than 1000 of them, or when they hold more than
+/// 64 MiB together. Returns [`EdgeError::Io`] when
 /// the folder cannot be read or an output cannot be written.
 pub fn import_legacy_folder(
     request: &LegacyBatchImportRequest,
@@ -286,6 +294,7 @@ pub fn import_legacy_folder(
     profile_for(request.dpi)?;
 
     let files = stream_files(&request.input_dir)?;
+    check_folder_size(&request.input_dir, &files)?;
     let sources = files
         .iter()
         .map(|path| read_source(path))
@@ -461,6 +470,28 @@ fn stream_files(dir: &Path) -> Result<Vec<PathBuf>, EdgeError> {
     Ok(files)
 }
 
+/// Refuses a folder whose readable stream files hold too many bytes together.
+///
+/// Only file sizes are read. A file over the per-file limit is skipped by the batch,
+/// so it does not count toward the total.
+fn check_folder_size(dir: &Path, files: &[PathBuf]) -> Result<(), EdgeError> {
+    let mut total = 0_u64;
+    for path in files {
+        let size = fs::metadata(path)?.len();
+        if size <= MAX_FOLDER_STREAM_BYTES {
+            total = total.saturating_add(size);
+        }
+    }
+    if total > MAX_FOLDER_TOTAL_BYTES {
+        return Err(EdgeError::BadRequest(format!(
+            "the legacy stream files of '{}' hold {total} bytes together; a batch takes at \
+             most {MAX_FOLDER_TOTAL_BYTES} bytes",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
 /// Reads one legacy stream file of a folder.
 ///
 /// A file that is too large or whose language cannot be told is kept as a source
@@ -470,18 +501,16 @@ fn read_source(path: &Path) -> Result<BatchSource, EdgeError> {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let size = fs::metadata(path)?.len();
-    if size > MAX_FOLDER_STREAM_BYTES {
+    let Some(bytes) = read_bounded(path, MAX_FOLDER_STREAM_BYTES)? else {
         return Ok(BatchSource {
             name,
             bytes: Vec::new(),
             language: Err(format!(
-                "the file is {size} bytes long; a legacy stream of a batch is at most \
+                "the file is too large; a legacy stream of a batch is at most \
                  {MAX_FOLDER_STREAM_BYTES} bytes"
             )),
         });
-    }
-    let bytes = fs::read(path)?;
+    };
     let language = language_of(path, &bytes).map_err(|err| err.to_string());
     Ok(BatchSource {
         name,

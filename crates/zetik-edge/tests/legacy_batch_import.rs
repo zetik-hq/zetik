@@ -162,6 +162,27 @@ fn folder_batch_refuses_an_empty_folder_and_an_unknown_density() {
 }
 
 #[test]
+fn folder_batch_refuses_a_folder_over_the_total_size_limit_before_reading_it() {
+    let dir = tempdir().expect("temp dir");
+    // 17 sparse files of 4 MiB each: every file is within the per-file limit, the
+    // folder is 4 MiB over the 64 MiB total.
+    for index in 0..17 {
+        fs::File::create(dir.path().join(format!("label-{index:02}.zpl")))
+            .and_then(|file| file.set_len(4 * 1024 * 1024))
+            .expect("create stream file");
+    }
+
+    let err = import_legacy_folder(&LegacyBatchImportRequest::new(dir.path()), &ProEntitlement)
+        .expect_err("folder too large");
+
+    assert!(
+        matches!(&err, EdgeError::BadRequest(message) if message.contains("67108864 bytes")),
+        "{err}"
+    );
+    assert!(!dir.path().join("zetik-import").exists());
+}
+
+#[test]
 fn cli_import_batch_names_the_pro_edition_while_single_import_works() {
     let dir = tempdir().expect("temp dir");
     fs::write(dir.path().join("a.zpl"), carton("John", "Ab12")).expect("write");
