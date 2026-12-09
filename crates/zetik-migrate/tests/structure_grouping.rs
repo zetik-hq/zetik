@@ -4,8 +4,6 @@
 //! when they hold the same commands with the same parameters and differ only by field
 //! data.
 
-#![expect(clippy::expect_used, reason = "integration test assertions")]
-
 use zetik_ir::{DocumentId, VariableSpec};
 use zetik_migrate::{
     Equivalence, FieldRole, ImportOptions, LegacyStream, VariableKind, group_by_structure,
@@ -123,7 +121,7 @@ fn a_batch_gives_one_template_per_structure_with_the_changing_fields_as_variable
 
     let batch = import_batch(&streams, &options(), ids());
 
-    assert!(batch.failures.is_empty());
+    assert_eq!(batch.failures.len(), 0);
     assert_eq!(batch.groups.len(), 2);
     let cartons = &batch.groups[0];
     assert_eq!(
@@ -167,7 +165,7 @@ fn a_batch_gives_one_template_per_structure_with_the_changing_fields_as_variable
             ("field_3", VariableKind::String, "^BC", Some("Ab12")),
         ]
     );
-    assert!(batch.groups[1].template.document.variables.is_empty());
+    assert_eq!(batch.groups[1].template.document.variables.len(), 0);
 }
 
 #[test]

@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use zetik_migrate::{
-    BatchImport, GroupReport, ImportOptions, LegacyLanguage, StreamFailure, import_batch,
-    parse_legacy,
+    BatchImport, GroupImport, GroupReport, ImportOptions, LegacyLanguage, StreamFailure,
+    import_batch, parse_legacy,
 };
 
 use crate::entitlement::{EdgeCapability, EntitlementProvider, require_capability};
@@ -308,57 +308,9 @@ pub fn import_legacy_folder(
     let mut groups = Vec::new();
     let mut entries = Vec::new();
     for (structure, group) in (1_usize..).zip(&batch.groups) {
-        let ir_name = format!("structure-{structure:03}.ir.json");
-        let report_name = format!("structure-{structure:03}.report.json");
-        let ir_path = output_dir.join(&ir_name);
-        let report_path = output_dir.join(&report_name);
-        let assets_dir = ir_path.with_extension("assets");
-        let streams: Vec<usize> = group.report.streams.iter().map(|s| s.stream).collect();
-
-        let ir_json = group.template.document.to_canonical_json().map_err(|err| {
-            EdgeError::BadRequest(format!("imported document is not valid: {err}"))
-        })?;
-        let report_json = to_json(&GroupReportFile {
-            ir_document: &ir_name,
-            sources: streams
-                .iter()
-                .map(|&stream| SourceEntry {
-                    stream,
-                    file: name_of(stream),
-                })
-                .collect(),
-            report: &group.report,
-        })?;
-        let asset_files = group
-            .template
-            .assets
-            .iter()
-            .map(|(asset_ref, asset)| asset_file(&assets_dir, asset_ref, asset))
-            .collect::<Result<Vec<_>, _>>()?;
-
-        fs::write(&ir_path, ir_json)?;
-        fs::write(&report_path, report_json)?;
-        for (path, bytes) in &asset_files {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(path, bytes)?;
-        }
-
-        entries.push(BatchGroupEntry {
-            structure,
-            ir_document: ir_name,
-            report: report_name,
-            streams: streams.clone(),
-        });
-        groups.push(LegacyBatchGroupOutcome {
-            ir_path,
-            report_path,
-            assets_dir: (!asset_files.is_empty()).then_some(assets_dir),
-            asset_files: asset_files.len(),
-            files: streams.iter().map(|&stream| path_of(stream)).collect(),
-            report: group.report.clone(),
-        });
+        let (entry, outcome) = write_group(&output_dir, structure, group, &sources, &files)?;
+        entries.push(entry);
+        groups.push(outcome);
     }
 
     let report_path = output_dir.join("batch.report.json");
@@ -399,6 +351,77 @@ pub fn import_legacy_folder(
             .collect(),
         sources: files,
     })
+}
+
+/// Writes the template, the group report and the assets of one label structure.
+///
+/// `structure` is the 1-based rank of the label structure in the batch. `sources` and
+/// `files` are the streams of the batch and their paths, in the same order.
+fn write_group(
+    output_dir: &Path,
+    structure: usize,
+    group: &GroupImport,
+    sources: &[BatchSource],
+    files: &[PathBuf],
+) -> Result<(BatchGroupEntry, LegacyBatchGroupOutcome), EdgeError> {
+    let ir_name = format!("structure-{structure:03}.ir.json");
+    let report_name = format!("structure-{structure:03}.report.json");
+    let ir_path = output_dir.join(&ir_name);
+    let report_path = output_dir.join(&report_name);
+    let assets_dir = ir_path.with_extension("assets");
+    let streams: Vec<usize> = group.report.streams.iter().map(|s| s.stream).collect();
+
+    let ir_json =
+        group.template.document.to_canonical_json().map_err(|err| {
+            EdgeError::BadRequest(format!("imported document is not valid: {err}"))
+        })?;
+    let report_json = to_json(&GroupReportFile {
+        ir_document: &ir_name,
+        sources: streams
+            .iter()
+            .map(|&stream| SourceEntry {
+                stream,
+                file: sources
+                    .get(stream)
+                    .map_or_else(String::new, |source| source.name.clone()),
+            })
+            .collect(),
+        report: &group.report,
+    })?;
+    let asset_files = group
+        .template
+        .assets
+        .iter()
+        .map(|(asset_ref, asset)| asset_file(&assets_dir, asset_ref, asset))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    fs::write(&ir_path, ir_json)?;
+    fs::write(&report_path, report_json)?;
+    for (path, bytes) in &asset_files {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, bytes)?;
+    }
+
+    let entry = BatchGroupEntry {
+        structure,
+        ir_document: ir_name,
+        report: report_name,
+        streams: streams.clone(),
+    };
+    let outcome = LegacyBatchGroupOutcome {
+        ir_path,
+        report_path,
+        assets_dir: (!asset_files.is_empty()).then_some(assets_dir),
+        asset_files: asset_files.len(),
+        files: streams
+            .iter()
+            .map(|&stream| files.get(stream).cloned().unwrap_or_default())
+            .collect(),
+        report: group.report.clone(),
+    };
+    Ok((entry, outcome))
 }
 
 /// Serializes a report to indented JSON.
