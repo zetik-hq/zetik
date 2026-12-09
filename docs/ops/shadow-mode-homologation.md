@@ -202,35 +202,39 @@ Closing stops the campaign's listeners and frees their ports. Bytes a session
 had already received are recorded first. A closed campaign accepts no new sink
 and no new capture, and it cannot be reopened. Closing it twice changes nothing.
 
+Closing also issues the certificate, from the verdicts stored at that moment.
+Run the comparison before you close.
+
 While a campaign is open its sinks survive an edge restart: the edge starts
 them again when it comes back up.
 
-### 6. Issue the certificate
+### 6. Download the certificate
 
-The certificate is not issued when the campaign closes. Ask for it:
+The certificate is issued when the campaign closes. Download it:
 
 ```bash
-curl -X POST "$EDGE/api/v1/shadow/campaigns/$CAMPAIGN_ID/certificate" \
-  -H "Authorization: $ZETIK_AUTH"
-
 curl -o certificate.pdf \
   "$EDGE/api/v1/shadow/campaigns/$CAMPAIGN_ID/certificate.pdf" \
   -H "Authorization: $ZETIK_AUTH"
 ```
 
-- `POST .../certificate` issues the certificate and returns its data as JSON.
-  The campaign must be closed (`409` otherwise). A second call returns the
-  certificate already issued, with its original issue date.
-- `GET .../certificate` returns the same JSON, `404` if none was issued.
+- `GET .../certificate` returns the certificate data as JSON, `404` if none was
+  issued.
+- `POST .../certificate` returns the certificate already issued, with its
+  original issue date. If closing could not issue it, this call issues it. The
+  campaign must be closed (`409` otherwise).
 - `GET .../certificate.pdf` returns the PDF.
 - `GET .../certificate/samples/{structure}/{image}` returns one sample image as
   PNG. `structure` is the page number of the label structure, starting at 1;
   `image` is `reference`, `zetik` or `difference`.
 
-**Issue the certificate before the purge.** Issuing it renders the sample
-captures from the raw streams. Once the raw streams of a campaign are purged, a
-certificate that was not issued can no longer be: the route answers `409`. With
-the default delay you have 30 days after closing.
+**The purge waits for the certificate.** Issuing it renders the sample captures
+from the raw streams. If closing could not issue the certificate, the edge logs
+a warning and the purge issues it before it deletes any raw stream. While the
+certificate cannot be issued, for example because a stream file is missing,
+the raw streams of that campaign are kept past the purge delay and the edge
+logs a warning at every purge check. `GET .../certificate` answering `404` on a
+closed campaign is the sign to look at the edge log.
 
 What the PDF contains:
 
@@ -393,7 +397,9 @@ still gets its own metadata row.
 
 Raw streams stay on the edge for the whole campaign, then for the purge delay
 after the campaign closes. The purge delay is 30 days by default and is
-configurable. After that the raw streams are deleted.
+configurable. After that the raw streams are deleted, unless the certificate
+of the campaign could not be issued (see
+[Download the certificate](#6-download-the-certificate)).
 
 So the retention period of the raw personal data is: campaign duration + purge
 delay. A 3-week campaign with the default delay keeps label content on the edge
@@ -499,5 +505,4 @@ Before closing:
 
 After closing:
 
-- [ ] The certificate is issued and the PDF downloaded before the purge delay
-      ends.
+- [ ] `GET .../certificate` answers `200` and the PDF is downloaded.

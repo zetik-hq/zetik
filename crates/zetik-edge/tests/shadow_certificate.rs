@@ -469,21 +469,86 @@ fn certificate_is_issued_once_and_keeps_its_issue_date() {
 }
 
 #[test]
-fn purged_campaign_without_a_certificate_cannot_get_one() {
+fn purge_issues_the_missing_certificate_before_it_deletes_the_raw_streams() {
     let rig = rig();
+    // Closed in the store only, as by an edge stopped between closing and issuing.
     let campaign = rig.closed_campaign(&[BOX_LABEL]);
     rig.clock.advance_ms(THIRTY_DAYS_MS);
-    rig.server.purge_shadow_raw_streams().expect("purge");
 
-    let refusal = rig
+    let reports = rig.server.purge_shadow_raw_streams().expect("purge");
+
+    assert_eq!(reports.len(), 1, "the campaign is purged");
+    let certificate = rig
         .server
-        .issue_shadow_certificate(&campaign.id)
-        .expect_err("no raw stream is left to certify");
+        .shadow_certificate(&campaign.id)
+        .expect("the purge issued the certificate first");
+    assert_eq!(certificate.outcome, CertificateOutcome::Certified);
+    assert_eq!(certificate.totals.captures, 1);
+    assert_eq!(
+        rig.server
+            .issue_shadow_certificate(&campaign.id)
+            .expect("issue after the purge"),
+        certificate
+    );
+}
 
-    let EdgeError::Conflict(message) = refusal else {
-        panic!("expected a conflict, got {refusal:?}");
-    };
-    assert!(message.contains("purged"), "{message}");
+#[test]
+fn purge_keeps_the_raw_streams_while_the_certificate_cannot_be_issued() {
+    let rig = rig();
+    let kept = rig.closed_campaign(&[TWO_BOX_LABEL]);
+    let campaign = rig.closed_campaign(&[BOX_LABEL, UNKNOWN_COMMAND_LABEL]);
+    // One stream of the campaign is lost: its certificate cannot be built.
+    fs::remove_file(rig.store.shadow_capture_dir().join(BOX_LABEL_SHA256)).expect("lose a stream");
+    rig.clock.advance_ms(THIRTY_DAYS_MS);
+
+    let reports = rig.server.purge_shadow_raw_streams().expect("purge");
+
+    let purged: Vec<&str> = reports
+        .iter()
+        .map(|report| report.campaign_id.as_str())
+        .collect();
+    assert_eq!(purged, [kept.id.as_str()], "only the certified campaign");
+    let campaign = rig
+        .store
+        .get_shadow_campaign(&campaign.id)
+        .expect("campaign");
+    assert_eq!(campaign.raw_purged_at, None);
+    assert_eq!(
+        rig.store
+            .list_shadow_captures(&campaign.id)
+            .expect("captures")
+            .iter()
+            .filter(|capture| rig
+                .store
+                .read_shadow_capture_stream(&capture.sha256)
+                .is_ok())
+            .count(),
+        1,
+        "the stream that is left is not deleted"
+    );
+}
+
+#[test]
+fn closing_a_campaign_through_the_server_issues_its_certificate() {
+    let rig = rig();
+    let campaign = rig.open_campaign();
+    rig.record(&campaign.id, BOX_LABEL);
+    rig.server
+        .rerun_shadow_comparison(&campaign.id)
+        .expect("compare");
+
+    let closed = rig
+        .server
+        .close_shadow_campaign(&campaign.id)
+        .expect("close");
+
+    assert!(closed.closed_at.is_some());
+    let certificate = rig
+        .server
+        .shadow_certificate(&campaign.id)
+        .expect("certificate");
+    assert_eq!(certificate.scope.issued_at, T0_RFC3339);
+    assert_eq!(certificate.outcome, CertificateOutcome::Certified);
 }
 
 #[tokio::test]
@@ -539,21 +604,20 @@ async fn full_campaign_over_http_captures_compares_closes_and_certifies() {
     assert_eq!(json(&response)["equivalent"], 2);
     let (status, _) = http(edge, "POST", &format!("{base}/close"), &rig.auth, "").await;
     assert_eq!(status, 200, "close");
-    let (status, _) = http(edge, "GET", &format!("{base}/certificate"), &rig.auth, "").await;
-    assert_eq!(status, 404, "nothing is issued yet");
 
-    // Certificate.
-    let (status, response) =
-        http(edge, "POST", &format!("{base}/certificate"), &rig.auth, "").await;
-    assert_eq!(status, 200, "issue certificate");
+    // Closing issued the certificate.
+    let (status, response) = http(edge, "GET", &format!("{base}/certificate"), &rig.auth, "").await;
+    assert_eq!(status, 200, "closing the campaign issues its certificate");
     let issued: Certificate = serde_json::from_slice(&response).expect("certificate");
     assert_eq!(issued.outcome, CertificateOutcome::Certified);
     assert_eq!(issued.totals.captures, 2);
     assert_eq!(issued.totals.label_structures, 2);
     assert_eq!(issued.annex.len(), 2);
 
-    let (status, response) = http(edge, "GET", &format!("{base}/certificate"), &rig.auth, "").await;
-    assert_eq!(status, 200, "read certificate");
+    // Asking for it again returns the same certificate.
+    let (status, response) =
+        http(edge, "POST", &format!("{base}/certificate"), &rig.auth, "").await;
+    assert_eq!(status, 200, "issue certificate");
     assert_eq!(
         serde_json::from_slice::<Certificate>(&response).expect("certificate"),
         issued

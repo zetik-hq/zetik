@@ -134,6 +134,29 @@ fn query_campaigns(
     Ok(campaigns)
 }
 
+/// Returns the latest closing time a campaign due for the purge can have.
+fn purge_cutoff(now_ms: i64, delay: Duration) -> String {
+    let delay_ms = i64::try_from(delay.as_millis()).unwrap_or(i64::MAX);
+    format_unix_ms_rfc3339(now_ms.saturating_sub(delay_ms))
+}
+
+/// Lists the campaigns closed at or before `cutoff` that are not purged, oldest first.
+fn due_for_purge(conn: &Connection, cutoff: &str) -> Result<Vec<String>, EdgeError> {
+    // RFC 3339 timestamps of this store have a fixed width, so they sort as text.
+    let mut stmt = conn
+        .prepare(
+            "SELECT id FROM shadow_campaigns
+             WHERE status = 'CLOSED' AND raw_purged_at IS NULL AND closed_at <= ?1
+             ORDER BY closed_at, id",
+        )
+        .map_err(|err| map_shadow_sqlite_err("prepare shadow purge", &err))?;
+    let rows = stmt
+        .query_map(params![cutoff], |row| row.get(0))
+        .map_err(|err| map_shadow_sqlite_err("query shadow purge", &err))?;
+    rows.collect::<rusqlite::Result<_>>()
+        .map_err(|err| map_shadow_sqlite_err("read shadow purge", &err))
+}
+
 fn load_campaign(conn: &Connection, campaign_id: &str) -> Result<ShadowCampaignRecord, EdgeError> {
     let raw = conn
         .query_row(
@@ -699,11 +722,31 @@ impl EdgeStore {
         })
     }
 
-    /// Deletes the raw streams of every campaign closed for at least `delay`.
+    /// Lists the campaigns closed for at least `delay` whose raw streams are still stored.
     ///
-    /// Capture rows, verdicts and the campaign itself are kept; only the stream
-    /// files go. A stream that a campaign not yet purged also holds is kept until
-    /// that campaign is purged. Each campaign is purged once.
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] if the read fails.
+    pub fn list_shadow_campaigns_due_for_purge(
+        &self,
+        delay: Duration,
+    ) -> Result<Vec<ShadowCampaignRecord>, EdgeError> {
+        // Runs on the writer, which holds the clock the cutoff is computed from.
+        self.run_write(move |conn, _head, now_ms, _se, _si, _sk| {
+            due_for_purge(conn, &purge_cutoff(now_ms, delay))?
+                .iter()
+                .map(|id| load_campaign(conn, id))
+                .collect()
+        })
+    }
+
+    /// Deletes the raw streams of the `certified` campaigns closed for at least `delay`.
+    ///
+    /// `certified` names the campaigns whose certificate is stored: the raw streams
+    /// of any other campaign are kept, because its certificate cannot be built
+    /// without them. Capture rows, verdicts and the campaign itself are kept; only
+    /// the stream files go. A stream that a campaign not yet purged also holds is
+    /// kept until that campaign is purged. Each campaign is purged once.
     ///
     /// # Errors
     ///
@@ -712,27 +755,13 @@ impl EdgeStore {
     pub fn purge_shadow_raw_streams(
         &self,
         delay: Duration,
+        certified: Vec<String>,
     ) -> Result<Vec<ShadowPurgeReport>, EdgeError> {
-        let delay_ms = i64::try_from(delay.as_millis()).unwrap_or(i64::MAX);
         let dir = self.shadow_capture_dir().to_path_buf();
         self.run_write(move |conn, _head, now_ms, _se, _si, _sk| {
             let now = format_unix_ms_rfc3339(now_ms);
-            // RFC 3339 timestamps of this store have a fixed width, so they sort as text.
-            let cutoff = format_unix_ms_rfc3339(now_ms.saturating_sub(delay_ms));
-            let due: Vec<String> = {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id FROM shadow_campaigns
-                         WHERE status = 'CLOSED' AND raw_purged_at IS NULL AND closed_at <= ?1
-                         ORDER BY closed_at, id",
-                    )
-                    .map_err(|err| map_shadow_sqlite_err("prepare shadow purge", &err))?;
-                let rows = stmt
-                    .query_map(params![cutoff], |row| row.get(0))
-                    .map_err(|err| map_shadow_sqlite_err("query shadow purge", &err))?;
-                rows.collect::<rusqlite::Result<_>>()
-                    .map_err(|err| map_shadow_sqlite_err("read shadow purge", &err))?
-            };
+            let mut due = due_for_purge(conn, &purge_cutoff(now_ms, delay))?;
+            due.retain(|id| certified.contains(id));
 
             let mut reports = Vec::with_capacity(due.len());
             for campaign_id in due {

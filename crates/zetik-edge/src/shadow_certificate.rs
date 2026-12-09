@@ -1,20 +1,22 @@
 //! Issuance and storage of the optical equivalence certificate of a shadow campaign.
 //!
-//! A certificate is issued once, for a closed campaign, while its raw streams are
-//! still stored. The model, the PDF and the sample images of every label structure
+//! A certificate is issued once, when its campaign is closed, while the raw streams
+//! are still stored. If that issuance fails, the purge check issues the certificate
+//! before it deletes any raw stream, and keeps the streams until it can. The model, the PDF and the sample images of every label structure
 //! are written to their own directory beside the database, so they outlive the purge
 //! of the raw streams. Later calls return the stored files unchanged.
 //!
 //! The certificate reports the stored verdicts. The layer table and the rasters of
 //! each sample capture are computed again at issuance from its stored stream.
 
-// Rust guideline compliant 2026-10-09
+// Rust guideline compliant 2026-12-09
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use tracing::{Level, event};
 use zetik_migrate::{
     Certificate, CertificateCapture, CertificateScope, CertificateSink, Equivalence, LayerResult,
     LegacyLanguage, Tolerances, build_certificate, import, interpret, render_ir,
@@ -96,15 +98,52 @@ impl EdgeServer {
     /// before a certificate was issued.
     pub fn issue_shadow_certificate(&self, campaign_id: &str) -> Result<Certificate, EdgeError> {
         self.require_certificate_capability()?;
+        let campaign = self.store().get_shadow_campaign(campaign_id)?;
+        self.ensure_shadow_certificate(&campaign)
+    }
+
+    /// Closes a shadow campaign and issues its certificate.
+    ///
+    /// Closing an already closed campaign changes nothing. A certificate that cannot
+    /// be issued does not undo the closing: the failure is logged, the raw streams
+    /// are kept past the purge delay, and the purge check issues the certificate as
+    /// soon as it can.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::NotFound`] if no campaign has this identifier.
+    pub fn close_shadow_campaign(
+        &self,
+        campaign_id: &str,
+    ) -> Result<ShadowCampaignRecord, EdgeError> {
+        let campaign = self.store().close_shadow_campaign(campaign_id)?;
+        if let Err(err) = self.ensure_shadow_certificate(&campaign) {
+            event!(
+                Level::WARN,
+                campaign_id = %campaign.id,
+                error = %err,
+                "certificate of a closed shadow campaign was not issued"
+            );
+        }
+        Ok(campaign)
+    }
+
+    /// Returns the certificate of a closed campaign, issuing it if none is stored.
+    ///
+    /// The license policy is not checked: the purge needs a certificate to exist
+    /// whatever the edition, and reading a certificate stays an Enterprise route.
+    pub(crate) fn ensure_shadow_certificate(
+        &self,
+        campaign: &ShadowCampaignRecord,
+    ) -> Result<Certificate, EdgeError> {
         let store = self.store();
-        let campaign = store.get_shadow_campaign(campaign_id)?;
         if campaign.status != ShadowCampaignStatus::Closed {
             return Err(EdgeError::Conflict(format!(
                 "shadow campaign `{}` is open; close it before issuing its certificate",
                 campaign.id
             )));
         }
-        let directory = certificate_dir(&store, &campaign)?;
+        let directory = certificate_dir(&store, campaign)?;
         if let Some(stored) = read_stored_model(&directory)? {
             return Ok(stored);
         }
@@ -117,7 +156,7 @@ impl EdgeServer {
         }
 
         let issued_at = format_unix_ms_rfc3339(self.now_unix_ms());
-        let (mut certificate, sample_sources) = build_model(&store, &campaign, issued_at)?;
+        let (mut certificate, sample_sources) = build_model(&store, campaign, issued_at)?;
 
         let mut samples = Vec::with_capacity(certificate.structures.len());
         for structure in &mut certificate.structures {

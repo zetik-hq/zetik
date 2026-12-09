@@ -144,7 +144,11 @@ async fn close_campaign_handler(
     // Stop the listeners first: their sessions record what they still hold while
     // the campaign accepts captures.
     server.shadow_sinks().stop_campaign(&campaign_id).await;
-    Ok(Json(server.store().close_shadow_campaign(&campaign_id)?))
+    // Closing issues the certificate: rendering its samples and PDF is CPU work.
+    let campaign = tokio::task::spawn_blocking(move || server.close_shadow_campaign(&campaign_id))
+        .await
+        .map_err(|err| EdgeError::Storage(format!("shadow campaign close task failed: {err}")))??;
+    Ok(Json(campaign))
 }
 
 async fn create_sink_handler(

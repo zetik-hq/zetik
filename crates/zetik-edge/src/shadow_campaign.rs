@@ -535,14 +535,31 @@ impl EdgeServer {
     /// Capture rows and verdicts are kept. The purge runs whatever the license
     /// policy says, because it removes data the edge must not keep.
     ///
+    /// A campaign is purged only once its certificate is stored, because the
+    /// certificate cannot be built without the raw streams. A campaign closed
+    /// without one gets it here first; if that fails the campaign is skipped, its
+    /// raw streams are kept, and the next purge check tries again.
+    ///
     /// # Errors
     ///
     /// Returns [`EdgeError::Io`] if a stream file cannot be deleted and
     /// [`EdgeError::Storage`] if the write fails.
     pub fn purge_shadow_raw_streams(&self) -> Result<Vec<ShadowPurgeReport>, EdgeError> {
-        let reports = self
-            .store()
-            .purge_shadow_raw_streams(self.shadow_purge_delay())?;
+        let store = self.store();
+        let delay = self.shadow_purge_delay();
+        let mut certified = Vec::new();
+        for campaign in store.list_shadow_campaigns_due_for_purge(delay)? {
+            match self.ensure_shadow_certificate(&campaign) {
+                Ok(_) => certified.push(campaign.id),
+                Err(err) => event!(
+                    Level::WARN,
+                    campaign_id = %campaign.id,
+                    error = %err,
+                    "raw streams of a shadow campaign are kept: its certificate cannot be issued"
+                ),
+            }
+        }
+        let reports = store.purge_shadow_raw_streams(delay, certified)?;
         for report in &reports {
             event!(
                 Level::INFO,
