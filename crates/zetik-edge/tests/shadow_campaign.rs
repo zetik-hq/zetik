@@ -425,7 +425,7 @@ fn symlinks_never_lead_the_watched_folder_scan_out_of_the_drop_root() {
     assert_eq!(rig.scan_until_stable(), 0);
     assert_eq!(rig.scan_until_stable(), 0);
     assert!(secret.exists(), "the link target is left alone");
-    assert!(rig.captures(&campaign.id).is_empty());
+    assert_eq!(rig.captures(&campaign.id), []);
 
     // A watched folder later replaced by a link is no longer scanned.
     fs::remove_file(folder.join("carton.zpl")).expect("remove link");
@@ -434,7 +434,7 @@ fn symlinks_never_lead_the_watched_folder_scan_out_of_the_drop_root() {
     assert_eq!(rig.scan_until_stable(), 0);
     assert_eq!(rig.scan_until_stable(), 0);
     assert!(secret.exists());
-    assert!(rig.captures(&campaign.id).is_empty());
+    assert_eq!(rig.captures(&campaign.id), []);
 }
 
 #[tokio::test]
