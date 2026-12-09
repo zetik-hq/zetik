@@ -83,6 +83,8 @@ use crate::scale::{
     ScaleWithHealth, UpdateScaleInput, VirtualScaleReading, read_virtual_scale_weight,
     validate_scale_id,
 };
+use crate::shadow::{DEFAULT_SHADOW_MAINTENANCE_INTERVAL, DEFAULT_SHADOW_PURGE_DELAY};
+use crate::shadow_campaign::{SeenFiles, ShadowMaintenanceHandle};
 use crate::shadow_routes::with_shadow_routes;
 use crate::shadow_sink::ShadowSinkManager;
 use crate::sscc::{SsccAllocateRequest, SsccAllocateResponse};
@@ -149,6 +151,10 @@ pub struct EdgeServerConfig {
     pub entitlement: Arc<dyn EntitlementProvider>,
     /// Local address shadow sinks listen on; all IPv4 interfaces by default.
     pub shadow_sink_bind_ip: IpAddr,
+    /// Delay between the closing of a shadow campaign and the purge of its raw streams.
+    pub shadow_purge_delay: Duration,
+    /// Interval between two shadow watched folder scans and purge checks.
+    pub shadow_maintenance_interval: Duration,
 }
 
 impl Default for EdgeServerConfig {
@@ -171,6 +177,8 @@ impl Default for EdgeServerConfig {
             rfid_lock_secret: None,
             entitlement: Arc::new(CommunityEntitlementProvider),
             shadow_sink_bind_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            shadow_purge_delay: DEFAULT_SHADOW_PURGE_DELAY,
+            shadow_maintenance_interval: DEFAULT_SHADOW_MAINTENANCE_INTERVAL,
         }
     }
 }
@@ -238,6 +246,7 @@ struct EdgeServerInner {
     station_manager: StationSessionManager,
     rfid_reconciler: RfidReconciler,
     shadow_sinks: ShadowSinkManager,
+    shadow_seen_files: std::sync::Mutex<SeenFiles>,
 }
 
 impl std::fmt::Debug for EdgeServer {
@@ -258,6 +267,7 @@ pub struct EdgeServerHandle {
     webhook_handle: Option<WebhookDispatcherHandle>,
     cloud_tunnel_handle: Option<CloudTunnelHandle>,
     auto_print_handle: Option<AutoPrintCoordinatorHandle>,
+    shadow_maintenance_handle: Option<ShadowMaintenanceHandle>,
     server: EdgeServer,
 }
 
@@ -275,6 +285,9 @@ impl EdgeServerHandle {
         }
         if let Some(ap) = self.auto_print_handle.take() {
             ap.shutdown().await;
+        }
+        if let Some(maintenance) = self.shadow_maintenance_handle.take() {
+            maintenance.shutdown().await;
         }
         self.server.shutdown_shadow_sinks().await;
         self.server.shutdown_scales().await;
@@ -327,6 +340,7 @@ impl EdgeServer {
                 station_manager: StationSessionManager::new(),
                 rfid_reconciler: RfidReconciler::default(),
                 shadow_sinks: ShadowSinkManager::default(),
+                shadow_seen_files: std::sync::Mutex::new(SeenFiles::new()),
             }),
         };
         server.hydrate_existing_pools_sync()?;
@@ -352,6 +366,14 @@ impl EdgeServer {
 
     pub(crate) fn shadow_sink_bind_ip(&self) -> IpAddr {
         self.inner.config.shadow_sink_bind_ip
+    }
+
+    pub(crate) fn shadow_purge_delay(&self) -> Duration {
+        self.inner.config.shadow_purge_delay
+    }
+
+    pub(crate) fn shadow_seen_files(&self) -> &std::sync::Mutex<SeenFiles> {
+        &self.inner.shadow_seen_files
     }
 
     /// Returns whether the active license policy enables `capability`.
@@ -780,6 +802,10 @@ impl EdgeServer {
         self.reload_mqtt_bridges().await;
         self.reload_scales().await;
         self.reload_shadow_sinks().await;
+        let shadow_maintenance_handle = ShadowMaintenanceHandle::spawn(
+            self.clone(),
+            self.inner.config.shadow_maintenance_interval,
+        );
         let auto_print_handle = AutoPrintCoordinatorHandle::spawn(self.clone());
 
         let cloud_tunnel_handle = self.inner.config.cloud_tunnel.clone().map(|tunnel_cfg| {
@@ -809,6 +835,7 @@ impl EdgeServer {
             webhook_handle: Some(webhook_handle),
             cloud_tunnel_handle,
             auto_print_handle: Some(auto_print_handle),
+            shadow_maintenance_handle: Some(shadow_maintenance_handle),
             server: self.clone(),
         })
     }

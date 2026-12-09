@@ -628,7 +628,21 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "013_shadow_campaigns",
         sql: MIGRATION_013_SHADOW_CAMPAIGNS,
     },
+    Migration {
+        version: 14,
+        name: "014_shadow_campaign_folder_and_purge",
+        sql: MIGRATION_014_SHADOW_CAMPAIGN_FOLDER_AND_PURGE,
+    },
 ];
+
+/// Migration v14: watched folder of a shadow campaign and the instant its raw streams
+/// were purged.
+///
+/// `raw_purged_at` stays `NULL` until the purge runs; capture rows are never deleted.
+const MIGRATION_014_SHADOW_CAMPAIGN_FOLDER_AND_PURGE: &str = r"
+ALTER TABLE shadow_campaigns ADD COLUMN watched_folder TEXT;
+ALTER TABLE shadow_campaigns ADD COLUMN raw_purged_at TEXT;
+";
 
 /// Migration v13: shadow campaigns, their sinks, and the captures they receive.
 ///
