@@ -776,8 +776,9 @@ async fn handle_edge_event_publish(
         | EdgeEvent::StationState(_)
         | EdgeEvent::MatchVerifyLocked(_)
         | EdgeEvent::MatchVerifyCleared(_)
-        | EdgeEvent::AutoPrintTriggered(_) => {
-            // Assist session, scale telemetry, and local station state events remain strictly local to SSE.
+        | EdgeEvent::AutoPrintTriggered(_)
+        | EdgeEvent::ShadowCaptureStopped { .. } => {
+            // Assist session, scale telemetry, local station state, and shadow campaign events remain strictly local to SSE.
         }
     }
 }

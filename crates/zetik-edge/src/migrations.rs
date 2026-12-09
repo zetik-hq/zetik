@@ -51,6 +51,10 @@ const EXPECTED_TABLES: &[&str] = &[
     "station_work_orders",
     "station_profiles",
     "station_print_jobs",
+    // Epic 2.3 shadow campaigns, sinks and captures (3)
+    "shadow_campaigns",
+    "shadow_sinks",
+    "shadow_captures",
 ];
 
 /// Migration v1: canonical `00.1` schema and append-only `print_ledger` triggers.
@@ -619,7 +623,59 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "012_print_job_paused_status",
         sql: MIGRATION_012_PRINT_JOB_PAUSED_STATUS,
     },
+    Migration {
+        version: 13,
+        name: "013_shadow_campaigns",
+        sql: MIGRATION_013_SHADOW_CAMPAIGNS,
+    },
 ];
+
+/// Migration v13: shadow campaigns, their sinks, and the captures they receive.
+///
+/// `shadow_captures.sink_id` is nullable so a capture can come from a source other
+/// than a TCP sink. `verdict` stays `NULL` until a comparison fills it.
+const MIGRATION_013_SHADOW_CAMPAIGNS: &str = r"
+CREATE TABLE shadow_campaigns (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    site_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'CLOSED')),
+    size_cap_bytes INTEGER NOT NULL CHECK (size_cap_bytes > 0),
+    opened_at TEXT NOT NULL,
+    closed_at TEXT,
+    capture_stopped_at TEXT
+);
+
+CREATE INDEX idx_shadow_campaigns_status ON shadow_campaigns(status);
+
+CREATE TABLE shadow_sinks (
+    id TEXT PRIMARY KEY,
+    campaign_id TEXT NOT NULL REFERENCES shadow_campaigns(id) ON DELETE RESTRICT,
+    name TEXT NOT NULL,
+    tcp_port INTEGER NOT NULL CHECK (tcp_port BETWEEN 1 AND 65535),
+    dpi INTEGER NOT NULL CHECK (dpi > 0),
+    language TEXT NOT NULL CHECK (language IN ('ZPL', 'TSPL')),
+    reply_mode TEXT NOT NULL CHECK (reply_mode IN ('READY_STATUS', 'NEVER_REPLY')),
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_shadow_sinks_campaign ON shadow_sinks(campaign_id);
+
+CREATE TABLE shadow_captures (
+    id TEXT PRIMARY KEY,
+    campaign_id TEXT NOT NULL REFERENCES shadow_campaigns(id) ON DELETE RESTRICT,
+    sink_id TEXT REFERENCES shadow_sinks(id) ON DELETE RESTRICT,
+    captured_at TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+    language TEXT NOT NULL CHECK (language IN ('ZPL', 'TSPL')),
+    reply BLOB NOT NULL,
+    verdict TEXT
+);
+
+CREATE INDEX idx_shadow_captures_campaign ON shadow_captures(campaign_id, captured_at);
+CREATE INDEX idx_shadow_captures_sha256 ON shadow_captures(sha256);
+";
 
 /// Migration v12: `PAUSED` print job status for RFID jobs left without an encoder.
 const MIGRATION_012_PRINT_JOB_PAUSED_STATUS: &str = r"

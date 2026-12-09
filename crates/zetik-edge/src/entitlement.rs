@@ -1,6 +1,6 @@
 //! Minimal capability entitlement boundary ready for offline `.zlic` license integration.
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 use std::fmt::Debug;
 
@@ -30,6 +30,32 @@ pub enum EdgeCapability {
     AirGapDiagnostics,
     /// OS appliance Level 3 tele-maintenance console (Enterprise, EPIC 3.3).
     TeleMaintenanceLevel3,
+    /// Shadow campaigns, shadow sinks, and their capture store (Enterprise, EPIC 2.3).
+    ShadowCampaigns,
+}
+
+impl EdgeCapability {
+    /// Returns the lowest edition that includes this capability.
+    ///
+    /// The value is a display name such as `"Community"` or `"Enterprise"`, meant
+    /// for refusal messages that tell the caller which edition to obtain.
+    #[must_use]
+    pub const fn required_edition(self) -> &'static str {
+        match self {
+            Self::EdgePrint
+            | Self::PrinterPoolFailover
+            | Self::WatchedFolders
+            | Self::MqttIngestion
+            | Self::TeleMaintenanceLevel1
+            | Self::TeleMaintenanceLevel2
+            | Self::LedgerVerification => "Community",
+            Self::HubSync
+            | Self::CompliancePart11
+            | Self::AirGapDiagnostics
+            | Self::TeleMaintenanceLevel3
+            | Self::ShadowCampaigns => "Enterprise",
+        }
+    }
 }
 
 /// Policy provider deciding which [`EdgeCapability`] features are active.

@@ -61,6 +61,10 @@ pnpm lint
 pnpm typecheck
 ```
 
+## Documentation
+
+Operator and project guides are indexed in [docs/README.md](docs/README.md).
+
 ## Licensing & Contributions
 
 - Community core: [GNU AGPL-3.0-only](LICENSE)

@@ -27,6 +27,10 @@ pub mod rfid_lock;
 pub mod rfid_reconcile;
 pub mod scale;
 pub mod server;
+pub mod shadow;
+mod shadow_routes;
+mod shadow_sink;
+mod shadow_store;
 pub mod sscc;
 pub mod station;
 pub mod station_reprint;
@@ -141,6 +145,12 @@ pub use server::{
     AuthStatusResponse, EdgeEventSubscription, EdgePrintRequest, EdgeServer, EdgeServerConfig,
     EdgeServerHandle, EdgeSubscriptionError, LedgerEntryView, LedgerVerifyResponse, PoolOverview,
     PrintJobResponse,
+};
+#[doc(inline)]
+pub use shadow::{
+    CreateShadowCampaignInput, CreateShadowSinkInput, DEFAULT_SHADOW_SINK_DPI,
+    DEFAULT_SHADOW_SIZE_CAP_BYTES, NewShadowCapture, ShadowCampaignRecord, ShadowCampaignStatus,
+    ShadowCaptureOutcome, ShadowCaptureRecord, ShadowLanguage, ShadowReplyMode, ShadowSinkRecord,
 };
 #[doc(inline)]
 pub use sscc::{

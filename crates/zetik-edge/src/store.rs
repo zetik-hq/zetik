@@ -38,6 +38,9 @@ const DEFAULT_BUSY_TIMEOUT_MS: u64 = 5_000;
 /// Bounded to 250 ms so shutdown signals and time-based seals remain responsive.
 const WRITER_POLL_CAP_MS: u64 = 250;
 
+/// Name of the directory, beside the database file, holding raw shadow capture streams.
+const SHADOW_CAPTURE_DIR_NAME: &str = "shadow-captures";
+
 /// Configuration for opening an [`EdgeStore`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EdgeStoreConfig {
@@ -181,6 +184,7 @@ struct EdgeStoreInner {
     writer_join: Mutex<Option<JoinHandle<()>>>,
     readers: ReaderPool,
     verifying_key: CompositeVerifyingKey,
+    shadow_capture_dir: PathBuf,
 }
 
 impl Drop for EdgeStoreInner {
@@ -271,6 +275,11 @@ impl EdgeStore {
             config.busy_timeout_ms,
         )?;
         let verifying_key = signing_key.verifying_key();
+        let shadow_capture_dir = config
+            .path
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .join(SHADOW_CAPTURE_DIR_NAME);
 
         let (tx, rx) = mpsc::channel::<WriterCommand>();
         let seal_every_entries = config.seal_every_entries;
@@ -296,8 +305,17 @@ impl EdgeStore {
                 writer_join: Mutex::new(Some(join_handle)),
                 readers,
                 verifying_key,
+                shadow_capture_dir,
             }),
         })
+    }
+
+    /// Returns the directory holding raw shadow capture streams named by `SHA-256`.
+    ///
+    /// It sits beside the database file and is created by the first capture.
+    #[must_use]
+    pub fn shadow_capture_dir(&self) -> &Path {
+        &self.inner.shadow_capture_dir
     }
 
     /// Returns the public composite verifying key used to seal `print_ledger`.
