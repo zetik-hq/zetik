@@ -63,6 +63,53 @@ fn sscc96_label_matches_golden_zpl_stream() {
     assert_eq!(zpl, SSCC96_GOLDEN);
 }
 
+/// Golden ZPL II stream for a printer with a calibrated RFID profile.
+const SSCC96_CALIBRATED_GOLDEN: &str = include_str!("golden/rfid/sscc96_calibrated_zpl2.zpl");
+
+#[test]
+fn calibrated_rfid_job_matches_golden_zpl_stream() {
+    let job = RfidEncodeJob {
+        max_attempts: 5,
+        void_length_dots: Some(120),
+        write_power: Some(25),
+        encode_position: Some("B30".to_owned()),
+        ..RfidEncodeJob::new(SSCC96_EPC_HEX)
+    };
+    let bytes = compile(&blank_label(), BackendTarget::Zpl2, &rfid_config(job)).expect("compile");
+    let zpl = String::from_utf8(bytes).expect("ASCII ZPL");
+    assert_eq!(zpl, SSCC96_CALIBRATED_GOLDEN);
+}
+
+#[test]
+fn rfid_job_rejects_out_of_range_power_and_malformed_position() {
+    for job in [
+        RfidEncodeJob {
+            write_power: Some(31),
+            ..RfidEncodeJob::new(SSCC96_EPC_HEX)
+        },
+        RfidEncodeJob {
+            encode_position: Some("X10".to_owned()),
+            ..RfidEncodeJob::new(SSCC96_EPC_HEX)
+        },
+        RfidEncodeJob {
+            encode_position: Some("F".to_owned()),
+            ..RfidEncodeJob::new(SSCC96_EPC_HEX)
+        },
+        RfidEncodeJob {
+            encode_position: Some("F0^XZ".to_owned()),
+            ..RfidEncodeJob::new(SSCC96_EPC_HEX)
+        },
+        RfidEncodeJob {
+            encode_position: Some("F99999".to_owned()),
+            ..RfidEncodeJob::new(SSCC96_EPC_HEX)
+        },
+    ] {
+        let err = compile(&blank_label(), BackendTarget::Zpl2, &rfid_config(job))
+            .expect_err("out-of-range RFID calibration must be rejected");
+        assert!(matches!(err, BackendError::InvalidJobConfig { .. }));
+    }
+}
+
 #[test]
 fn rfid_job_without_read_back_omits_host_verification() {
     let job = RfidEncodeJob {
@@ -143,21 +190,6 @@ fn rfid_job_rejects_multiple_copies_of_one_epc() {
     let err = compile(&blank_label(), BackendTarget::Zpl2, &config)
         .expect_err("copies > 1 would write one serial to several tags");
     assert!(matches!(err, BackendError::InvalidJobConfig { .. }));
-}
-
-#[test]
-fn rfid_job_is_rejected_outside_zpl2() {
-    let config = rfid_config(RfidEncodeJob::new(SSCC96_EPC_HEX));
-    for target in [
-        BackendTarget::Tspl2,
-        BackendTarget::Sbpl,
-        BackendTarget::Dpl,
-        BackendTarget::PdfA2b,
-    ] {
-        let err = compile(&blank_label(), target, &config)
-            .expect_err("RFID encoding is ZPL-only for now");
-        assert!(matches!(err, BackendError::InvalidJobConfig { .. }));
-    }
 }
 
 #[test]

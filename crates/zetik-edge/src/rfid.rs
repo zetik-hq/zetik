@@ -22,6 +22,7 @@ use zetik_spool::{LabelUnit, PayloadFormat, RfidReadBack};
 
 use crate::cbor::CborValue;
 use crate::error::EdgeError;
+use crate::models::PrinterRfidCalibration;
 use crate::render_pipeline::{build_eval_context, compile_label_stream};
 use crate::sscc::SsccAllocateRequest;
 use crate::store::EdgeStore;
@@ -102,6 +103,7 @@ pub(crate) struct RfidPrintJob {
     items: Vec<serde_json::Value>,
     format: PayloadFormat,
     dpi: u32,
+    calibration: PrinterRfidCalibration,
 }
 
 /// Where the per-label EPCs of an RFID job come from.
@@ -139,16 +141,19 @@ pub(crate) enum RfidTagOutcome {
 }
 
 impl RfidPrintJob {
-    /// Returns an RFID job when `doc` asks for EPC encoding on a ZPL target.
+    /// Returns an RFID job when `doc` asks for EPC encoding on a thermal target.
     ///
-    /// Raw payloads and non-ZPL formats keep the plain print path. SGTIN-96 and
+    /// Raw payloads and PDF keep the plain print path: PDF has no RFID encoder.
+    /// TSPL2, SBPL and DPL write the EPC with the printer's native retry and
+    /// VOID, but cannot report a per-tag result. SGTIN-96 and
     /// raw hex EPCs are resolved here, so an invalid serial fails the request
     /// before any label is reserved or printed.
     ///
     /// # Errors
     ///
     /// Returns [`EdgeError::BadRequest`] when the SSCC-96 template has no
-    /// `gs1_company_prefix`, or an item's EPC cannot be resolved. The message
+    /// `gs1_company_prefix`, `verify_after_write` targets a format other than
+    /// ZPL2, or an item's EPC cannot be resolved. The message
     /// starts with `rfid <code>`, the [`zetik_render::RfidEpcError::code`].
     pub(crate) fn plan(
         doc: Option<&LabelDocument>,
@@ -163,8 +168,13 @@ impl RfidPrintJob {
         let Some(config) = doc.rfid.as_ref() else {
             return Ok(None);
         };
-        if has_raw_payload || format != PayloadFormat::Zpl2 {
+        if has_raw_payload || format == PayloadFormat::Pdf {
             return Ok(None);
+        }
+        if config.verify_after_write && format != PayloadFormat::Zpl2 {
+            return Err(EdgeError::BadRequest(format!(
+                "rfid.verify_after_write is only supported on ZPL2, not {format:?}"
+            )));
         }
         let source = match config.scheme {
             RfidScheme::Sscc96 => EpcSource::Sscc {
@@ -188,6 +198,7 @@ impl RfidPrintJob {
             items,
             format,
             dpi,
+            calibration: PrinterRfidCalibration::default(),
         }))
     }
 
@@ -315,6 +326,12 @@ impl RfidPrintJob {
     ) -> Result<LabelUnit, EdgeError> {
         let mut encode_job = RfidEncodeJob::new(epc_hex);
         encode_job.read_back = self.config.verify_after_write;
+        encode_job.max_attempts = self.calibration.max_attempts;
+        encode_job.void_length_dots = self.calibration.void_length_dots;
+        encode_job.write_power = self.calibration.write_power;
+        encode_job
+            .encode_position
+            .clone_from(&self.calibration.encode_position);
         let job_config = PrintJobConfig {
             rfid: Some(encode_job),
             ..PrintJobConfig::default()
@@ -334,6 +351,17 @@ impl RfidPrintJob {
     /// Whether the printer reads every tag back for verification.
     pub(crate) fn verifies(&self) -> bool {
         self.config.verify_after_write
+    }
+
+    /// Applies the calibration of the printer that will encode the job.
+    pub(crate) fn with_calibration(mut self, calibration: PrinterRfidCalibration) -> Self {
+        self.calibration = calibration;
+        self
+    }
+
+    /// Consecutive VOIDs on one serial after which the job stops.
+    pub(crate) const fn max_consecutive_voids(&self) -> u32 {
+        self.calibration.max_consecutive_voids
     }
 }
 
@@ -427,8 +455,9 @@ impl RfidLabelPlan {
     }
 }
 
-/// Consecutive voided tags on one serial after which the job fails.
+/// Default consecutive voided tags on one serial after which the job fails.
 ///
+/// Each printer overrides it with `PrinterRfidCalibration::max_consecutive_voids`.
 /// Automatic failover to a standby printer (#82) hooks in at this threshold.
 pub const MAX_CONSECUTIVE_VOIDS: u32 = 3;
 
@@ -508,6 +537,78 @@ mod tests {
             scheme: RfidScheme::Sgtin96,
             sscc: None,
             epc_hex: epc_hex.to_owned(),
+        }
+    }
+
+    fn sscc96_doc(verify_after_write: bool) -> LabelDocument {
+        serde_json::from_value(serde_json::json!({
+            "ir_version": "1.1",
+            "id": "0194f1a2-7b3c-7def-8012-3456789abc84",
+            "canvas": {
+                "width_um": 100_000,
+                "height_um": 50_000,
+                "corner_radius_um": 0,
+                "gap_um": 3_000,
+                "media_type": "thermal_transfer",
+                "orientation": 0
+            },
+            "variables": {},
+            "layers": [],
+            "rfid": {
+                "scheme": "sscc_96",
+                "gs1_company_prefix": "0614141",
+                "serial_expr": "sscc",
+                "verify_after_write": verify_after_write,
+                "void_pattern_on_fail": true,
+                "filter_value": 2
+            }
+        }))
+        .expect("valid IR")
+    }
+
+    fn plan_for(
+        doc: &LabelDocument,
+        format: PayloadFormat,
+    ) -> Result<Option<RfidPrintJob>, EdgeError> {
+        RfidPrintJob::plan(Some(doc), false, format, 203, vec![serde_json::Value::Null])
+    }
+
+    #[test]
+    fn plan_encodes_rfid_on_tspl_sbpl_and_dpl_without_verification() {
+        let doc = sscc96_doc(false);
+        for format in [
+            PayloadFormat::Zpl2,
+            PayloadFormat::Tspl2,
+            PayloadFormat::Sbpl,
+            PayloadFormat::Dpl,
+        ] {
+            let job = plan_for(&doc, format).expect("plan");
+            assert!(job.is_some(), "{format:?} must take the RFID path");
+        }
+    }
+
+    #[test]
+    fn plan_rejects_verify_after_write_outside_zpl() {
+        let doc = sscc96_doc(true);
+        assert!(plan_for(&doc, PayloadFormat::Zpl2).expect("zpl").is_some());
+        for format in [
+            PayloadFormat::Tspl2,
+            PayloadFormat::Sbpl,
+            PayloadFormat::Dpl,
+        ] {
+            let Err(EdgeError::BadRequest(msg)) = plan_for(&doc, format) else {
+                panic!("{format:?} must reject verify_after_write");
+            };
+            assert!(msg.contains("verify_after_write"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn plan_keeps_the_plain_path_for_pdf() {
+        for verify in [false, true] {
+            let doc = sscc96_doc(verify);
+            let job = plan_for(&doc, PayloadFormat::Pdf).expect("pdf plan");
+            assert!(job.is_none(), "PDF has no RFID encoder");
         }
     }
 

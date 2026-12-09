@@ -17,6 +17,9 @@ import type {
   LedgerVerifyResponse,
   LoginAdminResponse,
   PoolOverview,
+  PrinterEndpointRecord,
+  PrinterRfidCalibration,
+  PrinterVoidLogEntry,
   SamplePreviewRequest,
   SamplePreviewResult,
   ScaleWeightSnapshot,
@@ -108,6 +111,12 @@ export interface EdgeApiClient {
     reason?: string,
   ): Promise<FailoverRecord>;
   recoverPrinter(poolId: string, printerId: string): Promise<PoolOverview>;
+  updatePrinterRfidCalibration(
+    poolId: string,
+    printerId: string,
+    calibration: PrinterRfidCalibration,
+  ): Promise<PrinterEndpointRecord>;
+  listPrinterVoids(poolId: string, printerId: string): Promise<PrinterVoidLogEntry[]>;
   listTemplates(): Promise<TemplateRecord[]>;
   listWatchedFolders(): Promise<WatchedFolderRuleRecord[]>;
   previewWatchedFolder(req: SamplePreviewRequest): Promise<SamplePreviewResult>;
@@ -237,6 +246,15 @@ export function createEdgeApiClient(): EdgeApiClient {
       requestJson<PoolOverview>(
         `/api/v1/pools/${encodeURIComponent(poolId)}/printers/${encodeURIComponent(printerId)}/recover`,
         { method: "POST" },
+      ),
+    updatePrinterRfidCalibration: (poolId, printerId, calibration) =>
+      requestJson<PrinterEndpointRecord>(
+        `/api/v1/pools/${encodeURIComponent(poolId)}/printers/${encodeURIComponent(printerId)}/rfid`,
+        { method: "PUT", body: JSON.stringify(calibration) },
+      ),
+    listPrinterVoids: (poolId, printerId) =>
+      requestJson<PrinterVoidLogEntry[]>(
+        `/api/v1/pools/${encodeURIComponent(poolId)}/printers/${encodeURIComponent(printerId)}/rfid/voids`,
       ),
     listTemplates: () => requestJson<TemplateRecord[]>("/api/v1/templates"),
     listWatchedFolders: () =>

@@ -3,7 +3,7 @@
 // Rust guideline compliant 2026-12-08
 
 use serde::{Deserialize, Serialize};
-use zetik_backends::{BackendTarget, PrintJobConfig, compile};
+use zetik_backends::{BackendTarget, PrintJobConfig, compile_with_warnings};
 use zetik_expr::{CivilDate, EvalContext, Expression, Value};
 use zetik_gs1::{validate_element, validate_gtin};
 use zetik_ir::{
@@ -345,12 +345,15 @@ pub(crate) fn compile_label_stream(
         PayloadFormat::Dpl => BackendTarget::Dpl,
         PayloadFormat::Pdf => BackendTarget::PdfA2b,
     };
-    let payload = compile(&quantized_pages, target, job_config).map_err(|err| {
+    let compiled = compile_with_warnings(&quantized_pages, target, job_config).map_err(|err| {
         EdgeError::BadRequest(format!("thermal backend compilation failed: {err}"))
     })?;
+    for warning in &compiled.warnings {
+        tracing::warn!(%warning, "backend compiled the label with a warning");
+    }
 
     Ok(CompiledLabelStream {
-        payload,
+        payload: compiled.bytes,
         height_um: doc.canvas.height_um,
         gap_um: doc.canvas.gap_um,
     })
