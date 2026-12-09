@@ -26,7 +26,10 @@ pub use config::{
 #[doc(inline)]
 pub use error::BackendError;
 #[doc(inline)]
-pub use rfid::{DEFAULT_RFID_MAX_ATTEMPTS, MAX_RFID_ATTEMPTS, RfidEncodeJob};
+pub use rfid::{
+    DEFAULT_RFID_MAX_ATTEMPTS, MAX_RFID_ATTEMPTS, MAX_RFID_WRITE_POWER, RfidEncodeJob,
+    is_valid_encode_position,
+};
 #[doc(inline)]
 pub use warning::{BackendWarning, CompiledStream};
 #[doc(inline)]

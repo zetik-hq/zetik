@@ -93,9 +93,10 @@ pub use models::{
     CreateWatchedFolderRuleInput, DEFAULT_EVENTS_TOPIC_TEMPLATE, DEFAULT_MQTT_QOS,
     DEFAULT_SUBSCRIBE_TOPIC_TEMPLATE, DEFAULT_TELEMETRY_TOPIC_TEMPLATE, FieldMappingConfig,
     FixedWidthColumn, IdempotencyReservation, IssuedAdminSession, IssuedApiKey, MqttConfigRecord,
-    PrintJobRecord, PrinterEndpointRecord, PrinterPoolRecord, ReservePrintJobInput,
-    TemplateCommitRecord, TemplateRecord, UpdateWatchedFolderRuleInput, UpsertMqttConfigInput,
-    WatchedFileFormat, WatchedFolderRuleRecord,
+    PrintJobRecord, PrinterEndpointRecord, PrinterPoolRecord, PrinterRfidCalibration,
+    PrinterVoidLogEntry, ReservePrintJobInput, TemplateCommitRecord, TemplateRecord,
+    UpdateWatchedFolderRuleInput, UpsertMqttConfigInput, WatchedFileFormat,
+    WatchedFolderRuleRecord,
 };
 #[doc(inline)]
 pub use mqtt::{

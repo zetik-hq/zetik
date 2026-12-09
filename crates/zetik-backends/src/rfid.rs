@@ -38,6 +38,35 @@ pub struct RfidEncodeJob {
     /// Read the EPC and TID back to the host after the write.
     #[serde(default = "default_read_back")]
     pub read_back: bool,
+    /// Encoder write power (`0..=30`); `None` keeps the printer default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_power: Option<u8>,
+    /// Encode position such as `F0` or `B30`; `None` keeps the printer default.
+    ///
+    /// `F` counts dot rows forward from the label top, `B` backward from the
+    /// bottom. Up to four digits follow the direction letter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encode_position: Option<String>,
+}
+
+/// Highest RFID write power accepted by Zebra `^RW` (`0..=30`).
+pub const MAX_RFID_WRITE_POWER: u8 = 30;
+
+/// Longest digit run accepted after the encode position direction letter.
+const MAX_ENCODE_POSITION_DIGITS: usize = 4;
+
+/// Checks that `position` is `F` or `B` plus 1-4 ASCII digits.
+#[must_use]
+pub fn is_valid_encode_position(position: &str) -> bool {
+    let Some(digits) = position
+        .strip_prefix('F')
+        .or_else(|| position.strip_prefix('B'))
+    else {
+        return false;
+    };
+    !digits.is_empty()
+        && digits.len() <= MAX_ENCODE_POSITION_DIGITS
+        && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 const fn default_max_attempts() -> u8 {
@@ -57,6 +86,8 @@ impl RfidEncodeJob {
             max_attempts: DEFAULT_RFID_MAX_ATTEMPTS,
             void_length_dots: None,
             read_back: true,
+            write_power: None,
+            encode_position: None,
         }
     }
 
@@ -77,7 +108,8 @@ impl RfidEncodeJob {
     /// # Errors
     /// Returns [`BackendError::InvalidJobConfig`] if `epc_hex` is empty, not hex,
     /// not a whole number of 16-bit words or longer than 496 bits, if
-    /// `max_attempts` is outside `1..=10`, or if `void_length_dots` is zero.
+    /// `max_attempts` is outside `1..=10`, if `void_length_dots` is zero, if
+    /// `write_power` exceeds 30, or if `encode_position` is not `F`/`B` plus 1-4 digits.
     pub fn validate(&self) -> Result<(), BackendError> {
         let len = self.epc_hex.len();
         if len == 0 || len > MAX_EPC_HEX_LEN || !len.is_multiple_of(HEX_CHARS_PER_WORD) {
@@ -103,6 +135,22 @@ impl RfidEncodeJob {
         if self.void_length_dots == Some(0) {
             return Err(BackendError::InvalidJobConfig {
                 reason: "rfid void_length_dots must be positive".to_owned(),
+            });
+        }
+        if let Some(power) = self.write_power
+            && power > MAX_RFID_WRITE_POWER
+        {
+            return Err(BackendError::InvalidJobConfig {
+                reason: format!(
+                    "rfid write_power must be within 0..={MAX_RFID_WRITE_POWER}, got {power}"
+                ),
+            });
+        }
+        if let Some(position) = &self.encode_position
+            && !is_valid_encode_position(position)
+        {
+            return Err(BackendError::InvalidJobConfig {
+                reason: "rfid encode_position must be F or B followed by 1 to 4 digits".to_owned(),
             });
         }
         Ok(())

@@ -28,8 +28,8 @@ use crate::ledger::{
     RFID_RECONCILIATION_REQUIRED_EVENT_TYPE, VOID_RFID_EVENT_TYPE,
 };
 use crate::rfid::{
-    MAX_CONSECUTIVE_VOIDS, RfidLabelPlan, RfidPrintJob, RfidTagOutcome, RfidTagRecord,
-    require_all_verified, verify_read_backs, verify_tag, void_reason,
+    RfidLabelPlan, RfidPrintJob, RfidTagOutcome, RfidTagRecord, require_all_verified,
+    verify_read_backs, verify_tag, void_reason,
 };
 use crate::rfid_reconcile::{
     Reconciliation, RfidDecision, RfidOperatorDecision, RfidPendingDecision, RfidReconciler,
@@ -72,7 +72,7 @@ pub(crate) struct RfidDispatchOutcome {
 /// # Errors
 ///
 /// Returns [`EdgeError::Spool`] on a printer failure, [`EdgeError::Conflict`]
-/// after [`MAX_CONSECUTIVE_VOIDS`] voided tags on one serial, or another
+/// after the printer's `max_consecutive_voids` voided tags on one serial, or another
 /// [`EdgeError`] when allocation, compilation or a ledger write fails.
 pub(crate) async fn dispatch_rfid_job(
     ctx: &RfidDispatchContext<'_>,
@@ -127,7 +127,7 @@ pub(crate) async fn dispatch_rfid_job(
             };
             void_count += 1;
             record_void(ctx, &printed, cause, void_count)?;
-            if attempt >= MAX_CONSECUTIVE_VOIDS {
+            if attempt >= job.max_consecutive_voids() {
                 let serial = sscc
                     .as_deref()
                     .map_or_else(String::new, |sscc| format!(" on SSCC {sscc}"));
