@@ -75,13 +75,18 @@ a record without a stream are errors too.
 A case passes when it imports in strict mode (no command outside the support matrix) and
 its equivalence verdict is equivalent.
 
-A command the engine skips (for example a barcode whose module is below the minimum
-width) leaves the verdict incomplete, so the case fails, and the reason names the command.
+A command the engine skips (for example a Code 128 in mode N whose data holds a run of
+digits) leaves the verdict incomplete, so the case fails, and the reason names the command.
 
-Not enforced yet: a torture case must also keep raster fallback to the elements that were
-already images in the stream (`^GF`, `~DG`, `BITMAP`, `PUTBMP`). The runner gains this rule
-when the import report lists raster fallbacks. Until then no engine path turns text or
-barcodes into bitmaps, so the rule cannot be broken.
+An element outside native coverage (for example a barcode whose module is below the
+minimum width, or a box that runs past the label edge) is imported as a raster fallback:
+an image layer with the same dots. The verdict judges it with the dot rule, so the case
+can still pass.
+
+A torture case has one more rule: text and barcodes must stay native. It fails when the
+import report lists a text or a barcode among its `raster_fallbacks`, even with an
+equivalent verdict, and the reason names the command and its line. Images that were
+already images in the stream (`^GF`, `~DG`, `BITMAP`) and shapes may be rasters.
 
 ## When the run fails
 

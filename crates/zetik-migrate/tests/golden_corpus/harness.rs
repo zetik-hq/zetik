@@ -15,7 +15,8 @@ use std::path::Path;
 use serde::Deserialize;
 use zetik_ir::DocumentId;
 use zetik_migrate::{
-    Equivalence, ImportOptions, LegacyLanguage, LegacyStream, detect_language, import, parse_legacy,
+    ElementKind, Equivalence, ImportOptions, LegacyLanguage, LegacyStream, detect_language, import,
+    parse_legacy,
 };
 use zetik_render::ThermalHeadProfile;
 
@@ -240,6 +241,8 @@ pub fn run(cases: &[Case]) -> CorpusReport {
 ///
 /// A case passes when its verdict is equivalent. Strict mode already refuses a stream with
 /// a command outside the support matrix, and a skipped command leaves the verdict incomplete.
+/// A torture case also fails when the report lists a text or a barcode among the raster
+/// fallbacks, whatever the verdict.
 fn judge(case: &Case) -> CaseOutcome {
     let mut outcome = CaseOutcome {
         name: case.name.clone(),
@@ -279,7 +282,27 @@ fn judge(case: &Case) -> CaseOutcome {
         .iter()
         .map(|layer| (format!("{:?}", layer.kind), layer.passed))
         .collect();
-    if verdict.outcome == Equivalence::Equivalent {
+    // A torture case keeps text and barcodes native: a bitmap of either prints the same
+    // dots but can no longer be edited or bound to data.
+    let rasterized: Vec<String> = report
+        .raster_fallbacks
+        .iter()
+        .filter(|fallback| {
+            case.record.torture && matches!(fallback.kind, ElementKind::Text | ElementKind::Barcode)
+        })
+        .map(|fallback| {
+            format!(
+                "{} at line {} became a raster fallback: {}",
+                fallback.command, fallback.line, fallback.reason
+            )
+        })
+        .collect();
+    if !rasterized.is_empty() {
+        outcome.reason = format!(
+            "torture case with text or a barcode as an image; {}",
+            rasterized.join("; ")
+        );
+    } else if verdict.outcome == Equivalence::Equivalent {
         outcome.passed = true;
     } else {
         let failed: Vec<String> = verdict
