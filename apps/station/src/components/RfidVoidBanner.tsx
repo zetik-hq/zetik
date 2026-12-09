@@ -1,20 +1,20 @@
 import { RadioTower } from "lucide-react";
-import type { RfidVoidState } from "../api.js";
+import type { RfidVoidReason, RfidVoidState } from "../api.js";
 
 export interface RfidVoidBannerProps {
   voids: RfidVoidState | null;
 }
 
-function describeReason(reason: string | null): string | null {
+function describeReason(reason: RfidVoidReason | null): string | null {
   switch (reason) {
     case "no_read_back":
       return "Dead chip: no read-back from the tag.";
     case "epc_mismatch":
       return "EPC mismatch: the tag read back a different EPC.";
+    case "operator_void":
+      return "Voided by an operator after a lost read-back.";
     case null:
       return null;
-    default:
-      return reason;
   }
 }
 

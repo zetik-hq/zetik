@@ -16,7 +16,7 @@
 //! counters (see [`crate::rfid_reconcile`]). When the counters cannot explain
 //! it, the job pauses until an operator confirms or voids the label.
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -35,8 +35,8 @@ use crate::ledger::{
     RFID_RECONCILIATION_REQUIRED_EVENT_TYPE, VOID_RFID_EVENT_TYPE,
 };
 use crate::rfid::{
-    RfidLabelPlan, RfidPrintJob, RfidTagOutcome, RfidTagRecord, require_all_verified,
-    verify_read_backs, verify_tag, void_reason,
+    RfidLabelPlan, RfidPrintJob, RfidTagOutcome, RfidTagRecord, RfidVoidReason,
+    require_all_verified, verify_read_backs, verify_tag,
 };
 use crate::rfid_reconcile::{
     Reconciliation, RfidDecision, RfidOperatorDecision, RfidPendingDecision, RfidReconciler,
@@ -45,9 +45,6 @@ use crate::store::EdgeStore;
 
 /// Actor recorded on edge-generated RFID ledger rows.
 const SYSTEM_ACTOR_ID: &str = "system:zetik-edge";
-
-/// Void reason recorded when the operator voids a paused label.
-const OPERATOR_VOID_REASON: &str = "operator_void";
 
 /// Ledger event type sealed when a job moves to another printer.
 const FAILOVER_TRIGGERED_EVENT_TYPE: &str = "FAILOVER_TRIGGERED";
@@ -288,7 +285,7 @@ struct PrintedAttempt<'a> {
 
 /// Why a label is voided and who voided it.
 struct VoidCause {
-    reason: &'static str,
+    reason: RfidVoidReason,
     actor_id: String,
     read_back_epc_hex: Option<String>,
 }
@@ -296,7 +293,7 @@ struct VoidCause {
 impl VoidCause {
     fn system(read_back_epc_hex: Option<String>) -> Self {
         Self {
-            reason: void_reason(read_back_epc_hex.as_deref()),
+            reason: RfidVoidReason::from_read_back(read_back_epc_hex.as_deref()),
             actor_id: SYSTEM_ACTOR_ID.to_owned(),
             read_back_epc_hex,
         }
@@ -355,7 +352,7 @@ async fn settle_attempt(
                         Settled::Confirmed(printed.plan.record_missing(printed.attempt))
                     }
                     RfidDecision::Void => Settled::Void(VoidCause {
-                        reason: OPERATOR_VOID_REASON,
+                        reason: RfidVoidReason::OperatorVoid,
                         actor_id: answer.actor_id,
                         read_back_epc_hex: None,
                     }),
@@ -439,30 +436,18 @@ fn append_required_row(
     label: &LabelUnit,
     pending: &RfidPendingDecision,
 ) -> Result<(), EdgeError> {
-    let mut payload = BTreeMap::new();
+    let mut payload = label_context_payload(LabelContext {
+        pool_id: &pending.pool_id,
+        sequence: pending.sequence,
+        physical_sequence: label.sequence,
+        sscc: pending.sscc.as_deref(),
+        intended_epc: &pending.intended_epc,
+        printer_id: pending.printer_id.as_deref(),
+    });
     payload.insert(
         "decision_id".to_owned(),
         CborValue::Text(pending.decision_id.clone()),
     );
-    payload.insert(
-        "pool_id".to_owned(),
-        CborValue::Text(pending.pool_id.clone()),
-    );
-    payload.insert("sequence".to_owned(), CborValue::Unsigned(pending.sequence));
-    payload.insert(
-        "physical_sequence".to_owned(),
-        CborValue::Unsigned(label.sequence),
-    );
-    if let Some(sscc) = &pending.sscc {
-        payload.insert("sscc".to_owned(), CborValue::Text(sscc.clone()));
-    }
-    payload.insert(
-        "intended_epc".to_owned(),
-        CborValue::Text(pending.intended_epc.clone()),
-    );
-    if let Some(printer_id) = &pending.printer_id {
-        payload.insert("printer_id".to_owned(), CborValue::Text(printer_id.clone()));
-    }
     if let Some(expected) = pending.expected {
         payload.insert("expected".to_owned(), counters_to_cbor(expected));
     }
@@ -480,6 +465,44 @@ fn append_required_row(
         .map(drop)
 }
 
+/// Identifies one physical label in the RFID ledger rows that name it.
+struct LabelContext<'a> {
+    pool_id: &'a str,
+    sequence: u64,
+    physical_sequence: u64,
+    sscc: Option<&'a str>,
+    intended_epc: &'a str,
+    printer_id: Option<&'a str>,
+}
+
+/// Builds the ledger payload keys shared by `VOID_RFID` and reconciliation rows.
+fn label_context_payload(label: LabelContext<'_>) -> BTreeMap<String, CborValue> {
+    let mut payload = BTreeMap::new();
+    payload.insert(
+        "pool_id".to_owned(),
+        CborValue::Text(label.pool_id.to_owned()),
+    );
+    payload.insert("sequence".to_owned(), CborValue::Unsigned(label.sequence));
+    payload.insert(
+        "physical_sequence".to_owned(),
+        CborValue::Unsigned(label.physical_sequence),
+    );
+    if let Some(sscc) = label.sscc {
+        payload.insert("sscc".to_owned(), CborValue::Text(sscc.to_owned()));
+    }
+    payload.insert(
+        "intended_epc".to_owned(),
+        CborValue::Text(label.intended_epc.to_owned()),
+    );
+    if let Some(printer_id) = label.printer_id {
+        payload.insert(
+            "printer_id".to_owned(),
+            CborValue::Text(printer_id.to_owned()),
+        );
+    }
+    payload
+}
+
 fn counters_to_cbor(counters: RfidCounters) -> CborValue {
     let mut map = BTreeMap::new();
     map.insert("valid".to_owned(), CborValue::Unsigned(counters.valid));
@@ -495,39 +518,27 @@ fn record_void(
     void_count: u32,
 ) -> Result<(), EdgeError> {
     let plan = printed.plan;
-    let mut payload = BTreeMap::new();
-    payload.insert(
-        "pool_id".to_owned(),
-        CborValue::Text(ctx.pool_id.to_owned()),
-    );
-    payload.insert("sequence".to_owned(), CborValue::Unsigned(plan.sequence()));
-    payload.insert(
-        "physical_sequence".to_owned(),
-        CborValue::Unsigned(printed.label.sequence),
-    );
-    if let Some(sscc) = plan.sscc() {
-        payload.insert("sscc".to_owned(), CborValue::Text(sscc.to_owned()));
-    }
+    let mut payload = label_context_payload(LabelContext {
+        pool_id: ctx.pool_id,
+        sequence: plan.sequence(),
+        physical_sequence: printed.label.sequence,
+        sscc: plan.sscc(),
+        intended_epc: plan.epc_hex(),
+        printer_id: printed.printer_id.as_deref(),
+    });
     payload.insert(
         "attempt".to_owned(),
         CborValue::Unsigned(u64::from(printed.attempt)),
     );
     payload.insert(
-        "intended_epc".to_owned(),
-        CborValue::Text(plan.epc_hex().to_owned()),
-    );
-    payload.insert(
         "reason".to_owned(),
-        CborValue::Text(cause.reason.to_owned()),
+        CborValue::Text(cause.reason.as_str().to_owned()),
     );
     if let Some(read_back) = &cause.read_back_epc_hex {
         payload.insert(
             "read_back_epc".to_owned(),
             CborValue::Text(read_back.clone()),
         );
-    }
-    if let Some(printer_id) = &printed.printer_id {
-        payload.insert("printer_id".to_owned(), CborValue::Text(printer_id.clone()));
     }
     ctx.store.append_ledger_event(LedgerEventInput {
         event_id: generate_id("evt")?,
@@ -542,7 +553,7 @@ fn record_void(
         sequence: plan.sequence(),
         sscc: plan.sscc().map(str::to_owned),
         attempt: printed.attempt,
-        reason: cause.reason.to_owned(),
+        reason: cause.reason,
         intended_epc: plan.epc_hex().to_owned(),
         read_back_epc: cause.read_back_epc_hex,
         void_count,

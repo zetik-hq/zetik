@@ -1,6 +1,6 @@
 //! Persistent domain models for pools, printers, templates, jobs, and auth.
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 use std::collections::BTreeMap;
 
@@ -285,7 +285,7 @@ pub struct PrinterVoidLogEntry {
     pub sscc: Option<String>,
     /// Attempt number on this serial (`1` for the first VOID).
     pub attempt: u64,
-    /// Failure reason (`no_read_back` or `epc_mismatch`).
+    /// Void reason (`no_read_back`, `epc_mismatch` or `operator_void`).
     pub reason: String,
     /// EPC the edge tried to write, as uppercase hex.
     pub intended_epc: String,

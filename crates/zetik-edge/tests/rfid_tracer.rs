@@ -1,6 +1,6 @@
 //! SSCC-96 RFID read-after-write tracer bullet on a virtual ZPL printer (issue #78).
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 #![expect(
     clippy::expect_used,
@@ -18,7 +18,8 @@ use zetik_crypto::{CompositeSigningKey, SuiteId};
 use zetik_edge::{
     ApiKeyScope, CborValue, CreatePrinterEndpointInput, CreatePrinterPoolInput,
     CreateTemplateCommitInput, CreateTemplateInput, EdgeEvent, EdgeServer, EdgeServerConfig,
-    EdgeStore, EdgeStoreConfig, RfidTagRecord, SystemClock, decode_deterministic_cbor,
+    EdgeStore, EdgeStoreConfig, RfidDecision, RfidPendingDecision, RfidReadBackStatus,
+    RfidTagRecord, RfidVoidReason, SystemClock, decode_deterministic_cbor,
 };
 use zetik_gs1::{DecodedEpc, Epc96, decode_epc96};
 use zetik_spool::{PoolRole, VirtualPrinter, VirtualPrinterConfig};
@@ -28,6 +29,10 @@ fn assert_send_sync<T: Send + Sync>() {}
 #[test]
 fn rfid_public_types_are_send_and_sync() {
     assert_send_sync::<RfidTagRecord>();
+    assert_send_sync::<RfidReadBackStatus>();
+    assert_send_sync::<RfidVoidReason>();
+    assert_send_sync::<RfidDecision>();
+    assert_send_sync::<RfidPendingDecision>();
 }
 
 fn sscc96_label_ir_json() -> Vec<u8> {

@@ -531,12 +531,49 @@ impl RfidLabelPlan {
 /// Automatic failover to a standby printer (#82) hooks in at this threshold.
 pub const MAX_CONSECUTIVE_VOIDS: u32 = 3;
 
-/// Ledger and event reason for an unverified tag: `no_read_back` or `epc_mismatch`.
-pub(crate) const fn void_reason(read_back_epc_hex: Option<&str>) -> &'static str {
-    if read_back_epc_hex.is_some() {
-        "epc_mismatch"
-    } else {
-        "no_read_back"
+/// Why a label's RFID tag was voided.
+///
+/// Serialized as its stable wire name in `rfid_voided` events and `VOID_RFID`
+/// ledger rows.
+///
+/// # Examples
+///
+/// ```
+/// use zetik_edge::RfidVoidReason;
+///
+/// assert_eq!(RfidVoidReason::from_read_back(None), RfidVoidReason::NoReadBack);
+/// assert_eq!(RfidVoidReason::EpcMismatch.as_str(), "epc_mismatch");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RfidVoidReason {
+    /// The printer read no tag back.
+    NoReadBack,
+    /// The printer read back another EPC than the one it was asked to write.
+    EpcMismatch,
+    /// An operator voided a label whose read-back was lost.
+    OperatorVoid,
+}
+
+impl RfidVoidReason {
+    /// Reason for an unverified tag, from the EPC the printer read back.
+    #[must_use]
+    pub const fn from_read_back(read_back_epc_hex: Option<&str>) -> Self {
+        if read_back_epc_hex.is_some() {
+            Self::EpcMismatch
+        } else {
+            Self::NoReadBack
+        }
+    }
+
+    /// Wire name used in events and ledger payloads.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoReadBack => "no_read_back",
+            Self::EpcMismatch => "epc_mismatch",
+            Self::OperatorVoid => "operator_void",
+        }
     }
 }
 

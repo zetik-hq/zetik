@@ -1,6 +1,6 @@
 //! Autonomous factory edge printing daemon with SQLite WAL and watched folders.
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 pub mod assist;
 pub mod auth;
@@ -118,7 +118,7 @@ pub use render_pipeline::{
     TemplateSchemaResponse, TemplateVariableSchema, decode_label_document,
 };
 #[doc(inline)]
-pub use rfid::{MAX_CONSECUTIVE_VOIDS, RfidReadBackStatus, RfidTagRecord};
+pub use rfid::{MAX_CONSECUTIVE_VOIDS, RfidReadBackStatus, RfidTagRecord, RfidVoidReason};
 #[doc(inline)]
 pub use rfid_lock::{RFID_LOCK_SECRET_LEN, RfidLockSecret, default_rfid_lock_key_path};
 #[doc(inline)]

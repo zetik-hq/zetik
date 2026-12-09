@@ -185,7 +185,7 @@ export interface StationPrintResponse {
   ledger_ref: string | null;
 }
 
-export type RfidVoidReason = "no_read_back" | "epc_mismatch";
+export type RfidVoidReason = "no_read_back" | "epc_mismatch" | "operator_void";
 
 /** One voided RFID label, streamed as the `rfid_voided` SSE event. */
 export interface RfidVoidedEvent {
@@ -196,7 +196,7 @@ export interface RfidVoidedEvent {
   /** Re-issued SSCC; absent for SGTIN-96 and raw hex labels. */
   sscc?: string;
   attempt: number;
-  reason: RfidVoidReason | string;
+  reason: RfidVoidReason;
   intended_epc: string;
   read_back_epc?: string;
   void_count: number;
@@ -284,7 +284,7 @@ export interface RfidVoidState {
   job_id: string;
   void_count: number;
   sscc: string | null;
-  reason: string | null;
+  reason: RfidVoidReason | null;
 }
 
 export interface StationProfileRecord {

@@ -1,6 +1,6 @@
 //! Integration tests for per-label RFID faults injected into the virtual printer.
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 #![expect(
     clippy::expect_used,
@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use zetik_spool::{
-    FaultKind, HostStatus, SimulatedTag, VirtualPrinter, VirtualPrinterConfig,
+    FaultKind, HostStatus, RfidCounters, SimulatedTag, VirtualPrinter, VirtualPrinterConfig,
     VirtualPrinterHandle, VoidedLabel,
 };
 
@@ -76,6 +76,7 @@ async fn print_three_labels(handle: &VirtualPrinterHandle) -> String {
 #[test]
 fn voided_label_is_send_and_sync() {
     assert_send_sync::<VoidedLabel>();
+    assert_send_sync::<RfidCounters>();
 }
 
 #[test]

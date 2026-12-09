@@ -1,13 +1,13 @@
 //! Live Server-Sent Events (SSE) payloads broadcast by `zetik-edge`.
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 use serde::{Deserialize, Serialize};
 use zetik_spool::{FailoverRecord, PrinterSnapshot, WearAlert};
 
 use crate::match_verify::{MatchVerifyClearedEvent, MatchVerifyLockedEvent};
 use crate::models::is_zero_u32;
-use crate::rfid::RfidTagRecord;
+use crate::rfid::{RfidTagRecord, RfidVoidReason};
 use crate::rfid_reconcile::{RfidDecision, RfidPendingDecision};
 use crate::scale::ScaleWeightSnapshot;
 use crate::station::StationStateSnapshot;
@@ -131,8 +131,8 @@ pub enum EdgeEvent {
         sscc: Option<String>,
         /// One-based write attempt for this serial.
         attempt: u32,
-        /// Void reason: `no_read_back` or `epc_mismatch`.
-        reason: String,
+        /// Why the tag was voided.
+        reason: RfidVoidReason,
         /// EPC the edge asked the printer to write, as uppercase hex.
         intended_epc: String,
         /// EPC the printer read back, when it returned one.
