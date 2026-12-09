@@ -25,6 +25,8 @@ use crate::parser::{LegacyCommand, LegacyStream, SupportLevel, matrix_level};
 
 /// Command whose parameters end with raw bitmap bytes.
 const BITMAP: &str = "BITMAP";
+/// TSPL command that stores a file, raw bytes included, in printer memory.
+const DOWNLOAD: &str = "DOWNLOAD";
 /// Commas before the raw bytes of a `BITMAP` command (`x,y,width,height,mode,`).
 const BITMAP_HEADER_COMMAS: usize = 5;
 /// Digits the raw bytes of a `BITMAP` command are kept as in its parameters.
@@ -68,7 +70,8 @@ pub fn tspl_support_level(name: &str) -> SupportLevel {
 /// rest of the line its parameters, trimmed. Bytes that are not valid UTF-8 are replaced
 /// with U+FFFD. The raw bytes of a `BITMAP` command are read using the size its header
 /// declares, so they are never read as commands; its parameters hold them as upper-case
-/// hexadecimal digits after the header.
+/// hexadecimal digits after the header. The raw bytes of a `DOWNLOAD` command are skipped
+/// the same way and dropped: the command is unsupported and its file is never drawn.
 ///
 /// # Examples
 ///
@@ -103,16 +106,19 @@ pub fn parse_tspl(bytes: &[u8]) -> LegacyStream {
         let start = idx;
         let name_end = name_end(bytes, start);
         let name = String::from_utf8_lossy(&bytes[start..name_end]).to_ascii_uppercase();
-        let (params_end, data_end, next) = if name == BITMAP {
-            bitmap_extent(bytes, name_end)
-        } else {
-            let end = line_end(bytes, name_end);
-            (end, end, end)
+        let (params_end, data_end, next) = match name.as_str() {
+            BITMAP => bitmap_extent(bytes, name_end),
+            DOWNLOAD => download_extent(bytes, name_end),
+            _ => {
+                let end = line_end(bytes, name_end);
+                (end, end, end)
+            }
         };
         let mut params = String::from_utf8_lossy(&bytes[name_end..params_end])
             .trim()
             .to_owned();
-        if params_end < data_end {
+        // A stored file is never drawn by the import, so its bytes are not kept.
+        if name == BITMAP && params_end < data_end {
             // Parameters are text: the raw bytes follow the header as hexadecimal digits.
             params.push(',');
             for byte in &bytes[params_end + 1..data_end] {
@@ -194,6 +200,52 @@ fn bitmap_extent(bytes: &[u8], from: usize) -> (usize, usize, usize) {
     let data_end = width
         .checked_mul(height)
         .and_then(|len| len.checked_add(header_end + 1))
+        .map_or(bytes.len(), |data_end| data_end.min(bytes.len()));
+    (header_end, data_end, line_end(bytes, data_end))
+}
+
+/// Returns `(end of the textual header, end of the raw data, start of the next line)` of a
+/// `DOWNLOAD` command.
+///
+/// The header is `[memory,]"name",size,` with `size` in bytes; the raw data that follows
+/// is `size` bytes long, or shorter when the stream ends first. A header without a size
+/// (a program file sent as text lines) is treated as an ordinary one-line command.
+fn download_extent(bytes: &[u8], from: usize) -> (usize, usize, usize) {
+    let end = line_end(bytes, from);
+    let one_line = (end, end, end);
+    // The size follows the comma after the closing quote of the file name.
+    let mut quotes = bytes[from..end]
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == b'"')
+        .map(|(rel, _)| from + rel);
+    let Some(name_close) = quotes.nth(1) else {
+        return one_line;
+    };
+    let after_name = &bytes[name_close + 1..end];
+    let Some(size_start) = after_name
+        .iter()
+        .position(|b| !matches!(b, b' ' | b'\t'))
+        .filter(|rel| after_name[*rel] == b',')
+        .map(|rel| name_close + 1 + rel + 1)
+    else {
+        return one_line;
+    };
+    let Some(header_end) = bytes[size_start..end]
+        .iter()
+        .position(|b| *b == b',')
+        .map(|rel| size_start + rel)
+    else {
+        return one_line;
+    };
+    let Ok(size) = String::from_utf8_lossy(&bytes[size_start..header_end])
+        .trim()
+        .parse::<usize>()
+    else {
+        return one_line;
+    };
+    let data_end = size
+        .checked_add(header_end + 1)
         .map_or(bytes.len(), |data_end| data_end.min(bytes.len()));
     (header_end, data_end, line_end(bytes, data_end))
 }

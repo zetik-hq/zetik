@@ -41,6 +41,41 @@ fn quoted_text_keeps_its_case_and_inner_spaces() {
 }
 
 #[test]
+fn download_payload_is_skipped_and_the_command_is_unsupported() {
+    // Twelve payload bytes that hold a line feed and the drawing command `BAR`.
+    let mut bytes = b"DOWNLOAD F,\"LOGO.BMP\",12,".to_vec();
+    bytes.extend_from_slice(b"\nBAR 1,1,9,9");
+    bytes.extend_from_slice(b"\r\nCLS\nPRINT 1\n");
+
+    let stream = parse_tspl(&bytes);
+
+    let seen: Vec<(&str, &str, SupportLevel)> = stream
+        .commands
+        .iter()
+        .map(|c| (c.name.as_str(), c.params.as_str(), c.support))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            ("DOWNLOAD", "F,\"LOGO.BMP\",12", SupportLevel::Unsupported),
+            ("CLS", "", SupportLevel::Native),
+            ("PRINT", "1", SupportLevel::Native),
+        ]
+    );
+    assert_eq!(stream.commands[1].offset, 39);
+    assert_eq!(stream.commands[1].line, 3);
+}
+
+#[test]
+fn download_without_a_declared_size_is_one_line() {
+    let stream = parse_tspl(b"DOWNLOAD \"AUTO.BAS\"\nCLS\n");
+
+    let names: Vec<&str> = stream.commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, vec!["DOWNLOAD", "CLS"]);
+    assert_eq!(stream.commands[0].params, "\"AUTO.BAS\"");
+}
+
+#[test]
 fn bitmap_payload_is_skipped_even_when_it_looks_like_commands() {
     // Two rows of three bytes; the payload holds a line feed and the word `CLS`.
     let mut bytes = b"CLS\nBITMAP 8,16,3,2,0,".to_vec();
