@@ -1,6 +1,6 @@
 //! SQLite WAL CRUD and atomic idempotency operations on [`EdgeStore`].
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -2370,6 +2370,44 @@ impl EdgeStore {
                 check_digit: primary_check_digit,
                 valid: true,
             })
+        })
+    }
+
+    /// Returns the unused tail of an SSCC reservation to its lease.
+    ///
+    /// Rewinds the cursor of `lease_id` from `reserved_end` to `first_unused`
+    /// only when no later allocation moved it, so a serial is never handed out
+    /// twice. `reserved_end` is the cursor the reservation left, one past its
+    /// last serial. Returns whether the tail was released.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] when `first_unused > reserved_end`, or
+    /// [`EdgeError::Storage`] on SQLite failures.
+    pub(crate) fn release_sscc_tail(
+        &self,
+        lease_id: &str,
+        first_unused: i64,
+        reserved_end: i64,
+    ) -> Result<bool, EdgeError> {
+        if first_unused > reserved_end {
+            return Err(EdgeError::BadRequest(format!(
+                "SSCC tail start {first_unused} is past the reservation end {reserved_end}"
+            )));
+        }
+        if first_unused == reserved_end {
+            return Ok(false);
+        }
+        let lease_id = lease_id.to_owned();
+        self.run_write(move |conn, _head, _now_ms, _, _, _signing_key| {
+            let released = conn
+                .execute(
+                    "UPDATE serial_leases SET cursor = ?1, status = 'ACTIVE'
+                     WHERE id = ?2 AND cursor = ?3 AND range_start <= ?1",
+                    params![first_unused, lease_id, reserved_end],
+                )
+                .map_err(|err| map_sqlite_err("failed to release SSCC tail", &err))?;
+            Ok(released == 1)
         })
     }
 

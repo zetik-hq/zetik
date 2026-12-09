@@ -136,6 +136,38 @@ pub(crate) struct RfidPrintJob {
     calibration: PrinterRfidCalibration,
 }
 
+/// Serials reserved for an RFID job, one per logical label.
+#[derive(Debug)]
+pub(crate) struct SerialReservation {
+    /// One SSCC per logical label for `sscc_96`, `None` for other schemes.
+    pub(crate) serials: Vec<Option<String>>,
+    /// Lease the SSCCs came from and the serial number of the first one.
+    lease: Option<(String, i64)>,
+}
+
+impl SerialReservation {
+    /// Returns the serials after the first `used` ones to their lease.
+    ///
+    /// The tail goes back only when no other job allocated from the lease
+    /// since, so the next job starts at the first serial no tag carries.
+    /// Returns whether the tail was released.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError`] when the lease update fails.
+    pub(crate) fn release_unused(&self, store: &EdgeStore, used: usize) -> Result<bool, EdgeError> {
+        let Some((lease_id, first_serial)) = &self.lease else {
+            return Ok(false);
+        };
+        let count = |n: usize| {
+            i64::try_from(n).map_err(|_| EdgeError::BadRequest("RFID job too large".to_owned()))
+        };
+        let reserved_end = first_serial + count(self.serials.len())?;
+        let first_unused = first_serial + count(used.min(self.serials.len()))?;
+        store.release_sscc_tail(lease_id, first_unused, reserved_end)
+    }
+}
+
 /// Where the per-label EPCs of an RFID job come from.
 #[derive(Debug)]
 enum EpcSource {
@@ -264,10 +296,10 @@ impl RfidPrintJob {
         store: &EdgeStore,
         edge_node_id: &str,
     ) -> Result<(Vec<LabelUnit>, Vec<RfidLabelPlan>), EdgeError> {
-        let serials = self.allocate_serials(store, edge_node_id)?;
+        let reservation = self.allocate_serials(store, edge_node_id)?;
         let mut labels = Vec::with_capacity(self.items.len());
         let mut plans = Vec::with_capacity(self.items.len());
-        for (sequence, serial) in (0_u64..).zip(serials) {
+        for (sequence, serial) in (0_u64..).zip(reservation.serials.iter().cloned()) {
             let (label, plan) = self.compile_attempt(sequence, sequence, serial)?;
             labels.push(label);
             plans.push(plan);
@@ -293,9 +325,12 @@ impl RfidPrintJob {
         &self,
         store: &EdgeStore,
         edge_node_id: &str,
-    ) -> Result<Vec<Option<String>>, EdgeError> {
+    ) -> Result<SerialReservation, EdgeError> {
         let EpcSource::Sscc { company_prefix } = &self.source else {
-            return Ok(vec![None; self.items.len()]);
+            return Ok(SerialReservation {
+                serials: vec![None; self.items.len()],
+                lease: None,
+            });
         };
         let quantity = u32::try_from(self.items.len())
             .map_err(|_| EdgeError::BadRequest("RFID job exceeds u32::MAX labels".to_owned()))?;
@@ -307,7 +342,14 @@ impl RfidPrintJob {
             },
             edge_node_id,
         )?;
-        Ok(allocation.ssccs.into_iter().map(Some).collect())
+        let first_serial = allocation
+            .serial_reference
+            .as_deref()
+            .and_then(|serial| serial.parse::<i64>().ok());
+        Ok(SerialReservation {
+            lease: allocation.lease_id.zip(first_serial),
+            serials: allocation.ssccs.into_iter().map(Some).collect(),
+        })
     }
 
     /// Compiles one physical label that writes the EPC of logical label `sequence`.
@@ -376,7 +418,7 @@ impl RfidPrintJob {
         epc_hex: &str,
     ) -> Result<LabelUnit, EdgeError> {
         let mut encode_job = RfidEncodeJob::new(epc_hex);
-        encode_job.read_back = self.config.verify_after_write;
+        encode_job.read_back = self.verifies();
         encode_job.max_attempts = self.calibration.max_attempts;
         encode_job.void_length_dots = self.calibration.void_length_dots;
         encode_job.write_power = self.calibration.write_power;
@@ -400,13 +442,17 @@ impl RfidPrintJob {
             payload: compiled.payload,
             height_um: compiled.height_um,
             gap_um: compiled.gap_um,
-            rfid_read_back: self.config.verify_after_write,
+            rfid_read_back: self.verifies(),
         })
     }
 
     /// Whether the printer reads every tag back for verification.
+    ///
+    /// Read-back is mandatory wherever the printer language can report it:
+    /// every ZPL2 tag is verified, whatever `verify_after_write` says. The
+    /// other thermal languages rely on the printer's own retry and VOID.
     pub(crate) fn verifies(&self) -> bool {
-        self.config.verify_after_write
+        self.format == PayloadFormat::Zpl2
     }
 
     /// Applies the calibration of the printer that will encode the job.

@@ -1,11 +1,12 @@
 //! Per-label RFID dispatch with dead-chip voiding and same-serial re-issue.
 //!
-//! With `verify_after_write`, each label goes to the printer on its own so the
+//! On ZPL2, each label goes to the printer on its own so the
 //! edge can check its read-back before it spends the next serial. A tag that
 //! fails verification is voided: the edge appends one `VOID_RFID` ledger row,
 //! broadcasts an `rfid_voided` event, and re-issues the same SSCC on the next
 //! physical label. The serial cursor only advances on a confirmed tag, so a job
-//! keeps a contiguous SSCC range with no gap and no duplicate.
+//! keeps a contiguous SSCC range with no gap and no duplicate. A job that pauses
+//! returns the serials it did not print to their lease.
 //!
 //! After `max_consecutive_voids` dead chips in a row, the printer is faulted
 //! and the job fails over to an RFID-capable backup that resumes at the
@@ -93,11 +94,13 @@ impl RfidDispatchOutcome {
 
 /// Prints an RFID job and returns its confirmed tags and VOID counter.
 ///
-/// Without `verify_after_write`, the labels go out as one burst and every tag
-/// is recorded unverified-by-design. With it, labels go out one at a time.
+/// On ZPL2, labels go out one at a time and every tag is read back. The other
+/// thermal languages cannot report a tag, so their labels go out as one burst
+/// and rely on the printer's own retry and VOID.
 ///
 /// A run of `max_consecutive_voids` dead chips fails the job over to an
-/// RFID-capable backup, or ends it early with `pause_reason` set.
+/// RFID-capable backup, or ends it early with `pause_reason` set and the
+/// unprinted serials returned to their lease.
 ///
 /// # Errors
 ///
@@ -120,7 +123,8 @@ pub(crate) async fn dispatch_rfid_job(
         });
     }
 
-    let serials = job.allocate_serials(ctx.store, ctx.edge_node_id)?;
+    let reservation = job.allocate_serials(ctx.store, ctx.edge_node_id)?;
+    let serials = reservation.serials.iter().cloned();
     ctx.reconciler.baseline(ctx.spooler).await;
     let mut outcome = RfidDispatchOutcome {
         tags: Vec::with_capacity(job.label_count()),
@@ -176,6 +180,9 @@ pub(crate) async fn dispatch_rfid_job(
                     "RFID label {sequence} voided {consecutive_voids} times in a row{serial}; \
                      no RFID-capable backup printer is online"
                 ));
+                // Every tag of the current serial is voided, so it and the
+                // serials after it are on no valid tag.
+                reservation.release_unused(ctx.store, outcome.tags.len())?;
                 return Ok(outcome);
             };
             outcome.rfid_failovers.push(record);
@@ -466,6 +473,7 @@ fn append_required_row(
 }
 
 /// Identifies one physical label in the RFID ledger rows that name it.
+#[derive(Clone, Copy)]
 struct LabelContext<'a> {
     pool_id: &'a str,
     sequence: u64,

@@ -1,6 +1,6 @@
 //! Dead-chip handling: `VOID_RFID` rows, same-serial re-issue and counters (issue #80).
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 #![expect(
     clippy::expect_used,
@@ -29,7 +29,7 @@ const EXPECTED_SSCCS: [&str; 3] = [
     "006141410000000036",
 ];
 
-fn sscc96_label_ir_json() -> Vec<u8> {
+fn sscc96_label_ir_json(verify_after_write: bool) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
         "ir_version": "1.1",
         "id": "0194f1a2-7b3c-7def-8012-3456789abc80",
@@ -63,7 +63,7 @@ fn sscc96_label_ir_json() -> Vec<u8> {
             "scheme": "sscc_96",
             "gs1_company_prefix": "0614141",
             "serial_expr": "sscc",
-            "verify_after_write": true,
+            "verify_after_write": verify_after_write,
             "void_pattern_on_fail": true,
             "filter_value": 2
         }
@@ -122,6 +122,10 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
+    rig_with(true).await
+}
+
+async fn rig_with(verify_after_write: bool) -> Rig {
     let dir = tempdir().expect("tempdir");
     let clock = Arc::new(SystemClock);
     let key = CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &[80_u8; 64]).expect("key");
@@ -180,7 +184,7 @@ async fn rig() -> Rig {
             id: Some("commit-pallet-v1".to_owned()),
             template_id: "tpl-pallet".to_owned(),
             parent_commit_id: None,
-            ir_payload: sscc96_label_ir_json(),
+            ir_payload: sscc96_label_ir_json(verify_after_write),
             author_id: "admin".to_owned(),
             commit_message: "SSCC-96 RFID pallet".to_owned(),
             activate: true,
@@ -374,6 +378,103 @@ async fn weak_write_void_records_the_read_back_epc() {
     rig.store
         .verify_ledger(None)
         .expect("ledger chain verifies");
+
+    handle.shutdown().await;
+}
+
+/// Decodes the SSCC of every tag the printer encoded, in print order.
+async fn encoded_ssccs(printer: &zetik_spool::VirtualPrinterHandle) -> Vec<String> {
+    printer
+        .encoded_tags()
+        .await
+        .iter()
+        .map(|tag| {
+            let epc: zetik_gs1::Epc96 = tag.epc_hex.parse().expect("EPC hex");
+            let Ok(zetik_gs1::DecodedEpc::Sscc96(decoded)) = zetik_gs1::decode_epc96(epc) else {
+                panic!("tag {} is not SSCC-96", tag.epc_hex);
+            };
+            decoded.sscc().clone()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn zpl_reads_back_every_tag_even_when_verify_after_write_is_off() {
+    let rig = rig_with(false).await;
+    rig.printer
+        .schedule_fault_at_label(1, FaultKind::DeadChip)
+        .await;
+    let handle = rig
+        .server
+        .spawn(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .await
+        .expect("spawn");
+
+    let (status, body) = post_json(
+        handle.local_addr(),
+        "/api/v1/print",
+        &rig.auth,
+        "no-verify-1",
+        BODY,
+    )
+    .await;
+    assert_eq!(status, 201, "print response: {body}");
+    let resp: PrintJobResponse = serde_json::from_str(&body).expect("print response JSON");
+
+    // Read-back is mandatory on ZPL2: the dead chip is voided and its serial
+    // goes on the next label, whatever the template's flag says.
+    assert_eq!(resp.total_labels, 3);
+    assert_eq!(resp.void_count, 1);
+    assert_eq!(rig.printer.printed_count().await, 4);
+    assert_eq!(encoded_ssccs(&rig.printer).await, EXPECTED_SSCCS);
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn paused_job_returns_its_unprinted_serials_to_the_pool() {
+    let rig = rig().await;
+    for label in 1..=3 {
+        rig.printer
+            .schedule_fault_at_label(label, FaultKind::DeadChip)
+            .await;
+    }
+    let handle = rig
+        .server
+        .spawn(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .await
+        .expect("spawn");
+
+    let (status, body) = post_json(
+        handle.local_addr(),
+        "/api/v1/print",
+        &rig.auth,
+        "pause-1",
+        BODY,
+    )
+    .await;
+    assert_eq!(status, 409, "print response: {body}");
+    assert_eq!(encoded_ssccs(&rig.printer).await, EXPECTED_SSCCS[..1]);
+
+    // The next job starts at the first serial no tag carries: no SSCC is lost.
+    let (status, body) = post_json(
+        handle.local_addr(),
+        "/api/v1/print",
+        &rig.auth,
+        "pause-2",
+        BODY,
+    )
+    .await;
+    assert_eq!(status, 201, "print response: {body}");
+    assert_eq!(
+        encoded_ssccs(&rig.printer).await,
+        [
+            EXPECTED_SSCCS[0],
+            EXPECTED_SSCCS[1],
+            EXPECTED_SSCCS[2],
+            "006141410000000043",
+        ]
+    );
 
     handle.shutdown().await;
 }
