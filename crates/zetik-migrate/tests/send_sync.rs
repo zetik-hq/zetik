@@ -5,8 +5,8 @@
 use zetik_migrate::{
     BarcodeDetail, DrawnElement, ElementKind, Equivalence, EquivalenceVerdict, Import,
     ImportOptions, ImportReport, IrRender, LabelSide, LayerResult, LayerRule, LegacyCommand,
-    LegacyStream, MigrateError, NativeElement, ReferenceRender, SkipReason, SkippedCommand,
-    SupportLevel, Tolerances,
+    LegacyLanguage, LegacyStream, MigrateError, NativeElement, ReferenceRender, SkipReason,
+    SkippedCommand, SupportLevel, Tolerances,
 };
 
 const fn assert_send_sync<T: Send + Sync>() {}
@@ -27,6 +27,7 @@ fn public_types_are_send_and_sync() {
     assert_send_sync::<ImportOptions>();
     assert_send_sync::<ImportReport>();
     assert_send_sync::<LegacyCommand>();
+    assert_send_sync::<LegacyLanguage>();
     assert_send_sync::<LegacyStream>();
     assert_send_sync::<MigrateError>();
     assert_send_sync::<NativeElement>();
