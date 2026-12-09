@@ -298,8 +298,8 @@ fn run_import(request: &LegacyImportRequest) -> ExitCode {
                 "complete"
             };
             println!(
-                "import {status}: {} native element(s), {} skipped command(s)",
-                outcome.native_elements, outcome.skipped_commands
+                "import {status} ({}): {} native element(s), {} skipped command(s)",
+                outcome.language, outcome.native_elements, outcome.skipped_commands
             );
             println!("ir document: {}", outcome.ir_path.display());
             println!("import report: {}", outcome.report_path.display());
@@ -394,7 +394,7 @@ fn print_help() {
            zetik-edge [serve] [OPTIONS]\n\
            zetik-edge verify-ledger --db <PATH> [--signing-key <PATH>]\n\
            zetik-edge assist <start|status|kill> [ASSIST OPTIONS]\n\
-           zetik-edge import <FILE.zpl> [--dpi <203|300|600>] [--out-ir <PATH>] [--out-report <PATH>]\n\
+           zetik-edge import <FILE.zpl|FILE.tspl|FILE.prn> [--dpi <203|300|600>] [--out-ir <PATH>] [--out-report <PATH>]\n\
          \n\
          SERVE OPTIONS:\n\
            --bind <IP:PORT>                    HTTP/SSE listen address (default: 127.0.0.1:4175)\n\

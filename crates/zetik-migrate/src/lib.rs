@@ -3,8 +3,9 @@
 //! The crate turns legacy printer streams into Zetik IR in three pure stages, each usable
 //! on its own:
 //!
-//! 1. [`parse_zpl`] splits bytes into positioned [`LegacyCommand`]s and tags each with its
-//!    [`SupportLevel`].
+//! 1. [`parse_zpl`] or [`parse_tspl`] splits bytes into positioned [`LegacyCommand`]s and
+//!    tags each with its [`SupportLevel`]. [`detect_language`] tells which parser a stream
+//!    of unknown origin needs.
 //! 2. [`interpret`] draws the commands into a reference raster and lists the drawn
 //!    elements with their kind and bounding box.
 //! 3. [`decompile`] maps the same commands to a native [`zetik_ir::LabelDocument`] and an
@@ -23,7 +24,9 @@ mod decompiler;
 mod error;
 mod field;
 mod interpreter;
+mod language;
 mod parser;
+mod tspl;
 
 #[doc(inline)]
 pub use decompiler::{Import, ImportOptions, ImportReport, NativeElement, decompile};
@@ -34,4 +37,8 @@ pub use field::{ElementKind, SkipReason, SkippedCommand};
 #[doc(inline)]
 pub use interpreter::{BarcodeDetail, DrawnElement, ReferenceRender, interpret};
 #[doc(inline)]
+pub use language::{LegacyLanguage, detect_language, parse_legacy};
+#[doc(inline)]
 pub use parser::{LegacyCommand, LegacyStream, SupportLevel, parse_zpl, support_level};
+#[doc(inline)]
+pub use tspl::{parse_tspl, tspl_support_level};

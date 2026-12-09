@@ -1,0 +1,606 @@
+//! Legacy TSPL: parser and command resolution.
+//!
+//! TSPL is line oriented: one command word per line, followed by comma-separated
+//! parameters, with text in double quotes. The parser never fails and keeps commands
+//! outside the support matrix so they can be reported. Resolution turns the supported
+//! commands into the same resolved elements as ZPL, so the legacy interpreter and the
+//! decompiler are shared by both languages.
+//!
+//! Geometry follows what the Zetik TSPL backend emits: `BAR` and `REVERSE` take a top-left
+//! corner with a width and a height, and `BOX` takes two inclusive corners with a border
+//! drawn inside them.
+
+// Rust guideline compliant 2026-10-09
+
+use zetik_render::{DotRect, ThermalHeadProfile, encode_code128_raw};
+
+use crate::field::{
+    Element, ElementKind, MAX_DOTS, Resolved, Shape, SkipReason, SkippedCommand, in_range,
+    rect_kind, shape_text,
+};
+use crate::language::LegacyLanguage;
+use crate::parser::{LegacyCommand, LegacyStream, SupportLevel};
+
+/// Command whose parameters end with raw bitmap bytes.
+const BITMAP: &str = "BITMAP";
+/// Commas before the raw bytes of a `BITMAP` command (`x,y,width,height,mode,`).
+const BITMAP_HEADER_COMMAS: usize = 5;
+/// Nanometers per millionth of a millimeter, the unit `SIZE` lengths are parsed in.
+const NM_PER_MICRO_MM: i128 = 1;
+/// Tenths of a nanometer per millionth of an inch (one inch is 25.4 mm).
+const TENTH_NM_PER_MICRO_INCH: i128 = 254;
+/// Decimal digits kept after the decimal point of a `SIZE` length.
+const LENGTH_FRACTION_DIGITS: usize = 6;
+/// Largest count of integer digits accepted in a `SIZE` length.
+const LENGTH_INTEGER_DIGITS: usize = 6;
+/// Typographic points per inch, the unit of the scalable font `"0"` size.
+const POINTS_PER_INCH: i64 = 72;
+/// Largest narrow-bar width `BARCODE` accepts, in dots.
+const MAX_MODULE_DOTS: i64 = 10;
+
+/// Returns the support level of an upper-case TSPL command word such as `BAR`.
+///
+/// The native set covers label size and framing (`SIZE`, `REFERENCE`, `DIRECTION`, `CLS`,
+/// `PRINT`), filled bars and outlined boxes (`BAR`, `BOX`), reverse areas (`REVERSE`),
+/// scalable text (`TEXT`) and Code 128 (`BARCODE`). Media and printer settings (`GAP`,
+/// `BLINE`, `OFFSET`, `SPEED`, `DENSITY`, `SET`, `CODEPAGE`, `COUNTRY`) never change the
+/// printed dots of the supported subset and are ignored. Every other word is unsupported.
+#[must_use]
+pub fn tspl_support_level(name: &str) -> SupportLevel {
+    match name {
+        "SIZE" | "REFERENCE" | "DIRECTION" | "CLS" | "PRINT" | "BAR" | "BOX" | "REVERSE"
+        | "TEXT" | "BARCODE" => SupportLevel::Native,
+        "GAP" | "BLINE" | "OFFSET" | "SPEED" | "DENSITY" | "SET" | "CODEPAGE" | "COUNTRY" => {
+            SupportLevel::Ignored
+        }
+        _ => SupportLevel::Unsupported,
+    }
+}
+
+/// Parses legacy TSPL bytes into positioned commands.
+///
+/// Each non-blank line is one command: the leading word is its upper-case name and the
+/// rest of the line its parameters, trimmed. Bytes that are not valid UTF-8 are replaced
+/// with U+FFFD. The raw bytes of a `BITMAP` command are skipped using the size its header
+/// declares, so they are never read as commands.
+///
+/// # Examples
+///
+/// ```
+/// use zetik_migrate::parse_tspl;
+///
+/// let stream = parse_tspl(b"CLS\r\nBAR 5,4,10,6\r\nPRINT 1\r\n");
+/// assert_eq!(stream.commands[1].name, "BAR");
+/// assert_eq!(stream.commands[1].params, "5,4,10,6");
+/// assert_eq!(stream.commands[1].offset, 5);
+/// assert_eq!(stream.commands[1].line, 2);
+/// ```
+#[must_use]
+pub fn parse_tspl(bytes: &[u8]) -> LegacyStream {
+    let mut commands = Vec::new();
+    let mut line = 1_u32;
+    let mut idx = 0_usize;
+
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b'\n' => {
+                line = line.saturating_add(1);
+                idx += 1;
+                continue;
+            }
+            b' ' | b'\t' | b'\r' => {
+                idx += 1;
+                continue;
+            }
+            _ => {}
+        }
+        let start = idx;
+        let name_end = name_end(bytes, start);
+        let name = String::from_utf8_lossy(&bytes[start..name_end]).to_ascii_uppercase();
+        let (params_end, next) = if name == BITMAP {
+            bitmap_extent(bytes, name_end)
+        } else {
+            let end = line_end(bytes, name_end);
+            (end, end)
+        };
+        let params = String::from_utf8_lossy(&bytes[name_end..params_end])
+            .trim()
+            .to_owned();
+        let support = tspl_support_level(&name);
+        commands.push(LegacyCommand {
+            offset: start,
+            line,
+            name,
+            params,
+            support,
+        });
+        // Raw bitmap bytes can hold line feeds; they still count as source lines.
+        for byte in &bytes[start..next] {
+            if *byte == b'\n' {
+                line = line.saturating_add(1);
+            }
+        }
+        idx = next;
+    }
+
+    LegacyStream {
+        language: LegacyLanguage::Tspl,
+        commands,
+    }
+}
+
+/// Returns the exclusive end of the command word that starts at `start`.
+///
+/// A line that does not begin with a letter or a digit is not a TSPL command; its first
+/// blank-delimited token becomes the name so the report can show it.
+fn name_end(bytes: &[u8], start: usize) -> usize {
+    let word = bytes[start..]
+        .iter()
+        .take_while(|b| b.is_ascii_alphanumeric())
+        .count();
+    if word > 0 {
+        return start + word;
+    }
+    let token = bytes[start..]
+        .iter()
+        .take_while(|b| !b.is_ascii_whitespace())
+        .count();
+    start + token
+}
+
+/// Returns the offset of the line feed that ends the line holding `from`, or the stream end.
+fn line_end(bytes: &[u8], from: usize) -> usize {
+    bytes[from..]
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(bytes.len(), |rel| from + rel)
+}
+
+/// Returns `(end of the textual header, start of the next line)` of a `BITMAP` command.
+///
+/// The header is `x,y,width,height,mode,` with `width` in bytes and `height` in rows; the
+/// raw data that follows is `width * height` bytes long. A malformed header is treated as
+/// an ordinary one-line command.
+fn bitmap_extent(bytes: &[u8], from: usize) -> (usize, usize) {
+    let end = line_end(bytes, from);
+    let mut commas = bytes[from..end]
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == b',')
+        .map(|(rel, _)| from + rel);
+    let Some(header_end) = commas.nth(BITMAP_HEADER_COMMAS - 1) else {
+        return (end, end);
+    };
+    let header = String::from_utf8_lossy(&bytes[from..header_end]);
+    let mut fields = header.split(',').map(|field| field.trim().parse::<usize>());
+    let (Some(Ok(width)), Some(Ok(height))) = (fields.nth(2), fields.next()) else {
+        return (end, end);
+    };
+    let data_end = width
+        .checked_mul(height)
+        .and_then(|len| len.checked_add(header_end + 1))
+        .map_or(bytes.len(), |data_end| data_end.min(bytes.len()));
+    (header_end, line_end(bytes, data_end))
+}
+
+/// One parameter of a TSPL command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Arg {
+    /// Unquoted parameter, trimmed.
+    Bare(String),
+    /// Double-quoted parameter without its quotes, escapes resolved.
+    Quoted(String),
+}
+
+impl Arg {
+    fn int(&self) -> Option<i64> {
+        match self {
+            Self::Bare(text) => text.parse().ok(),
+            Self::Quoted(_) => None,
+        }
+    }
+
+    fn quoted(&self) -> Option<&str> {
+        match self {
+            Self::Quoted(text) => Some(text),
+            Self::Bare(_) => None,
+        }
+    }
+}
+
+/// Splits command parameters on commas, keeping quoted strings whole.
+///
+/// Inside quotes, `\["]` stands for a double quote. Returns `None` when a quote is not
+/// closed or is followed by anything but a comma.
+fn split_args(params: &str) -> Option<Vec<Arg>> {
+    const ESCAPED_QUOTE: &str = "\\[\"]";
+    let mut args = Vec::new();
+    let mut rest = params.trim_start();
+    if rest.is_empty() {
+        return Some(args);
+    }
+    loop {
+        if let Some(mut quoted) = rest.strip_prefix('"') {
+            let mut text = String::new();
+            loop {
+                if let Some(after) = quoted.strip_prefix(ESCAPED_QUOTE) {
+                    text.push('"');
+                    quoted = after;
+                } else if let Some(after) = quoted.strip_prefix('"') {
+                    quoted = after;
+                    break;
+                } else {
+                    let ch = quoted.chars().next()?;
+                    text.push(ch);
+                    quoted = &quoted[ch.len_utf8()..];
+                }
+            }
+            args.push(Arg::Quoted(text));
+            rest = quoted.trim_start();
+            if rest.is_empty() {
+                return Some(args);
+            }
+            rest = rest.strip_prefix(',')?.trim_start();
+        } else {
+            let (bare, after) = match rest.split_once(',') {
+                Some((bare, after)) => (bare, Some(after)),
+                None => (rest, None),
+            };
+            args.push(Arg::Bare(bare.trim().to_owned()));
+            match after {
+                Some(after) => rest = after.trim_start(),
+                None => return Some(args),
+            }
+        }
+    }
+}
+
+/// Reads every parameter as an integer; `None` when one is quoted or malformed.
+fn ints(args: &[Arg]) -> Option<Vec<i64>> {
+    args.iter().map(Arg::int).collect()
+}
+
+/// Parses an unsigned decimal such as `101.6` into millionths of its unit.
+fn decimal_micro(text: &str) -> Option<i128> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let all_digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if (whole.is_empty() && fraction.is_empty())
+        || whole.len() > LENGTH_INTEGER_DIGITS
+        || fraction.len() > LENGTH_FRACTION_DIGITS
+        || !all_digits(whole)
+        || !all_digits(fraction)
+    {
+        return None;
+    }
+    let padded = format!("{whole}{fraction:0<LENGTH_FRACTION_DIGITS$}");
+    padded.parse().ok()
+}
+
+/// Converts a `SIZE` length to dots: `mm` and `dot` suffixes, inches without a suffix.
+///
+/// Physical lengths are rounded to the nearest dot at the dot pitch of `profile`.
+fn length_dots(text: &str, profile: ThermalHeadProfile) -> Option<i64> {
+    let lower = text.trim().to_ascii_lowercase();
+    let pitch = i128::from(profile.dot_pitch_nm());
+    let round_div = |num: i128, den: i128| (2 * num + den).div_euclid(2 * den);
+    let dots = if let Some(value) = lower.strip_suffix("mm") {
+        round_div(decimal_micro(value.trim_end())? * NM_PER_MICRO_MM, pitch)
+    } else if let Some(value) = lower.strip_suffix("dot") {
+        let micro = decimal_micro(value.trim_end())?;
+        let per_unit = 10_i128.pow(u32::try_from(LENGTH_FRACTION_DIGITS).ok()?);
+        if micro % per_unit != 0 {
+            return None;
+        }
+        micro / per_unit
+    } else {
+        round_div(decimal_micro(&lower)? * TENTH_NM_PER_MICRO_INCH, 10 * pitch)
+    };
+    i64::try_from(dots).ok().filter(|dots| *dots > 0)
+}
+
+/// Converts a font size in typographic points to the nearest dot count.
+fn points_to_dots(points: i64, profile: ThermalHeadProfile) -> i64 {
+    let dpi = i64::from(profile.dpi());
+    (2 * points * dpi + POINTS_PER_INCH).div_euclid(2 * POINTS_PER_INCH)
+}
+
+struct Resolver {
+    profile: ThermalHeadProfile,
+    width_dots: Option<i64>,
+    height_dots: Option<i64>,
+    reference: (i64, i64),
+    elements: Vec<Element>,
+    skipped: Vec<SkippedCommand>,
+}
+
+/// Resolves a parsed TSPL stream into drawable elements and skipped commands.
+///
+/// Only the first label (up to the first `PRINT`) is resolved; later commands are
+/// reported as [`SkipReason::OutsideFormat`]. `CLS` clears the image buffer, so elements
+/// drawn before it are not part of the label.
+pub(crate) fn resolve_tspl(stream: &LegacyStream, profile: ThermalHeadProfile) -> Resolved {
+    let mut resolver = Resolver {
+        profile,
+        width_dots: None,
+        height_dots: None,
+        reference: (0, 0),
+        elements: Vec::new(),
+        skipped: Vec::new(),
+    };
+    let mut ended = false;
+    for cmd in &stream.commands {
+        match cmd.support {
+            SupportLevel::Ignored => {}
+            _ if ended => resolver.skip(
+                cmd,
+                SkipReason::OutsideFormat,
+                "after the first printed label",
+            ),
+            SupportLevel::Unsupported => resolver.skip(
+                cmd,
+                SkipReason::UnknownCommand,
+                "outside the support matrix",
+            ),
+            SupportLevel::Native => {
+                if cmd.name == "PRINT" {
+                    ended = true;
+                } else {
+                    resolver.apply(cmd);
+                }
+            }
+        }
+    }
+    Resolved {
+        width_dots: resolver.width_dots,
+        height_dots: resolver.height_dots,
+        elements: resolver.elements,
+        skipped: resolver.skipped,
+    }
+}
+
+impl Resolver {
+    fn skip(&mut self, cmd: &LegacyCommand, reason: SkipReason, detail: &str) {
+        self.skipped.push(SkippedCommand::new(cmd, reason, detail));
+    }
+
+    fn reject(&mut self, cmd: &LegacyCommand, detail: &str) {
+        self.skip(cmd, SkipReason::UnsupportedParameters, detail);
+    }
+
+    fn apply(&mut self, cmd: &LegacyCommand) {
+        let Some(args) = split_args(&cmd.params) else {
+            self.reject(cmd, "malformed quoted parameter");
+            return;
+        };
+        let outcome = match cmd.name.as_str() {
+            "SIZE" => self.apply_size(&args),
+            "REFERENCE" => self.apply_reference(&args),
+            "DIRECTION" => apply_direction(&args),
+            "CLS" => {
+                self.elements.clear();
+                Ok(())
+            }
+            "BAR" => self.apply_filled(cmd, &args, false),
+            "REVERSE" => self.apply_filled(cmd, &args, true),
+            "BOX" => self.apply_box(cmd, &args),
+            "TEXT" => self.apply_text(cmd, &args),
+            "BARCODE" => self.apply_barcode(cmd, &args),
+            _ => Ok(()),
+        };
+        if let Err(detail) = outcome {
+            self.reject(cmd, detail);
+        }
+    }
+
+    fn apply_size(&mut self, args: &[Arg]) -> Result<(), &'static str> {
+        const INVALID: &str = "invalid label size";
+        let length = |arg: &Arg| match arg {
+            Arg::Bare(text) => length_dots(text, self.profile).ok_or(INVALID),
+            Arg::Quoted(_) => Err(INVALID),
+        };
+        match args {
+            [width] => self.width_dots = Some(length(width)?),
+            [width, height] => {
+                let (width, height) = (length(width)?, length(height)?);
+                self.width_dots = Some(width);
+                self.height_dots = Some(height);
+            }
+            _ => return Err(INVALID),
+        }
+        Ok(())
+    }
+
+    fn apply_reference(&mut self, args: &[Arg]) -> Result<(), &'static str> {
+        match ints(args).as_deref() {
+            Some(&[x, y]) if in_range(x, y) => {
+                self.reference = (x, y);
+                Ok(())
+            }
+            _ => Err("invalid reference point"),
+        }
+    }
+
+    /// Moves a command position by the reference point and checks it stays in range.
+    fn origin(&self, x: i64, y: i64) -> Result<(i64, i64), &'static str> {
+        let moved = x
+            .checked_add(self.reference.0)
+            .zip(y.checked_add(self.reference.1));
+        moved
+            .filter(|(x, y)| in_range(*x, *y))
+            .ok_or("position out of range")
+    }
+
+    fn push_rect(
+        &mut self,
+        cmd: &LegacyCommand,
+        rect: DotRect,
+        thickness: i64,
+        reverse: bool,
+    ) -> Result<(), &'static str> {
+        if !(1..=MAX_DOTS).contains(&rect.width) || !(1..=MAX_DOTS).contains(&rect.height) {
+            return Err("dimensions out of range");
+        }
+        if thickness < 1 {
+            return Err("line thickness out of range");
+        }
+        self.elements.push(Element {
+            kind: rect_kind(rect.width, rect.height, thickness, reverse),
+            reverse,
+            offset: cmd.offset,
+            line: cmd.line,
+            shape: Shape::Rect { rect, thickness },
+        });
+        Ok(())
+    }
+
+    /// `BAR x,y,width,height` and `REVERSE x,y,width,height`.
+    fn apply_filled(
+        &mut self,
+        cmd: &LegacyCommand,
+        args: &[Arg],
+        reverse: bool,
+    ) -> Result<(), &'static str> {
+        let Some(&[x, y, width, height]) = ints(args).as_deref() else {
+            return Err("expected x,y,width,height");
+        };
+        let (x, y) = self.origin(x, y)?;
+        let thickness = width.min(height);
+        self.push_rect(cmd, DotRect::new(x, y, width, height), thickness, reverse)
+    }
+
+    /// `BOX x,y,x_end,y_end,thickness[,radius]` with both corners inside the box.
+    fn apply_box(&mut self, cmd: &LegacyCommand, args: &[Arg]) -> Result<(), &'static str> {
+        let (x, y, x_end, y_end, thickness) = match ints(args).as_deref() {
+            Some(&[x, y, x_end, y_end, thickness] | &[x, y, x_end, y_end, thickness, 0]) => {
+                (x, y, x_end, y_end, thickness)
+            }
+            Some(&[_, _, _, _, _, _]) => return Err("rounded corners are not supported"),
+            _ => return Err("expected x,y,x_end,y_end,thickness"),
+        };
+        let (left, top) = self.origin(x, y)?;
+        let (right, bottom) = self.origin(x_end, y_end)?;
+        let rect = DotRect::new(left, top, right - left + 1, bottom - top + 1);
+        self.push_rect(cmd, rect, thickness, false)
+    }
+
+    /// `TEXT x,y,"font",rotation,x_size,y_size,[alignment,]"content"`.
+    fn apply_text(&mut self, cmd: &LegacyCommand, args: &[Arg]) -> Result<(), &'static str> {
+        const SHAPE: &str = "expected x,y,\"font\",rotation,x,y,\"content\"";
+        let (head, alignment, content) = match args {
+            [head @ .., content] if head.len() == 6 => (head, None, content),
+            [head @ .., alignment, content] if head.len() == 6 => (head, Some(alignment), content),
+            _ => return Err(SHAPE),
+        };
+        let (Some(x), Some(y), Some(font), Some(rotation), Some(x_size), Some(y_size)) = (
+            head[0].int(),
+            head[1].int(),
+            head[2].quoted(),
+            head[3].int(),
+            head[4].int(),
+            head[5].int(),
+        ) else {
+            return Err(SHAPE);
+        };
+        let text = content.quoted().ok_or(SHAPE)?;
+        // Alignment 0 (default) and 1 (left) both anchor the text at its left edge.
+        if alignment.is_some_and(|arg| !matches!(arg.int(), Some(0 | 1))) {
+            return Err("only left-aligned text is supported");
+        }
+        if font != "0" || rotation != 0 || x_size != y_size {
+            return Err("only upright scalable font \"0\" with equal sizes is supported");
+        }
+        let height = points_to_dots(y_size, self.profile);
+        if y_size < 1 || !(1..=MAX_DOTS).contains(&height) {
+            return Err("font size out of range");
+        }
+        let (x, y) = self.origin(x, y)?;
+        if text.is_empty() {
+            return Ok(());
+        }
+        let (glyphs, advance_dots) = shape_text(text, height, self.profile)
+            .ok_or("the text holds a character the substitute font cannot draw")?;
+        self.elements.push(Element {
+            kind: ElementKind::Text,
+            reverse: false,
+            offset: cmd.offset,
+            line: cmd.line,
+            shape: Shape::Text {
+                x,
+                y,
+                height_dots: height,
+                advance_dots,
+                text: text.to_owned(),
+                glyphs,
+            },
+        });
+        Ok(())
+    }
+
+    /// `BARCODE x,y,"type",height,readable,rotation,narrow,wide,[alignment,]"content"`.
+    fn apply_barcode(&mut self, cmd: &LegacyCommand, args: &[Arg]) -> Result<(), &'static str> {
+        const SHAPE: &str =
+            "expected x,y,\"type\",height,readable,rotation,narrow,wide,\"content\"";
+        let (head, alignment, content) = match args {
+            [head @ .., content] if head.len() == 8 => (head, None, content),
+            [head @ .., alignment, content] if head.len() == 8 => (head, Some(alignment), content),
+            _ => return Err(SHAPE),
+        };
+        let symbology = head[2].quoted().ok_or(SHAPE)?;
+        let numbers: Option<Vec<i64>> = head
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| *idx != 2)
+            .map(|(_, arg)| arg.int())
+            .collect();
+        let Some(&[x, y, height, readable, rotation, narrow, _wide]) = numbers.as_deref() else {
+            return Err(SHAPE);
+        };
+        let data = content.quoted().ok_or(SHAPE)?;
+        if alignment.is_some_and(|arg| !matches!(arg.int(), Some(0 | 1))) {
+            return Err("only left-aligned barcodes are supported");
+        }
+        // Type "128" packs subsets A, B and C automatically, like the Zetik encoder.
+        if symbology != "128" {
+            return Err("only Code 128 with automatic subsets (\"128\") is supported");
+        }
+        if readable != 0 {
+            return Err("the human-readable line is not supported");
+        }
+        if rotation != 0 {
+            return Err("rotated barcodes are not supported");
+        }
+        if !(1..=MAX_MODULE_DOTS).contains(&narrow) || !(1..=MAX_DOTS).contains(&height) {
+            return Err("barcode dimensions out of range");
+        }
+        let (x, y) = self.origin(x, y)?;
+        if data.is_empty() || !data.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+            return Err("barcode data must be printable ASCII");
+        }
+        let symbol =
+            encode_code128_raw("legacy", data).map_err(|_| "barcode data cannot be encoded")?;
+        self.elements.push(Element {
+            kind: ElementKind::Barcode,
+            reverse: false,
+            offset: cmd.offset,
+            line: cmd.line,
+            shape: Shape::Barcode {
+                x,
+                y,
+                module_dots: narrow,
+                height_dots: height,
+                data: data.to_owned(),
+                modules: symbol.modules,
+            },
+        });
+        Ok(())
+    }
+}
+
+/// `DIRECTION n[,m]`: the feed direction does not change the label image, mirroring does.
+fn apply_direction(args: &[Arg]) -> Result<(), &'static str> {
+    match ints(args).as_deref() {
+        Some(&[0 | 1] | &[0 | 1, 0]) => Ok(()),
+        Some(&[0 | 1, 1]) => Err("mirrored printing is not supported"),
+        _ => Err("invalid print direction"),
+    }
+}

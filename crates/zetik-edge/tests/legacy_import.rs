@@ -1,4 +1,4 @@
-//! Legacy label import: `.zpl` file in, IR document and import report out.
+//! Legacy label import: `.zpl`, `.tspl` or `.prn` file in, IR document and import report out.
 //!
 //! All public types of the import module are also checked for `Send + Sync`.
 
@@ -170,4 +170,110 @@ fn cli_import_rejects_an_unknown_print_density() {
 
     assert_eq!(output.status.code(), Some(2));
     assert!(!dir.path().join("carton.ir.json").exists());
+}
+
+const TSPL_BAR_AND_UNKNOWN: &str =
+    "SIZE 50 mm,30 mm\r\nCLS\r\nBAR 5,4,10,6\r\nQRCODE 10,10,M,4,A,0,\"demo\"\r\nPRINT 1\r\n";
+
+#[test]
+fn tspl_file_is_imported_into_an_ir_document_and_a_report() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("carton.tspl");
+    fs::write(&input, TSPL_BAR_AND_UNKNOWN).expect("write input");
+
+    let outcome = import_legacy_file(&LegacyImportRequest::new(&input)).expect("import succeeds");
+
+    assert_eq!(outcome.language.to_string(), "TSPL");
+    assert!(outcome.incomplete);
+    assert_eq!(outcome.native_elements, 1);
+    let ir = read_json(&outcome.ir_path);
+    assert_eq!(ir["canvas"]["width_um"], 50_000);
+    assert_eq!(ir["canvas"]["height_um"], 30_000);
+    assert_eq!(ir["layers"].as_array().map(Vec::len), Some(1));
+    let report = read_json(&outcome.report_path);
+    assert_eq!(report["skipped_commands"][0]["name"], "QRCODE");
+    assert_eq!(report["skipped_commands"][0]["reason"], "unknown_command");
+    assert_eq!(report["skipped_commands"][0]["line"], 4);
+}
+
+#[test]
+fn prn_file_is_read_as_the_language_its_content_shows() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let zpl = dir.path().join("zebra.prn");
+    let tspl = dir.path().join("tsc.PRN");
+    fs::write(&zpl, BOX_AND_UNKNOWN).expect("write input");
+    fs::write(&tspl, TSPL_BAR_AND_UNKNOWN).expect("write input");
+
+    let from_zpl = import_legacy_file(&LegacyImportRequest::new(&zpl)).expect("import succeeds");
+    let from_tspl = import_legacy_file(&LegacyImportRequest::new(&tspl)).expect("import succeeds");
+
+    assert_eq!(from_zpl.language.to_string(), "ZPL II");
+    assert_eq!(from_tspl.language.to_string(), "TSPL");
+    assert_eq!(
+        read_json(&from_zpl.report_path)["skipped_commands"][0]["name"],
+        "^XX"
+    );
+    assert_eq!(
+        read_json(&from_tspl.report_path)["skipped_commands"][0]["name"],
+        "QRCODE"
+    );
+}
+
+#[test]
+fn prn_file_in_no_known_language_is_refused_and_writes_nothing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("mystery.prn");
+    fs::write(&input, b"\x1b@\x1bE some other printer language\n").expect("write input");
+
+    let err = import_legacy_file(&LegacyImportRequest::new(&input)).expect_err("refused");
+
+    assert!(matches!(err, EdgeError::BadRequest(_)), "{err:?}");
+    let message = err.to_string();
+    assert!(message.contains("mystery.prn"), "{message}");
+    assert!(
+        message.contains("ZPL II") && message.contains("TSPL"),
+        "{message}"
+    );
+    assert!(!dir.path().join("mystery.ir.json").exists());
+    assert!(!dir.path().join("mystery.report.json").exists());
+}
+
+#[test]
+fn cli_import_reads_a_prn_capture_and_names_its_language() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("capture.prn");
+    fs::write(&input, TSPL_BAR_AND_UNKNOWN).expect("write input");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_zetik-edge"))
+        .arg("import")
+        .arg(&input)
+        .output()
+        .expect("binary runs");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("TSPL"), "{stdout}");
+    assert!(dir.path().join("capture.ir.json").exists());
+    assert!(dir.path().join("capture.report.json").exists());
+}
+
+#[test]
+fn cli_import_refuses_an_undetectable_prn_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("mystery.prn");
+    fs::write(&input, "not a label\n").expect("write input");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_zetik-edge"))
+        .arg("import")
+        .arg(&input)
+        .output()
+        .expect("binary runs");
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("cannot tell the label language"),
+        "{stderr}"
+    );
+    assert!(!dir.path().join("mystery.ir.json").exists());
 }
