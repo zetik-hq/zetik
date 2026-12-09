@@ -1236,7 +1236,8 @@ fn build_spooler_for_pool(
         printers.push(
             PrinterConfig::tcp(&ep.id, &ep.name, ep.role, addr)
                 .with_head_limit_mm(head_limit_mm)
-                .with_wear_thresholds(WearThresholds::DEFAULT),
+                .with_wear_thresholds(WearThresholds::DEFAULT)
+                .with_rfid_capable(ep.rfid.rfid_capable),
         );
     }
     let spooler_cfg = SpoolerConfig::new(&pool.id)
@@ -2221,6 +2222,8 @@ async fn update_printer_rfid_handler(
             .inner
             .store
             .update_printer_rfid_calibration(&pool_id, &printer_id, calibration)?;
+    // `rfid_capable` drives RFID routing and failover targets in the spooler.
+    server.rebuild_pool_spooler(&pool_id).await?;
     Ok(Json(record))
 }
 
@@ -2958,11 +2961,9 @@ async fn dispatch_job_labels(
     labels: JobLabels,
 ) -> Result<RfidDispatchOutcome, EdgeError> {
     match labels {
-        JobLabels::Ready(labels) => Ok(RfidDispatchOutcome {
-            report: spooler.dispatch_burst(&labels).await?,
-            tags: Vec::new(),
-            void_count: 0,
-        }),
+        JobLabels::Ready(labels) => Ok(RfidDispatchOutcome::plain(
+            spooler.dispatch_burst(&labels).await?,
+        )),
         JobLabels::Rfid(rfid_job) => {
             let edge_node_id = resolve_node_id(server);
             let ctx = RfidDispatchContext {
@@ -3047,10 +3048,17 @@ async fn dispatch_reserved_print_with_source(
         }
     };
     let RfidDispatchOutcome {
-        report,
+        mut report,
         tags: rfid_tags,
         void_count,
+        rfid_failovers,
+        pause_reason,
     } = dispatched;
+    if let Some(reason) = pause_reason {
+        // No RFID backup left: keep the job resumable instead of failing it.
+        let _ = server.inner.store.pause_print_job(&job.id, &reason);
+        return Err(EdgeError::Conflict(reason));
+    }
 
     let ledger_ref = record_burst_ledger_and_telemetry(
         server,
@@ -3067,6 +3075,8 @@ async fn dispatch_reserved_print_with_source(
         reprint,
     )
     .await?;
+    // RFID failovers were sealed in the ledger as they happened; only report them.
+    report.failovers.extend(rfid_failovers);
 
     Ok((
         StatusCode::CREATED,

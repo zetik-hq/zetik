@@ -379,7 +379,7 @@ async fn weak_write_void_records_the_read_back_epc() {
 }
 
 #[tokio::test]
-async fn three_consecutive_voids_fail_the_job_on_the_same_serial() {
+async fn three_consecutive_voids_pause_the_job_without_an_rfid_backup() {
     let rig = rig().await;
     rig.printer.inject_fault(FaultKind::DeadChip).await;
     let handle = rig
@@ -413,6 +413,17 @@ async fn three_consecutive_voids_fail_the_job_on_the_same_serial() {
             Some(&CborValue::Unsigned(attempt))
         );
     }
+    let job_id = entries
+        .iter()
+        .find(|e| e.event_type == VOID_RFID_EVENT_TYPE)
+        .and_then(|e| e.job_id.clone())
+        .expect("void row carries the job id");
+    let job = rig
+        .store
+        .get_print_job(&job_id)
+        .expect("read job")
+        .expect("job exists");
+    assert_eq!(job.status, "PAUSED");
     rig.store
         .verify_ledger(None)
         .expect("ledger chain verifies");

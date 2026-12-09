@@ -6,6 +6,11 @@
 //! broadcasts an `rfid_voided` event, and re-issues the same SSCC on the next
 //! physical label. The serial cursor only advances on a verified tag, so a job
 //! keeps a contiguous SSCC range with no gap and no duplicate.
+//!
+//! After `max_consecutive_voids` dead chips in a row, the printer is faulted
+//! and the job fails over to an RFID-capable backup that resumes at the
+//! serial cursor. With no such backup online, the job pauses instead: no
+//! label of an RFID job ever goes to a printer without an encoder.
 
 // Rust guideline compliant 2026-12-08
 
@@ -13,7 +18,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use tokio::sync::broadcast;
-use zetik_spool::{BurstReport, LabelUnit, PrinterPoolSpooler};
+use zetik_spool::{BurstReport, FailoverRecord, LabelUnit, PrinterPoolSpooler, SpoolError};
 
 use crate::auth::generate_id;
 use crate::cbor::CborValue;
@@ -26,8 +31,14 @@ use crate::rfid::{
 };
 use crate::store::EdgeStore;
 
-/// Actor recorded on `VOID_RFID` ledger rows.
+/// Actor recorded on `VOID_RFID` and RFID `FAILOVER_TRIGGERED` ledger rows.
 const VOID_ACTOR_ID: &str = "system:zetik-edge";
+
+/// Ledger event type sealed when a job moves to another printer.
+const FAILOVER_TRIGGERED_EVENT_TYPE: &str = "FAILOVER_TRIGGERED";
+
+/// Failover reason recorded after `max_consecutive_voids` dead chips in a row.
+const RFID_FAILOVER_REASON: &str = "rfid_consecutive_voids";
 
 /// Where an RFID job runs and reports.
 pub(crate) struct RfidDispatchContext<'a> {
@@ -39,7 +50,7 @@ pub(crate) struct RfidDispatchContext<'a> {
     pub(crate) edge_node_id: &'a str,
 }
 
-/// Result of a completed RFID job.
+/// Result of an RFID job that completed or paused.
 #[derive(Debug)]
 pub(crate) struct RfidDispatchOutcome {
     /// Aggregate of every physical label fed, voided ones included.
@@ -48,6 +59,23 @@ pub(crate) struct RfidDispatchOutcome {
     pub(crate) tags: Vec<RfidTagRecord>,
     /// Labels voided by failed read-after-write.
     pub(crate) void_count: u32,
+    /// Failovers to an RFID-capable backup, already sealed in the ledger.
+    pub(crate) rfid_failovers: Vec<FailoverRecord>,
+    /// Why the job paused before its last label, when no RFID backup was left.
+    pub(crate) pause_reason: Option<String>,
+}
+
+impl RfidDispatchOutcome {
+    /// Wraps a plain burst that carries no RFID tag.
+    pub(crate) const fn plain(report: BurstReport) -> Self {
+        Self {
+            report,
+            tags: Vec::new(),
+            void_count: 0,
+            rfid_failovers: Vec::new(),
+            pause_reason: None,
+        }
+    }
 }
 
 /// Prints an RFID job and returns its verified tags and VOID counter.
@@ -55,10 +83,12 @@ pub(crate) struct RfidDispatchOutcome {
 /// Without `verify_after_write`, the labels go out as one burst and every tag
 /// is recorded unverified-by-design. With it, labels go out one at a time.
 ///
+/// A run of `max_consecutive_voids` dead chips fails the job over to an
+/// RFID-capable backup, or ends it early with `pause_reason` set.
+///
 /// # Errors
 ///
-/// Returns [`EdgeError::Spool`] on a printer failure, [`EdgeError::Conflict`]
-/// after the printer's `max_consecutive_voids` voided tags on one serial, or another
+/// Returns [`EdgeError::Spool`] on a printer failure, or another
 /// [`EdgeError`] when allocation, compilation or a ledger write fails.
 pub(crate) async fn dispatch_rfid_job(
     ctx: &RfidDispatchContext<'_>,
@@ -70,17 +100,19 @@ pub(crate) async fn dispatch_rfid_job(
         let tags = require_all_verified(verify_read_backs(&plans, &report.rfid_read_backs, false))
             .map_err(EdgeError::Conflict)?;
         return Ok(RfidDispatchOutcome {
-            report,
             tags,
-            void_count: 0,
+            ..RfidDispatchOutcome::plain(report)
         });
     }
 
     let serials = job.allocate_serials(ctx.store, ctx.edge_node_id)?;
-    let mut report = empty_report(ctx.pool_id);
-    let mut tags = Vec::with_capacity(job.label_count());
-    let mut void_count = 0_u32;
+    let mut outcome = RfidDispatchOutcome {
+        tags: Vec::with_capacity(job.label_count()),
+        ..RfidDispatchOutcome::plain(empty_report(ctx.pool_id))
+    };
     let mut physical_sequence = 0_u64;
+    // Voided tags since the last verified tag or failover, across serials.
+    let mut consecutive_voids = 0_u32;
     for (sequence, sscc) in (0_u64..).zip(serials) {
         let mut attempt = 0_u32;
         loop {
@@ -92,12 +124,13 @@ pub(crate) async fn dispatch_rfid_job(
                 .await?;
             let read_back = burst.rfid_read_backs.get(&physical_sequence).cloned();
             let printer_id = burst.printed_by_printer.keys().next().cloned();
-            merge_report(&mut report, burst);
+            merge_report(&mut outcome.report, burst);
             physical_sequence += 1;
 
             match verify_tag(&plan, read_back.as_ref(), attempt) {
                 RfidTagOutcome::Verified(record) => {
-                    tags.push(record);
+                    outcome.tags.push(record);
+                    consecutive_voids = 0;
                     break;
                 }
                 RfidTagOutcome::Unverified {
@@ -105,33 +138,132 @@ pub(crate) async fn dispatch_rfid_job(
                     read_back_epc_hex,
                     ..
                 } => {
-                    void_count += 1;
+                    outcome.void_count += 1;
+                    consecutive_voids += 1;
                     let void = VoidedAttempt {
                         plan: &plan,
                         attempt,
                         intended_epc_hex,
                         read_back_epc_hex,
-                        printer_id,
-                        void_count,
+                        printer_id: printer_id.clone(),
+                        void_count: outcome.void_count,
                     };
                     record_void(ctx, &label, void)?;
-                    if attempt >= job.max_consecutive_voids() {
+                    if consecutive_voids < job.max_consecutive_voids() {
+                        continue;
+                    }
+                    let streak = VoidStreak {
+                        plan: &plan,
+                        printer_id,
+                        consecutive_voids,
+                    };
+                    let Some(record) = fail_over_rfid(ctx, streak).await? else {
                         let serial = sscc
                             .as_deref()
                             .map_or_else(String::new, |sscc| format!(" on SSCC {sscc}"));
-                        return Err(EdgeError::Conflict(format!(
-                            "RFID label {sequence} voided {attempt} times in a row{serial}"
-                        )));
-                    }
+                        outcome.pause_reason = Some(format!(
+                            "RFID label {sequence} voided {consecutive_voids} times in a row{serial}; \
+                             no RFID-capable backup printer is online"
+                        ));
+                        return Ok(outcome);
+                    };
+                    outcome.rfid_failovers.push(record);
+                    consecutive_voids = 0;
                 }
             }
         }
     }
-    Ok(RfidDispatchOutcome {
-        report,
-        tags,
-        void_count,
-    })
+    Ok(outcome)
+}
+
+/// A run of dead chips that reached the printer's `max_consecutive_voids`.
+struct VoidStreak<'a> {
+    plan: &'a RfidLabelPlan,
+    printer_id: Option<String>,
+    consecutive_voids: u32,
+}
+
+/// Moves the job to an RFID-capable backup, or pauses it when none is online.
+///
+/// On failover, appends one `FAILOVER_TRIGGERED` row naming the source,
+/// the target and the logical cursor, then broadcasts `rfid_failover`.
+/// Without a backup, broadcasts `rfid_paused` and returns `None`.
+async fn fail_over_rfid(
+    ctx: &RfidDispatchContext<'_>,
+    streak: VoidStreak<'_>,
+) -> Result<Option<FailoverRecord>, EdgeError> {
+    let sequence = streak.plan.sequence();
+    let sscc = streak.plan.sscc().map(str::to_owned);
+    let failover = match &streak.printer_id {
+        Some(printer_id) => {
+            ctx.spooler
+                .trigger_rfid_failover(printer_id, RFID_FAILOVER_REASON, sequence)
+                .await
+        }
+        None => Err(SpoolError::PoolExhausted {
+            pool_id: ctx.pool_id.to_owned(),
+        }),
+    };
+    let record = match failover {
+        Ok(record) => record,
+        Err(SpoolError::PoolExhausted { .. }) => {
+            let _ = ctx.events.send(EdgeEvent::RfidPaused {
+                job_id: ctx.job_id.to_owned(),
+                pool_id: ctx.pool_id.to_owned(),
+                printer_id: streak.printer_id,
+                sequence,
+                sscc,
+                consecutive_voids: streak.consecutive_voids,
+            });
+            return Ok(None);
+        }
+        Err(err) => return Err(err.into()),
+    };
+
+    let mut payload = BTreeMap::new();
+    payload.insert(
+        "pool_id".to_owned(),
+        CborValue::Text(ctx.pool_id.to_owned()),
+    );
+    payload.insert(
+        "from_printer_id".to_owned(),
+        CborValue::Text(record.from_printer_id.clone()),
+    );
+    payload.insert(
+        "to_printer_id".to_owned(),
+        CborValue::Text(record.to_printer_id.clone()),
+    );
+    payload.insert("reason".to_owned(), CborValue::Text(record.reason.clone()));
+    payload.insert(
+        "at_sequence".to_owned(),
+        CborValue::Unsigned(record.at_sequence),
+    );
+    payload.insert(
+        "consecutive_voids".to_owned(),
+        CborValue::Unsigned(u64::from(streak.consecutive_voids)),
+    );
+    payload.insert(
+        "failover_latency_ms".to_owned(),
+        CborValue::Unsigned(record.failover_latency_ms),
+    );
+    if let Some(sscc) = &sscc {
+        payload.insert("sscc".to_owned(), CborValue::Text(sscc.clone()));
+    }
+    ctx.store.append_ledger_event(LedgerEventInput {
+        event_id: generate_id("evt")?,
+        event_type: FAILOVER_TRIGGERED_EVENT_TYPE.to_owned(),
+        job_id: Some(ctx.job_id.to_owned()),
+        actor_id: VOID_ACTOR_ID.to_owned(),
+        payload,
+    })?;
+    let _ = ctx.events.send(EdgeEvent::RfidFailover {
+        job_id: ctx.job_id.to_owned(),
+        pool_id: ctx.pool_id.to_owned(),
+        sscc,
+        consecutive_voids: streak.consecutive_voids,
+        record: record.clone(),
+    });
+    Ok(Some(record))
 }
 
 /// One dead attempt to seal in the ledger and broadcast.

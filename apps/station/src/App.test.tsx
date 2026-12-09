@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { StationApp } from "./App.js";
 import type {
+  RfidFailoverEvent,
+  RfidPausedEvent,
   RfidVoidedEvent,
   StationApiClient,
   StationProductRecord,
@@ -161,6 +163,8 @@ function createMockClient() {
     client,
     emitConnectionChange: (connected: boolean) => sseHandlers?.onConnectionChange(connected),
     emitRfidVoided: (event: RfidVoidedEvent) => sseHandlers?.onRfidVoided?.(event),
+    emitRfidFailover: (event: RfidFailoverEvent) => sseHandlers?.onRfidFailover?.(event),
+    emitRfidPaused: (event: RfidPausedEvent) => sseHandlers?.onRfidPaused?.(event),
   };
 }
 
@@ -402,5 +406,75 @@ describe("Zetik Station kiosk (Issue #68)", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("rfid-void-banner")).not.toBeInTheDocument();
     });
+  });
+
+  it("shows a Safety Red banner when an RFID job fails over to a backup printer (Issue #82)", async () => {
+    const user = userEvent.setup();
+    const { client, emitRfidFailover } = createMockClient();
+
+    render(<StationApp apiClient={client} />);
+    const badgeInput = await screen.findByLabelText(/Badge scan/i);
+    await user.type(badgeInput, "RFID-ALICE-001{Enter}");
+    expect(await screen.findByText("Alice Martin")).toBeInTheDocument();
+
+    const failover = (pool_id: string): RfidFailoverEvent => ({
+      type: "rfid_failover",
+      job_id: "job_0003",
+      pool_id,
+      sscc: "006141410000000036",
+      consecutive_voids: 3,
+      record: {
+        from_printer_id: "printer-primary",
+        to_printer_id: "printer-backup",
+        reason: "rfid_consecutive_voids",
+        at_sequence: 1,
+      },
+    });
+
+    act(() => {
+      emitRfidFailover(failover("pool-other"));
+    });
+    expect(screen.queryByTestId("rfid-failover-banner")).not.toBeInTheDocument();
+
+    act(() => {
+      emitRfidFailover(failover("pool-line-1"));
+    });
+    const banner = await screen.findByTestId("rfid-failover-banner");
+    expect(banner).toHaveAttribute("role", "alert");
+    expect(banner.className).toContain("bg-[#EF4444]");
+    expect(banner).toHaveTextContent("job_0003");
+    expect(banner).toHaveTextContent("printer-primary");
+    expect(banner).toHaveTextContent("printer-backup");
+    expect(banner).toHaveTextContent("3 dead chips in a row");
+  });
+
+  it("shows a Safety Red banner when an RFID job pauses with no RFID backup (Issue #82)", async () => {
+    const user = userEvent.setup();
+    const { client, emitRfidPaused } = createMockClient();
+
+    render(<StationApp apiClient={client} />);
+    const badgeInput = await screen.findByLabelText(/Badge scan/i);
+    await user.type(badgeInput, "RFID-ALICE-001{Enter}");
+    expect(await screen.findByText("Alice Martin")).toBeInTheDocument();
+
+    const paused: RfidPausedEvent = {
+      type: "rfid_paused",
+      job_id: "job_0004",
+      pool_id: "pool-line-1",
+      printer_id: "printer-primary",
+      sequence: 0,
+      sscc: "006141410000000029",
+      consecutive_voids: 3,
+    };
+    act(() => {
+      emitRfidPaused(paused);
+    });
+
+    const banner = await screen.findByTestId("rfid-paused-banner");
+    expect(banner).toHaveAttribute("role", "alert");
+    expect(banner.className).toContain("bg-[#EF4444]");
+    expect(banner).toHaveTextContent("RFID JOB PAUSED");
+    expect(banner).toHaveTextContent("job_0004");
+    expect(banner).toHaveTextContent("006141410000000029");
   });
 });

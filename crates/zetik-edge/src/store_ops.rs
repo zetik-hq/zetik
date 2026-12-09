@@ -1492,6 +1492,32 @@ impl EdgeStore {
         })
     }
 
+    /// Marks a print job as paused, waiting for an RFID-capable printer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite error.
+    pub fn pause_print_job(&self, job_id: &str, reason: &str) -> Result<(), EdgeError> {
+        let jid = job_id.to_owned();
+        let msg = reason.to_owned();
+        self.run_write(move |conn, _, now_ms, _, _, _| {
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin pause_print_job tx", &err))?;
+            tx.execute(
+                "UPDATE print_jobs
+                 SET status = 'PAUSED', error_message = ?1, updated_at = ?2
+                 WHERE id = ?3",
+                params![msg, now_str, jid],
+            )
+            .map_err(|err| map_sqlite_err("failed to mark print_job paused", &err))?;
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit pause_print_job", &err))?;
+            Ok(())
+        })
+    }
+
     /// Fetches a single print job by identifier.
     ///
     /// # Errors

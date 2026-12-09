@@ -759,6 +759,42 @@ async fn handle_edge_event_publish(
             let detail = serde_json::to_value(alert).ok();
             publish_pool_alert_event(ctx, &pool_id, "wear_alert", ts, detail).await;
         }
+        EdgeEvent::RfidFailover {
+            job_id,
+            pool_id,
+            sscc,
+            consecutive_voids,
+            record,
+        } => {
+            // Team-lead alert: dead chips forced the job onto another encoder.
+            let detail = Some(serde_json::json!({
+                "job_id": job_id,
+                "sscc": sscc,
+                "consecutive_voids": consecutive_voids,
+                "from_printer_id": record.from_printer_id,
+                "to_printer_id": record.to_printer_id,
+                "at_sequence": record.at_sequence,
+            }));
+            publish_pool_alert_event(ctx, &pool_id, "rfid_failover", ts, detail).await;
+        }
+        EdgeEvent::RfidPaused {
+            job_id,
+            pool_id,
+            printer_id,
+            sequence,
+            sscc,
+            consecutive_voids,
+        } => {
+            // Team-lead alert: the job is stuck until an RFID printer is back.
+            let detail = Some(serde_json::json!({
+                "job_id": job_id,
+                "printer_id": printer_id,
+                "sequence": sequence,
+                "sscc": sscc,
+                "consecutive_voids": consecutive_voids,
+            }));
+            publish_pool_alert_event(ctx, &pool_id, "rfid_paused", ts, detail).await;
+        }
         EdgeEvent::AssistSessionStarted { .. }
         | EdgeEvent::RfidVoided { .. }
         | EdgeEvent::AssistSessionExtended { .. }

@@ -202,6 +202,40 @@ export interface RfidVoidedEvent {
   void_count: number;
 }
 
+/** Failover record carried by the `rfid_failover` SSE event. */
+export interface RfidFailoverRecord {
+  from_printer_id: string;
+  to_printer_id: string;
+  reason: string;
+  at_sequence: number;
+}
+
+/** RFID job moved to a backup printer after consecutive dead chips. */
+export interface RfidFailoverEvent {
+  type?: "rfid_failover";
+  job_id: string;
+  pool_id: string;
+  sscc?: string;
+  consecutive_voids: number;
+  record: RfidFailoverRecord;
+}
+
+/** RFID job paused because no RFID-capable backup printer is online. */
+export interface RfidPausedEvent {
+  type?: "rfid_paused";
+  job_id: string;
+  pool_id: string;
+  printer_id?: string;
+  sequence: number;
+  sscc?: string;
+  consecutive_voids: number;
+}
+
+/** Failover or pause alert shown by the Station RFID failover banner. */
+export type RfidFailoverAlert =
+  | { kind: "failover"; event: RfidFailoverEvent }
+  | { kind: "paused"; event: RfidPausedEvent };
+
 /** Per-job VOID state shown by the Station banner. */
 export interface RfidVoidState {
   job_id: string;
@@ -275,6 +309,8 @@ export interface StationSseHandlers {
   onScaleWeight?: (snapshot: ScaleWeightSnapshot) => void;
   onAutoPrintTriggered?: (event: AutoPrintTriggeredEvent) => void;
   onRfidVoided?: (event: RfidVoidedEvent) => void;
+  onRfidFailover?: (event: RfidFailoverEvent) => void;
+  onRfidPaused?: (event: RfidPausedEvent) => void;
   onConnectionChange: (connected: boolean) => void;
 }
 
@@ -489,6 +525,28 @@ export function createHttpStationApiClient(baseUrl = ""): StationApiClient {
         try {
           const parsed = JSON.parse((event as MessageEvent<string>).data) as RfidVoidedEvent;
           handlers.onRfidVoided(parsed);
+        } catch {
+          // ignore malformed event payload
+        }
+      });
+      source.addEventListener("rfid_failover", (event) => {
+        if (!handlers.onRfidFailover) {
+          return;
+        }
+        try {
+          const parsed = JSON.parse((event as MessageEvent<string>).data) as RfidFailoverEvent;
+          handlers.onRfidFailover(parsed);
+        } catch {
+          // ignore malformed event payload
+        }
+      });
+      source.addEventListener("rfid_paused", (event) => {
+        if (!handlers.onRfidPaused) {
+          return;
+        }
+        try {
+          const parsed = JSON.parse((event as MessageEvent<string>).data) as RfidPausedEvent;
+          handlers.onRfidPaused(parsed);
         } catch {
           // ignore malformed event payload
         }

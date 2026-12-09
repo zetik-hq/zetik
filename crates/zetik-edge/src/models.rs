@@ -414,7 +414,7 @@ pub struct PrintJobRecord {
     /// Labels voided by RFID read-after-write failures, from `VOID_RFID` ledger rows.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub void_count: u32,
-    /// Job lifecycle status (`QUEUED`, `DISPATCHING`, `COMPLETED`, `FAILED`, `CANCELLED`).
+    /// Job lifecycle status (`QUEUED`, `DISPATCHING`, `PAUSED`, `COMPLETED`, `FAILED`, `CANCELLED`).
     pub status: String,
     /// Ingestion source (`REST`, `WATCHED_FOLDER`, `MQTT`, `CLI`, `UI`).
     pub source: String,

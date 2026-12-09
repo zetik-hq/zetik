@@ -13,6 +13,7 @@ import {
   type ControlledReprintRequest,
   type ControlledReprintResponse,
   type MatchVerifyLockInfo,
+  type RfidFailoverAlert,
   type RfidVoidState,
   type ScaleWeightSnapshot,
   type StationApiClient,
@@ -31,6 +32,7 @@ import { ControlledReprintModal } from "./components/ControlledReprintModal.js";
 import { MatchVerifyLockOverlay } from "./components/MatchVerifyLockOverlay.js";
 import { MatchVerifyStatusCard } from "./components/MatchVerifyStatusCard.js";
 import { OperatorAuthGate } from "./components/OperatorAuthGate.js";
+import { RfidFailoverBanner } from "./components/RfidFailoverBanner.js";
 import { RfidVoidBanner } from "./components/RfidVoidBanner.js";
 import { TopBar } from "./components/TopBar.js";
 import { WeighingZone } from "./components/WeighingZone.js";
@@ -70,6 +72,7 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
   const [quantity, setQuantity] = useState<number>(1);
   const [lastPrint, setLastPrint] = useState<StationPrintResponse | null>(null);
   const [rfidVoids, setRfidVoids] = useState<RfidVoidState | null>(null);
+  const [rfidFailover, setRfidFailover] = useState<RfidFailoverAlert | null>(null);
   const [stationProfile, setStationProfile] = useState<StationProfileRecord | null>(null);
   const [reprintOpen, setReprintOpen] = useState<boolean>(false);
   const [recentJobs, setRecentJobs] = useState<StationPrintJobSummary[]>([]);
@@ -241,6 +244,18 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
           audio.playAlertTone();
         }
       },
+      onRfidFailover: (event) => {
+        if (boundPoolIdRef.current && event.pool_id === boundPoolIdRef.current) {
+          setRfidFailover({ kind: "failover", event });
+          audio.playAlertTone();
+        }
+      },
+      onRfidPaused: (event) => {
+        if (boundPoolIdRef.current && event.pool_id === boundPoolIdRef.current) {
+          setRfidFailover({ kind: "paused", event });
+          audio.playAlertTone();
+        }
+      },
       onScaleWeight: (incoming) => {
         if (boundScaleIdRef.current && incoming.scale_id === boundScaleIdRef.current) {
           setLiveWeight(incoming);
@@ -394,6 +409,7 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
     setBusy(true);
     setErrorMessage(null);
     setRfidVoids(null);
+    setRfidFailover(null);
     try {
       const printPayload = activeOperatorVariables
         ? { quantity, variables: activeOperatorVariables }
@@ -639,6 +655,7 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
         />
       ) : (
         <main className="grid flex-1 grid-cols-1 gap-5 p-5 lg:grid-cols-12">
+          <RfidFailoverBanner alert={rfidFailover} />
           <RfidVoidBanner voids={rfidVoids} />
           {errorMessage && (
             <div

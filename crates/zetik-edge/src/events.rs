@@ -140,6 +140,41 @@ pub enum EdgeEvent {
         /// Labels voided so far in this job, this one included.
         void_count: u32,
     },
+    /// Consecutive dead chips moved an RFID job to an RFID-capable backup printer.
+    ///
+    /// The backup resumes at the serial cursor, so the job keeps a contiguous range.
+    RfidFailover {
+        /// Print job identifier.
+        job_id: String,
+        /// Target printer pool identifier.
+        pool_id: String,
+        /// SSCC the backup re-issues first, for `sscc_96` labels only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sscc: Option<String>,
+        /// Consecutive voided tags that triggered the failover.
+        consecutive_voids: u32,
+        /// Source and target printers, with `at_sequence` as the logical cursor.
+        record: FailoverRecord,
+    },
+    /// Consecutive dead chips paused an RFID job with no RFID-capable backup online.
+    ///
+    /// No label of the job goes to a printer without an RFID encoder.
+    RfidPaused {
+        /// Print job identifier.
+        job_id: String,
+        /// Target printer pool identifier.
+        pool_id: String,
+        /// Printer whose chips kept failing, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        printer_id: Option<String>,
+        /// Zero-based logical label sequence the job stopped at.
+        sequence: u64,
+        /// SSCC still to be issued at the cursor, for `sscc_96` labels only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sscc: Option<String>,
+        /// Consecutive voided tags that triggered the pause.
+        consecutive_voids: u32,
+    },
     /// A zero-SSH post-quantum tele-maintenance session became active (shows amber banner).
     AssistSessionStarted {
         /// Unique assist session identifier.
@@ -193,6 +228,8 @@ impl EdgeEvent {
             Self::WearAlert { .. } => "wear_alert",
             Self::JobCompleted { .. } => "job_completed",
             Self::RfidVoided { .. } => "rfid_voided",
+            Self::RfidFailover { .. } => "rfid_failover",
+            Self::RfidPaused { .. } => "rfid_paused",
             Self::AssistSessionStarted { .. } => "assist_session_started",
             Self::AssistSessionExtended { .. } => "assist_session_extended",
             Self::AssistSessionEnded { .. } => "assist_session_ended",

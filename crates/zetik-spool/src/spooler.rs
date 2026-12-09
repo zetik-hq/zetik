@@ -72,6 +72,12 @@ pub struct PrinterConfig {
     pub head_limit_mm: i64,
     /// Preventive maintenance wear thresholds (Amber/Red).
     pub wear_thresholds: WearThresholds,
+    /// Whether the printer carries a calibrated UHF RFID encoder.
+    ///
+    /// Once any pool member is flagged, labels that need an RFID read-back
+    /// only go to flagged printers, and RFID failover only targets them.
+    #[serde(default)]
+    pub rfid_capable: bool,
 }
 
 impl PrinterConfig {
@@ -91,6 +97,7 @@ impl PrinterConfig {
             snmp_addr: None,
             head_limit_mm: DEFAULT_HEAD_LIMIT_MM,
             wear_thresholds: WearThresholds::DEFAULT,
+            rfid_capable: false,
         }
     }
 
@@ -123,6 +130,13 @@ impl PrinterConfig {
     #[must_use]
     pub const fn with_wear_thresholds(mut self, thresholds: WearThresholds) -> Self {
         self.wear_thresholds = thresholds;
+        self
+    }
+
+    /// Flags whether the printer can encode and read back RFID tags.
+    #[must_use]
+    pub const fn with_rfid_capable(mut self, rfid_capable: bool) -> Self {
+        self.rfid_capable = rfid_capable;
         self
     }
 }
@@ -458,12 +472,22 @@ struct PoolState {
 }
 
 impl PoolState {
-    fn select_next_printer(&mut self) -> Option<usize> {
+    /// Picks the next online printer, restricted to RFID encoders when `needs_rfid`.
+    ///
+    /// The RFID restriction only applies once some pool member is flagged
+    /// `rfid_capable`, so pools without any RFID calibration keep their
+    /// historical scheduling.
+    fn select_next_printer(&mut self, needs_rfid: bool) -> Option<usize> {
+        let rfid_only = needs_rfid && self.printers.iter().any(|p| p.config.rfid_capable);
+        let eligible = |p: &ManagedPrinter, role: PoolRole| {
+            p.config.role == role && p.is_online() && (!rfid_only || p.config.rfid_capable)
+        };
+
         // 1. Prefer an online Primary printer.
         if let Some(idx) = self
             .printers
             .iter()
-            .position(|p| p.config.role == PoolRole::Primary && p.is_online())
+            .position(|p| eligible(p, PoolRole::Primary))
         {
             return Some(idx);
         }
@@ -473,9 +497,7 @@ impl PoolState {
             .printers
             .iter()
             .enumerate()
-            .filter_map(|(i, p)| {
-                (p.config.role == PoolRole::LoadBalanced && p.is_online()).then_some(i)
-            })
+            .filter_map(|(i, p)| eligible(p, PoolRole::LoadBalanced).then_some(i))
             .collect();
         if !lb_indices.is_empty() {
             let pick = lb_indices[self.lb_cursor % lb_indices.len()];
@@ -486,7 +508,7 @@ impl PoolState {
         // 3. Fall back to an online StandbyFailover printer.
         self.printers
             .iter()
-            .position(|p| p.config.role == PoolRole::StandbyFailover && p.is_online())
+            .position(|p| eligible(p, PoolRole::StandbyFailover))
     }
 }
 
@@ -613,13 +635,44 @@ impl PrinterPoolSpooler {
         from_printer_id: &str,
         reason: &str,
     ) -> Result<FailoverRecord, SpoolError> {
-        let started = Instant::now();
         let normalized_reason = if reason.trim().is_empty() {
             "Manual operator failover".to_owned()
         } else {
             reason.trim().to_owned()
         };
+        self.fail_over(from_printer_id, normalized_reason, 0, false)
+            .await
+    }
 
+    /// Faults an RFID printer after dead chips and fails over to an RFID-capable peer.
+    ///
+    /// Only online printers flagged `rfid_capable` qualify as targets, with a
+    /// `StandbyFailover` member preferred. `at_sequence` is the logical label
+    /// cursor the target resumes at. When no target qualifies, the source
+    /// printer stays online and untouched, so the caller can pause the job.
+    ///
+    /// # Errors
+    /// Returns [`SpoolError::InvalidConfig`] if `from_printer_id` is unknown, or
+    /// [`SpoolError::PoolExhausted`] if no other online RFID-capable printer exists.
+    pub async fn trigger_rfid_failover(
+        &self,
+        from_printer_id: &str,
+        reason: &str,
+        at_sequence: u64,
+    ) -> Result<FailoverRecord, SpoolError> {
+        self.fail_over(from_printer_id, reason.trim().to_owned(), at_sequence, true)
+            .await
+    }
+
+    /// Faults `from_printer_id`, picks an online peer and broadcasts the transition.
+    async fn fail_over(
+        &self,
+        from_printer_id: &str,
+        reason: String,
+        at_sequence: u64,
+        rfid_only: bool,
+    ) -> Result<FailoverRecord, SpoolError> {
+        let started = Instant::now();
         let record = {
             let mut st = self.state.lock().await;
             let from_idx = st
@@ -630,19 +683,21 @@ impl PrinterPoolSpooler {
                     SpoolError::InvalidConfig(format!("unknown printer_id '{from_printer_id}'"))
                 })?;
 
+            let candidate = |idx: usize, p: &ManagedPrinter| {
+                idx != from_idx
+                    && matches!(p.health, PrinterHealth::Online)
+                    && (!rfid_only || p.config.rfid_capable)
+            };
             let target_idx = st
                 .printers
                 .iter()
                 .enumerate()
-                .find(|(idx, p)| {
-                    *idx != from_idx
-                        && matches!(p.health, PrinterHealth::Online)
-                        && p.config.role == PoolRole::StandbyFailover
-                })
+                .find(|(idx, p)| candidate(*idx, p) && p.config.role == PoolRole::StandbyFailover)
                 .or_else(|| {
-                    st.printers.iter().enumerate().find(|(idx, p)| {
-                        *idx != from_idx && matches!(p.health, PrinterHealth::Online)
-                    })
+                    st.printers
+                        .iter()
+                        .enumerate()
+                        .find(|(idx, p)| candidate(*idx, p))
                 })
                 .map(|(idx, _)| idx)
                 .ok_or_else(|| SpoolError::PoolExhausted {
@@ -651,7 +706,7 @@ impl PrinterPoolSpooler {
 
             let to_printer_id = st.printers[target_idx].config.id.clone();
             st.printers[from_idx].health = PrinterHealth::Faulted {
-                reason: normalized_reason.clone(),
+                reason: reason.clone(),
             };
             st.printers[from_idx].connection = None;
 
@@ -659,11 +714,12 @@ impl PrinterPoolSpooler {
             FailoverRecord {
                 from_printer_id: from_printer_id.to_owned(),
                 to_printer_id,
-                reason: normalized_reason.clone(),
-                at_sequence: 0,
+                reason: reason.clone(),
+                at_sequence,
                 failover_latency_ms: latency_ms,
             }
         };
+        let normalized_reason = reason;
 
         let _ = self.events.send(SpoolEvent::PrinterFaulted {
             printer_id: record.from_printer_id.clone(),
@@ -698,7 +754,8 @@ impl PrinterPoolSpooler {
 
         while cursor < labels.len() {
             let mut st = self.state.lock().await;
-            let Some(printer_idx) = st.select_next_printer() else {
+            let needs_rfid = labels[cursor].rfid_read_back;
+            let Some(printer_idx) = st.select_next_printer(needs_rfid) else {
                 return Err(SpoolError::PoolExhausted {
                     pool_id: self.config.pool_id.clone(),
                 });
