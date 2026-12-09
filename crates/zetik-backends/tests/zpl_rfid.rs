@@ -66,6 +66,20 @@ fn sscc96_label_matches_golden_zpl_stream() {
     assert_eq!(zpl, SSCC96_GOLDEN);
 }
 
+/// Official GS1 TDS 2.3 SGTIN-96 vector `urn:epc:tag:sgtin-96:3.0614141.812345.6789`.
+const SGTIN96_EPC_HEX: &str = "3074257BF7194E4000001A85";
+
+/// Golden SGTIN-96 ZPL II stream shared with the `zetik-spool` defective-antenna corpus.
+const SGTIN96_GOLDEN: &str = include_str!("golden/rfid/sgtin96_zpl2.zpl");
+
+#[test]
+fn sgtin96_label_matches_golden_zpl_stream() {
+    let config = rfid_config(RfidEncodeJob::new(SGTIN96_EPC_HEX));
+    let bytes = compile(&blank_label(), BackendTarget::Zpl2, &config).expect("compile RFID ZPL");
+    let zpl = String::from_utf8(bytes).expect("ASCII ZPL");
+    assert_eq!(zpl, SGTIN96_GOLDEN);
+}
+
 /// Golden ZPL II stream for a printer with a calibrated RFID profile.
 const SSCC96_CALIBRATED_GOLDEN: &str = include_str!("golden/rfid/sscc96_calibrated_zpl2.zpl");
 
