@@ -55,7 +55,7 @@ pub const MAX_RFID_WRITE_POWER: u8 = 30;
 /// Longest digit run accepted after the encode position direction letter.
 const MAX_ENCODE_POSITION_DIGITS: usize = 4;
 
-/// Returns `true` when `position` is `F` or `B` followed by 1 to 4 ASCII digits.
+/// Checks that `position` is `F` or `B` plus 1-4 ASCII digits.
 #[must_use]
 pub fn is_valid_encode_position(position: &str) -> bool {
     let Some(digits) = position
