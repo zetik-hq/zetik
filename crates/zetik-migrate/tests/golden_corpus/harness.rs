@@ -241,8 +241,8 @@ pub fn run(cases: &[Case]) -> CorpusReport {
 ///
 /// A case passes when its verdict is equivalent. Strict mode already refuses a stream with
 /// a command outside the support matrix, and a skipped command leaves the verdict incomplete.
-/// A torture case also fails when the report lists a text or a barcode among the raster
-/// fallbacks, whatever the verdict.
+/// A torture case also fails when the report lists a raster fallback for an element that
+/// was not already an image in the stream, whatever the verdict.
 fn judge(case: &Case) -> CaseOutcome {
     let mut outcome = CaseOutcome {
         name: case.name.clone(),
@@ -282,14 +282,13 @@ fn judge(case: &Case) -> CaseOutcome {
         .iter()
         .map(|layer| (format!("{:?}", layer.kind), layer.passed))
         .collect();
-    // A torture case keeps text and barcodes native: a bitmap of either prints the same
-    // dots but can no longer be edited or bound to data.
+    // A torture case keeps every element native unless the stream already carried it as
+    // an image: a bitmap prints the same dots but can no longer be edited or bound to
+    // data, so it must not count toward the fidelity threshold.
     let rasterized: Vec<String> = report
         .raster_fallbacks
         .iter()
-        .filter(|fallback| {
-            case.record.torture && matches!(fallback.kind, ElementKind::Text | ElementKind::Barcode)
-        })
+        .filter(|fallback| case.record.torture && fallback.kind != ElementKind::Graphic)
         .map(|fallback| {
             format!(
                 "{} at line {} became a raster fallback: {}",
@@ -299,7 +298,7 @@ fn judge(case: &Case) -> CaseOutcome {
         .collect();
     if !rasterized.is_empty() {
         outcome.reason = format!(
-            "torture case with text or a barcode as an image; {}",
+            "torture case with a native element as an image; {}",
             rasterized.join("; ")
         );
     } else if verdict.outcome == Equivalence::Equivalent {

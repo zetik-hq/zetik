@@ -83,10 +83,10 @@ minimum width, or a box that runs past the label edge) is imported as a raster f
 an image layer with the same dots. The verdict judges it with the dot rule, so the case
 can still pass.
 
-A torture case has one more rule: text and barcodes must stay native. It fails when the
-import report lists a text or a barcode among its `raster_fallbacks`, even with an
-equivalent verdict, and the reason names the command and its line. Images that were
-already images in the stream (`^GF`, `~DG`, `BITMAP`) and shapes may be rasters.
+A torture case has one more rule: raster fallback may cover only what the stream already
+carried as an image (`^GF`, `~DG`, `BITMAP`). It fails when the import report lists a
+text, a barcode or a shape among its `raster_fallbacks`, even with an equivalent verdict,
+and the reason names the command and its line.
 
 ## When the run fails
 

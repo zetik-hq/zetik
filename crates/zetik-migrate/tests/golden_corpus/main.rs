@@ -168,10 +168,10 @@ fn stream_whose_extension_contradicts_its_record_fails() {
 /// with the same dots, so the verdict is equivalent.
 const BARCODE_FALLBACK_ZPL: &str =
     "^XA^PW200^LL60^FO2,2^GB10,6,3^FS^BY1^FO40,10^BCN,40,N,N,N^FDAb^FS^XZ";
-/// A box past the right edge of the label is imported as an image; a `^GFA` graphic
-/// already is one.
-const SHAPE_FALLBACK_AND_GRAPHIC_ZPL: &str =
-    "^XA^PW40^LL30^FO35,4^GB10,6,3^FS^FO8,4^GFA,6,6,2,FF00FF000FF0^FS^XZ";
+/// A box past the right edge of the label is imported as an image.
+const SHAPE_FALLBACK_ZPL: &str = "^XA^PW40^LL30^FO35,4^GB10,6,3^FS^XZ";
+/// A `^GFA` graphic already is an image in the stream.
+const GRAPHIC_ZPL: &str = "^XA^PW40^LL30^FO8,4^GFA,6,6,2,FF00FF000FF0^FS^XZ";
 
 #[test]
 fn torture_case_fails_when_a_barcode_became_a_raster_fallback() {
@@ -193,8 +193,28 @@ fn torture_case_fails_when_a_barcode_became_a_raster_fallback() {
 }
 
 #[test]
-fn torture_case_may_keep_shapes_and_stream_images_as_rasters() {
-    let report = run(&[case("torture", SHAPE_FALLBACK_AND_GRAPHIC_ZPL, true, false)]);
+fn torture_case_fails_when_a_shape_became_a_raster_fallback() {
+    // The specification lets raster fallback cover only what the stream already carried
+    // as an image: a box turned into a bitmap must not count toward the threshold.
+    let report = run(&[
+        case("torture", SHAPE_FALLBACK_ZPL, true, false),
+        case("ordinary", SHAPE_FALLBACK_ZPL, false, false),
+    ]);
+    let torture = &report.outcomes()[0];
+    assert!(!torture.passed);
+    assert!(torture.reason.contains("^GB"), "{}", torture.reason);
+    assert!(
+        torture.reason.contains("raster fallback"),
+        "{}",
+        torture.reason
+    );
+    let ordinary = &report.outcomes()[1];
+    assert!(ordinary.passed, "{}", ordinary.reason);
+}
+
+#[test]
+fn torture_case_may_keep_stream_images_as_images() {
+    let report = run(&[case("torture", GRAPHIC_ZPL, true, false)]);
     assert!(
         report.outcomes()[0].passed,
         "{}",
