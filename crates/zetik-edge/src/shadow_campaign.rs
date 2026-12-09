@@ -21,7 +21,9 @@ use tokio::time::MissedTickBehavior;
 use tracing::{Level, event};
 use zetik_crypto::compute_sha256;
 use zetik_ir::DocumentId;
-use zetik_migrate::{Equivalence, ImportOptions, LegacyStream, import, parse_tspl, parse_zpl};
+use zetik_migrate::{
+    Equivalence, ImportOptions, LegacyStream, import, parse_tspl, parse_zpl, split_labels,
+};
 use zetik_render::ThermalHeadProfile;
 
 use crate::entitlement::EdgeCapability;
@@ -45,6 +47,16 @@ const ZPL_LABEL_START: &[u8] = b"^XA";
 /// The same bound as the bytes a sink session buffers for one capture.
 const MAX_DROPPED_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
+/// Largest count of labels compared in one capture.
+const MAX_COMPARED_LABELS: usize = 4096;
+
+/// Largest total of command bytes compared in one capture, over all its labels.
+///
+/// Each label is compared together with the printer state earlier labels left, so
+/// the total can exceed the size of the capture. Eight times the largest capture
+/// leaves room for a downloaded graphic that many labels recall.
+const MAX_COMPARED_BYTES: usize = 8 * 16 * 1024 * 1024;
+
 /// Shortest interval the maintenance task accepts between two passes.
 const MIN_MAINTENANCE_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -61,10 +73,13 @@ pub(crate) struct SeenFile {
 /// Dropped files seen by the previous scan, keyed by path.
 pub(crate) type SeenFiles = BTreeMap<PathBuf, SeenFile>;
 
-/// Compares one legacy stream against the Zetik rendering of its import.
+/// Compares every label of one legacy stream against the Zetik rendering of its import.
 ///
-/// A stream that cannot be interpreted in full is [`ShadowVerdict::Incomplete`],
-/// never equivalent.
+/// The verdict of the stream is the worst verdict of its labels: one label that is not
+/// equivalent makes the stream [`ShadowVerdict::NotEquivalent`], and otherwise one label
+/// that cannot be interpreted in full makes it [`ShadowVerdict::Incomplete`]. A stream
+/// without a label, or with more labels than the comparison accepts
+/// ([`MAX_COMPARED_LABELS`], [`MAX_COMPARED_BYTES`]), is incomplete, never equivalent.
 pub(crate) fn compare_shadow_stream(
     language: ShadowLanguage,
     dpi: u32,
@@ -74,14 +89,36 @@ pub(crate) fn compare_shadow_stream(
         return ShadowVerdict::Incomplete;
     };
     let parsed = parse_shadow_stream(language, stream);
-    let Ok(imported) = import(&parsed, &shadow_import_options(stream, profile)) else {
-        return ShadowVerdict::Incomplete;
-    };
-    match imported.report.verdict.as_ref().map(|v| v.outcome) {
-        Some(Equivalence::Equivalent) => ShadowVerdict::Equivalent,
-        Some(Equivalence::NotEquivalent) => ShadowVerdict::NotEquivalent,
-        Some(Equivalence::Incomplete) | None => ShadowVerdict::Incomplete,
+    let options = shadow_import_options(stream, profile);
+    let mut worst: Option<ShadowVerdict> = None;
+    let mut compared_bytes = 0_usize;
+    for (index, label) in split_labels(&parsed).enumerate() {
+        compared_bytes = label
+            .commands
+            .iter()
+            .map(|command| command.name.len() + command.params.len())
+            .fold(compared_bytes, usize::saturating_add);
+        if index >= MAX_COMPARED_LABELS || compared_bytes > MAX_COMPARED_BYTES {
+            // The labels left are not compared: what was proven so far is not enough.
+            return match worst {
+                Some(ShadowVerdict::NotEquivalent) => ShadowVerdict::NotEquivalent,
+                _ => ShadowVerdict::Incomplete,
+            };
+        }
+        let outcome = import(&label, &options)
+            .ok()
+            .and_then(|imported| imported.report.verdict)
+            .map(|verdict| verdict.outcome);
+        match outcome {
+            // A proven difference is final, whatever the other labels are.
+            Some(Equivalence::NotEquivalent) => return ShadowVerdict::NotEquivalent,
+            Some(Equivalence::Equivalent) => {
+                worst.get_or_insert(ShadowVerdict::Equivalent);
+            }
+            Some(Equivalence::Incomplete) | None => worst = Some(ShadowVerdict::Incomplete),
+        }
     }
+    worst.unwrap_or(ShadowVerdict::Incomplete)
 }
 
 /// Returns the thermal head profile of a print density the comparison supports.

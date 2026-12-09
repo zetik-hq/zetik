@@ -41,6 +41,7 @@ mod import;
 mod interpreter;
 mod language;
 mod parser;
+mod split;
 mod tspl;
 
 #[doc(inline)]
@@ -78,5 +79,7 @@ pub use parser::{
     LegacyCommand, LegacyStream, SUPPORT_MATRIX_VERSION, SupportEntry, SupportLevel, parse_zpl,
     support_level, support_matrix, support_matrix_markdown,
 };
+#[doc(inline)]
+pub use split::{LabelStreams, split_labels};
 #[doc(inline)]
 pub use tspl::{parse_tspl, tspl_support_level};

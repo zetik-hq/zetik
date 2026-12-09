@@ -487,6 +487,36 @@ fn every_capture_from_the_watched_folder_gets_a_verdict_stored_in_its_row() {
     );
 }
 
+#[test]
+fn capture_holding_several_labels_gets_the_worst_verdict_of_its_labels() {
+    let rig = rig();
+    let folder = rig.drop_folder();
+    let campaign = rig.open_campaign_watching(&folder);
+
+    let two_boxes = [BOX_LABEL, BOX_LABEL].concat();
+    let box_then_unknown = [BOX_LABEL, UNKNOWN_COMMAND_LABEL].concat();
+    let two_tspl = [
+        TSPL_LABEL,
+        b"CLS\r\nBAR 20,40,60,4\r\nPRINT 1\r\n".as_slice(),
+    ]
+    .concat();
+    fs::write(folder.join("a-two-boxes.zpl"), two_boxes).expect("drop two boxes");
+    fs::write(folder.join("b-box-unknown.zpl"), box_then_unknown).expect("drop mixed");
+    fs::write(folder.join("c-two-labels.tspl"), two_tspl).expect("drop TSPL");
+    assert_eq!(rig.scan_until_stable(), 3);
+
+    let captures = rig.captures(&campaign.id);
+    let verdicts: Vec<Option<&str>> = captures
+        .iter()
+        .map(|capture| capture.verdict.as_deref())
+        .collect();
+    assert_eq!(
+        verdicts,
+        [Some("EQUIVALENT"), Some("INCOMPLETE"), Some("EQUIVALENT")],
+        "every label of a capture is compared; one incomplete label marks the capture"
+    );
+}
+
 #[tokio::test]
 async fn every_capture_from_a_sink_gets_a_verdict_stored_in_its_row() {
     let rig = rig();

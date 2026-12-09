@@ -7,10 +7,10 @@ use zetik_migrate::{
     CertificateOutcome, CertificateScope, CertificateSink, CertificateStructure, CertificateTotals,
     DrawnElement, ElementKind, EmbeddedImage, Equivalence, EquivalenceVerdict, FieldReport,
     FieldRole, GroupField, GroupImport, GroupReport, Import, ImportOptions, ImportReport,
-    ImportedVariable, IrRender, LabelSide, LayerResult, LayerRule, LegacyCommand, LegacyCounter,
-    LegacyLanguage, LegacyStream, MigrateError, NativeElement, RasterFallback, ReferenceRender,
-    SkipReason, SkippedCommand, StreamFailure, StreamReport, StructureGroup, SupportEntry,
-    SupportLevel, Tolerances, VariableKind,
+    ImportedVariable, IrRender, LabelSide, LabelStreams, LayerResult, LayerRule, LegacyCommand,
+    LegacyCounter, LegacyLanguage, LegacyStream, MigrateError, NativeElement, RasterFallback,
+    ReferenceRender, SkipReason, SkippedCommand, StreamFailure, StreamReport, StructureGroup,
+    SupportEntry, SupportLevel, Tolerances, VariableKind,
 };
 
 const fn assert_send_sync<T: Send + Sync>() {}
@@ -48,6 +48,7 @@ fn public_types_are_send_and_sync() {
     assert_send_sync::<Import>();
     assert_send_sync::<IrRender>();
     assert_send_sync::<LabelSide<'_>>();
+    assert_send_sync::<LabelStreams<'_>>();
     assert_send_sync::<LayerResult>();
     assert_send_sync::<LayerRule>();
     assert_send_sync::<Tolerances>();

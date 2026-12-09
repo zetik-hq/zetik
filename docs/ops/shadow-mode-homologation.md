@@ -153,8 +153,23 @@ Each capture also carries its `verdict`, set when the capture is recorded:
   An unknown command, or a sink declared at a density other than 203, 300 or
   600 dpi, gives this verdict.
 
-A capture that holds several labels gets one verdict for the whole stream. The
-`~HS` probes in a stream are ignored by the comparison.
+A capture that holds several labels gets one verdict. The stream is cut into
+its labels, at each `^XZ` for ZPL and at each `PRINT` for TSPL, and every label
+is compared on its own:
+
+- The printer state a label leaves is applied to the labels after it: `^PW`,
+  `^LL`, `^LH`, `^CF`, `^BY` and `~DG` downloads for ZPL; `SIZE`, `REFERENCE`,
+  `DIRECTION`, and the image buffer up to the next `CLS` for TSPL.
+- One label that differs makes the capture `NOT_EQUIVALENT`. Otherwise, one
+  label that was not understood makes it `INCOMPLETE`. The capture is
+  `EQUIVALENT` only when every label is.
+- Commands left after the last `^XZ` or `PRINT` count as one more label, so a
+  stream cut in the middle of a label is still compared.
+- A capture with more than 4096 labels is `INCOMPLETE`: the labels past that
+  count are not compared.
+- A TSPL `PRINT` is compared as one label whatever its copy count.
+
+The `~HS` probes in a stream are ignored by the comparison.
 
 To compute the verdicts again on the stored streams, for example after an edge
 upgrade that understands more commands:
