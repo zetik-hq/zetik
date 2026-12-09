@@ -29,8 +29,8 @@ use crate::shadow::{
 };
 use crate::shadow_campaign::compare_shadow_stream;
 
-/// ZPL host status query a sender uses as its synchronous barrier.
-const HOST_STATUS_QUERY: &[u8] = b"~HS";
+/// ZPL host status query a sender uses as its synchronous barrier; it prints nothing.
+pub(crate) const HOST_STATUS_QUERY: &[u8] = b"~HS";
 
 /// Read buffer size for one inbound session.
 const READ_BUFFER_LEN: usize = 4096;

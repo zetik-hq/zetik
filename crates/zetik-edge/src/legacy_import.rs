@@ -2,21 +2,24 @@
 
 // Rust guideline compliant 2026-10-09
 
+use std::fmt;
 use std::fs;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use zetik_ir::DocumentId;
+use serde::Serialize;
+use zetik_ir::{DocumentId, LabelDocument};
 use zetik_migrate::{
     Equivalence, Import, ImportOptions, LegacyLanguage, detect_language, import, parse_legacy,
 };
 use zetik_render::{ResolvedAsset, ThermalHeadProfile};
 
 use crate::error::EdgeError;
+use crate::render_pipeline::thermal_profile_for_dpi;
 
-/// Print density assumed when the caller gives none, in dots per inch.
-const DEFAULT_DPI: u16 = 203;
+/// Print density an import assumes when the caller gives none, in dots per inch.
+pub(crate) const DEFAULT_DPI: u16 = 203;
 
 /// Largest legacy stream file an import reads, in bytes.
 pub(crate) const MAX_LEGACY_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -176,7 +179,7 @@ pub struct LegacyImportOutcome {
 /// unknown command. Returns
 /// [`EdgeError::Io`] when the source cannot be read or an output cannot be written.
 pub fn import_legacy_file(request: &LegacyImportRequest) -> Result<LegacyImportOutcome, EdgeError> {
-    let profile = profile_for(request.dpi)?;
+    let profile = thermal_profile_for_dpi(u32::from(request.dpi))?;
 
     let Some(bytes) = read_bounded(&request.input, MAX_LEGACY_FILE_BYTES)? else {
         return Err(EdgeError::BadRequest(format!(
@@ -184,7 +187,13 @@ pub fn import_legacy_file(request: &LegacyImportRequest) -> Result<LegacyImportO
             request.input.display()
         )));
     };
-    let language = language_of(&request.input, &bytes)?;
+    let language = file_language(&request.input, &bytes).ok_or_else(|| {
+        EdgeError::BadRequest(format!(
+            "'{}': {}",
+            request.input.display(),
+            StreamRejection::UNKNOWN_FILE_LANGUAGE
+        ))
+    })?;
     let import = import_stream(&bytes, language, profile, request.strict)?;
     let verdict = import
         .report
@@ -192,12 +201,8 @@ pub fn import_legacy_file(request: &LegacyImportRequest) -> Result<LegacyImportO
         .as_ref()
         .map_or(Equivalence::Incomplete, |verdict| verdict.outcome);
 
-    let ir_json = import
-        .document
-        .to_canonical_json()
-        .map_err(|err| EdgeError::BadRequest(format!("imported document is not valid: {err}")))?;
-    let report_json = serde_json::to_string_pretty(&import.report)
-        .map_err(|err| EdgeError::BadRequest(format!("import report is not valid: {err}")))?;
+    let ir_json = document_json(&import.document)?;
+    let report_json = report_json(&import.report)?;
 
     let ir_path = request.output_path(request.ir_path.as_ref(), "ir");
     let report_path = request.output_path(request.report_path.as_ref(), "report");
@@ -222,6 +227,21 @@ pub fn import_legacy_file(request: &LegacyImportRequest) -> Result<LegacyImportO
         skipped_commands: import.report.skipped_commands.len(),
         verdict,
     })
+}
+
+/// Returns the canonical JSON of an imported document.
+///
+/// The edge built the document, so a failure is its own fault, not the caller's.
+pub(crate) fn document_json(document: &LabelDocument) -> Result<String, EdgeError> {
+    document
+        .to_canonical_json()
+        .map_err(|err| EdgeError::Internal(format!("imported document is not valid: {err}")))
+}
+
+/// Serializes an import report to indented JSON.
+pub(crate) fn report_json(report: &impl Serialize) -> Result<String, EdgeError> {
+    serde_json::to_string_pretty(report)
+        .map_err(|err| EdgeError::Internal(format!("import report cannot be serialized: {err}")))
 }
 
 /// Suffix of a file that is written but not yet published under its final name.
@@ -309,18 +329,6 @@ pub(crate) fn import_stream(
         .map_err(|err| EdgeError::BadRequest(format!("legacy import failed: {err}")))
 }
 
-/// Returns the thermal head profile of a print density given in dots per inch.
-pub(crate) fn profile_for(dpi: u16) -> Result<ThermalHeadProfile, EdgeError> {
-    match dpi {
-        203 => Ok(ThermalHeadProfile::Dpi203),
-        300 => Ok(ThermalHeadProfile::Dpi300),
-        600 => Ok(ThermalHeadProfile::Dpi600),
-        other => Err(EdgeError::BadRequest(format!(
-            "unsupported print density {other} dpi (expected 203, 300 or 600)"
-        ))),
-    }
-}
-
 /// Returns the path and the binary PBM (`P4`) bytes of one imported asset.
 ///
 /// The file of asset reference `legacy/graphic_1` is `<assets_dir>/legacy/graphic_1.pbm`.
@@ -357,22 +365,56 @@ pub(crate) fn asset_pbm(asset_ref: &str, asset: &ResolvedAsset) -> Result<Vec<u8
     Ok(bytes)
 }
 
-/// Chooses the legacy language of a file from its extension, then from its content.
-pub(crate) fn language_of(input: &Path, bytes: &[u8]) -> Result<LegacyLanguage, EdgeError> {
-    let extension = input
+/// Why a legacy stream is refused before it is parsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StreamRejection {
+    /// The stream is longer than the import reads.
+    TooLarge {
+        /// Largest accepted length, in bytes.
+        max_bytes: u64,
+    },
+    /// Neither the name nor the content of the stream tells its language.
+    UnknownLanguage {
+        /// What the sender can do to name the language.
+        remedy: &'static str,
+    },
+}
+
+impl StreamRejection {
+    /// A file whose extension and content tell no language.
+    pub(crate) const UNKNOWN_FILE_LANGUAGE: Self = Self::UnknownLanguage {
+        remedy: "rename the file to .zpl or .tspl if you know its language",
+    };
+}
+
+impl fmt::Display for StreamRejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLarge { max_bytes } => write!(
+                f,
+                "the stream is too large; a legacy stream is at most {max_bytes} bytes"
+            ),
+            Self::UnknownLanguage { remedy } => write!(
+                f,
+                "cannot tell the label language: the content is neither ZPL II (no ^XA) nor \
+                 TSPL (no known command line); {remedy}"
+            ),
+        }
+    }
+}
+
+/// Names the legacy language of a file from its extension, then from its content.
+///
+/// A `.zpl` or `.tspl` extension is the sender's own statement and wins. `None` means
+/// the content holds no marker of either language.
+pub(crate) fn file_language(path: &Path, bytes: &[u8]) -> Option<LegacyLanguage> {
+    let extension = path
         .extension()
         .map(|extension| extension.to_string_lossy().to_ascii_lowercase());
     match extension.as_deref() {
-        Some("zpl") => Ok(LegacyLanguage::Zpl),
-        Some("tspl") => Ok(LegacyLanguage::Tspl),
-        _ => detect_language(bytes).ok_or_else(|| {
-            EdgeError::BadRequest(format!(
-                "cannot tell the label language of '{}': its content is neither ZPL II \
-                 (no ^XA) nor TSPL (no known command line); rename the file to .zpl or \
-                 .tspl if you know its language",
-                input.display()
-            ))
-        }),
+        Some("zpl") => Some(LegacyLanguage::Zpl),
+        Some("tspl") => Some(LegacyLanguage::Tspl),
+        _ => detect_language(bytes),
     }
 }
 

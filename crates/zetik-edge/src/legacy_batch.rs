@@ -22,12 +22,10 @@ use zetik_migrate::{
 use crate::entitlement::{EdgeCapability, EntitlementProvider, require_capability};
 use crate::error::EdgeError;
 use crate::legacy_import::{
-    MAX_LEGACY_FILE_BYTES, asset_file, language_of, new_document_id, profile_for, read_bounded,
-    write_import_outputs,
+    DEFAULT_DPI, MAX_LEGACY_FILE_BYTES, StreamRejection, asset_file, document_json, file_language,
+    new_document_id, read_bounded, report_json, write_import_outputs,
 };
-
-/// Print density assumed when the caller gives none, in dots per inch.
-const DEFAULT_DPI: u16 = 203;
+use crate::render_pipeline::thermal_profile_for_dpi;
 
 /// Largest number of legacy streams read from one folder.
 const MAX_FOLDER_STREAMS: usize = 1000;
@@ -50,7 +48,7 @@ pub(crate) struct BatchSource {
     /// Raw bytes of the stream.
     pub(crate) bytes: Vec<u8>,
     /// Language of the stream, or why the stream cannot take part in the batch.
-    pub(crate) language: Result<LegacyLanguage, String>,
+    pub(crate) language: Result<LegacyLanguage, StreamRejection>,
 }
 
 /// Groups and imports the streams of a batch.
@@ -62,7 +60,7 @@ pub(crate) fn run_batch(
     dpi: u16,
     strict: bool,
 ) -> Result<BatchImport, EdgeError> {
-    let profile = profile_for(dpi)?;
+    let profile = thermal_profile_for_dpi(u32::from(dpi))?;
     let mut parsed = Vec::new();
     let mut origin = Vec::new();
     let mut failures = Vec::new();
@@ -74,7 +72,7 @@ pub(crate) fn run_batch(
             }
             Err(reason) => failures.push(StreamFailure {
                 stream: index,
-                error: reason.clone(),
+                error: reason.to_string(),
             }),
         }
     }
@@ -292,7 +290,7 @@ pub fn import_legacy_folder(
     entitlement: &dyn EntitlementProvider,
 ) -> Result<LegacyBatchImportOutcome, EdgeError> {
     require_capability(entitlement, EdgeCapability::BatchImport, BATCH_FEATURE)?;
-    profile_for(request.dpi)?;
+    thermal_profile_for_dpi(u32::from(request.dpi))?;
 
     let files = stream_files(&request.input_dir)?;
     check_folder_size(&request.input_dir, &files)?;
@@ -324,7 +322,7 @@ pub fn import_legacy_folder(
     }
 
     let report_path = output_dir.join("batch.report.json");
-    let report_json = to_json(&BatchReportFile {
+    let report_json = report_json(&BatchReportFile {
         dpi: request.dpi,
         strict: request.strict,
         variable_kinds_inferred: false,
@@ -381,11 +379,8 @@ fn write_group(
     let assets_dir = ir_path.with_extension("assets");
     let streams: Vec<usize> = group.report.streams.iter().map(|s| s.stream).collect();
 
-    let ir_json =
-        group.template.document.to_canonical_json().map_err(|err| {
-            EdgeError::BadRequest(format!("imported document is not valid: {err}"))
-        })?;
-    let report_json = to_json(&GroupReportFile {
+    let ir_json = document_json(&group.template.document)?;
+    let report_json = report_json(&GroupReportFile {
         ir_document: &ir_name,
         sources: streams
             .iter()
@@ -425,12 +420,6 @@ fn write_group(
         report: group.report.clone(),
     };
     Ok((entry, outcome))
-}
-
-/// Serializes a report to indented JSON.
-fn to_json(value: &impl Serialize) -> Result<String, EdgeError> {
-    serde_json::to_string_pretty(value)
-        .map_err(|err| EdgeError::BadRequest(format!("import report is not valid: {err}")))
 }
 
 /// Lists the legacy stream files directly inside `dir`, sorted by file name.
@@ -499,13 +488,12 @@ fn read_source(path: &Path) -> Result<BatchSource, EdgeError> {
         return Ok(BatchSource {
             name,
             bytes: Vec::new(),
-            language: Err(format!(
-                "the file is too large; a legacy stream of a batch is at most \
-                 {MAX_FOLDER_STREAM_BYTES} bytes"
-            )),
+            language: Err(StreamRejection::TooLarge {
+                max_bytes: MAX_FOLDER_STREAM_BYTES,
+            }),
         });
     };
-    let language = language_of(path, &bytes).map_err(|err| err.to_string());
+    let language = file_language(path, &bytes).ok_or(StreamRejection::UNKNOWN_FILE_LANGUAGE);
     Ok(BatchSource {
         name,
         bytes,

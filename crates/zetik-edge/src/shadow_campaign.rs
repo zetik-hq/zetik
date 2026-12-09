@@ -21,23 +21,19 @@ use tokio::time::MissedTickBehavior;
 use tracing::{Level, event};
 use zetik_crypto::compute_sha256;
 use zetik_ir::DocumentId;
-use zetik_migrate::{
-    Equivalence, ImportOptions, LegacyLanguage, LegacyStream, detect_language, import, parse_tspl,
-    parse_zpl, split_labels,
-};
+use zetik_migrate::{Equivalence, ImportOptions, LegacyStream, import, parse_legacy, split_labels};
 use zetik_render::ThermalHeadProfile;
 
 use crate::entitlement::EdgeCapability;
 use crate::error::EdgeError;
-use crate::legacy_import::read_bounded;
+use crate::legacy_import::{file_language, read_bounded};
+use crate::render_pipeline::thermal_profile_for_dpi;
 use crate::server::EdgeServer;
 use crate::shadow::{
     NewShadowCapture, ShadowCampaignRecord, ShadowCampaignStatus, ShadowCaptureOutcome,
     ShadowComparisonSummary, ShadowLanguage, ShadowPurgeReport, ShadowVerdict,
 };
-
-/// ZPL host status probe a sender appends to a label; it prints nothing.
-const HOST_STATUS_QUERY: &[u8] = b"~HS";
+use crate::shadow_sink::HOST_STATUS_QUERY;
 
 /// Largest dropped file that becomes a capture, in bytes.
 ///
@@ -96,7 +92,7 @@ pub(crate) fn compare_shadow_stream(
     dpi: u32,
     stream: &[u8],
 ) -> ShadowVerdict {
-    let Some(profile) = shadow_head_profile(dpi) else {
+    let Ok(profile) = thermal_profile_for_dpi(dpi) else {
         return ShadowVerdict::Incomplete;
     };
     let parsed = parse_shadow_stream(language, stream);
@@ -132,21 +128,13 @@ pub(crate) fn compare_shadow_stream(
     worst.unwrap_or(ShadowVerdict::Incomplete)
 }
 
-/// Returns the thermal head profile of a print density the comparison supports.
-pub(crate) fn shadow_head_profile(dpi: u32) -> Option<ThermalHeadProfile> {
-    match dpi {
-        203 => Some(ThermalHeadProfile::Dpi203),
-        300 => Some(ThermalHeadProfile::Dpi300),
-        600 => Some(ThermalHeadProfile::Dpi600),
-        _ => None,
-    }
-}
-
 /// Parses a captured stream the way the comparison reads it.
+///
+/// A ZPL capture loses its `~HS` probes first; the rest is the import's own parser.
 pub(crate) fn parse_shadow_stream(language: ShadowLanguage, stream: &[u8]) -> LegacyStream {
     match language {
-        ShadowLanguage::Zpl => parse_zpl(&without_host_status_queries(stream)),
-        ShadowLanguage::Tspl => parse_tspl(stream),
+        ShadowLanguage::Zpl => parse_legacy(&without_host_status_queries(stream), language.into()),
+        ShadowLanguage::Tspl => parse_legacy(stream, language.into()),
     }
 }
 
@@ -180,21 +168,10 @@ fn without_host_status_queries(stream: &[u8]) -> Vec<u8> {
 /// Names the printer language of a dropped file from its extension, then its content.
 ///
 /// A `.zpl` or `.tspl` extension is the sender's own statement and wins. Any other
-/// file is read the way the import reads it ([`detect_language`]); `None` means the
+/// file is read the way the import reads it ([`file_language`]); `None` means the
 /// content holds no marker of either language, so the file is not a label stream.
 fn dropped_file_language(path: &Path, stream: &[u8]) -> Option<ShadowLanguage> {
-    let extension = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase);
-    match extension.as_deref() {
-        Some("zpl") => Some(ShadowLanguage::Zpl),
-        Some("tspl") => Some(ShadowLanguage::Tspl),
-        _ => detect_language(stream).map(|language| match language {
-            LegacyLanguage::Zpl => ShadowLanguage::Zpl,
-            LegacyLanguage::Tspl => ShadowLanguage::Tspl,
-        }),
-    }
+    file_language(path, stream).map(ShadowLanguage::from)
 }
 
 /// True for names a sender uses while it is still writing the file.

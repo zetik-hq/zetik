@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 use zetik_render::{Bitmap1Bit, DotRect, ThermalHeadProfile, encode_code128_raw};
 
 use crate::field::{
-    Binding, Element, ElementKind, MAX_DOTS, MAX_RASTER_AREA_DOTS, Resolved, Shape, SkipReason,
-    SkippedCommand, in_range, rect_kind, shape_text,
+    Binding, Element, ElementKind, MAX_DOTS, MAX_MODULE_DOTS, MAX_RASTER_AREA_DOTS, Resolved,
+    Shape, SkipReason, SkippedCommand, in_range, rect_kind, shape_text,
 };
 use crate::language::LegacyLanguage;
 use crate::parser::{LegacyCommand, LegacyStream, SupportLevel, matrix_level};
@@ -47,8 +47,6 @@ const LENGTH_FRACTION_DIGITS: usize = 6;
 const LENGTH_INTEGER_DIGITS: usize = 6;
 /// Typographic points per inch, the unit of the scalable font `"0"` size.
 const POINTS_PER_INCH: i64 = 72;
-/// Largest narrow-bar width `BARCODE` accepts, in dots.
-const MAX_MODULE_DOTS: i64 = 10;
 
 /// Returns the support level of an upper-case TSPL command word such as `BAR`.
 ///

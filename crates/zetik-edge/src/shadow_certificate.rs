@@ -19,16 +19,17 @@ use std::path::{Path, PathBuf};
 use tracing::{Level, event};
 use zetik_migrate::{
     Certificate, CertificateCapture, CertificateScope, CertificateSink, Equivalence, LayerResult,
-    LegacyLanguage, Tolerances, build_certificate, import, interpret, render_ir,
+    Tolerances, build_certificate, import, interpret, render_ir,
 };
 use zetik_render::Bitmap1Bit;
 
 use crate::clock::format_unix_ms_rfc3339;
 use crate::entitlement::EdgeCapability;
 use crate::error::EdgeError;
+use crate::render_pipeline::thermal_profile_for_dpi;
 use crate::server::EdgeServer;
 use crate::shadow::{ShadowCampaignRecord, ShadowCampaignStatus, ShadowLanguage, ShadowVerdict};
-use crate::shadow_campaign::{parse_shadow_stream, shadow_head_profile, shadow_import_options};
+use crate::shadow_campaign::{parse_shadow_stream, shadow_import_options};
 use crate::shadow_certificate_pdf::{
     OVERLAY_PALETTE, Overlay, SampleRasters, difference_overlay, render_certificate_pdf,
 };
@@ -352,10 +353,7 @@ fn build_model(
                 name: sink.name.clone(),
                 tcp_port: sink.tcp_port,
                 dpi: sink.dpi,
-                language: match sink.language {
-                    ShadowLanguage::Zpl => LegacyLanguage::Zpl,
-                    ShadowLanguage::Tspl => LegacyLanguage::Tspl,
-                },
+                language: sink.language.into(),
             })
             .collect(),
     };
@@ -378,7 +376,7 @@ fn render_sample(
         zetik: None,
         note: None,
     };
-    let Some(profile) = shadow_head_profile(dpi) else {
+    let Ok(profile) = thermal_profile_for_dpi(dpi) else {
         rasters.note = Some(format!(
             "print density {dpi} dpi is not supported by the comparison"
         ));

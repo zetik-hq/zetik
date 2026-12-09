@@ -26,12 +26,10 @@ use crate::auth::ApiKeyScope;
 use crate::entitlement::EdgeCapability;
 use crate::error::EdgeError;
 use crate::legacy_batch::{BATCH_FEATURE, BatchSource, run_batch};
-use crate::legacy_import::{asset_pbm, import_stream, profile_for};
+use crate::legacy_import::{DEFAULT_DPI, StreamRejection, asset_pbm, document_json, import_stream};
 use crate::pairing::{decode_base64url_nopad, encode_base64url_nopad};
+use crate::render_pipeline::thermal_profile_for_dpi;
 use crate::server::{ApiResult, EdgeServer};
-
-/// Print density assumed when the request gives none, in dots per inch.
-const DEFAULT_DPI: u16 = 203;
 
 /// Largest legacy stream accepted in a request, in bytes.
 const MAX_STREAM_BYTES: usize = 1024 * 1024;
@@ -141,14 +139,11 @@ impl StreamInput {
         if bytes.len() > MAX_STREAM_BYTES {
             return Err(too_large(position));
         }
-        let language = self
-            .language
-            .or_else(|| detect_language(&bytes))
-            .ok_or_else(|| {
-                "cannot tell the label language: the content is neither ZPL II (no ^XA) nor \
-                 TSPL (no known command line); set 'language' to 'zpl' or 'tspl'"
-                    .to_owned()
-            });
+        let language = self.language.or_else(|| detect_language(&bytes)).ok_or(
+            StreamRejection::UnknownLanguage {
+                remedy: "set 'language' to 'zpl' or 'tspl'",
+            },
+        );
         Ok(BatchSource {
             name,
             bytes,
@@ -164,12 +159,9 @@ fn too_large(position: usize) -> EdgeError {
 }
 
 /// Returns the template as a JSON value in its canonical form.
-fn document_json(document: &LabelDocument) -> Result<Value, EdgeError> {
-    let canonical = document
-        .to_canonical_json()
-        .map_err(|err| EdgeError::BadRequest(format!("imported document is not valid: {err}")))?;
-    serde_json::from_str(&canonical)
-        .map_err(|err| EdgeError::BadRequest(format!("imported document is not valid: {err}")))
+fn document_value(document: &LabelDocument) -> Result<Value, EdgeError> {
+    serde_json::from_str(&document_json(document)?)
+        .map_err(|err| EdgeError::Internal(format!("imported document is not valid: {err}")))
 }
 
 /// Returns the images of a template as binary PBM (`P4`) files in Base64url.
@@ -190,14 +182,16 @@ fn assets_json(assets: &BTreeMap<String, ResolvedAsset>) -> Result<Value, EdgeEr
 
 fn to_value(value: &impl serde::Serialize) -> Result<Value, EdgeError> {
     serde_json::to_value(value)
-        .map_err(|err| EdgeError::BadRequest(format!("import report is not valid: {err}")))
+        .map_err(|err| EdgeError::Internal(format!("import report cannot be serialized: {err}")))
 }
 
 /// Imports one stream and builds the response of the single import route.
 fn import_one(input: ImportInput) -> Result<Value, EdgeError> {
-    let profile = profile_for(input.dpi.unwrap_or(DEFAULT_DPI))?;
+    let profile = thermal_profile_for_dpi(u32::from(input.dpi.unwrap_or(DEFAULT_DPI)))?;
     let source = input.stream.into_source(1)?;
-    let language = source.language.map_err(EdgeError::BadRequest)?;
+    let language = source
+        .language
+        .map_err(|rejection| EdgeError::BadRequest(rejection.to_string()))?;
     let import = import_stream(
         &source.bytes,
         language,
@@ -207,7 +201,7 @@ fn import_one(input: ImportInput) -> Result<Value, EdgeError> {
     Ok(json!({
         "name": source.name,
         "language": language,
-        "document": document_json(&import.document)?,
+        "document": document_value(&import.document)?,
         "assets": assets_json(&import.assets)?,
         "report": to_value(&import.report)?,
     }))
@@ -216,7 +210,7 @@ fn import_one(input: ImportInput) -> Result<Value, EdgeError> {
 /// Imports a batch and builds the response of the batch import route.
 fn import_many(input: BatchImportInput) -> Result<Value, EdgeError> {
     let dpi = input.dpi.unwrap_or(DEFAULT_DPI);
-    profile_for(dpi)?;
+    thermal_profile_for_dpi(u32::from(dpi))?;
     if input.streams.is_empty() || input.streams.len() > MAX_BATCH_STREAMS {
         return Err(EdgeError::BadRequest(format!(
             "a batch holds 1 to {MAX_BATCH_STREAMS} streams, this one holds {}",
@@ -254,7 +248,7 @@ fn import_many(input: BatchImportInput) -> Result<Value, EdgeError> {
         .map(|(structure, group)| {
             Ok(json!({
                 "structure": structure,
-                "document": document_json(&group.template.document)?,
+                "document": document_value(&group.template.document)?,
                 "assets": assets_json(&group.template.assets)?,
                 "report": to_value(&group.report)?,
             }))

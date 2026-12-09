@@ -11,6 +11,7 @@
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize, Serializer};
+use zetik_migrate::LegacyLanguage;
 
 use crate::auth::encode_hex;
 use crate::error::EdgeError;
@@ -105,6 +106,24 @@ impl ShadowLanguage {
             other => Err(EdgeError::Storage(format!(
                 "unknown shadow language `{other}`"
             ))),
+        }
+    }
+}
+
+impl From<ShadowLanguage> for LegacyLanguage {
+    fn from(language: ShadowLanguage) -> Self {
+        match language {
+            ShadowLanguage::Zpl => Self::Zpl,
+            ShadowLanguage::Tspl => Self::Tspl,
+        }
+    }
+}
+
+impl From<LegacyLanguage> for ShadowLanguage {
+    fn from(language: LegacyLanguage) -> Self {
+        match language {
+            LegacyLanguage::Zpl => Self::Zpl,
+            LegacyLanguage::Tspl => Self::Tspl,
         }
     }
 }

@@ -54,8 +54,8 @@ const CODE128_START_B: [bool; CODE128_CHAR_MODULES] = [
 const DEFAULT_MODULE_DOTS: i64 = 2;
 /// Printer default bar height in dots (`^BY` default).
 const DEFAULT_BAR_HEIGHT_DOTS: i64 = 10;
-/// Largest narrow-bar width `^BY` accepts, in dots.
-const MAX_MODULE_DOTS: i64 = 10;
+/// Largest narrow-bar width a barcode accepts (ZPL `^BY`, TSPL `BARCODE`), in dots.
+pub(crate) const MAX_MODULE_DOTS: i64 = 10;
 /// Largest field number `^FN` accepts.
 const MAX_FIELD_NUMBER: u32 = 9_999;
 

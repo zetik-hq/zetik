@@ -1397,6 +1397,7 @@ impl IntoResponse for ApiError {
             | EdgeError::DdlParityViolation(_)
             | EdgeError::Crypto(_)
             | EdgeError::ActorClosed
+            | EdgeError::Internal(_)
             | EdgeError::Io(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
             EdgeError::Assist(_) => (StatusCode::BAD_GATEWAY, "assist_tunnel_error"),
         };
