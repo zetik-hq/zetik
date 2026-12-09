@@ -301,9 +301,13 @@ async fn station_end_to_end_tracer_bullet_and_embedded_routes() {
     let station_auth = format!("Bearer {}", station_key.api_key);
 
     // Seed virtual TCP 9100 printer + pool + template + commit
-    let printer = VirtualPrinter::spawn(VirtualPrinterConfig::new("STATION-PRN"))
-        .await
-        .expect("virtual printer");
+    let printer = VirtualPrinter::spawn(
+        VirtualPrinterConfig::new("STATION-PRN")
+            .with_tcp_bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .with_snmp_bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)),
+    )
+    .await
+    .expect("virtual printer");
     let printer_addr = printer.tcp_addr();
 
     store
