@@ -94,7 +94,11 @@ impl Rig {
     fn open_campaign_watching(&self, folder: &Path) -> ShadowCampaignRecord {
         let campaign = self.open_campaign();
         self.server
-            .set_shadow_watched_folder(&campaign.id, Some(folder.to_str().expect("UTF-8 path")))
+            .set_shadow_watched_folder(
+                &campaign.id,
+                Some(folder.to_str().expect("UTF-8 path")),
+                None,
+            )
             .expect("set watched folder")
     }
 
@@ -298,6 +302,90 @@ fn file_dropped_in_the_watched_folder_becomes_a_capture() {
 }
 
 #[test]
+fn dropped_file_in_no_known_language_is_left_in_place_and_not_captured() {
+    let rig = rig();
+    let folder = rig.drop_folder();
+    let campaign = rig.open_campaign_watching(&folder);
+
+    // Neither a ZPL format start nor a TSPL command line: not a label stream.
+    let stray = folder.join("readme.prn");
+    fs::write(&stray, b"Shift report, line 4\r\n").expect("drop stray file");
+    // The content decides when the extension names no language, even without `^XA` first.
+    fs::write(folder.join("pallet.prn"), TSPL_LABEL).expect("drop TSPL file");
+
+    assert_eq!(
+        rig.scan_until_stable(),
+        1,
+        "only the label stream is captured"
+    );
+    assert_eq!(
+        rig.scan_until_stable(),
+        0,
+        "the stray file is not tried again"
+    );
+
+    let captures = rig.captures(&campaign.id);
+    assert_eq!(captures.len(), 1, "{captures:?}");
+    assert_eq!(captures[0].language, ShadowLanguage::Tspl);
+    assert!(
+        stray.exists(),
+        "a file that is not captured is never deleted"
+    );
+}
+
+#[test]
+fn watched_folder_files_are_compared_at_the_density_set_with_the_folder() {
+    let rig = rig();
+    let folder = rig.drop_folder();
+    let path = folder.to_str().expect("UTF-8 path");
+    let campaign = rig.open_campaign();
+    assert_eq!(campaign.watched_folder_dpi, 203, "203 dpi unless set");
+
+    let zero = rig
+        .server
+        .set_shadow_watched_folder(&campaign.id, Some(path), Some(0));
+    assert!(matches!(zero, Err(EdgeError::BadRequest(_))), "{zero:?}");
+
+    // 400 dpi is a density the comparison has no head profile for.
+    let watching = rig
+        .server
+        .set_shadow_watched_folder(&campaign.id, Some(path), Some(400))
+        .expect("watch at 400 dpi");
+    assert_eq!(watching.watched_folder_dpi, 400);
+    fs::write(folder.join("a-box.zpl"), BOX_LABEL).expect("drop box");
+    assert_eq!(rig.scan_until_stable(), 1);
+    assert_eq!(
+        rig.captures(&campaign.id)[0].verdict.as_deref(),
+        Some("INCOMPLETE"),
+        "a file is compared at the density of its folder, not at 203 dpi"
+    );
+
+    // The density is kept when the folder is set again without one.
+    let again = rig
+        .server
+        .set_shadow_watched_folder(&campaign.id, Some(path), None)
+        .expect("set the folder again");
+    assert_eq!(again.watched_folder_dpi, 400);
+
+    // A new density applies to the stored folder captures on the next comparison.
+    rig.server
+        .set_shadow_watched_folder(&campaign.id, Some(path), Some(300))
+        .expect("watch at 300 dpi");
+    let summary = rig
+        .server
+        .rerun_shadow_comparison(&campaign.id)
+        .expect("compare again");
+    assert_eq!((summary.equivalent, summary.incomplete), (1, 0));
+
+    let certificate = rig
+        .server
+        .close_shadow_campaign(&campaign.id)
+        .and_then(|_| rig.server.shadow_certificate(&campaign.id))
+        .expect("certificate");
+    assert_eq!(certificate.dpi, [300], "the certificate names the density");
+}
+
+#[test]
 fn watched_folder_follows_the_campaign_lifecycle() {
     let rig = rig();
     let folder = rig.drop_folder();
@@ -305,7 +393,7 @@ fn watched_folder_follows_the_campaign_lifecycle() {
 
     let relative = rig
         .server
-        .set_shadow_watched_folder(&campaign.id, Some("legacy-drop"));
+        .set_shadow_watched_folder(&campaign.id, Some("legacy-drop"), None);
     assert!(
         matches!(relative, Err(EdgeError::BadRequest(_))),
         "{relative:?}"
@@ -313,7 +401,7 @@ fn watched_folder_follows_the_campaign_lifecycle() {
     let other = rig.open_campaign();
     let shared = rig
         .server
-        .set_shadow_watched_folder(&other.id, folder.to_str());
+        .set_shadow_watched_folder(&other.id, folder.to_str(), None);
     assert!(
         matches!(shared, Err(EdgeError::Conflict(_))),
         "two open campaigns cannot watch one folder: {shared:?}"
@@ -338,7 +426,7 @@ fn watched_folder_follows_the_campaign_lifecycle() {
     assert_eq!(rig.captures(&campaign.id).len(), 1);
     let closed = rig
         .server
-        .set_shadow_watched_folder(&campaign.id, folder.to_str());
+        .set_shadow_watched_folder(&campaign.id, folder.to_str(), None);
     assert!(matches!(closed, Err(EdgeError::Conflict(_))), "{closed:?}");
 }
 
@@ -367,7 +455,7 @@ fn watched_folder_is_confined_to_the_configured_drop_root() {
     for (what, path) in refused {
         let result = rig
             .server
-            .set_shadow_watched_folder(&campaign.id, path.to_str());
+            .set_shadow_watched_folder(&campaign.id, path.to_str(), None);
         assert!(
             matches!(result, Err(EdgeError::BadRequest(_))),
             "{what} must be refused: {result:?}"
@@ -380,13 +468,13 @@ fn watched_folder_is_confined_to_the_configured_drop_root() {
     let with_separator = format!("{}/", inside.to_str().expect("UTF-8 path"));
     let watched = rig
         .server
-        .set_shadow_watched_folder(&campaign.id, Some(&with_separator))
+        .set_shadow_watched_folder(&campaign.id, Some(&with_separator), None)
         .expect("watch the folder");
     assert_eq!(watched.watched_folder.as_deref(), inside.to_str());
     let other = rig.open_campaign();
     let shared = rig
         .server
-        .set_shadow_watched_folder(&other.id, inside.to_str());
+        .set_shadow_watched_folder(&other.id, inside.to_str(), None);
     assert!(
         matches!(shared, Err(EdgeError::Conflict(_))),
         "the same folder under another spelling is still taken: {shared:?}"
@@ -410,7 +498,7 @@ fn symlinks_never_lead_the_watched_folder_scan_out_of_the_drop_root() {
     let campaign = rig.open_campaign();
     let linked = rig
         .server
-        .set_shadow_watched_folder(&campaign.id, link_folder.to_str());
+        .set_shadow_watched_folder(&campaign.id, link_folder.to_str(), None);
     assert!(
         matches!(linked, Err(EdgeError::BadRequest(_))),
         "{linked:?}"
@@ -419,7 +507,7 @@ fn symlinks_never_lead_the_watched_folder_scan_out_of_the_drop_root() {
     // A linked entry of a watched folder is neither read nor removed.
     let folder = rig.drop_folder();
     rig.server
-        .set_shadow_watched_folder(&campaign.id, folder.to_str())
+        .set_shadow_watched_folder(&campaign.id, folder.to_str(), None)
         .expect("watch the folder");
     symlink(&secret, folder.join("carton.zpl")).expect("link file");
     assert_eq!(rig.scan_until_stable(), 0);

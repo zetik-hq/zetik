@@ -200,7 +200,7 @@ async fn set_watched_folder_handler(
     server.authorize_shadow_request(&headers)?;
     // Resolving the folder reads the filesystem.
     let record = tokio::task::spawn_blocking(move || {
-        server.set_shadow_watched_folder(&campaign_id, input.path.as_deref())
+        server.set_shadow_watched_folder(&campaign_id, input.path.as_deref(), input.dpi)
     })
     .await
     .map_err(|err| EdgeError::Storage(format!("shadow watched folder task failed: {err}")))??;

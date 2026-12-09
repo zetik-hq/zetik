@@ -123,9 +123,17 @@ curl -X PUT "$EDGE/api/v1/shadow/campaigns/$CAMPAIGN_ID/watched-folder" \
   to two minutes.
 - A captured file is **deleted from the folder**. Drop copies, not originals.
 - The language is ZPL for `.zpl` files and TSPL for `.tspl` files. For any
-  other extension, such as `.prn`, a file that contains `^XA` is ZPL and
-  anything else is TSPL.
-- Files are compared at 203 dpi.
+  other extension, such as `.prn`, the edge reads the content the way the
+  import does: ZPL when `^XA` comes first, TSPL when a TSPL command line such
+  as `SIZE` or `CLS` comes first. A file with neither is not a label stream: it
+  is not captured, it stays in the folder, and the edge logs it once. Rename it
+  to `.zpl` or `.tspl` if it is one.
+- A file does not declare its resolution. Files are compared at 203 dpi unless
+  you send `dpi` with the path, for example
+  `{"path": "/srv/zetik-drop/line-4", "dpi": 300}`. The value applies to every
+  file of the campaign's folder and is the one the certificate reports. Send
+  the path again with another `dpi`, then run the comparison again, to correct
+  it. Use 203, 300 or 600.
 - Hidden files, `.tmp` and `.part` files, empty files and subfolders are
   ignored. Each file is one capture, whatever it contains.
 - A folder capture has `"sink_id": null` and an empty `reply_hex`.
@@ -150,8 +158,8 @@ Each capture also carries its `verdict`, set when the capture is recorded:
   within the tolerances.
 - `NOT_EQUIVALENT`: both were rendered in full and at least one layer differs.
 - `INCOMPLETE`: part of the stream was not understood, so nothing is claimed.
-  An unknown command, or a sink declared at a density other than 203, 300 or
-  600 dpi, gives this verdict.
+  An unknown command, or a sink or watched folder declared at a density other
+  than 203, 300 or 600 dpi, gives this verdict.
 
 A capture that holds several labels gets one verdict. The stream is cut into
 its labels, at each `^XZ` for ZPL and at each `PRINT` for TSPL, and every label

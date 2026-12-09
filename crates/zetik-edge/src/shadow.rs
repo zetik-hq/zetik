@@ -204,6 +204,9 @@ pub struct SetShadowWatchedFolderInput {
     /// Absolute path of the folder to watch; `None` stops watching.
     #[serde(default)]
     pub path: Option<String>,
+    /// Print resolution of the dropped files; the campaign keeps its value when `None`.
+    #[serde(default)]
+    pub dpi: Option<u32>,
 }
 
 /// Persisted shadow campaign.
@@ -229,6 +232,10 @@ pub struct ShadowCampaignRecord {
     pub capture_stopped_at: Option<String>,
     /// Absolute path of the folder whose dropped files become captures.
     pub watched_folder: Option<String>,
+    /// Print resolution, in dots per inch, of the files dropped in the watched folder.
+    ///
+    /// [`DEFAULT_SHADOW_SINK_DPI`] until it is set with the folder.
+    pub watched_folder_dpi: u32,
     /// UTC RFC 3339 timestamp at which the raw streams were purged.
     pub raw_purged_at: Option<String>,
 }

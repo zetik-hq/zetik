@@ -27,10 +27,7 @@ use crate::clock::format_unix_ms_rfc3339;
 use crate::entitlement::EdgeCapability;
 use crate::error::EdgeError;
 use crate::server::EdgeServer;
-use crate::shadow::{
-    DEFAULT_SHADOW_SINK_DPI, ShadowCampaignRecord, ShadowCampaignStatus, ShadowLanguage,
-    ShadowVerdict,
-};
+use crate::shadow::{ShadowCampaignRecord, ShadowCampaignStatus, ShadowLanguage, ShadowVerdict};
 use crate::shadow_campaign::{parse_shadow_stream, shadow_head_profile, shadow_import_options};
 use crate::shadow_certificate_pdf::{
     OVERLAY_PALETTE, Overlay, SampleRasters, difference_overlay, render_certificate_pdf,
@@ -331,7 +328,7 @@ fn build_model(
             .sink_id
             .as_deref()
             .and_then(|sink_id| sink_dpi.get(sink_id).copied())
-            .unwrap_or(DEFAULT_SHADOW_SINK_DPI);
+            .unwrap_or(campaign.watched_folder_dpi);
         languages.insert(capture.sha256.clone(), capture.language);
         captures.push(CertificateCapture {
             sha256: capture.sha256,

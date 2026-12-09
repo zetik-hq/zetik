@@ -30,7 +30,8 @@ const SHA256_HEX_LEN: usize = 64;
 
 const CAMPAIGN_COLUMNS: &str = "c.id, c.name, c.site_id, c.status, c.size_cap_bytes,
     (SELECT COALESCE(SUM(k.size_bytes), 0) FROM shadow_captures k WHERE k.campaign_id = c.id),
-    c.opened_at, c.closed_at, c.capture_stopped_at, c.watched_folder, c.raw_purged_at";
+    c.opened_at, c.closed_at, c.capture_stopped_at, c.watched_folder, c.raw_purged_at,
+    c.watched_folder_dpi";
 
 const SINK_COLUMNS: &str = "id, campaign_id, name, tcp_port, dpi, language, reply_mode, created_at";
 
@@ -68,6 +69,7 @@ type CampaignRow = (
     Option<String>,
     Option<String>,
     Option<String>,
+    u32,
 );
 
 fn read_campaign_row(row: &Row<'_>) -> rusqlite::Result<CampaignRow> {
@@ -83,6 +85,7 @@ fn read_campaign_row(row: &Row<'_>) -> rusqlite::Result<CampaignRow> {
         row.get(8)?,
         row.get(9)?,
         row.get(10)?,
+        row.get(11)?,
     ))
 }
 
@@ -99,6 +102,7 @@ fn campaign_from_row(raw: CampaignRow) -> Result<ShadowCampaignRecord, EdgeError
         capture_stopped_at,
         watched_folder,
         raw_purged_at,
+        watched_folder_dpi,
     ) = raw;
     Ok(ShadowCampaignRecord {
         id,
@@ -111,6 +115,7 @@ fn campaign_from_row(raw: CampaignRow) -> Result<ShadowCampaignRecord, EdgeError
         closed_at,
         capture_stopped_at,
         watched_folder,
+        watched_folder_dpi,
         raw_purged_at,
     })
 }
@@ -302,6 +307,7 @@ impl EdgeStore {
                 closed_at: None,
                 capture_stopped_at: None,
                 watched_folder: None,
+                watched_folder_dpi: DEFAULT_SHADOW_SINK_DPI,
                 raw_purged_at: None,
             })
         })
@@ -359,18 +365,26 @@ impl EdgeStore {
     /// The caller, [`EdgeServer::set_shadow_watched_folder`](crate::EdgeServer),
     /// has confined the path to the drop root and made it canonical, so two open
     /// campaigns watching one folder are found by comparing the stored paths.
+    /// `dpi` is the print density of the dropped files; the campaign keeps its
+    /// current density when it is `None`.
     ///
     /// # Errors
     ///
-    /// Returns [`EdgeError::BadRequest`] if the path is not absolute,
-    /// [`EdgeError::NotFound`] if the campaign does not exist, and
+    /// Returns [`EdgeError::BadRequest`] if the path is not absolute or `dpi` is
+    /// zero, [`EdgeError::NotFound`] if the campaign does not exist, and
     /// [`EdgeError::Conflict`] if it is closed or another open campaign already
     /// watches this folder.
     pub(crate) fn set_shadow_watched_folder(
         &self,
         campaign_id: &str,
         path: Option<&str>,
+        dpi: Option<u32>,
     ) -> Result<ShadowCampaignRecord, EdgeError> {
+        if dpi == Some(0) {
+            return Err(EdgeError::BadRequest(
+                "shadow watched folder dpi must be positive".to_owned(),
+            ));
+        }
         let folder = path.map(str::trim).filter(|path| !path.is_empty());
         if let Some(folder) = folder
             && !Path::new(folder).is_absolute()
@@ -409,15 +423,18 @@ impl EdgeStore {
                     )));
                 }
             }
+            let dpi = dpi.unwrap_or(campaign.watched_folder_dpi);
             tx.execute(
-                "UPDATE shadow_campaigns SET watched_folder = ?1 WHERE id = ?2",
-                params![folder, id],
+                "UPDATE shadow_campaigns SET watched_folder = ?1, watched_folder_dpi = ?2
+                 WHERE id = ?3",
+                params![folder, dpi, id],
             )
             .map_err(|err| map_shadow_sqlite_err("set shadow watched folder", &err))?;
             tx.commit()
                 .map_err(|err| map_shadow_sqlite_err("commit shadow watched folder", &err))?;
             Ok(ShadowCampaignRecord {
                 watched_folder: folder,
+                watched_folder_dpi: dpi,
                 ..campaign
             })
         })

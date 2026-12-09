@@ -633,7 +633,21 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "014_shadow_campaign_folder_and_purge",
         sql: MIGRATION_014_SHADOW_CAMPAIGN_FOLDER_AND_PURGE,
     },
+    Migration {
+        version: 15,
+        name: "015_shadow_campaign_folder_dpi",
+        sql: MIGRATION_015_SHADOW_CAMPAIGN_FOLDER_DPI,
+    },
 ];
+
+/// Migration v15: print density of the files dropped in a campaign's watched folder.
+///
+/// A dropped file does not declare its density, so the campaign does, as a sink does
+/// for the streams it receives.
+const MIGRATION_015_SHADOW_CAMPAIGN_FOLDER_DPI: &str = r"
+ALTER TABLE shadow_campaigns
+    ADD COLUMN watched_folder_dpi INTEGER NOT NULL DEFAULT 203 CHECK (watched_folder_dpi > 0);
+";
 
 /// Migration v14: watched folder of a shadow campaign and the instant its raw streams
 /// were purged.

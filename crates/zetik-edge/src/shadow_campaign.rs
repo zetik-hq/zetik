@@ -22,7 +22,8 @@ use tracing::{Level, event};
 use zetik_crypto::compute_sha256;
 use zetik_ir::DocumentId;
 use zetik_migrate::{
-    Equivalence, ImportOptions, LegacyStream, import, parse_tspl, parse_zpl, split_labels,
+    Equivalence, ImportOptions, LegacyLanguage, LegacyStream, detect_language, import, parse_tspl,
+    parse_zpl, split_labels,
 };
 use zetik_render::ThermalHeadProfile;
 
@@ -31,16 +32,12 @@ use crate::error::EdgeError;
 use crate::legacy_import::read_bounded;
 use crate::server::EdgeServer;
 use crate::shadow::{
-    DEFAULT_SHADOW_SINK_DPI, NewShadowCapture, ShadowCampaignRecord, ShadowCampaignStatus,
-    ShadowCaptureOutcome, ShadowComparisonSummary, ShadowLanguage, ShadowPurgeReport,
-    ShadowVerdict,
+    NewShadowCapture, ShadowCampaignRecord, ShadowCampaignStatus, ShadowCaptureOutcome,
+    ShadowComparisonSummary, ShadowLanguage, ShadowPurgeReport, ShadowVerdict,
 };
 
 /// ZPL host status probe a sender appends to a label; it prints nothing.
 const HOST_STATUS_QUERY: &[u8] = b"~HS";
-
-/// ZPL start-of-label command, used to tell ZPL from TSPL in a dropped file.
-const ZPL_LABEL_START: &[u8] = b"^XA";
 
 /// Largest dropped file that becomes a capture, in bytes.
 ///
@@ -66,8 +63,22 @@ pub(crate) struct SeenFile {
     len: u64,
     modified: Option<SystemTime>,
     /// True once this exact file content was dealt with and stays in the folder: it
-    /// became a capture but could not be removed, or it is too large to be one.
+    /// became a capture but could not be removed, it is too large to be one, or it
+    /// is in no language the comparison reads.
     captured: bool,
+}
+
+/// What became of one stable dropped file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DroppedFile {
+    /// The file became a capture and left the folder.
+    CapturedAndRemoved,
+    /// The file became a capture but could not be removed from the folder.
+    CapturedAndKept,
+    /// The file is not a capture yet: it changed, vanished, or capture is stopped.
+    NotCaptured,
+    /// The file names no language and its content holds neither ZPL II nor TSPL.
+    NotALabelStream,
 }
 
 /// Dropped files seen by the previous scan, keyed by path.
@@ -167,24 +178,22 @@ fn without_host_status_queries(stream: &[u8]) -> Vec<u8> {
 }
 
 /// Names the printer language of a dropped file from its extension, then its content.
-fn dropped_file_language(path: &Path, stream: &[u8]) -> ShadowLanguage {
+///
+/// A `.zpl` or `.tspl` extension is the sender's own statement and wins. Any other
+/// file is read the way the import reads it ([`detect_language`]); `None` means the
+/// content holds no marker of either language, so the file is not a label stream.
+fn dropped_file_language(path: &Path, stream: &[u8]) -> Option<ShadowLanguage> {
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
         .map(str::to_ascii_lowercase);
     match extension.as_deref() {
-        Some("zpl") => ShadowLanguage::Zpl,
-        Some("tspl") => ShadowLanguage::Tspl,
-        _ => {
-            let has_zpl_start = stream
-                .windows(ZPL_LABEL_START.len())
-                .any(|window| window.eq_ignore_ascii_case(ZPL_LABEL_START));
-            if has_zpl_start {
-                ShadowLanguage::Zpl
-            } else {
-                ShadowLanguage::Tspl
-            }
-        }
+        Some("zpl") => Some(ShadowLanguage::Zpl),
+        Some("tspl") => Some(ShadowLanguage::Tspl),
+        _ => detect_language(stream).map(|language| match language {
+            LegacyLanguage::Zpl => ShadowLanguage::Zpl,
+            LegacyLanguage::Tspl => ShadowLanguage::Tspl,
+        }),
     }
 }
 
@@ -208,19 +217,29 @@ impl EdgeServer {
     /// the edge data directory. The folder is stored under its canonical path, with
     /// symbolic links resolved. Two open campaigns cannot watch the same folder.
     ///
+    /// A dropped file does not declare its print density, so `dpi` does, for every
+    /// file of the folder: its captures are compared and certified at this density.
+    /// The campaign keeps its current density, 203 dpi at first, when `dpi` is
+    /// `None`. A density other than 203, 300 or 600 dpi is stored, and its captures
+    /// are [`ShadowVerdict::Incomplete`].
+    ///
     /// # Errors
     ///
-    /// Returns [`EdgeError::BadRequest`] if no drop root is configured or the path
-    /// is not an absolute path of a directory under it, [`EdgeError::NotFound`] if
-    /// the campaign does not exist, and [`EdgeError::Conflict`] if it is closed or
-    /// another open campaign already watches this folder.
+    /// Returns [`EdgeError::BadRequest`] if no drop root is configured, the path is
+    /// not an absolute path of a directory under it, or `dpi` is zero,
+    /// [`EdgeError::NotFound`] if the campaign does not exist, and
+    /// [`EdgeError::Conflict`] if it is closed or another open campaign already
+    /// watches this folder.
     pub fn set_shadow_watched_folder(
         &self,
         campaign_id: &str,
         path: Option<&str>,
+        dpi: Option<u32>,
     ) -> Result<ShadowCampaignRecord, EdgeError> {
         let Some(requested) = path.map(str::trim).filter(|path| !path.is_empty()) else {
-            return self.store().set_shadow_watched_folder(campaign_id, None);
+            return self
+                .store()
+                .set_shadow_watched_folder(campaign_id, None, dpi);
         };
         let folder = self.resolve_shadow_drop_folder(Path::new(requested))?;
         let Some(folder) = folder.to_str() else {
@@ -229,7 +248,7 @@ impl EdgeServer {
             ));
         };
         self.store()
-            .set_shadow_watched_folder(campaign_id, Some(folder))
+            .set_shadow_watched_folder(campaign_id, Some(folder), dpi)
     }
 
     /// Resolves a watched folder to its canonical path and checks where it sits.
@@ -399,13 +418,25 @@ impl EdgeServer {
                 continue;
             }
             match self.capture_dropped_file(campaign, &path, observed.len) {
-                Ok(Some(true)) => stored += 1,
-                Ok(Some(false)) => {
+                Ok(DroppedFile::CapturedAndRemoved) => stored += 1,
+                Ok(DroppedFile::CapturedAndKept) => {
                     stored += 1;
                     observed.captured = true;
                     now_seen.insert(path, observed);
                 }
-                Ok(None) => {
+                Ok(DroppedFile::NotCaptured) => {
+                    now_seen.insert(path, observed);
+                }
+                Ok(DroppedFile::NotALabelStream) => {
+                    event!(
+                        Level::WARN,
+                        campaign_id = %campaign.id,
+                        file = %path.display(),
+                        "dropped file is neither ZPL II nor TSPL (no `^XA`, no TSPL command \
+                         line): it is not captured and is left in the folder; name it `.zpl` \
+                         or `.tspl` to state its language"
+                    );
+                    observed.captured = true;
                     now_seen.insert(path, observed);
                 }
                 Err(err) => {
@@ -423,37 +454,36 @@ impl EdgeServer {
     }
 
     /// Captures one stable dropped file.
-    ///
-    /// Returns `Some(true)` when the file was captured and removed, `Some(false)`
-    /// when it was captured but could not be removed, and `None` when it was not
-    /// captured.
     fn capture_dropped_file(
         &self,
         campaign: &ShadowCampaignRecord,
         path: &Path,
         expected_len: u64,
-    ) -> Result<Option<bool>, EdgeError> {
+    ) -> Result<DroppedFile, EdgeError> {
         // The read stops at the size the scan saw, so a file that grew is not loaded.
         let stream = match read_bounded(path, expected_len) {
             Ok(Some(stream)) => stream,
-            Ok(None) => return Ok(None),
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Ok(None) => return Ok(DroppedFile::NotCaptured),
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(DroppedFile::NotCaptured),
             Err(err) => return Err(err.into()),
         };
         if stream.len() as u64 != expected_len {
             // Still changing: the next scans decide.
-            return Ok(None);
+            return Ok(DroppedFile::NotCaptured);
         }
+        let Some(language) = dropped_file_language(path, &stream) else {
+            return Ok(DroppedFile::NotALabelStream);
+        };
         let capture = NewShadowCapture {
             campaign_id: campaign.id.clone(),
             sink_id: None,
-            language: dropped_file_language(path, &stream),
+            language,
             stream,
             reply: Vec::new(),
         };
-        match self.ingest_shadow_capture(capture, DEFAULT_SHADOW_SINK_DPI)? {
+        match self.ingest_shadow_capture(capture, campaign.watched_folder_dpi)? {
             ShadowCaptureOutcome::Stored(_) => match fs::remove_file(path) {
-                Ok(()) => Ok(Some(true)),
+                Ok(()) => Ok(DroppedFile::CapturedAndRemoved),
                 Err(err) => {
                     event!(
                         Level::WARN,
@@ -461,10 +491,10 @@ impl EdgeServer {
                         error = %err,
                         "captured file could not be removed from the shadow watched folder"
                     );
-                    Ok(Some(false))
+                    Ok(DroppedFile::CapturedAndKept)
                 }
             },
-            ShadowCaptureOutcome::Stopped { .. } => Ok(None),
+            ShadowCaptureOutcome::Stopped { .. } => Ok(DroppedFile::NotCaptured),
         }
     }
 
@@ -491,6 +521,7 @@ impl EdgeServer {
                 campaign.id
             )));
         }
+        let folder_dpi = campaign.watched_folder_dpi;
         let sink_dpi: BTreeMap<String, u32> = store
             .list_shadow_sinks(campaign_id)?
             .into_iter()
@@ -511,11 +542,12 @@ impl EdgeServer {
                 Err(EdgeError::NotFound(_)) => continue,
                 Err(err) => return Err(err),
             };
+            // A capture without a sink came from the watched folder.
             let dpi = capture
                 .sink_id
                 .as_ref()
                 .and_then(|sink_id| sink_dpi.get(sink_id).copied())
-                .unwrap_or(DEFAULT_SHADOW_SINK_DPI);
+                .unwrap_or(folder_dpi);
             let verdict = compare_shadow_stream(capture.language, dpi, &stream);
             summary.compared += 1;
             match verdict {

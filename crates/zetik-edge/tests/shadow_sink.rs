@@ -55,7 +55,7 @@ fn migration_v13_creates_shadow_campaign_sink_and_capture_tables() {
     let clock = Arc::new(ManualClock::new(T0_MS));
     let store = open_store(&dir, &clock);
 
-    assert_eq!(store.schema_version().expect("schema version"), 14);
+    assert_eq!(store.schema_version().expect("schema version"), 15);
     let tables = store.list_tables().expect("list tables");
     for table in SHADOW_TABLES {
         assert!(
