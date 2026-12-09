@@ -26,7 +26,7 @@ use crate::tspl::split_field_data;
 /// Prefix of the variables found by comparing streams: `field_<rank>`.
 const OBSERVED_PREFIX: &str = "field_";
 
-/// One data field of a label structure, as the first stream of the group prints it.
+/// One data field of a label structure, as the first stream prints it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupField {
     /// One-based rank of the field among the data fields of the stream.
