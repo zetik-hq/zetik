@@ -461,7 +461,6 @@ impl EdgeServer {
             self.inner.config.rfid_lock_secret.as_ref(),
         )?;
         if let Some(job) = rfid_job {
-            let job = job.with_calibration(resolve_pool_rfid_calibration(self, &params.pool_id));
             return Ok((
                 vars_sha512_hex,
                 payload_hash,
@@ -2667,18 +2666,25 @@ fn render_label_payload(
     format!("^XA^FO20,20^FD{commit}|{seq:06}|{vars_str}^FS^XZ").into_bytes()
 }
 
-/// RFID calibration of the printer that encodes the pool's jobs.
+/// RFID calibration of every printer in the pool, keyed by printer id.
 ///
-/// Picks the primary endpoint, else the first one, like [`resolve_pool_dpi`].
-fn resolve_pool_rfid_calibration(server: &EdgeServer, pool_id: &str) -> PrinterRfidCalibration {
-    let Ok(endpoints) = server.inner.store.list_printer_endpoints(Some(pool_id)) else {
-        return PrinterRfidCalibration::default();
-    };
-    endpoints
-        .iter()
-        .find(|ep| ep.role == PoolRole::Primary)
-        .or_else(|| endpoints.first())
-        .map(|ep| ep.rfid.clone())
+/// An RFID job compiles each label with the calibration of the printer that
+/// will encode it, so a backup taking over after failover uses its own.
+/// A pool the store cannot list yields an empty map, and the defaults apply.
+fn pool_rfid_calibrations(
+    server: &EdgeServer,
+    pool_id: &str,
+) -> BTreeMap<String, PrinterRfidCalibration> {
+    server
+        .inner
+        .store
+        .list_printer_endpoints(Some(pool_id))
+        .map(|endpoints| {
+            endpoints
+                .into_iter()
+                .map(|endpoint| (endpoint.id, endpoint.rfid))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -2805,8 +2811,7 @@ async fn print_single_handler(
         server.inner.config.rfid_lock_secret.as_ref(),
     )?;
     let labels = if let Some(job) = rfid_job {
-        let calibration = resolve_pool_rfid_calibration(&server, &req.pool_id);
-        JobLabels::Rfid(Box::new(job.with_calibration(calibration)))
+        JobLabels::Rfid(Box::new(job))
     } else {
         let mut labels = Vec::with_capacity(label_count);
         for idx in 0..u64::from(req.quantity) {
@@ -2890,8 +2895,7 @@ async fn print_batch_handler(
         server.inner.config.rfid_lock_secret.as_ref(),
     )?;
     let labels = if let Some(job) = rfid_job {
-        let calibration = resolve_pool_rfid_calibration(&server, &req.pool_id);
-        JobLabels::Rfid(Box::new(job.with_calibration(calibration)))
+        JobLabels::Rfid(Box::new(job))
     } else {
         let mut labels = Vec::with_capacity(req.items.len());
         for (seq, item) in (0_u64..).zip(&req.items) {
@@ -2985,6 +2989,7 @@ async fn dispatch_job_labels(
         )),
         JobLabels::Rfid(rfid_job) => {
             let edge_node_id = resolve_node_id(server);
+            let calibrations = pool_rfid_calibrations(server, pool_id);
             let ctx = RfidDispatchContext {
                 store: &server.inner.store,
                 events: &server.inner.events_tx,
@@ -2993,6 +2998,7 @@ async fn dispatch_job_labels(
                 pool_id,
                 edge_node_id: &edge_node_id,
                 reconciler: &server.inner.rfid_reconciler,
+                calibrations: &calibrations,
             };
             dispatch_rfid_job(&ctx, &rfid_job).await
         }

@@ -495,6 +495,17 @@ impl PoolState {
     /// `rfid_capable`, so pools without any RFID calibration keep their
     /// historical scheduling.
     fn select_next_printer(&mut self, needs_rfid: bool) -> Option<usize> {
+        let (idx, load_balanced) = self.peek_next_printer(needs_rfid)?;
+        if load_balanced {
+            self.lb_cursor = self.lb_cursor.wrapping_add(1);
+        }
+        Some(idx)
+    }
+
+    /// Returns the printer [`Self::select_next_printer`] would pick, without moving the cursor.
+    ///
+    /// The flag tells whether the pick came from the load-balanced round-robin.
+    fn peek_next_printer(&self, needs_rfid: bool) -> Option<(usize, bool)> {
         let rfid_only = needs_rfid && self.printers.iter().any(|p| p.config.rfid_capable);
         let eligible = |p: &ManagedPrinter, role: PoolRole| {
             p.config.role == role && p.is_online() && (!rfid_only || p.config.rfid_capable)
@@ -506,7 +517,7 @@ impl PoolState {
             .iter()
             .position(|p| eligible(p, PoolRole::Primary))
         {
-            return Some(idx);
+            return Some((idx, false));
         }
 
         // 2. Round-robin across online LoadBalanced printers.
@@ -517,15 +528,14 @@ impl PoolState {
             .filter_map(|(i, p)| eligible(p, PoolRole::LoadBalanced).then_some(i))
             .collect();
         if !lb_indices.is_empty() {
-            let pick = lb_indices[self.lb_cursor % lb_indices.len()];
-            self.lb_cursor = self.lb_cursor.wrapping_add(1);
-            return Some(pick);
+            return Some((lb_indices[self.lb_cursor % lb_indices.len()], true));
         }
 
         // 3. Fall back to an online StandbyFailover printer.
         self.printers
             .iter()
             .position(|p| eligible(p, PoolRole::StandbyFailover))
+            .map(|idx| (idx, false))
     }
 }
 
@@ -622,6 +632,18 @@ impl PrinterPoolSpooler {
     pub async fn snapshots(&self) -> Vec<PrinterSnapshot> {
         let st = self.state.lock().await;
         st.printers.iter().map(ManagedPrinter::snapshot).collect()
+    }
+
+    /// Returns the printer the next dispatch would pick, without consuming the pick.
+    ///
+    /// `needs_rfid` restricts the pick to RFID encoders, as an RFID label does.
+    /// Lets a caller compile a label for the printer that will print it. A
+    /// failover during that dispatch can still move it to another printer.
+    /// Returns `None` when no printer is online.
+    pub async fn next_printer_id(&self, needs_rfid: bool) -> Option<String> {
+        let st = self.state.lock().await;
+        st.peek_next_printer(needs_rfid)
+            .map(|(idx, _)| st.printers[idx].config.id.clone())
     }
 
     /// Marks a previously faulted printer back online after operator recovery.

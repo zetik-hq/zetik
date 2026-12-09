@@ -133,7 +133,6 @@ pub(crate) struct RfidPrintJob {
     dpi: u32,
     /// Edge secret deriving each tag's access password, set for `lock_epc` only.
     lock_secret: Option<RfidLockSecret>,
-    calibration: PrinterRfidCalibration,
 }
 
 /// Serials reserved for an RFID job, one per logical label.
@@ -281,11 +280,12 @@ impl RfidPrintJob {
             format,
             dpi,
             lock_secret,
-            calibration: PrinterRfidCalibration::default(),
         }))
     }
 
     /// Allocates serials and compiles each label with its EPC write.
+    ///
+    /// `calibration` is the one of the printer expected to encode the labels.
     ///
     /// # Errors
     ///
@@ -295,12 +295,13 @@ impl RfidPrintJob {
         &self,
         store: &EdgeStore,
         edge_node_id: &str,
+        calibration: &PrinterRfidCalibration,
     ) -> Result<(Vec<LabelUnit>, Vec<RfidLabelPlan>), EdgeError> {
         let reservation = self.allocate_serials(store, edge_node_id)?;
         let mut labels = Vec::with_capacity(self.items.len());
         let mut plans = Vec::with_capacity(self.items.len());
         for (sequence, serial) in (0_u64..).zip(reservation.serials.iter().cloned()) {
-            let (label, plan) = self.compile_attempt(sequence, sequence, serial)?;
+            let (label, plan) = self.compile_attempt(sequence, sequence, serial, calibration)?;
             labels.push(label);
             plans.push(plan);
         }
@@ -357,7 +358,8 @@ impl RfidPrintJob {
     /// `physical_sequence` numbers every label fed through the printer, voided
     /// ones included, and keys the read-back. `sequence` is the logical label
     /// whose variables and serial the attempt carries. `sscc` is the serial
-    /// [`Self::allocate_serials`] returned for it.
+    /// [`Self::allocate_serials`] returned for it. `calibration` is the one of
+    /// the printer that will encode the label.
     ///
     /// # Errors
     ///
@@ -367,6 +369,7 @@ impl RfidPrintJob {
         physical_sequence: u64,
         sequence: u64,
         sscc: Option<String>,
+        calibration: &PrinterRfidCalibration,
     ) -> Result<(LabelUnit, RfidLabelPlan), EdgeError> {
         let index = usize::try_from(sequence).ok();
         let out_of_range = || EdgeError::BadRequest(format!("RFID label {sequence} out of range"));
@@ -399,7 +402,7 @@ impl RfidPrintJob {
                 (item.clone(), epc_hex)
             }
         };
-        let label = self.compile_label(physical_sequence, &variables, &epc_hex)?;
+        let label = self.compile_label(physical_sequence, &variables, &epc_hex, calibration)?;
         Ok((
             label,
             RfidLabelPlan {
@@ -416,15 +419,16 @@ impl RfidPrintJob {
         sequence: u64,
         variables: &serde_json::Value,
         epc_hex: &str,
+        calibration: &PrinterRfidCalibration,
     ) -> Result<LabelUnit, EdgeError> {
         let mut encode_job = RfidEncodeJob::new(epc_hex);
         encode_job.read_back = self.verifies();
-        encode_job.max_attempts = self.calibration.max_attempts;
-        encode_job.void_length_dots = self.calibration.void_length_dots;
-        encode_job.write_power = self.calibration.write_power;
+        encode_job.max_attempts = calibration.max_attempts;
+        encode_job.void_length_dots = calibration.void_length_dots;
+        encode_job.write_power = calibration.write_power;
         encode_job
             .encode_position
-            .clone_from(&self.calibration.encode_position);
+            .clone_from(&calibration.encode_position);
         encode_job.access_password = self
             .lock_secret
             .as_ref()
@@ -453,17 +457,6 @@ impl RfidPrintJob {
     /// other thermal languages rely on the printer's own retry and VOID.
     pub(crate) fn verifies(&self) -> bool {
         self.format == PayloadFormat::Zpl2
-    }
-
-    /// Applies the calibration of the printer that will encode the job.
-    pub(crate) fn with_calibration(mut self, calibration: PrinterRfidCalibration) -> Self {
-        self.calibration = calibration;
-        self
-    }
-
-    /// Consecutive VOIDs on one serial after which the job stops.
-    pub(crate) const fn max_consecutive_voids(&self) -> u32 {
-        self.calibration.max_consecutive_voids
     }
 }
 

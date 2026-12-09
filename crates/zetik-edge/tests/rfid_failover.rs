@@ -1,6 +1,6 @@
 //! RFID failover after consecutive VOIDs, and pause without an RFID backup (issue #82).
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 #![expect(
     clippy::expect_used,
@@ -429,6 +429,64 @@ async fn voids_below_the_threshold_stay_on_the_primary() {
     assert!(resp.failovers.is_empty(), "failovers: {:?}", resp.failovers);
     assert_eq!(encoded_ssccs(&rig.primary).await, EXPECTED_SSCCS);
     assert_eq!(rig.backup.printed_count().await, 0);
+
+    handle.shutdown().await;
+}
+
+/// Sets `write_power` on an RFID-capable printer of the test pool.
+fn set_write_power(store: &EdgeStore, printer_id: &str, write_power: u8) {
+    store
+        .update_printer_rfid_calibration(
+            POOL_ID,
+            printer_id,
+            PrinterRfidCalibration {
+                rfid_capable: true,
+                write_power: Some(write_power),
+                ..PrinterRfidCalibration::default()
+            },
+        )
+        .expect("set calibration");
+}
+
+/// Whether every label payload carries the `^RW` write power `power`.
+fn all_use_write_power(labels: &[Vec<u8>], power: u8) -> bool {
+    let needle = format!("^RW{power},{power}");
+    !labels.is_empty()
+        && labels
+            .iter()
+            .all(|label| String::from_utf8_lossy(label).contains(&needle))
+}
+
+#[tokio::test]
+async fn the_backup_encodes_with_its_own_calibration_after_failover() {
+    let rig = rig(true).await;
+    set_write_power(&rig.store, PRIMARY_ID, 12);
+    set_write_power(&rig.store, BACKUP_ID, 27);
+    for label in 1..=3 {
+        rig.primary
+            .schedule_fault_at_label(label, FaultKind::DeadChip)
+            .await;
+    }
+    let handle = rig
+        .server
+        .spawn(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .await
+        .expect("spawn");
+
+    let (status, body) = post_json(handle.local_addr(), &rig.auth, "calibration-1", BODY).await;
+    assert_eq!(status, 201, "print response: {body}");
+    assert_eq!(
+        encoded_ssccs(&rig.backup).await,
+        [EXPECTED_SSCCS[1], EXPECTED_SSCCS[2]]
+    );
+    assert!(
+        all_use_write_power(&rig.primary.printed_labels().await, 12),
+        "the primary encodes at its own write power"
+    );
+    assert!(
+        all_use_write_power(&rig.backup.printed_labels().await, 27),
+        "the backup encodes at its own write power, not the primary's"
+    );
 
     handle.shutdown().await;
 }

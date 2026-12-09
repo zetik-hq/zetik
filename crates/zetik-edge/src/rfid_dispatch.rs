@@ -35,6 +35,7 @@ use crate::ledger::{
     LedgerEventInput, RFID_RECONCILIATION_DECIDED_EVENT_TYPE,
     RFID_RECONCILIATION_REQUIRED_EVENT_TYPE, VOID_RFID_EVENT_TYPE,
 };
+use crate::models::PrinterRfidCalibration;
 use crate::rfid::{
     RfidLabelPlan, RfidPrintJob, RfidTagOutcome, RfidTagRecord, RfidVoidReason,
     require_all_verified, verify_read_backs, verify_tag,
@@ -62,6 +63,24 @@ pub(crate) struct RfidDispatchContext<'a> {
     pub(crate) pool_id: &'a str,
     pub(crate) edge_node_id: &'a str,
     pub(crate) reconciler: &'a RfidReconciler,
+    /// RFID calibration of each pool printer, keyed by printer id.
+    pub(crate) calibrations: &'a BTreeMap<String, PrinterRfidCalibration>,
+}
+
+impl RfidDispatchContext<'_> {
+    /// Calibration of `printer_id`, or the defaults for an unknown printer.
+    fn calibration_of(&self, printer_id: Option<&str>) -> PrinterRfidCalibration {
+        printer_id
+            .and_then(|id| self.calibrations.get(id))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Calibration of the printer the next dispatch would pick.
+    async fn next_calibration(&self, needs_rfid: bool) -> PrinterRfidCalibration {
+        let printer_id = self.spooler.next_printer_id(needs_rfid).await;
+        self.calibration_of(printer_id.as_deref())
+    }
 }
 
 /// Result of an RFID job that completed or paused.
@@ -111,7 +130,8 @@ pub(crate) async fn dispatch_rfid_job(
     job: &RfidPrintJob,
 ) -> Result<RfidDispatchOutcome, EdgeError> {
     if !job.verifies() {
-        let (labels, plans) = job.encode(ctx.store, ctx.edge_node_id)?;
+        let calibration = ctx.next_calibration(false).await;
+        let (labels, plans) = job.encode(ctx.store, ctx.edge_node_id, &calibration)?;
         let report = ctx.spooler.dispatch_burst(&labels).await?;
         // Unverified tags move the `~RV` counters without the book seeing them.
         ctx.reconciler.forget(report.printed_by_printer.keys());
@@ -137,7 +157,10 @@ pub(crate) async fn dispatch_rfid_job(
         let mut attempt = 0_u32;
         loop {
             attempt += 1;
-            let (label, plan) = job.compile_attempt(physical_sequence, sequence, sscc.clone())?;
+            // Compiled for the printer that will encode it, a backup after failover.
+            let calibration = ctx.next_calibration(true).await;
+            let (label, plan) =
+                job.compile_attempt(physical_sequence, sequence, sscc.clone(), &calibration)?;
             let burst = ctx
                 .spooler
                 .dispatch_burst(std::slice::from_ref(&label))
@@ -164,7 +187,13 @@ pub(crate) async fn dispatch_rfid_job(
             outcome.void_count += 1;
             consecutive_voids += 1;
             record_void(ctx, &printed, cause, outcome.void_count)?;
-            if consecutive_voids < job.max_consecutive_voids() {
+            let max_consecutive_voids = printed
+                .printer_id
+                .as_deref()
+                .map_or(calibration.max_consecutive_voids, |id| {
+                    ctx.calibration_of(Some(id)).max_consecutive_voids
+                });
+            if consecutive_voids < max_consecutive_voids {
                 continue;
             }
             let streak = VoidStreak {
