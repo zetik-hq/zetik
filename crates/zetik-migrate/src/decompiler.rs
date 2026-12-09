@@ -23,6 +23,7 @@ use crate::field::{
     Element, ElementKind, LabelSize, Shape, SkipReason, SkippedCommand, TEXT_FAMILY, dots_to_um,
     ink_rects, resolve, text_ascender_dots, text_descender_dots,
 };
+use crate::language::LegacyLanguage;
 use crate::parser::LegacyStream;
 
 /// Options of one legacy import.
@@ -169,6 +170,9 @@ pub fn decompile(stream: &LegacyStream, options: &ImportOptions) -> Result<Impor
     };
     for element in &resolved.elements {
         builder.add(element);
+    }
+    if stream.language == LegacyLanguage::Tspl {
+        name_from_source(stream, &mut builder.skipped);
     }
     builder.skipped.sort_by_key(|s| s.offset);
 
@@ -446,6 +450,21 @@ const fn command_name(element: &Element) -> &'static str {
         Shape::Rect { .. } => "^GB",
         Shape::Text { .. } => "^FD",
         Shape::Barcode { .. } => "^BC",
+    }
+}
+
+/// Gives each element without a native equivalent the name of its source command.
+///
+/// [`command_name`] knows ZPL only; a TSPL element is named after the command found at
+/// its source offset.
+fn name_from_source(stream: &LegacyStream, skipped: &mut [SkippedCommand]) {
+    for entry in skipped
+        .iter_mut()
+        .filter(|entry| entry.reason == SkipReason::NotNative)
+    {
+        if let Some(cmd) = stream.commands.iter().find(|c| c.offset == entry.offset) {
+            entry.name.clone_from(&cmd.name);
+        }
     }
 }
 

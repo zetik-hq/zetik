@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use zetik_ir::DocumentId;
-use zetik_migrate::{Equivalence, ImportOptions, import, parse_zpl};
+use zetik_migrate::{
+    Equivalence, ImportOptions, LegacyLanguage, detect_language, import, parse_legacy,
+};
 use zetik_render::ThermalHeadProfile;
 
 use crate::error::EdgeError;
@@ -107,6 +109,8 @@ impl LegacyImportRequest {
 /// Summarizes one finished legacy label import.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LegacyImportOutcome {
+    /// Legacy language the file was read as.
+    pub language: LegacyLanguage,
     /// Path of the written IR document.
     pub ir_path: PathBuf,
     /// Path of the written import report.
@@ -121,15 +125,18 @@ pub struct LegacyImportOutcome {
     pub verdict: Equivalence,
 }
 
-/// Imports one ZPL file and writes its IR document and import report.
+/// Imports one legacy label file and writes its IR document and import report.
 ///
-/// The report carries the equivalence verdict and the result per layer. Nothing is
+/// A `.zpl` file is read as ZPL II and a `.tspl` file as TSPL. Any other file, such as
+/// a `.prn` printer capture, is read as the language its content shows. The report
+/// carries the equivalence verdict and the result per layer. Nothing is
 /// written unless the whole import succeeds.
 ///
 /// # Errors
 ///
 /// Returns [`EdgeError::BadRequest`] when the print density is not 203, 300 or
-/// 600 dpi, when the stream holds no importable label, or when strict mode meets an
+/// 600 dpi, when the language of the file cannot be told from its extension or its
+/// content, when the stream holds no importable label, or when strict mode meets an
 /// unknown command. Returns
 /// [`EdgeError::Io`] when the source cannot be read or an output cannot be written.
 pub fn import_legacy_file(request: &LegacyImportRequest) -> Result<LegacyImportOutcome, EdgeError> {
@@ -148,7 +155,8 @@ pub fn import_legacy_file(request: &LegacyImportRequest) -> Result<LegacyImportO
     let options = ImportOptions::new(new_document_id()?)
         .with_profile(profile)
         .with_strict(request.strict);
-    let import = import(&parse_zpl(&bytes), &options)
+    let language = language_of(&request.input, &bytes)?;
+    let import = import(&parse_legacy(&bytes, language), &options)
         .map_err(|err| EdgeError::BadRequest(format!("legacy import failed: {err}")))?;
     let verdict = import
         .report
@@ -169,6 +177,7 @@ pub fn import_legacy_file(request: &LegacyImportRequest) -> Result<LegacyImportO
     fs::write(&report_path, report_json)?;
 
     Ok(LegacyImportOutcome {
+        language,
         ir_path,
         report_path,
         incomplete: import.report.incomplete,
@@ -176,6 +185,25 @@ pub fn import_legacy_file(request: &LegacyImportRequest) -> Result<LegacyImportO
         skipped_commands: import.report.skipped_commands.len(),
         verdict,
     })
+}
+
+/// Chooses the legacy language of a file from its extension, then from its content.
+fn language_of(input: &Path, bytes: &[u8]) -> Result<LegacyLanguage, EdgeError> {
+    let extension = input
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_ascii_lowercase());
+    match extension.as_deref() {
+        Some("zpl") => Ok(LegacyLanguage::Zpl),
+        Some("tspl") => Ok(LegacyLanguage::Tspl),
+        _ => detect_language(bytes).ok_or_else(|| {
+            EdgeError::BadRequest(format!(
+                "cannot tell the label language of '{}': its content is neither ZPL II \
+                 (no ^XA) nor TSPL (no known command line); rename the file to .zpl or \
+                 .tspl if you know its language",
+                input.display()
+            ))
+        }),
+    }
 }
 
 /// Mints a `UUIDv7` document identifier from the wall clock and the system CSPRNG.
