@@ -682,9 +682,9 @@ fn decode_bitmap(data: &str, width_dots: i64, stride: usize) -> Option<Bitmap1Bi
     let mut bitmap =
         Bitmap1Bit::new(u32::try_from(width_dots).ok()?, u32::try_from(rows).ok()?).ok()?;
     let digits = data.as_bytes();
-    for (index, pair) in digits.chunks_exact(2).enumerate() {
-        let high = char::from(pair[0]).to_digit(16)?;
-        let low = char::from(pair[1]).to_digit(16)?;
+    for (index, &[high, low]) in digits.as_chunks::<2>().0.iter().enumerate() {
+        let high = char::from(high).to_digit(16)?;
+        let low = char::from(low).to_digit(16)?;
         let byte = high << 4 | low;
         let row = i64::try_from(index / stride).ok()?;
         let left = i64::try_from(index % stride).ok()? * 8;
