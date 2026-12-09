@@ -14,6 +14,9 @@
 //!    [`EquivalenceVerdict`].
 //!
 //! [`import`] chains the stages for one stream and puts the verdict in the report.
+//! [`import_batch`] takes many streams: [`group_by_structure`] groups the ones that share
+//! a label structure, and each group becomes one template whose changing fields are
+//! variables.
 //!
 //! A command outside the support matrix is not fatal unless strict mode is on
 //! ([`ImportOptions::with_strict`]): it is skipped, listed in the report, and marks the
@@ -32,6 +35,7 @@ mod comparator;
 mod decompiler;
 mod error;
 mod field;
+mod grouping;
 mod import;
 mod interpreter;
 mod language;
@@ -51,6 +55,11 @@ pub use decompiler::{
 pub use error::MigrateError;
 #[doc(inline)]
 pub use field::{ElementKind, LegacyCounter, SkipReason, SkippedCommand};
+#[doc(inline)]
+pub use grouping::{
+    BatchImport, FieldReport, FieldRole, GroupField, GroupImport, GroupReport, StreamFailure,
+    StreamReport, StructureGroup, group_by_structure, import_batch,
+};
 #[doc(inline)]
 pub use import::{IrRender, import, render_ir};
 #[doc(inline)]

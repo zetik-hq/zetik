@@ -31,7 +31,7 @@ use crate::comparator::{EquivalenceVerdict, Tolerances};
 use crate::error::MigrateError;
 use crate::field::{
     Binding, Element, ElementKind, LabelSize, LegacyCounter, Shape, SkipReason, SkippedCommand,
-    TEXT_FAMILY, dots_to_um, ink_rects, resolve, text_ascender_dots, text_descender_dots,
+    TEXT_FAMILY, dots_to_um, ink_rects, resolve_observed, text_ascender_dots, text_descender_dots,
 };
 use crate::interpreter::draw;
 use crate::language::LegacyLanguage;
@@ -157,7 +157,8 @@ pub struct ImportedVariable {
     pub name: String,
     /// How the variable gets its value.
     pub kind: VariableKind,
-    /// Legacy command that makes the field variable: `^FN`, `^SN` or `^SF`.
+    /// Legacy command that makes the field variable: `^FN`, `^SN` or `^SF`. For a variable
+    /// found by comparing the streams of a batch, the command that prints the field.
     pub command: String,
     /// Field number, for a `^FN` variable.
     pub field_number: Option<u32>,
@@ -248,6 +249,18 @@ pub struct Import {
 /// In strict mode, returns [`MigrateError::UnknownCommand`] for the first command outside
 /// the support matrix.
 pub fn decompile(stream: &LegacyStream, options: &ImportOptions) -> Result<Import, MigrateError> {
+    decompile_observed(stream, options, &BTreeMap::new())
+}
+
+/// Decompiles a stream like [`decompile`] with the fields of `observed` as variables.
+///
+/// `observed` maps the byte offset of a data command to the one-based rank of its field;
+/// see [`resolve_observed`]. Such a field becomes the string variable `field_<rank>`.
+pub(crate) fn decompile_observed(
+    stream: &LegacyStream,
+    options: &ImportOptions,
+    observed: &BTreeMap<usize, u32>,
+) -> Result<Import, MigrateError> {
     if options.strict
         && let Some(unknown) = stream.unsupported().next()
     {
@@ -258,7 +271,7 @@ pub fn decompile(stream: &LegacyStream, options: &ImportOptions) -> Result<Impor
         });
     }
     let profile = options.profile;
-    let resolved = resolve(stream, profile);
+    let resolved = resolve_observed(stream, profile, observed);
     let size = resolved.label_size()?;
     let mut builder = Builder {
         scale: Scale::new(profile, size)?,
@@ -454,6 +467,8 @@ fn declare(
     }
     let (kind, command, field_number, counter) = match &variable.binding {
         Binding::FieldNumber(number) => (VariableKind::String, "^FN", Some(*number), None),
+        // Named after the command that prints the field: no command makes it variable.
+        Binding::Observed(_) => (VariableKind::String, item.command.as_str(), None, None),
         Binding::Counter(counter) => (
             VariableKind::Counter,
             if counter.mask.is_some() { "^SF" } else { "^SN" },
@@ -541,7 +556,7 @@ struct Variable {
 impl Variable {
     fn spec(&self) -> VariableSpec {
         match &self.binding {
-            Binding::FieldNumber(_) => VariableSpec::String {
+            Binding::FieldNumber(_) | Binding::Observed(_) => VariableSpec::String {
                 regex: None,
                 max_length: None,
             },
@@ -634,10 +649,11 @@ impl Builder {
         });
     }
 
-    /// Names the variable of a field: `fn_<number>` or `counter_<rank>`.
+    /// Names the variable of a field: `fn_<number>`, `field_<rank>` or `counter_<rank>`.
     fn variable(&mut self, element: &Element, binding: Binding) -> Variable {
         let name = match &binding {
             Binding::FieldNumber(number) => format!("fn_{number}"),
+            Binding::Observed(rank) => format!("field_{rank}"),
             Binding::Counter(_) => {
                 self.counters += 1;
                 format!("counter_{}", self.counters)

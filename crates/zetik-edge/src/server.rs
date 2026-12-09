@@ -57,6 +57,7 @@ use crate::events::{EdgeEvent, OdometerEvent, PoolStateEvent};
 use crate::ledger::{
     LABEL_REPRINTED_EVENT_TYPE, LedgerEventInput, PRINT_PAUSED_EVENT_TYPE, SealReason,
 };
+use crate::migrate_routes::with_migrate_routes;
 use crate::models::{
     AdminUserRecord, ApiKeyRecord, CreatePrinterEndpointInput, CreatePrinterPoolInput,
     CreateTemplateCommitInput, CreateTemplateInput, CreateWatchedFolderRuleInput,
@@ -389,14 +390,11 @@ impl EdgeServer {
         capability: EdgeCapability,
         feature: &str,
     ) -> Result<(), EdgeError> {
-        if self.has_capability(capability) {
-            return Ok(());
-        }
-        Err(EdgeError::Forbidden(format!(
-            "{feature} require the {} edition (active edition: {})",
-            capability.required_edition(),
-            self.inner.config.entitlement.edition_label()
-        )))
+        crate::entitlement::require_capability(
+            self.inner.config.entitlement.as_ref(),
+            capability,
+            feature,
+        )
     }
 
     pub(crate) fn authenticate_request(
@@ -705,7 +703,7 @@ impl EdgeServer {
                     .delete(delete_watched_folder_handler),
             )
             .route("/api/v1/events", get(events_sse_handler));
-        with_shadow_routes(with_station_routes(base))
+        with_migrate_routes(with_shadow_routes(with_station_routes(base)))
             .fallback(serve_spa_fallback)
             .layer(middleware::from_fn_with_state(
                 self.clone(),

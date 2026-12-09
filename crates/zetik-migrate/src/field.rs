@@ -132,6 +132,9 @@ pub(crate) enum Binding {
     FieldNumber(u32),
     /// `^SN` or `^SF` serialization: the printer counts per label.
     Counter(LegacyCounter),
+    /// Field data that differs across the streams of a structure group; the number is the
+    /// one-based rank of the field among the data fields of the stream.
+    Observed(u32),
 }
 
 /// One glyph bitmap placed relative to the field origin.
@@ -386,6 +389,8 @@ struct OpenField<'a> {
 }
 
 struct Resolver<'a> {
+    /// Data commands whose field is variable by observation, by byte offset.
+    observed: &'a BTreeMap<usize, u32>,
     profile: ThermalHeadProfile,
     width_dots: Option<i64>,
     height_dots: Option<i64>,
@@ -407,10 +412,24 @@ struct Resolver<'a> {
 /// Only the first label format (up to the first `^XZ`) is resolved; later commands are
 /// reported as [`SkipReason::OutsideFormat`].
 pub(crate) fn resolve(stream: &LegacyStream, profile: ThermalHeadProfile) -> Resolved {
+    resolve_observed(stream, profile, &BTreeMap::new())
+}
+
+/// Resolves a stream like [`resolve`] and binds the fields listed in `observed`.
+///
+/// `observed` maps the byte offset of a data command (`^FD`, or a TSPL `TEXT` or
+/// `BARCODE`) to the rank of its field. Such a field becomes [`Binding::Observed`] unless
+/// the stream already makes it variable with `^FN`, `^SN` or `^SF`.
+pub(crate) fn resolve_observed(
+    stream: &LegacyStream,
+    profile: ThermalHeadProfile,
+    observed: &BTreeMap<usize, u32>,
+) -> Resolved {
     if stream.language == LegacyLanguage::Tspl {
-        return crate::tspl::resolve_tspl(stream, profile);
+        return crate::tspl::resolve_tspl(stream, profile, observed);
     }
     let mut resolver = Resolver {
+        observed,
         profile,
         width_dots: None,
         height_dots: None,
@@ -854,7 +873,11 @@ impl<'a> Resolver<'a> {
                 }
                 (_, Some(fd), number) => (
                     Some((fd, fd.params.as_str())),
-                    number.map(|(n, _)| Binding::FieldNumber(n)),
+                    number.map(|(n, _)| Binding::FieldNumber(n)).or_else(|| {
+                        self.observed
+                            .get(&fd.offset)
+                            .map(|rank| Binding::Observed(*rank))
+                    }),
                 ),
                 (_, None, Some((n, cmd))) => (Some((cmd, "")), Some(Binding::FieldNumber(n))),
                 (_, None, None) => (None, None),

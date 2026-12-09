@@ -4,6 +4,8 @@
 
 use std::fmt::Debug;
 
+use crate::error::EdgeError;
+
 /// Feature capability evaluated by an [`EntitlementProvider`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -32,12 +34,16 @@ pub enum EdgeCapability {
     TeleMaintenanceLevel3,
     /// Shadow campaigns, shadow sinks, and their capture store (Enterprise, EPIC 2.3).
     ShadowCampaigns,
+    /// Batch import of legacy streams grouped by label structure (Pro, EPIC 2.3).
+    ///
+    /// The import of a single legacy stream needs no capability.
+    BatchImport,
 }
 
 impl EdgeCapability {
     /// Returns the lowest edition that includes this capability.
     ///
-    /// The value is a display name such as `"Community"` or `"Enterprise"`, meant
+    /// The value is a display name such as `"Community"`, `"Pro"` or `"Enterprise"`, meant
     /// for refusal messages that tell the caller which edition to obtain.
     #[must_use]
     pub const fn required_edition(self) -> &'static str {
@@ -49,6 +55,7 @@ impl EdgeCapability {
             | Self::TeleMaintenanceLevel1
             | Self::TeleMaintenanceLevel2
             | Self::LedgerVerification => "Community",
+            Self::BatchImport => "Pro",
             Self::HubSync
             | Self::CompliancePart11
             | Self::AirGapDiagnostics
@@ -68,6 +75,24 @@ pub trait EntitlementProvider: Debug + Send + Sync {
 
     /// Returns a human-readable edition label such as `"community"`.
     fn edition_label(&self) -> &'static str;
+}
+
+/// Refuses `feature` unless `entitlement` enables `capability`.
+///
+/// The refusal names the edition the caller needs and the active edition.
+pub(crate) fn require_capability(
+    entitlement: &dyn EntitlementProvider,
+    capability: EdgeCapability,
+    feature: &str,
+) -> Result<(), EdgeError> {
+    if entitlement.is_enabled(capability) {
+        return Ok(());
+    }
+    Err(EdgeError::Forbidden(format!(
+        "{feature} require the {} edition (active edition: {})",
+        capability.required_edition(),
+        entitlement.edition_label()
+    )))
 }
 
 /// Default Community entitlement provider enabling all EPIC 1.6 capabilities.

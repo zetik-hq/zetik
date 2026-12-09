@@ -12,10 +12,12 @@
 
 // Rust guideline compliant 2026-10-09
 
+use std::collections::BTreeMap;
+
 use zetik_render::{Bitmap1Bit, DotRect, ThermalHeadProfile, encode_code128_raw};
 
 use crate::field::{
-    Element, ElementKind, MAX_DOTS, Resolved, Shape, SkipReason, SkippedCommand, in_range,
+    Binding, Element, ElementKind, MAX_DOTS, Resolved, Shape, SkipReason, SkippedCommand, in_range,
     rect_kind, shape_text,
 };
 use crate::language::LegacyLanguage;
@@ -221,6 +223,29 @@ impl Arg {
     }
 }
 
+/// Splits a `TEXT` or `BARCODE` command into its structure and its field data.
+///
+/// The field data is the last parameter when it is quoted. The structure is every other
+/// parameter in a normalized spelling, so blanks around commas do not split a group.
+/// Returns `None` for any other command and for malformed parameters.
+pub(crate) fn split_field_data(cmd: &LegacyCommand) -> Option<(String, String)> {
+    if !matches!(cmd.name.as_str(), "TEXT" | "BARCODE") {
+        return None;
+    }
+    let mut args = split_args(&cmd.params)?;
+    let Some(Arg::Quoted(data)) = args.pop() else {
+        return None;
+    };
+    let structure: Vec<String> = args
+        .iter()
+        .map(|arg| match arg {
+            Arg::Bare(text) => text.clone(),
+            Arg::Quoted(text) => format!("{text:?}"),
+        })
+        .collect();
+    Some((structure.join(","), data))
+}
+
 /// Splits command parameters on commas, keeping quoted strings whole.
 ///
 /// Inside quotes, `\["]` stands for a double quote. Returns `None` when a quote is not
@@ -317,7 +342,9 @@ fn points_to_dots(points: i64, profile: ThermalHeadProfile) -> i64 {
     (2 * points * dpi + POINTS_PER_INCH).div_euclid(2 * POINTS_PER_INCH)
 }
 
-struct Resolver {
+struct Resolver<'a> {
+    /// Data commands whose field is variable by observation, by byte offset.
+    observed: &'a BTreeMap<usize, u32>,
     profile: ThermalHeadProfile,
     width_dots: Option<i64>,
     height_dots: Option<i64>,
@@ -331,8 +358,16 @@ struct Resolver {
 /// Only the first label (up to the first `PRINT`) is resolved; later commands are
 /// reported as [`SkipReason::OutsideFormat`]. `CLS` clears the image buffer, so elements
 /// drawn before it are not part of the label.
-pub(crate) fn resolve_tspl(stream: &LegacyStream, profile: ThermalHeadProfile) -> Resolved {
+///
+/// A `TEXT` or `BARCODE` command listed in `observed` (byte offset to field rank) becomes
+/// a variable field.
+pub(crate) fn resolve_tspl(
+    stream: &LegacyStream,
+    profile: ThermalHeadProfile,
+    observed: &BTreeMap<usize, u32>,
+) -> Resolved {
     let mut resolver = Resolver {
+        observed,
         profile,
         width_dots: None,
         height_dots: None,
@@ -371,9 +406,16 @@ pub(crate) fn resolve_tspl(stream: &LegacyStream, profile: ThermalHeadProfile) -
     }
 }
 
-impl Resolver {
+impl Resolver<'_> {
     fn skip(&mut self, cmd: &LegacyCommand, reason: SkipReason, detail: &str) {
         self.skipped.push(SkippedCommand::new(cmd, reason, detail));
+    }
+
+    /// Binding of a data command the structure grouping found to change across streams.
+    fn observed_binding(&self, cmd: &LegacyCommand) -> Option<Binding> {
+        self.observed
+            .get(&cmd.offset)
+            .map(|rank| Binding::Observed(*rank))
     }
 
     fn reject(&mut self, cmd: &LegacyCommand, detail: &str) {
@@ -547,7 +589,7 @@ impl Resolver {
                 text: text.to_owned(),
                 glyphs,
             },
-            binding: None,
+            binding: self.observed_binding(cmd),
         });
         Ok(())
     }
@@ -607,7 +649,7 @@ impl Resolver {
                 data: data.to_owned(),
                 modules: symbol.modules,
             },
-            binding: None,
+            binding: self.observed_binding(cmd),
         });
         Ok(())
     }

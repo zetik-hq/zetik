@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use zetik_ir::DocumentId;
 use zetik_migrate::{
-    Equivalence, ImportOptions, LegacyLanguage, detect_language, import, parse_legacy,
+    Equivalence, Import, ImportOptions, LegacyLanguage, detect_language, import, parse_legacy,
 };
 use zetik_render::{ResolvedAsset, ThermalHeadProfile};
 
@@ -155,24 +155,11 @@ pub struct LegacyImportOutcome {
 /// unknown command. Returns
 /// [`EdgeError::Io`] when the source cannot be read or an output cannot be written.
 pub fn import_legacy_file(request: &LegacyImportRequest) -> Result<LegacyImportOutcome, EdgeError> {
-    let profile = match request.dpi {
-        203 => ThermalHeadProfile::Dpi203,
-        300 => ThermalHeadProfile::Dpi300,
-        600 => ThermalHeadProfile::Dpi600,
-        other => {
-            return Err(EdgeError::BadRequest(format!(
-                "unsupported print density {other} dpi (expected 203, 300 or 600)"
-            )));
-        }
-    };
+    let profile = profile_for(request.dpi)?;
 
     let bytes = fs::read(&request.input)?;
-    let options = ImportOptions::new(new_document_id()?)
-        .with_profile(profile)
-        .with_strict(request.strict);
     let language = language_of(&request.input, &bytes)?;
-    let import = import(&parse_legacy(&bytes, language), &options)
-        .map_err(|err| EdgeError::BadRequest(format!("legacy import failed: {err}")))?;
+    let import = import_stream(&bytes, language, profile, request.strict)?;
     let verdict = import
         .report
         .verdict
@@ -218,16 +205,49 @@ pub fn import_legacy_file(request: &LegacyImportRequest) -> Result<LegacyImportO
     })
 }
 
+/// Imports one legacy stream of a known language under a fresh document identifier.
+pub(crate) fn import_stream(
+    bytes: &[u8],
+    language: LegacyLanguage,
+    profile: ThermalHeadProfile,
+    strict: bool,
+) -> Result<Import, EdgeError> {
+    let options = ImportOptions::new(new_document_id()?)
+        .with_profile(profile)
+        .with_strict(strict);
+    import(&parse_legacy(bytes, language), &options)
+        .map_err(|err| EdgeError::BadRequest(format!("legacy import failed: {err}")))
+}
+
+/// Returns the thermal head profile of a print density given in dots per inch.
+pub(crate) fn profile_for(dpi: u16) -> Result<ThermalHeadProfile, EdgeError> {
+    match dpi {
+        203 => Ok(ThermalHeadProfile::Dpi203),
+        300 => Ok(ThermalHeadProfile::Dpi300),
+        600 => Ok(ThermalHeadProfile::Dpi600),
+        other => Err(EdgeError::BadRequest(format!(
+            "unsupported print density {other} dpi (expected 203, 300 or 600)"
+        ))),
+    }
+}
+
 /// Returns the path and the binary PBM (`P4`) bytes of one imported asset.
 ///
 /// The file of asset reference `legacy/graphic_1` is `<assets_dir>/legacy/graphic_1.pbm`.
-/// The packed rows of a [`zetik_render::Bitmap1Bit`] are already in PBM order: most
-/// significant bit first, rows padded to a byte, a set bit for a black dot.
-fn asset_file(
+pub(crate) fn asset_file(
     assets_dir: &Path,
     asset_ref: &str,
     asset: &ResolvedAsset,
 ) -> Result<(PathBuf, Vec<u8>), EdgeError> {
+    let bytes = asset_pbm(asset_ref, asset)?;
+    Ok((assets_dir.join(format!("{asset_ref}.pbm")), bytes))
+}
+
+/// Returns the binary PBM (`P4`) bytes of one imported asset.
+///
+/// The packed rows of a [`zetik_render::Bitmap1Bit`] are already in PBM order: most
+/// significant bit first, rows padded to a byte, a set bit for a black dot.
+pub(crate) fn asset_pbm(asset_ref: &str, asset: &ResolvedAsset) -> Result<Vec<u8>, EdgeError> {
     let relative = Path::new(asset_ref);
     let plain = relative
         .components()
@@ -244,11 +264,11 @@ fn asset_file(
     };
     let mut bytes = format!("P4\n{} {}\n", bitmap.width_dots(), bitmap.height_dots()).into_bytes();
     bytes.extend_from_slice(bitmap.as_bytes());
-    Ok((assets_dir.join(format!("{asset_ref}.pbm")), bytes))
+    Ok(bytes)
 }
 
 /// Chooses the legacy language of a file from its extension, then from its content.
-fn language_of(input: &Path, bytes: &[u8]) -> Result<LegacyLanguage, EdgeError> {
+pub(crate) fn language_of(input: &Path, bytes: &[u8]) -> Result<LegacyLanguage, EdgeError> {
     let extension = input
         .extension()
         .map(|extension| extension.to_string_lossy().to_ascii_lowercase());
@@ -267,7 +287,7 @@ fn language_of(input: &Path, bytes: &[u8]) -> Result<LegacyLanguage, EdgeError> 
 }
 
 /// Mints a `UUIDv7` document identifier from the wall clock and the system CSPRNG.
-fn new_document_id() -> Result<DocumentId, EdgeError> {
+pub(crate) fn new_document_id() -> Result<DocumentId, EdgeError> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes)
         .map_err(|err| EdgeError::ServiceUnavailable(format!("CSPRNG failure: {err}")))?;

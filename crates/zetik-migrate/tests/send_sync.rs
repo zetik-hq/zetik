@@ -3,11 +3,12 @@
 // Rust guideline compliant 2026-10-09
 
 use zetik_migrate::{
-    BarcodeDetail, DrawnElement, ElementKind, EmbeddedImage, Equivalence, EquivalenceVerdict,
-    Import, ImportOptions, ImportReport, ImportedVariable, IrRender, LabelSide, LayerResult,
-    LayerRule, LegacyCommand, LegacyCounter, LegacyLanguage, LegacyStream, MigrateError,
-    NativeElement, RasterFallback, ReferenceRender, SkipReason, SkippedCommand, SupportEntry,
-    SupportLevel, Tolerances, VariableKind,
+    BarcodeDetail, BatchImport, DrawnElement, ElementKind, EmbeddedImage, Equivalence,
+    EquivalenceVerdict, FieldReport, FieldRole, GroupField, GroupImport, GroupReport, Import,
+    ImportOptions, ImportReport, ImportedVariable, IrRender, LabelSide, LayerResult, LayerRule,
+    LegacyCommand, LegacyCounter, LegacyLanguage, LegacyStream, MigrateError, NativeElement,
+    RasterFallback, ReferenceRender, SkipReason, SkippedCommand, StreamFailure, StreamReport,
+    StructureGroup, SupportEntry, SupportLevel, Tolerances, VariableKind,
 };
 
 const fn assert_send_sync<T: Send + Sync>() {}
@@ -15,6 +16,15 @@ const fn assert_send_sync<T: Send + Sync>() {}
 #[test]
 fn public_types_are_send_and_sync() {
     assert_send_sync::<BarcodeDetail>();
+    assert_send_sync::<BatchImport>();
+    assert_send_sync::<FieldReport>();
+    assert_send_sync::<FieldRole>();
+    assert_send_sync::<GroupField>();
+    assert_send_sync::<GroupImport>();
+    assert_send_sync::<GroupReport>();
+    assert_send_sync::<StreamFailure>();
+    assert_send_sync::<StreamReport>();
+    assert_send_sync::<StructureGroup>();
     assert_send_sync::<DrawnElement>();
     assert_send_sync::<ElementKind>();
     assert_send_sync::<EmbeddedImage>();

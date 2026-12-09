@@ -160,8 +160,22 @@ pub fn render_ir(import: &Import, profile: ThermalHeadProfile) -> Result<IrRende
 /// the imported document cannot be rendered.
 pub fn import(stream: &LegacyStream, options: &ImportOptions) -> Result<Import, MigrateError> {
     let mut import = decompile(stream, options)?;
+    judge(&mut import, stream, options)?;
+    Ok(import)
+}
+
+/// Compares `import` with the reference rendering of `stream` and stores the verdict.
+///
+/// The document of `import` is rendered with the samples of its report, so a template
+/// shared by several streams is judged with the data of `stream` when the report is the
+/// one of that stream.
+pub(crate) fn judge(
+    import: &mut Import,
+    stream: &LegacyStream,
+    options: &ImportOptions,
+) -> Result<(), MigrateError> {
     let reference = interpret(stream, options.profile)?;
-    let zetik = render_ir(&import, options.profile)?;
+    let zetik = render_ir(import, options.profile)?;
     let mut verdict = compare(&reference.side(), &zetik.side(), &options.tolerances);
     for layer in &mut verdict.layers {
         if let Some(native) = import
@@ -181,7 +195,7 @@ pub fn import(stream: &LegacyStream, options: &ImportOptions) -> Result<Import, 
         }
     }
     import.report.verdict = Some(verdict);
-    Ok(import)
+    Ok(())
 }
 
 #[expect(

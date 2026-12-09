@@ -21,11 +21,12 @@ use zetik_assist::{AssistTlsConfig, HttpProxyConfig, RelayEndpoint};
 use zetik_crypto::{CompositeSigningKey, Ed25519TlsKey, SuiteId};
 use zetik_edge::{
     ADMIN_SESSION_COOKIE_NAME, CloudTunnelConfig, CloudTunnelTlsConfig,
-    DEFAULT_ASSIST_SESSION_DURATION_MS, DEFAULT_CLOUD_TUNNEL_INITIAL_BACKOFF,
-    DEFAULT_CLOUD_TUNNEL_MAX_BACKOFF, DEFAULT_FALLBACK_SCAN_INTERVAL, DEFAULT_SHADOW_PURGE_DELAY,
-    DEFAULT_STABILITY_WINDOW, EdgeAssistRuntimeConfig, EdgeServer, EdgeServerConfig, EdgeStore,
-    EdgeStoreConfig, LegacyImportRequest, RfidLockSecret, SystemClock, WatchedFolderConfig,
-    default_rfid_lock_key_path, import_legacy_file,
+    CommunityEntitlementProvider, DEFAULT_ASSIST_SESSION_DURATION_MS,
+    DEFAULT_CLOUD_TUNNEL_INITIAL_BACKOFF, DEFAULT_CLOUD_TUNNEL_MAX_BACKOFF,
+    DEFAULT_FALLBACK_SCAN_INTERVAL, DEFAULT_SHADOW_PURGE_DELAY, DEFAULT_STABILITY_WINDOW,
+    EdgeAssistRuntimeConfig, EdgeServer, EdgeServerConfig, EdgeStore, EdgeStoreConfig,
+    LegacyBatchImportRequest, LegacyImportRequest, RfidLockSecret, SystemClock,
+    WatchedFolderConfig, default_rfid_lock_key_path, import_legacy_file, import_legacy_folder,
 };
 use zetik_migrate::Equivalence;
 use zetik_relay::{RelayConfig, RelayServer, RelayServerHandle, RelayTlsConfig};
@@ -54,6 +55,7 @@ enum Command {
     },
     Assist(AssistCliCommand),
     Import(LegacyImportRequest),
+    ImportBatch(LegacyBatchImportRequest),
 }
 
 struct ServeOptions {
@@ -119,6 +121,10 @@ where
         "import" => {
             let _ = iter.next();
             return parse_import_args(iter);
+        }
+        "import-batch" => {
+            let _ = iter.next();
+            return parse_import_batch_args(iter);
         }
         "serve" => {
             let _ = iter.next();
@@ -294,6 +300,99 @@ fn parse_import_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command,
     Ok(Command::Import(request))
 }
 
+fn parse_import_batch_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, String> {
+    let mut input: Option<PathBuf> = None;
+    let mut dpi: Option<u16> = None;
+    let mut output: Option<PathBuf> = None;
+    let mut strict = false;
+
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--dpi" => {
+                let raw = require_value(&mut iter, &arg)?;
+                dpi = Some(
+                    raw.parse()
+                        .map_err(|_| format!("invalid value '{raw}' for --dpi"))?,
+                );
+            }
+            "--out" => output = Some(PathBuf::from(require_value(&mut iter, &arg)?)),
+            "--strict" => strict = true,
+            other if other.starts_with("--") => return Err(format!("unknown argument '{other}'")),
+            _ if input.is_some() => return Err("import-batch takes a single folder".to_owned()),
+            _ => input = Some(PathBuf::from(arg)),
+        }
+    }
+
+    let input = input.ok_or_else(|| "import-batch requires a folder".to_owned())?;
+    let mut request = LegacyBatchImportRequest::new(input).with_strict(strict);
+    if let Some(dpi) = dpi {
+        request = request.with_dpi(dpi);
+    }
+    if let Some(path) = output {
+        request = request.with_output_dir(path);
+    }
+    Ok(Command::ImportBatch(request))
+}
+
+const fn verdict_label(verdict: Equivalence) -> &'static str {
+    match verdict {
+        Equivalence::Equivalent => "equivalent",
+        Equivalence::NotEquivalent => "not equivalent",
+        Equivalence::Incomplete => "incomplete",
+    }
+}
+
+/// Runs a batch import under the license policy of this binary.
+///
+/// The binary carries the Community policy until a license provider is wired in, so
+/// the command is refused with the name of the edition it needs.
+fn run_import_batch(request: &LegacyBatchImportRequest) -> ExitCode {
+    let outcome = match import_legacy_folder(request, &CommunityEntitlementProvider) {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            eprintln!("batch import failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "batch import: {} stream(s), {} label structure(s), {} failed",
+        outcome.sources.len(),
+        outcome.groups.len(),
+        outcome.failures.len()
+    );
+    for group in &outcome.groups {
+        let variables = group
+            .report
+            .fields
+            .iter()
+            .filter(|field| field.variable.is_some())
+            .count();
+        println!(
+            "template: {} ({} stream(s), {} field(s), {variables} variable(s))",
+            group.ir_path.display(),
+            group.files.len(),
+            group.report.fields.len()
+        );
+        for (file, stream) in group.files.iter().zip(&group.report.streams) {
+            let verdict = stream
+                .report
+                .verdict
+                .as_ref()
+                .map_or(Equivalence::Incomplete, |verdict| verdict.outcome);
+            println!("  {}: {}", file.display(), verdict_label(verdict));
+        }
+        for note in &group.report.notes {
+            println!("  note: {note}");
+        }
+        println!("  group report: {}", group.report_path.display());
+    }
+    for failure in &outcome.failures {
+        println!("failed: {}: {}", failure.file.display(), failure.error);
+    }
+    println!("batch report: {}", outcome.report_path.display());
+    ExitCode::SUCCESS
+}
+
 fn run_import(request: &LegacyImportRequest) -> ExitCode {
     match import_legacy_file(request) {
         Ok(outcome) => {
@@ -309,12 +408,7 @@ fn run_import(request: &LegacyImportRequest) -> ExitCode {
                 outcome.raster_fallbacks,
                 outcome.skipped_commands
             );
-            let verdict = match outcome.verdict {
-                Equivalence::Equivalent => "equivalent",
-                Equivalence::NotEquivalent => "not equivalent",
-                Equivalence::Incomplete => "incomplete",
-            };
-            println!("verdict: {verdict}");
+            println!("verdict: {}", verdict_label(outcome.verdict));
             println!("ir document: {}", outcome.ir_path.display());
             println!("import report: {}", outcome.report_path.display());
             if let Some(assets_dir) = &outcome.assets_dir {
@@ -425,6 +519,7 @@ fn print_help() {
            zetik-edge verify-ledger --db <PATH> [--signing-key <PATH>]\n\
            zetik-edge assist <start|status|kill> [ASSIST OPTIONS]\n\
            zetik-edge import <FILE.zpl|FILE.tspl|FILE.prn> [--dpi <203|300|600>] [--out-ir <PATH>] [--out-report <PATH>] [--strict]\n\
+           zetik-edge import-batch <DIR> [--dpi <203|300|600>] [--out <DIR>] [--strict]   (Pro edition)\n\
          \n\
          SERVE OPTIONS:\n\
            --bind <IP:PORT>                    HTTP/SSE listen address (default: 127.0.0.1:4175)\n\
@@ -443,6 +538,12 @@ fn print_help() {
            --cloud-tunnel-url <URL>            Outbound Cloud relay URL (defaults to --relay-url when token is set)\n\
            --cloud-tunnel-token <TOKEN>        Persistent node tunnel token (or set ZETIK_CLOUD_TUNNEL_TOKEN)\n\
            --cloud-relay-public-url <URL>      Optional public HTTPS relay base URL advertised in Pairing Keys\n\
+         \n\
+         IMPORT-BATCH OUTPUT (in --out, default <DIR>/zetik-import):\n\
+           structure-<n>.ir.json               One template per label structure: streams with the same\n\
+                                               commands and parameters, different field data\n\
+           structure-<n>.report.json           Fields, variables and one verdict per stream of the group\n\
+           batch.report.json                   Source files, groups and failed streams\n\
          \n\
          IMPORT OUTPUT:\n\
            <stem>.ir.json                      IR document, next to the input (or --out-ir)\n\
@@ -1036,6 +1137,7 @@ async fn main() -> ExitCode {
         } => run_verify_ledger(db_path, signing_key_path),
         Command::Assist(assist_cmd) => run_assist_cli(assist_cmd).await,
         Command::Import(request) => run_import(&request),
+        Command::ImportBatch(request) => run_import_batch(&request),
         Command::Serve(opts) => run_serve(*opts).await,
     }
 }

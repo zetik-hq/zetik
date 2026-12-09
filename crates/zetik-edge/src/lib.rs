@@ -12,9 +12,11 @@ pub mod entitlement;
 pub mod error;
 pub mod events;
 pub mod ledger;
+pub mod legacy_batch;
 pub mod legacy_import;
 pub mod match_verify;
 mod match_verify_routes;
+mod migrate_routes;
 pub mod migrations;
 pub mod models;
 pub mod mqtt;
@@ -84,6 +86,11 @@ pub use ledger::{
     LedgerEventInput, LedgerSeal, LedgerVerificationReport, PRINT_PAUSED_EVENT_TYPE,
     RFID_RECONCILIATION_DECIDED_EVENT_TYPE, RFID_RECONCILIATION_REQUIRED_EVENT_TYPE,
     SEAL_CHECKPOINT_EVENT_TYPE, SUPPORT_ASSIST_ACTION_EVENT_TYPE, SealReason, VOID_RFID_EVENT_TYPE,
+};
+#[doc(inline)]
+pub use legacy_batch::{
+    LegacyBatchFailure, LegacyBatchGroupOutcome, LegacyBatchImportOutcome,
+    LegacyBatchImportRequest, import_legacy_folder,
 };
 #[doc(inline)]
 pub use legacy_import::{LegacyImportOutcome, LegacyImportRequest, import_legacy_file};
