@@ -614,6 +614,34 @@ fn sample_images<'a>(
     layout.line(REGULAR, 8.0, OVERLAY_LEGEND);
 }
 
+fn annex_pages(layout: &mut Layout, certificate: &Certificate) {
+    layout.new_page();
+    layout.line(BOLD, 14.0, "Annex: SHA-256 of every capture");
+    layout.gap(4.0);
+    layout.line(
+        REGULAR,
+        9.0,
+        &format!(
+            "{} capture(s), in recording order.",
+            certificate.totals.captures
+        ),
+    );
+    layout.gap(4.0);
+    for (entry, number) in certificate.annex.iter().zip(1_u64..) {
+        layout.line(
+            MONO,
+            6.5,
+            &format!(
+                "{number:>6}  {}  {}  {:<14}  structure {}",
+                entry.sha256,
+                entry.captured_at,
+                outcome_words(entry.outcome),
+                entry.structure
+            ),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use zetik_migrate::{
@@ -694,7 +722,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::expect_used, reason = "a 4 by 1 raster is always valid")]
     fn overlay_colors_the_dots_only_one_raster_heats() {
         let mut reference = Bitmap1Bit::new(4, 1).expect("raster");
         let mut zetik = Bitmap1Bit::new(4, 1).expect("raster");
@@ -708,33 +735,5 @@ mod tests {
         // Blank, both, reference only, Zetik only: 00 01 10 11.
         assert_eq!((overlay.width, overlay.height), (4, 1));
         assert_eq!(overlay.data, [0b0001_1011]);
-    }
-}
-
-fn annex_pages(layout: &mut Layout, certificate: &Certificate) {
-    layout.new_page();
-    layout.line(BOLD, 14.0, "Annex: SHA-256 of every capture");
-    layout.gap(4.0);
-    layout.line(
-        REGULAR,
-        9.0,
-        &format!(
-            "{} capture(s), in recording order.",
-            certificate.totals.captures
-        ),
-    );
-    layout.gap(4.0);
-    for (entry, number) in certificate.annex.iter().zip(1_u64..) {
-        layout.line(
-            MONO,
-            6.5,
-            &format!(
-                "{number:>6}  {}  {}  {:<14}  structure {}",
-                entry.sha256,
-                entry.captured_at,
-                outcome_words(entry.outcome),
-                entry.structure
-            ),
-        );
     }
 }

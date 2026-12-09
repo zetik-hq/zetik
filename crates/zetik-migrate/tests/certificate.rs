@@ -4,11 +4,6 @@
 
 // Rust guideline compliant 2026-10-09
 
-#![expect(
-    clippy::expect_used,
-    reason = "integration tests panic via expect on setup and assertions"
-)]
-
 use zetik_migrate::{
     Certificate, CertificateCapture, CertificateOutcome, CertificateScope, CertificateSink,
     Equivalence, LegacyLanguage, Tolerances, build_certificate, parse_tspl, parse_zpl,
@@ -221,7 +216,7 @@ fn sample_of_a_structure_is_a_failing_capture_when_there_is_one() {
         certificate.structures[1].sample_outcome,
         Equivalence::Equivalent
     );
-    assert!(certificate.structures[0].sample_layers.is_empty());
+    assert_eq!(certificate.structures[0].sample_layers.len(), 0);
 }
 
 #[test]
