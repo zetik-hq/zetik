@@ -642,6 +642,10 @@ fn annex_pages(layout: &mut Layout, certificate: &Certificate) {
     }
 }
 
+// The behavior a campaign can reach is tested through the public seam in
+// `tests/shadow_certificate.rs`. The two cases below need a capture the edge compares as
+// not equivalent, which no stream produces through that seam: the importer and the
+// reference interpreter read the same stream.
 #[cfg(test)]
 mod tests {
     use zetik_migrate::{
@@ -681,15 +685,6 @@ mod tests {
     }
 
     #[test]
-    fn pdf_says_certified_when_every_capture_is_equivalent() {
-        let pdf = render_certificate_pdf(
-            &certificate(&[Equivalence::Equivalent, Equivalence::Equivalent]),
-            &[],
-        );
-        assert!(says_certified(&pdf));
-    }
-
-    #[test]
     fn one_not_equivalent_capture_removes_certified_from_the_pdf() {
         let pdf = render_certificate_pdf(
             &certificate(&[Equivalence::Equivalent, Equivalence::NotEquivalent]),
@@ -702,23 +697,6 @@ mod tests {
             text.contains(&"b".repeat(64)),
             "the annex lists the capture"
         );
-    }
-
-    #[test]
-    fn annex_continues_on_new_pages_and_lists_every_capture() {
-        let outcomes = vec![Equivalence::Equivalent; 200];
-        let mut model = certificate(&outcomes);
-        // 200 distinct digests: the helper only has 26 letters.
-        for (entry, number) in model.annex.iter_mut().zip(0_u32..) {
-            entry.sha256 = format!("{number:064x}");
-        }
-        let pdf = render_certificate_pdf(&model, &[]);
-        let text = String::from_utf8_lossy(&pdf);
-        for number in [0_u32, 99, 199] {
-            assert!(text.contains(&format!("{number:064x}")), "capture {number}");
-        }
-        // Summary, one structure, and an annex of 200 lines that needs three pages.
-        assert!(text.contains("page 5 of 5"), "annex did not paginate");
     }
 
     #[test]

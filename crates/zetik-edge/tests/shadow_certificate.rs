@@ -344,6 +344,67 @@ fn pdf_has_the_header_the_totals_one_page_per_structure_and_the_annex() {
 }
 
 #[test]
+fn annex_continues_on_new_pages_and_lists_every_capture() {
+    let rig = rig();
+    // 200 captures that differ only by the printed number.
+    let streams: Vec<Vec<u8>> = (0_u32..200)
+        .map(|number| format!("^XA^PW200^LL80^FO20,20^A0N,30,30^FD{number:03}^FS^XZ").into_bytes())
+        .collect();
+    let borrowed: Vec<&[u8]> = streams.iter().map(Vec::as_slice).collect();
+    let campaign = rig.closed_campaign(&borrowed);
+
+    let certificate = rig
+        .server
+        .issue_shadow_certificate(&campaign.id)
+        .expect("issue");
+    let pdf = rig
+        .server
+        .shadow_certificate_pdf(&campaign.id)
+        .expect("PDF");
+
+    assert_eq!(certificate.annex.len(), 200);
+    for entry in &certificate.annex {
+        assert!(contains(&pdf, &entry.sha256), "capture {}", entry.sha256);
+    }
+    // Summary, one page per label structure, and an annex of 200 lines on three pages.
+    let structures = usize::try_from(certificate.totals.label_structures).expect("count");
+    let pages = 1 + structures + 3;
+    assert_eq!(page_count(&pdf), pages);
+    assert!(contains(&pdf, &format!("page {pages} of {pages}")));
+}
+
+#[test]
+fn difference_image_of_an_equivalent_capture_shows_only_shared_dots() {
+    let rig = rig();
+    let campaign = rig.closed_campaign(&[BOX_LABEL]);
+    rig.server
+        .issue_shadow_certificate(&campaign.id)
+        .expect("issue");
+
+    let image = rig
+        .server
+        .shadow_certificate_sample(&campaign.id, 1, ShadowSampleImage::Difference)
+        .expect("difference image");
+
+    let mut reader = png::Decoder::new(std::io::Cursor::new(image))
+        .read_info()
+        .expect("PNG header");
+    assert_eq!(reader.info().color_type, png::ColorType::Indexed);
+    assert_eq!(reader.info().bit_depth, png::BitDepth::Two);
+    let mut packed = vec![0_u8; reader.output_buffer_size().expect("buffer size")];
+    reader.next_frame(&mut packed).expect("PNG data");
+    // Palette index per dot, two bits each: 0 blank, 1 both rasters, 2 reference
+    // only, 3 Zetik only.
+    let mut seen = [false; 4];
+    for byte in packed {
+        for shift in [6_u8, 4, 2, 0] {
+            seen[usize::from((byte >> shift) & 0b11)] = true;
+        }
+    }
+    assert_eq!(seen, [true, true, false, false]);
+}
+
+#[test]
 fn one_incomplete_capture_removes_certified_from_the_document() {
     let rig = rig();
     let campaign = rig.closed_campaign(&[BOX_LABEL, TWO_BOX_LABEL, UNKNOWN_COMMAND_LABEL]);
