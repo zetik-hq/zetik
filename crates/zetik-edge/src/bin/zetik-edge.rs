@@ -301,8 +301,11 @@ fn run_import(request: &LegacyImportRequest) -> ExitCode {
                 "complete"
             };
             println!(
-                "import {status} ({}): {} native element(s), {} skipped command(s)",
-                outcome.language, outcome.native_elements, outcome.skipped_commands
+                "import {status} ({}): {} native element(s), {} raster fallback(s), {} skipped command(s)",
+                outcome.language,
+                outcome.native_elements,
+                outcome.raster_fallbacks,
+                outcome.skipped_commands
             );
             let verdict = match outcome.verdict {
                 Equivalence::Equivalent => "equivalent",
@@ -312,6 +315,13 @@ fn run_import(request: &LegacyImportRequest) -> ExitCode {
             println!("verdict: {verdict}");
             println!("ir document: {}", outcome.ir_path.display());
             println!("import report: {}", outcome.report_path.display());
+            if let Some(assets_dir) = &outcome.assets_dir {
+                println!(
+                    "image assets: {} file(s) in {}",
+                    outcome.asset_files,
+                    assets_dir.display()
+                );
+            }
             ExitCode::SUCCESS
         }
         Err(err) => {
@@ -421,6 +431,13 @@ fn print_help() {
            --cloud-tunnel-url <URL>            Outbound Cloud relay URL (defaults to --relay-url when token is set)\n\
            --cloud-tunnel-token <TOKEN>        Persistent node tunnel token (or set ZETIK_CLOUD_TUNNEL_TOKEN)\n\
            --cloud-relay-public-url <URL>      Optional public HTTPS relay base URL advertised in Pairing Keys\n\
+         \n\
+         IMPORT OUTPUT:\n\
+           <stem>.ir.json                      IR document, next to the input (or --out-ir)\n\
+           <stem>.report.json                  Import report with the verdict (or --out-report)\n\
+           <stem>.ir.assets/legacy/<id>.pbm    One binary PBM per embedded graphic or raster fallback;\n\
+                                               the IR references it as asset `legacy/<id>`. The directory\n\
+                                               is the IR path with its extension replaced by `assets`.\n\
          \n\
          ASSIST OPTIONS:\n\
            --url <URL>                         Daemon base URL (default: http://127.0.0.1:4175)\n\

@@ -3,14 +3,14 @@
 // Rust guideline compliant 2026-10-09
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use zetik_ir::DocumentId;
 use zetik_migrate::{
     Equivalence, ImportOptions, LegacyLanguage, detect_language, import, parse_legacy,
 };
-use zetik_render::ThermalHeadProfile;
+use zetik_render::{ResolvedAsset, ThermalHeadProfile};
 
 use crate::error::EdgeError;
 
@@ -115,10 +115,19 @@ pub struct LegacyImportOutcome {
     pub ir_path: PathBuf,
     /// Path of the written import report.
     pub report_path: PathBuf,
+    /// Directory the image assets were written to, when the document references any.
+    ///
+    /// The asset reference `legacy/<layer id>` of the IR document is the file
+    /// `<assets_dir>/legacy/<layer id>.pbm`.
+    pub assets_dir: Option<PathBuf>,
+    /// Number of image asset files written under `assets_dir`.
+    pub asset_files: usize,
     /// True when at least one command was skipped.
     pub incomplete: bool,
     /// Number of legacy elements imported as native IR layers.
     pub native_elements: usize,
+    /// Number of legacy elements imported as a raster image instead of a native layer.
+    pub raster_fallbacks: usize,
     /// Number of commands listed as skipped in the report.
     pub skipped_commands: usize,
     /// Equivalence verdict of the imported document against the legacy stream.
@@ -131,6 +140,12 @@ pub struct LegacyImportOutcome {
 /// a `.prn` printer capture, is read as the language its content shows. The report
 /// carries the equivalence verdict and the result per layer. Nothing is
 /// written unless the whole import succeeds.
+///
+/// An embedded graphic or a raster fallback is an image layer whose asset reference is
+/// `legacy/<layer id>`. Each such image is written as a binary PBM (`P4`) file to
+/// `<assets_dir>/legacy/<layer id>.pbm`, where `<assets_dir>` is the IR path with its
+/// extension replaced by `assets`: `carton.ir.json` gives `carton.ir.assets`. No
+/// directory is created for a document without images.
 ///
 /// # Errors
 ///
@@ -173,18 +188,64 @@ pub fn import_legacy_file(request: &LegacyImportRequest) -> Result<LegacyImportO
 
     let ir_path = request.output_path(request.ir_path.as_ref(), "ir");
     let report_path = request.output_path(request.report_path.as_ref(), "report");
+    let assets_dir = ir_path.with_extension("assets");
+    let asset_files = import
+        .assets
+        .iter()
+        .map(|(asset_ref, asset)| asset_file(&assets_dir, asset_ref, asset))
+        .collect::<Result<Vec<_>, _>>()?;
+
     fs::write(&ir_path, ir_json)?;
     fs::write(&report_path, report_json)?;
+    for (path, bytes) in &asset_files {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, bytes)?;
+    }
 
     Ok(LegacyImportOutcome {
         language,
         ir_path,
         report_path,
+        assets_dir: (!asset_files.is_empty()).then_some(assets_dir),
+        asset_files: asset_files.len(),
         incomplete: import.report.incomplete,
         native_elements: import.report.native_elements.len(),
+        raster_fallbacks: import.report.raster_fallbacks.len(),
         skipped_commands: import.report.skipped_commands.len(),
         verdict,
     })
+}
+
+/// Returns the path and the binary PBM (`P4`) bytes of one imported asset.
+///
+/// The file of asset reference `legacy/graphic_1` is `<assets_dir>/legacy/graphic_1.pbm`.
+/// The packed rows of a [`zetik_render::Bitmap1Bit`] are already in PBM order: most
+/// significant bit first, rows padded to a byte, a set bit for a black dot.
+fn asset_file(
+    assets_dir: &Path,
+    asset_ref: &str,
+    asset: &ResolvedAsset,
+) -> Result<(PathBuf, Vec<u8>), EdgeError> {
+    let relative = Path::new(asset_ref);
+    let plain = relative
+        .components()
+        .all(|component| matches!(component, Component::Normal(_)));
+    if asset_ref.is_empty() || !plain {
+        return Err(EdgeError::BadRequest(format!(
+            "asset reference '{asset_ref}' is not a plain relative path"
+        )));
+    }
+    let ResolvedAsset::Bitmap1Bit(bitmap) = asset else {
+        return Err(EdgeError::BadRequest(format!(
+            "asset '{asset_ref}' is not a 1-bit bitmap"
+        )));
+    };
+    let mut bytes =
+        format!("P4\n{} {}\n", bitmap.width_dots(), bitmap.height_dots()).into_bytes();
+    bytes.extend_from_slice(bitmap.as_bytes());
+    Ok((assets_dir.join(format!("{asset_ref}.pbm")), bytes))
 }
 
 /// Chooses the legacy language of a file from its extension, then from its content.

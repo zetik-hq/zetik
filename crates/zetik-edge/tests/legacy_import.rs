@@ -385,6 +385,100 @@ fn cli_import_prints_the_verdict() {
     assert!(stdout.contains("verdict: equivalent"), "{stdout}");
 }
 
+/// A native box, a `^GFA` graphic of rows FF00, FF00, 0FF0, and a box that runs past the
+/// right edge of the label, which is imported as a raster fallback.
+const GRAPHIC_AND_FALLBACK: &str = "^XA^PW40^LL30^FO2,20^GB10,6,3^FS\
+^FO8,4^GFA,6,6,2,FF00FF000FF0^FS^FO35,4^GB10,6,3^FS^XZ";
+
+#[test]
+fn image_assets_are_written_next_to_the_ir_document_as_pbm_files() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("carton.zpl");
+    fs::write(&input, GRAPHIC_AND_FALLBACK).expect("write input");
+
+    let outcome = import_legacy_file(&LegacyImportRequest::new(&input)).expect("import succeeds");
+
+    assert_eq!(outcome.verdict, Equivalence::Equivalent);
+    assert_eq!(outcome.raster_fallbacks, 1);
+    let assets_dir = dir.path().join("carton.ir.assets");
+    assert_eq!(outcome.assets_dir.as_deref(), Some(assets_dir.as_path()));
+    assert_eq!(outcome.asset_files, 2);
+
+    // Every asset the IR document references is a file under the assets directory.
+    let report = read_json(&outcome.report_path);
+    let graphic_ref = report["embedded_images"][0]["asset_ref"]
+        .as_str()
+        .expect("embedded image has an asset reference");
+    let fallback_ref = report["raster_fallbacks"][0]["asset_ref"]
+        .as_str()
+        .expect("raster fallback has an asset reference");
+    let ir_text = fs::read_to_string(&outcome.ir_path).expect("ir file exists");
+    for asset_ref in [graphic_ref, fallback_ref] {
+        assert!(asset_ref.starts_with("legacy/"), "{asset_ref}");
+        assert!(ir_text.contains(asset_ref), "{asset_ref} not in the IR");
+        assert!(assets_dir.join(format!("{asset_ref}.pbm")).is_file());
+    }
+
+    // Binary PBM: 16 x 3 dots, two bytes per row, a set bit for a black dot.
+    let graphic = fs::read(assets_dir.join(format!("{graphic_ref}.pbm"))).expect("graphic file");
+    assert_eq!(graphic, b"P4\n16 3\n\xFF\x00\xFF\x00\x0F\xF0");
+}
+
+#[test]
+fn custom_ir_path_moves_the_assets_directory_with_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("carton.zpl");
+    fs::write(&input, GRAPHIC_AND_FALLBACK).expect("write input");
+    let ir_path = dir.path().join("label.json");
+
+    let outcome = import_legacy_file(&LegacyImportRequest::new(&input).with_ir_path(&ir_path))
+        .expect("import succeeds");
+
+    assert_eq!(
+        outcome.assets_dir,
+        Some(dir.path().join("label.assets")),
+        "the assets directory is the IR path with its extension replaced"
+    );
+    assert!(!dir.path().join("carton.ir.assets").exists());
+}
+
+#[test]
+fn document_without_images_gets_no_assets_directory() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("carton.zpl");
+    fs::write(&input, "^XA^PW400^LL240^FO5,4^GB10,6,3^FS^XZ").expect("write input");
+
+    let outcome = import_legacy_file(&LegacyImportRequest::new(&input)).expect("import succeeds");
+
+    assert_eq!((outcome.assets_dir, outcome.asset_files), (None, 0));
+    assert!(!dir.path().join("carton.ir.assets").exists());
+}
+
+#[test]
+fn cli_import_names_the_assets_directory_and_the_help_documents_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("carton.zpl");
+    fs::write(&input, GRAPHIC_AND_FALLBACK).expect("write input");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_zetik-edge"))
+        .arg("import")
+        .arg(&input)
+        .output()
+        .expect("binary runs");
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).expect("utf-8 stdout");
+    assert!(stdout.contains("1 raster fallback(s)"), "{stdout}");
+    assert!(stdout.contains("image assets: 2 file(s) in"), "{stdout}");
+    assert!(stdout.contains("carton.ir.assets"), "{stdout}");
+
+    let help = Command::new(env!("CARGO_BIN_EXE_zetik-edge"))
+        .arg("--help")
+        .output()
+        .expect("binary runs");
+    let help = String::from_utf8(help.stdout).expect("utf-8 stdout");
+    assert!(help.contains("<stem>.ir.assets/legacy/<id>.pbm"), "{help}");
+}
+
 #[test]
 fn cli_strict_import_fails_on_an_unknown_command() {
     let dir = tempfile::tempdir().expect("temp dir");
