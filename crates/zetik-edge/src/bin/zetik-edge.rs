@@ -27,6 +27,7 @@ use zetik_edge::{
     LegacyImportRequest, RfidLockSecret, SystemClock, WatchedFolderConfig,
     default_rfid_lock_key_path, import_legacy_file,
 };
+use zetik_migrate::Equivalence;
 use zetik_relay::{RelayConfig, RelayServer, RelayServerHandle, RelayTlsConfig};
 
 /// Default HTTP/SSE bind address for the local `zetik-edge` daemon.
@@ -257,6 +258,7 @@ fn parse_import_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command,
     let mut dpi: Option<u16> = None;
     let mut ir_path: Option<PathBuf> = None;
     let mut report_path: Option<PathBuf> = None;
+    let mut strict = false;
 
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -269,6 +271,7 @@ fn parse_import_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command,
             }
             "--out-ir" => ir_path = Some(PathBuf::from(require_value(&mut iter, &arg)?)),
             "--out-report" => report_path = Some(PathBuf::from(require_value(&mut iter, &arg)?)),
+            "--strict" => strict = true,
             other if other.starts_with("--") => return Err(format!("unknown argument '{other}'")),
             _ if input.is_some() => return Err("import takes a single input file".to_owned()),
             _ => input = Some(PathBuf::from(arg)),
@@ -276,7 +279,7 @@ fn parse_import_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command,
     }
 
     let input = input.ok_or_else(|| "import requires an input file".to_owned())?;
-    let mut request = LegacyImportRequest::new(input);
+    let mut request = LegacyImportRequest::new(input).with_strict(strict);
     if let Some(dpi) = dpi {
         request = request.with_dpi(dpi);
     }
@@ -301,6 +304,12 @@ fn run_import(request: &LegacyImportRequest) -> ExitCode {
                 "import {status} ({}): {} native element(s), {} skipped command(s)",
                 outcome.language, outcome.native_elements, outcome.skipped_commands
             );
+            let verdict = match outcome.verdict {
+                Equivalence::Equivalent => "equivalent",
+                Equivalence::NotEquivalent => "not equivalent",
+                Equivalence::Incomplete => "incomplete",
+            };
+            println!("verdict: {verdict}");
             println!("ir document: {}", outcome.ir_path.display());
             println!("import report: {}", outcome.report_path.display());
             ExitCode::SUCCESS
@@ -394,7 +403,7 @@ fn print_help() {
            zetik-edge [serve] [OPTIONS]\n\
            zetik-edge verify-ledger --db <PATH> [--signing-key <PATH>]\n\
            zetik-edge assist <start|status|kill> [ASSIST OPTIONS]\n\
-           zetik-edge import <FILE.zpl|FILE.tspl|FILE.prn> [--dpi <203|300|600>] [--out-ir <PATH>] [--out-report <PATH>]\n\
+           zetik-edge import <FILE.zpl|FILE.tspl|FILE.prn> [--dpi <203|300|600>] [--out-ir <PATH>] [--out-report <PATH>] [--strict]\n\
          \n\
          SERVE OPTIONS:\n\
            --bind <IP:PORT>                    HTTP/SSE listen address (default: 127.0.0.1:4175)\n\
