@@ -74,7 +74,8 @@ pub use events::{AutoPrintTriggeredEvent, EdgeEvent, OdometerEvent, PoolStateEve
 #[doc(inline)]
 pub use ledger::{
     DEFAULT_SEAL_EVERY_ENTRIES, DEFAULT_SEAL_INTERVAL_MS, LABEL_REPRINTED_EVENT_TYPE, LedgerEntry,
-    LedgerEventInput, LedgerSeal, LedgerVerificationReport, RFID_RECONCILIATION_DECIDED_EVENT_TYPE,
+    LedgerEventInput, LedgerSeal, LedgerVerificationReport, PRINT_PAUSED_EVENT_TYPE,
+    RFID_RECONCILIATION_DECIDED_EVENT_TYPE,
     RFID_RECONCILIATION_REQUIRED_EVENT_TYPE, SEAL_CHECKPOINT_EVENT_TYPE,
     SUPPORT_ASSIST_ACTION_EVENT_TYPE, SealReason, VOID_RFID_EVENT_TYPE,
 };

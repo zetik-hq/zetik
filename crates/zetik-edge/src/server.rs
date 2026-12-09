@@ -1,6 +1,6 @@
 //! Axum HTTP/SSE daemon wiring `EdgeStore` persistence and `zetik-spool` pools.
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -53,7 +53,7 @@ use crate::cloud_tunnel::{
 };
 use crate::error::EdgeError;
 use crate::events::{EdgeEvent, OdometerEvent, PoolStateEvent};
-use crate::ledger::{LABEL_REPRINTED_EVENT_TYPE, LedgerEventInput, SealReason};
+use crate::ledger::{LABEL_REPRINTED_EVENT_TYPE, LedgerEventInput, PRINT_PAUSED_EVENT_TYPE, SealReason};
 use crate::models::{
     AdminUserRecord, ApiKeyRecord, CreatePrinterEndpointInput, CreatePrinterPoolInput,
     CreateTemplateCommitInput, CreateTemplateInput, CreateWatchedFolderRuleInput,
@@ -3072,12 +3072,8 @@ async fn dispatch_reserved_print_with_source(
         rfid_failovers,
         pause_reason,
     } = dispatched;
-    if let Some(reason) = pause_reason {
-        // No RFID backup left: keep the job resumable instead of failing it.
-        let _ = server.inner.store.pause_print_job(&job.id, &reason);
-        return Err(EdgeError::Conflict(reason));
-    }
-
+    // No RFID backup left: the job pauses, and the tags it verified are sealed.
+    let end = pause_reason.map_or(JobEnd::Completed, JobEnd::Paused);
     let ledger_ref = record_burst_ledger_and_telemetry(
         server,
         &spooler,
@@ -3091,8 +3087,12 @@ async fn dispatch_reserved_print_with_source(
         rfid_tags,
         void_count,
         reprint,
+        &end,
     )
     .await?;
+    if let JobEnd::Paused(reason) = end {
+        return Err(EdgeError::Conflict(reason));
+    }
     // RFID failovers were sealed in the ledger as they happened; only report them.
     report.failovers.extend(rfid_failovers);
 
@@ -3195,6 +3195,35 @@ fn insert_reprint_metadata(payload: &mut BTreeMap<String, CborValue>, reprint: R
     }
 }
 
+/// How a dispatched job ends once its labels have printed.
+enum JobEnd {
+    /// Every label printed; the job completes.
+    Completed,
+    /// The job paused mid-run for this reason; its verified labels stay sealed.
+    Paused(String),
+}
+
+/// Moves the job to `COMPLETED` or `PAUSED` with its verified label count.
+fn end_print_job(
+    store: &EdgeStore,
+    job_id: &str,
+    primary_printer: Option<&str>,
+    printed: u32,
+    end: &JobEnd,
+) -> Result<(), EdgeError> {
+    match end {
+        JobEnd::Completed => store.complete_print_job(job_id, primary_printer, printed),
+        JobEnd::Paused(reason) => {
+            // The verified tags must still reach the ledger, so a failed status
+            // update is logged rather than returned.
+            if let Err(err) = store.pause_print_job(job_id, reason, printed) {
+                event!(Level::WARN, job_id = %job_id, error = %err, "failed to mark print job paused");
+            }
+            Ok(())
+        }
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "internal post-burst helper writes telemetry, job completion, and ledger entry"
@@ -3212,6 +3241,7 @@ async fn record_burst_ledger_and_telemetry(
     rfid_tags: Vec<RfidTagRecord>,
     void_count: u32,
     reprint: ReprintMetadata,
+    end: &JobEnd,
 ) -> Result<String, EdgeError> {
     let printed_labels = verified_label_count(report, void_count);
     record_spool_alerts_to_ledger(&server.inner.store, job_id, pool_id, report)?;
@@ -3240,10 +3270,7 @@ async fn record_burst_ledger_and_telemetry(
 
     let primary_printer = report.printed_by_printer.keys().next().map(String::as_str);
     let printed_u32 = u32::try_from(printed_labels).unwrap_or(u32::MAX);
-    server
-        .inner
-        .store
-        .complete_print_job(job_id, primary_printer, printed_u32)?;
+    end_print_job(&server.inner.store, job_id, primary_printer, printed_u32, end)?;
 
     let mut print_payload = BTreeMap::new();
     print_payload.insert("pool_id".to_owned(), CborValue::Text(pool_id.to_owned()));
@@ -3265,7 +3292,14 @@ async fn record_burst_ledger_and_telemetry(
             CborValue::Unsigned(u64::from(void_count)),
         );
     }
-    let event_type = reprint.event_type.unwrap_or("PRINT_COMPLETED").to_owned();
+    let event_type = match end {
+        JobEnd::Completed => reprint.event_type.unwrap_or("PRINT_COMPLETED"),
+        JobEnd::Paused(reason) => {
+            print_payload.insert("reason".to_owned(), CborValue::Text(reason.clone()));
+            PRINT_PAUSED_EVENT_TYPE
+        }
+    }
+    .to_owned();
     insert_reprint_metadata(&mut print_payload, reprint);
     if !rfid_tags.is_empty() {
         print_payload.insert(
@@ -3282,13 +3316,15 @@ async fn record_burst_ledger_and_telemetry(
     })?;
     let ledger_ref = format!("sha512:{}", encode_hex(entry.entry_hash.as_bytes()));
 
-    let _ = server.inner.events_tx.send(EdgeEvent::JobCompleted {
-        job_id: job_id.to_owned(),
-        pool_id: pool_id.to_owned(),
-        total_labels: printed_labels,
-        rfid: rfid_tags,
-        void_count,
-    });
+    if matches!(end, JobEnd::Completed) {
+        let _ = server.inner.events_tx.send(EdgeEvent::JobCompleted {
+            job_id: job_id.to_owned(),
+            pool_id: pool_id.to_owned(),
+            total_labels: printed_labels,
+            rfid: rfid_tags,
+            void_count,
+        });
+    }
     let _ = server.inner.events_tx.send(EdgeEvent::PoolState {
         pools: vec![PoolStateEvent {
             pool_id: pool_id.to_owned(),

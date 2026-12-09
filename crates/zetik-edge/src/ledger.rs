@@ -1,6 +1,6 @@
 //! Append-only `print_ledger` chaining, periodic PQC sealing, and integrity verification.
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 use std::collections::BTreeMap;
 
@@ -38,6 +38,12 @@ pub const LABEL_REPRINTED_EVENT_TYPE: &str = "LABEL_REPRINTED";
 ///
 /// One row per dead attempt; the verified tag lands in the `PRINT_COMPLETED` row.
 pub const VOID_RFID_EVENT_TYPE: &str = "VOID_RFID";
+
+/// Canonical event type for the labels a job verified before it paused.
+///
+/// Carries the same fields as `PRINT_COMPLETED`, plus the pause `reason`. It
+/// does not bind the idempotency key, so a resumed job can still complete.
+pub const PRINT_PAUSED_EVENT_TYPE: &str = "PRINT_PAUSED";
 
 /// Canonical event type for a lost read-back the `~RV` counters cannot explain.
 ///

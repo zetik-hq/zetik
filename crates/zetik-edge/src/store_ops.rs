@@ -1494,10 +1494,17 @@ impl EdgeStore {
 
     /// Marks a print job as paused, waiting for an RFID-capable printer.
     ///
+    /// `printed_count` is the number of labels verified before the pause.
+    ///
     /// # Errors
     ///
     /// Returns [`EdgeError::Storage`] on SQLite error.
-    pub fn pause_print_job(&self, job_id: &str, reason: &str) -> Result<(), EdgeError> {
+    pub fn pause_print_job(
+        &self,
+        job_id: &str,
+        reason: &str,
+        printed_count: u32,
+    ) -> Result<(), EdgeError> {
         let jid = job_id.to_owned();
         let msg = reason.to_owned();
         self.run_write(move |conn, _, now_ms, _, _, _| {
@@ -1507,9 +1514,9 @@ impl EdgeStore {
                 .map_err(|err| map_sqlite_err("failed to begin pause_print_job tx", &err))?;
             tx.execute(
                 "UPDATE print_jobs
-                 SET status = 'PAUSED', error_message = ?1, updated_at = ?2
-                 WHERE id = ?3",
-                params![msg, now_str, jid],
+                 SET status = 'PAUSED', error_message = ?1, printed_count = ?2, updated_at = ?3
+                 WHERE id = ?4",
+                params![msg, i64::from(printed_count), now_str, jid],
             )
             .map_err(|err| map_sqlite_err("failed to mark print_job paused", &err))?;
             tx.commit()

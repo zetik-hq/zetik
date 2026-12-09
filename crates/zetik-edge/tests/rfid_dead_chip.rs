@@ -18,8 +18,8 @@ use zetik_crypto::{CompositeSigningKey, SuiteId};
 use zetik_edge::{
     ApiKeyScope, CborValue, CreatePrinterEndpointInput, CreatePrinterPoolInput,
     CreateTemplateCommitInput, CreateTemplateInput, EdgeEvent, EdgeServer, EdgeServerConfig,
-    EdgeStore, EdgeStoreConfig, PrintJobResponse, SystemClock, VOID_RFID_EVENT_TYPE,
-    decode_deterministic_cbor,
+    EdgeStore, EdgeStoreConfig, PRINT_PAUSED_EVENT_TYPE, PrintJobResponse, SystemClock,
+    VOID_RFID_EVENT_TYPE, decode_deterministic_cbor,
 };
 use zetik_spool::{FaultKind, PoolRole, VirtualPrinter, VirtualPrinterConfig};
 
@@ -475,6 +475,66 @@ async fn paused_job_returns_its_unprinted_serials_to_the_pool() {
             "006141410000000043",
         ]
     );
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn paused_job_seals_the_tags_it_verified_before_the_pause() {
+    let rig = rig().await;
+    for label in 1..=3 {
+        rig.printer
+            .schedule_fault_at_label(label, FaultKind::DeadChip)
+            .await;
+    }
+    let handle = rig
+        .server
+        .spawn(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .await
+        .expect("spawn");
+
+    let (status, body) = post_json(
+        handle.local_addr(),
+        "/api/v1/print",
+        &rig.auth,
+        "pause-seal",
+        BODY,
+    )
+    .await;
+    assert_eq!(status, 409, "print response: {body}");
+
+    let entries = rig.store.read_ledger_entries(1, 64).expect("read ledger");
+    let paused: Vec<_> = entries
+        .iter()
+        .filter(|e| e.event_type == PRINT_PAUSED_EVENT_TYPE)
+        .collect();
+    assert_eq!(paused.len(), 1, "one PRINT_PAUSED row seals the verified tags");
+    let job_id = paused[0].job_id.clone().expect("paused row names the job");
+    let payload = decode_deterministic_cbor(&paused[0].payload_cbor).expect("decode paused");
+    assert_eq!(
+        cbor_field(&payload, "printed_count"),
+        Some(&CborValue::Unsigned(1))
+    );
+    assert_eq!(
+        cbor_field(&payload, "void_count"),
+        Some(&CborValue::Unsigned(3))
+    );
+    let Some(CborValue::Array(tags)) = cbor_field(&payload, "rfid") else {
+        panic!("PRINT_PAUSED must carry an rfid array: {payload:?}");
+    };
+    assert_eq!(tags.len(), 1);
+    assert_eq!(cbor_text(&tags[0], "sscc"), EXPECTED_SSCCS[0]);
+
+    let job = rig
+        .store
+        .get_print_job(&job_id)
+        .expect("read job")
+        .expect("job exists");
+    assert_eq!(job.status, "PAUSED");
+    assert_eq!(job.printed_count, 1);
+    rig.store
+        .verify_ledger(None)
+        .expect("ledger chain verifies");
 
     handle.shutdown().await;
 }
