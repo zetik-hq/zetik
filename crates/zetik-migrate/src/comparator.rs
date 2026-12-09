@@ -14,10 +14,13 @@
 //!
 //! Dots that belong to a text or a barcode are left out of the dot rule of the shapes
 //! around them: they are judged by their own layer.
+//!
+//! An element one side draws from a raster copy ([`DrawnElement::rasterized`], set for a
+//! raster fallback) is judged by the dot rule whatever its kind, and masks nothing.
 
 // Rust guideline compliant 2026-10-09
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use zetik_render::{Bitmap1Bit, DotRect};
@@ -179,7 +182,21 @@ pub fn compare(
     zetik: &LabelSide<'_>,
     tolerances: &Tolerances,
 ) -> EquivalenceVerdict {
-    let masked = masked_rects(legacy, zetik, *tolerances);
+    let rasterized: BTreeSet<usize> = legacy
+        .elements
+        .iter()
+        .chain(zetik.elements)
+        .filter(|element| element.rasterized)
+        .map(|element| element.offset)
+        .collect();
+    let rule = |element: &DrawnElement| {
+        if rasterized.contains(&element.offset) {
+            LayerRule::Dots
+        } else {
+            rule_of(element.kind)
+        }
+    };
+    let masked = masked_rects(legacy, zetik, *tolerances, &rule);
     let mut unpaired: BTreeMap<usize, &DrawnElement> = zetik
         .elements
         .iter()
@@ -189,15 +206,22 @@ pub fn compare(
     let mut layers = Vec::with_capacity(legacy.elements.len());
     for element in legacy.elements {
         let detail = match unpaired.remove(&element.offset) {
-            Some(other) => judge(element, other, legacy, zetik, *tolerances, &masked),
+            Some(other) => {
+                let pair = Pair {
+                    legacy: element,
+                    zetik: other,
+                    rule: rule(element),
+                };
+                judge(&pair, legacy, zetik, *tolerances, &masked)
+            }
             None => Some("the Zetik rendering has no element for this legacy command".to_owned()),
         };
-        layers.push(layer_result(element, detail));
+        layers.push(layer_result(element, rule(element), detail));
     }
     // Remaining Zetik elements, in source order.
     for element in unpaired.into_values() {
         let detail = "the legacy stream draws no element at this position".to_owned();
-        layers.push(layer_result(element, Some(detail)));
+        layers.push(layer_result(element, rule(element), Some(detail)));
     }
 
     let label_size_matches = legacy.raster.width_dots() == zetik.raster.width_dots()
@@ -226,10 +250,17 @@ const fn rule_of(kind: ElementKind) -> LayerRule {
     }
 }
 
-fn layer_result(element: &DrawnElement, failure: Option<String>) -> LayerResult {
+/// One legacy element, the Zetik element at the same offset and the rule that judges them.
+struct Pair<'a> {
+    legacy: &'a DrawnElement,
+    zetik: &'a DrawnElement,
+    rule: LayerRule,
+}
+
+fn layer_result(element: &DrawnElement, rule: LayerRule, failure: Option<String>) -> LayerResult {
     LayerResult {
         kind: element.kind,
-        rule: rule_of(element.kind),
+        rule,
         offset: element.offset,
         line: element.line,
         layer_ids: Vec::new(),
@@ -240,20 +271,20 @@ fn layer_result(element: &DrawnElement, failure: Option<String>) -> LayerResult 
 
 /// Judges one pair of elements; returns why it fails, or `None` when it passes.
 fn judge(
-    legacy: &DrawnElement,
-    zetik: &DrawnElement,
+    pair: &Pair<'_>,
     legacy_side: &LabelSide<'_>,
     zetik_side: &LabelSide<'_>,
     tolerances: Tolerances,
     masked: &[DotRect],
 ) -> Option<String> {
+    let (legacy, zetik) = (pair.legacy, pair.zetik);
     if legacy.kind != zetik.kind {
         return Some(format!(
             "the legacy element is a {:?}, the Zetik element is a {:?}",
             legacy.kind, zetik.kind
         ));
     }
-    match rule_of(legacy.kind) {
+    match pair.rule {
         LayerRule::TextBox => judge_text(legacy.bounds, zetik.bounds, tolerances.text_dots),
         LayerRule::BarcodeData => judge_barcode(legacy, zetik),
         LayerRule::Dots => {
@@ -317,18 +348,20 @@ fn judge_barcode(legacy: &DrawnElement, zetik: &DrawnElement) -> Option<String> 
 /// Rectangles whose dots belong to a text or a barcode of either side.
 ///
 /// Text boxes are grown by the text tolerance, because a glyph may sit that far from the
-/// box of the other side.
+/// box of the other side. A rasterized text or barcode is judged by the dot rule (`rule`
+/// says so) and masks nothing.
 fn masked_rects(
     legacy: &LabelSide<'_>,
     zetik: &LabelSide<'_>,
     tolerances: Tolerances,
+    rule: &impl Fn(&DrawnElement) -> LayerRule,
 ) -> Vec<DotRect> {
     let grow = i64::from(tolerances.text_dots);
     legacy
         .elements
         .iter()
         .chain(zetik.elements)
-        .filter_map(|element| match rule_of(element.kind) {
+        .filter_map(|element| match rule(element) {
             LayerRule::TextBox => Some(DotRect::new(
                 element.bounds.x - grow,
                 element.bounds.y - grow,

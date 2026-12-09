@@ -12,19 +12,27 @@
 
 // Rust guideline compliant 2026-10-09
 
-use zetik_render::{DotRect, ThermalHeadProfile, encode_code128_raw};
+use zetik_render::{Bitmap1Bit, DotRect, ThermalHeadProfile, encode_code128_raw};
 
 use crate::field::{
     Element, ElementKind, MAX_DOTS, Resolved, Shape, SkipReason, SkippedCommand, in_range,
     rect_kind, shape_text,
 };
 use crate::language::LegacyLanguage;
-use crate::parser::{LegacyCommand, LegacyStream, SupportLevel};
+use crate::parser::{LegacyCommand, LegacyStream, SupportLevel, matrix_level};
 
 /// Command whose parameters end with raw bitmap bytes.
 const BITMAP: &str = "BITMAP";
 /// Commas before the raw bytes of a `BITMAP` command (`x,y,width,height,mode,`).
 const BITMAP_HEADER_COMMAS: usize = 5;
+/// Digits the raw bytes of a `BITMAP` command are kept as in its parameters.
+const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+/// `BITMAP` mode that replaces the dots under the image.
+const BITMAP_MODE_OVERWRITE: i64 = 0;
+/// `BITMAP` mode that adds the black dots of the image to the label.
+const BITMAP_MODE_OR: i64 = 1;
+/// `BITMAP` mode that inverts the label under the black dots of the image.
+const BITMAP_MODE_XOR: i64 = 2;
 /// Nanometers per millionth of a millimeter, the unit `SIZE` lengths are parsed in.
 const NM_PER_MICRO_MM: i128 = 1;
 /// Tenths of a nanometer per millionth of an inch (one inch is 25.4 mm).
@@ -42,27 +50,23 @@ const MAX_MODULE_DOTS: i64 = 10;
 ///
 /// The native set covers label size and framing (`SIZE`, `REFERENCE`, `DIRECTION`, `CLS`,
 /// `PRINT`), filled bars and outlined boxes (`BAR`, `BOX`), reverse areas (`REVERSE`),
-/// scalable text (`TEXT`) and Code 128 (`BARCODE`). Media and printer settings (`GAP`,
-/// `BLINE`, `OFFSET`, `SPEED`, `DENSITY`, `SET`, `CODEPAGE`, `COUNTRY`) never change the
-/// printed dots of the supported subset and are ignored. Every other word is unsupported.
+/// scalable text (`TEXT`), Code 128 (`BARCODE`) and embedded images (`BITMAP`). Media and
+/// printer settings (`GAP`, `BLINE`, `OFFSET`, `SPEED`, `DENSITY`, `SET`, `CODEPAGE`,
+/// `COUNTRY`) never change the printed dots of the supported subset and are ignored. Every
+/// other word is unsupported. The level comes from
+/// [`support_matrix`](crate::support_matrix).
 #[must_use]
 pub fn tspl_support_level(name: &str) -> SupportLevel {
-    match name {
-        "SIZE" | "REFERENCE" | "DIRECTION" | "CLS" | "PRINT" | "BAR" | "BOX" | "REVERSE"
-        | "TEXT" | "BARCODE" => SupportLevel::Native,
-        "GAP" | "BLINE" | "OFFSET" | "SPEED" | "DENSITY" | "SET" | "CODEPAGE" | "COUNTRY" => {
-            SupportLevel::Ignored
-        }
-        _ => SupportLevel::Unsupported,
-    }
+    matrix_level(LegacyLanguage::Tspl, name)
 }
 
 /// Parses legacy TSPL bytes into positioned commands.
 ///
 /// Each non-blank line is one command: the leading word is its upper-case name and the
 /// rest of the line its parameters, trimmed. Bytes that are not valid UTF-8 are replaced
-/// with U+FFFD. The raw bytes of a `BITMAP` command are skipped using the size its header
-/// declares, so they are never read as commands.
+/// with U+FFFD. The raw bytes of a `BITMAP` command are read using the size its header
+/// declares, so they are never read as commands; its parameters hold them as upper-case
+/// hexadecimal digits after the header.
 ///
 /// # Examples
 ///
@@ -97,15 +101,23 @@ pub fn parse_tspl(bytes: &[u8]) -> LegacyStream {
         let start = idx;
         let name_end = name_end(bytes, start);
         let name = String::from_utf8_lossy(&bytes[start..name_end]).to_ascii_uppercase();
-        let (params_end, next) = if name == BITMAP {
+        let (params_end, data_end, next) = if name == BITMAP {
             bitmap_extent(bytes, name_end)
         } else {
             let end = line_end(bytes, name_end);
-            (end, end)
+            (end, end, end)
         };
-        let params = String::from_utf8_lossy(&bytes[name_end..params_end])
+        let mut params = String::from_utf8_lossy(&bytes[name_end..params_end])
             .trim()
             .to_owned();
+        if params_end < data_end {
+            // Parameters are text: the raw bytes follow the header as hexadecimal digits.
+            params.push(',');
+            for byte in &bytes[params_end + 1..data_end] {
+                params.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));
+                params.push(char::from(HEX_DIGITS[usize::from(byte & 0x0F)]));
+            }
+        }
         let support = tspl_support_level(&name);
         commands.push(LegacyCommand {
             offset: start,
@@ -156,12 +168,13 @@ fn line_end(bytes: &[u8], from: usize) -> usize {
         .map_or(bytes.len(), |rel| from + rel)
 }
 
-/// Returns `(end of the textual header, start of the next line)` of a `BITMAP` command.
+/// Returns `(end of the textual header, end of the raw data, start of the next line)` of a
+/// `BITMAP` command.
 ///
 /// The header is `x,y,width,height,mode,` with `width` in bytes and `height` in rows; the
-/// raw data that follows is `width * height` bytes long. A malformed header is treated as
-/// an ordinary one-line command.
-fn bitmap_extent(bytes: &[u8], from: usize) -> (usize, usize) {
+/// raw data that follows is `width * height` bytes long, or shorter when the stream ends
+/// first. A malformed header is treated as an ordinary one-line command without data.
+fn bitmap_extent(bytes: &[u8], from: usize) -> (usize, usize, usize) {
     let end = line_end(bytes, from);
     let mut commas = bytes[from..end]
         .iter()
@@ -169,18 +182,18 @@ fn bitmap_extent(bytes: &[u8], from: usize) -> (usize, usize) {
         .filter(|(_, b)| **b == b',')
         .map(|(rel, _)| from + rel);
     let Some(header_end) = commas.nth(BITMAP_HEADER_COMMAS - 1) else {
-        return (end, end);
+        return (end, end, end);
     };
     let header = String::from_utf8_lossy(&bytes[from..header_end]);
     let mut fields = header.split(',').map(|field| field.trim().parse::<usize>());
     let (Some(Ok(width)), Some(Ok(height))) = (fields.nth(2), fields.next()) else {
-        return (end, end);
+        return (end, end, end);
     };
     let data_end = width
         .checked_mul(height)
         .and_then(|len| len.checked_add(header_end + 1))
         .map_or(bytes.len(), |data_end| data_end.min(bytes.len()));
-    (header_end, line_end(bytes, data_end))
+    (header_end, data_end, line_end(bytes, data_end))
 }
 
 /// One parameter of a TSPL command.
@@ -385,6 +398,7 @@ impl Resolver {
             "BOX" => self.apply_box(cmd, &args),
             "TEXT" => self.apply_text(cmd, &args),
             "BARCODE" => self.apply_barcode(cmd, &args),
+            BITMAP => self.apply_bitmap(cmd, &args),
             _ => Ok(()),
         };
         if let Err(detail) = outcome {
@@ -597,6 +611,88 @@ impl Resolver {
         });
         Ok(())
     }
+
+    /// `BITMAP x,y,width_bytes,height,mode,data`, with the data as hexadecimal digits.
+    ///
+    /// A clear bit is a black dot. Mode 1 adds the black dots to the label and mode 2
+    /// inverts the label under them. Mode 0 also whitens the dots under the image, which
+    /// equals mode 1 as long as nothing was drawn there.
+    fn apply_bitmap(&mut self, cmd: &LegacyCommand, args: &[Arg]) -> Result<(), &'static str> {
+        const SHAPE: &str = "expected x,y,width,height,mode,data";
+        let [head @ .., Arg::Bare(data)] = args else {
+            return Err(SHAPE);
+        };
+        let Some(&[x, y, width_bytes, height, mode]) = ints(head).as_deref() else {
+            return Err(SHAPE);
+        };
+        let width = width_bytes.checked_mul(8).ok_or("dimensions out of range")?;
+        if !(1..=MAX_DOTS).contains(&width) || !(1..=MAX_DOTS).contains(&height) {
+            return Err("dimensions out of range");
+        }
+        let (x, y) = self.origin(x, y)?;
+        let stride = usize::try_from(width_bytes).map_err(|_| "dimensions out of range")?;
+        let rows = usize::try_from(height).map_err(|_| "dimensions out of range")?;
+        if stride.checked_mul(rows).and_then(|len| len.checked_mul(2)) != Some(data.len()) {
+            return Err("the bitmap data does not have the declared size");
+        }
+        let reverse = match mode {
+            BITMAP_MODE_OR => false,
+            BITMAP_MODE_XOR => true,
+            BITMAP_MODE_OVERWRITE => {
+                let rect = DotRect::new(x, y, width, height);
+                let covered = self.elements.iter().any(|element| {
+                    let other = element.bounds();
+                    other.x < rect.right()
+                        && rect.x < other.right()
+                        && other.y < rect.bottom()
+                        && rect.y < other.bottom()
+                });
+                if covered {
+                    return Err("overwrite mode over other elements is not supported");
+                }
+                false
+            }
+            _ => return Err("unknown bitmap mode"),
+        };
+        let bitmap = decode_bitmap(data, width, stride).ok_or(SHAPE)?;
+        self.elements.push(Element {
+            kind: ElementKind::Graphic,
+            reverse,
+            offset: cmd.offset,
+            line: cmd.line,
+            shape: Shape::Graphic {
+                x,
+                y,
+                bitmap,
+                command: BITMAP.to_owned(),
+            },
+            binding: None,
+        });
+        Ok(())
+    }
+}
+
+/// Builds the image of a `BITMAP` command from its hexadecimal data.
+///
+/// Rows are `stride` bytes long, most significant bit first; a clear bit is a black dot.
+fn decode_bitmap(data: &str, width_dots: i64, stride: usize) -> Option<Bitmap1Bit> {
+    let rows = data.len() / (2 * stride);
+    let mut bitmap =
+        Bitmap1Bit::new(u32::try_from(width_dots).ok()?, u32::try_from(rows).ok()?).ok()?;
+    let digits = data.as_bytes();
+    for (index, pair) in digits.chunks_exact(2).enumerate() {
+        let high = char::from(pair[0]).to_digit(16)?;
+        let low = char::from(pair[1]).to_digit(16)?;
+        let byte = high << 4 | low;
+        let row = i64::try_from(index / stride).ok()?;
+        let left = i64::try_from(index % stride).ok()? * 8;
+        for bit in 0..8_i64 {
+            if byte & (0x80 >> bit) == 0 {
+                bitmap.set_dot(left + bit, row, true);
+            }
+        }
+    }
+    Some(bitmap)
 }
 
 /// `DIRECTION n[,m]`: the feed direction does not change the label image, mirroring does.

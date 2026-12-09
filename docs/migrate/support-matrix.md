@@ -1,6 +1,6 @@
 # Legacy import support matrix
 
-Version 1.0.0. Generated from the `zetik-migrate` parser table; do not edit by hand.
+Version 1.1.0. Generated from the `zetik-migrate` parser table; do not edit by hand.
 
 - `native`: the command is interpreted. Its element becomes native layers when the document model can express it exactly; otherwise that one element becomes a raster layer covering only its own area (a raster fallback), listed in the import report.
 - `ignored`: the command does not change the printed dots of the supported subset and is dropped without a report entry.
@@ -33,3 +33,22 @@ Variable fields (`^FN`, `^SN`, `^SF`) never fall back to raster. No other field 
 | ZPL | `^FX` | ignored | Comment. |
 | ZPL | `^PQ` | ignored | Print quantity: one label is imported. |
 | ZPL | `^CI` | ignored | Character set selection: field data is read as UTF-8. |
+| TSPL | `SIZE` | native | Label width and length, in inches, millimeters or dots. |
+| TSPL | `REFERENCE` | native | Reference point offset. |
+| TSPL | `DIRECTION` | native | Print direction 0 or 1 without mirroring; the label is imported upright. |
+| TSPL | `CLS` | native | Clears the image buffer. |
+| TSPL | `PRINT` | native | End of the label. Only the first label of a stream is imported. |
+| TSPL | `BAR` | native | Black bar. |
+| TSPL | `BOX` | native | Box outline with square corners. |
+| TSPL | `REVERSE` | native | Reversed area. Native over blank media and over boxes; otherwise a raster fallback. |
+| TSPL | `TEXT` | native | Upright scalable text with equal height and width, drawn with a substitute face. |
+| TSPL | `BARCODE` | native | Upright Code 128 without human-readable line. |
+| TSPL | `BITMAP` | native | Embedded image, imported as a graphic layer. Modes 1 (OR) and 2 (XOR); mode 0 (OVERWRITE) only where nothing was drawn before. |
+| TSPL | `GAP` | ignored | Gap between labels. |
+| TSPL | `BLINE` | ignored | Black mark between labels. |
+| TSPL | `OFFSET` | ignored | Feed after each label. |
+| TSPL | `SPEED` | ignored | Print speed. |
+| TSPL | `DENSITY` | ignored | Print darkness. |
+| TSPL | `SET` | ignored | Printer settings. |
+| TSPL | `CODEPAGE` | ignored | Character set selection: text is read as UTF-8. |
+| TSPL | `COUNTRY` | ignored | Keyboard country code. |

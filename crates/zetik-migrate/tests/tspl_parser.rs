@@ -2,9 +2,12 @@
 
 // Rust guideline compliant 2026-10-09
 
+#![expect(clippy::expect_used, reason = "integration test assertions")]
+
+use zetik_ir::DocumentId;
 use zetik_migrate::{
-    LegacyLanguage, SupportLevel, detect_language, parse_legacy, parse_tspl, parse_zpl,
-    tspl_support_level,
+    ImportOptions, LegacyLanguage, SupportLevel, decompile, detect_language, parse_legacy,
+    parse_tspl, parse_zpl, tspl_support_level,
 };
 
 #[test]
@@ -50,7 +53,8 @@ fn bitmap_payload_is_skipped_even_when_it_looks_like_commands() {
 
     let names: Vec<&str> = stream.commands.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, vec!["CLS", "BITMAP", "BAR"]);
-    assert_eq!(stream.commands[1].params, "8,16,3,2,0");
+    // The payload follows the parameters as upper-case hexadecimal.
+    assert_eq!(stream.commands[1].params, "8,16,3,2,0,0A434C00530A");
     assert_eq!(stream.commands[1].offset, 4);
     assert_eq!(stream.commands[2].offset, 30);
 }
@@ -60,7 +64,17 @@ fn bitmap_with_a_truncated_payload_ends_the_stream() {
     let stream = parse_tspl(b"BITMAP 0,0,4,4,0,\x01\x02\x03");
 
     assert_eq!(stream.commands.len(), 1);
-    assert_eq!(stream.commands[0].params, "0,0,4,4,0");
+    // The three bytes the stream still holds are kept; the decoder refuses the short
+    // payload, so the command is reported instead of drawn.
+    assert_eq!(stream.commands[0].params, "0,0,4,4,0,010203");
+    let import = decompile(
+        &parse_tspl(b"SIZE 40 dot,30 dot\nCLS\nBITMAP 0,0,4,4,0,\x01\x02\x03"),
+        &ImportOptions::new(DocumentId::from_bytes([7; 16])),
+    )
+    .expect("stream decompiles");
+    assert!(import.report.incomplete);
+    assert!(import.report.embedded_images.is_empty());
+    assert_eq!(import.report.skipped_commands[0].name, "BITMAP");
 }
 
 #[test]
@@ -75,6 +89,7 @@ fn support_matrix_separates_native_ignored_and_unsupported_commands() {
         "REVERSE",
         "TEXT",
         "BARCODE",
+        "BITMAP",
         "PRINT",
     ] {
         assert_eq!(tspl_support_level(name), SupportLevel::Native, "{name}");
@@ -82,7 +97,7 @@ fn support_matrix_separates_native_ignored_and_unsupported_commands() {
     for name in ["GAP", "SPEED", "DENSITY", "SET", "CODEPAGE"] {
         assert_eq!(tspl_support_level(name), SupportLevel::Ignored, "{name}");
     }
-    for name in ["BITMAP", "QRCODE", "SHIFT", "CIRCLE", "NOPE"] {
+    for name in ["PUTBMP", "QRCODE", "SHIFT", "CIRCLE", "NOPE"] {
         assert_eq!(
             tspl_support_level(name),
             SupportLevel::Unsupported,

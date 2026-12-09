@@ -7,8 +7,8 @@ use std::path::Path;
 
 use zetik_ir::DocumentId;
 use zetik_migrate::{
-    ImportOptions, SUPPORT_MATRIX_VERSION, SupportLevel, decompile, parse_zpl, support_level,
-    support_matrix, support_matrix_markdown,
+    ImportOptions, SUPPORT_MATRIX_VERSION, SupportLevel, decompile, parse_tspl, parse_zpl,
+    support_level, support_matrix, support_matrix_markdown, tspl_support_level,
 };
 
 const PUBLISHED: &str = "../../docs/migrate/support-matrix.md";
@@ -32,10 +32,12 @@ fn published_document_matches_the_parser_table() {
 fn published_document_carries_the_matrix_version_and_every_command() {
     let document = support_matrix_markdown();
 
-    assert_eq!(SUPPORT_MATRIX_VERSION, "1.0.0");
-    assert!(document.contains("Version 1.0.0."));
+    assert_eq!(SUPPORT_MATRIX_VERSION, "1.1.0");
+    assert!(document.contains("Version 1.1.0."));
     assert!(document.contains("| ZPL | `^GF` | native |"));
     assert!(document.contains("| ZPL | `^PQ` | ignored |"));
+    assert!(document.contains("| TSPL | `BITMAP` | native |"));
+    assert!(document.contains("| TSPL | `GAP` | ignored |"));
     // One header row, one separator row, one row per command.
     let rows = document
         .lines()
@@ -48,27 +50,54 @@ fn published_document_carries_the_matrix_version_and_every_command() {
 fn parser_tags_every_command_as_the_matrix_says() {
     for entry in support_matrix() {
         assert_ne!(entry.level, SupportLevel::Unsupported, "{}", entry.command);
-        let source = format!("{}1", entry.command);
-        let stream = parse_zpl(source.as_bytes());
+        let stream = match entry.language {
+            "ZPL" => parse_zpl(format!("{}1", entry.command).as_bytes()),
+            "TSPL" => parse_tspl(format!("{} 1\n", entry.command).as_bytes()),
+            other => panic!("no parser for the language {other}"),
+        };
         assert_eq!(stream.commands[0].name, entry.command);
-        assert_eq!(stream.commands[0].support, entry.level);
+        assert_eq!(
+            stream.commands[0].support, entry.level,
+            "{} {}",
+            entry.language, entry.command
+        );
     }
     assert_eq!(support_level("^GE"), SupportLevel::Unsupported);
     assert_eq!(
         parse_zpl(b"^GE4,4,1").commands[0].support,
         SupportLevel::Unsupported
     );
+    assert_eq!(tspl_support_level("QRCODE"), SupportLevel::Unsupported);
+    assert_eq!(
+        parse_tspl(b"QRCODE 10,10,M,4,A,0,\"demo\"\n").commands[0].support,
+        SupportLevel::Unsupported
+    );
 }
 
 #[test]
-fn matrix_lists_each_command_once() {
-    let mut names: Vec<&str> = support_matrix().iter().map(|e| e.command).collect();
+fn lookup_keeps_the_rows_of_each_language_apart() {
+    // `BAR` is a TSPL command word and `^GB` a ZPL command: neither exists in the other
+    // language, whatever the other table says.
+    assert_eq!(tspl_support_level("BAR"), SupportLevel::Native);
+    assert_eq!(support_level("BAR"), SupportLevel::Unsupported);
+    assert_eq!(support_level("^GB"), SupportLevel::Native);
+    assert_eq!(tspl_support_level("^GB"), SupportLevel::Unsupported);
+}
+
+#[test]
+fn matrix_lists_each_command_once_per_language() {
+    let mut names: Vec<(&str, &str)> = support_matrix()
+        .iter()
+        .map(|entry| (entry.language, entry.command))
+        .collect();
     let total = names.len();
     names.sort_unstable();
     names.dedup();
 
     assert_eq!(names.len(), total);
-    assert_eq!(total, 23);
+    let tspl = names.iter().filter(|(language, _)| *language == "TSPL");
+    assert_eq!(tspl.count(), 19);
+    assert_eq!(total, 42);
 }
 
 #[test]
@@ -77,5 +106,5 @@ fn import_report_names_the_matrix_version() {
     let out = decompile(&parse_zpl(b"^XA^PW40^LL30^FO5,4^GB10,6,3^FS^XZ"), &options)
         .expect("stream decompiles");
 
-    assert_eq!(out.report.support_matrix_version, "1.0.0");
+    assert_eq!(out.report.support_matrix_version, "1.1.0");
 }

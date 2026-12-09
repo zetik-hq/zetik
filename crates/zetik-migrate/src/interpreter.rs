@@ -40,6 +40,13 @@ pub struct DrawnElement {
     pub line: u32,
     /// Barcode facts, present for [`ElementKind::Barcode`] only.
     pub barcode: Option<BarcodeDetail>,
+    /// `true` when the element is drawn from a raster copy of the legacy element.
+    ///
+    /// Set on the Zetik side for a raster fallback. The comparator then judges the pair
+    /// by the dot rule whatever its kind: a rasterized text or barcode has no glyph box
+    /// and no barcode facts to compare.
+    #[serde(default)]
+    pub rasterized: bool,
 }
 
 /// Reference rendering of one legacy label.
@@ -105,6 +112,7 @@ pub fn interpret(
             offset: element.offset,
             line: element.line,
             barcode,
+            rasterized: false,
         });
     }
 

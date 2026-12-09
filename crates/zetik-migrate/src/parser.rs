@@ -68,12 +68,12 @@ impl LegacyStream {
 /// major for a command that loses it. The committed document
 /// `docs/migrate/support-matrix.md` carries the same version and is checked against
 /// [`support_matrix_markdown`] by the test suite.
-pub const SUPPORT_MATRIX_VERSION: &str = "1.0.0";
+pub const SUPPORT_MATRIX_VERSION: &str = "1.1.0";
 
 /// One row of the support matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct SupportEntry {
-    /// Legacy language of the command, such as `ZPL`.
+    /// Legacy language of the command: `ZPL` or `TSPL`.
     pub language: &'static str,
     /// Upper-case command name including its prefix, such as `^GB`.
     pub command: &'static str,
@@ -83,9 +83,23 @@ pub struct SupportEntry {
     pub summary: &'static str,
 }
 
+/// [`SupportEntry::language`] of the ZPL II rows.
+const ZPL_LABEL: &str = "ZPL";
+/// [`SupportEntry::language`] of the TSPL rows.
+const TSPL_LABEL: &str = "TSPL";
+
 const fn zpl(command: &'static str, level: SupportLevel, summary: &'static str) -> SupportEntry {
     SupportEntry {
-        language: "ZPL",
+        language: ZPL_LABEL,
+        command,
+        level,
+        summary,
+    }
+}
+
+const fn tspl(command: &'static str, level: SupportLevel, summary: &'static str) -> SupportEntry {
+    SupportEntry {
+        language: TSPL_LABEL,
         command,
         level,
         summary,
@@ -177,6 +191,62 @@ const SUPPORT_MATRIX: &[SupportEntry] = &[
         SupportLevel::Ignored,
         "Character set selection: field data is read as UTF-8.",
     ),
+    tspl(
+        "SIZE",
+        SupportLevel::Native,
+        "Label width and length, in inches, millimeters or dots.",
+    ),
+    tspl("REFERENCE", SupportLevel::Native, "Reference point offset."),
+    tspl(
+        "DIRECTION",
+        SupportLevel::Native,
+        "Print direction 0 or 1 without mirroring; the label is imported upright.",
+    ),
+    tspl("CLS", SupportLevel::Native, "Clears the image buffer."),
+    tspl(
+        "PRINT",
+        SupportLevel::Native,
+        "End of the label. Only the first label of a stream is imported.",
+    ),
+    tspl("BAR", SupportLevel::Native, "Black bar."),
+    tspl(
+        "BOX",
+        SupportLevel::Native,
+        "Box outline with square corners.",
+    ),
+    tspl(
+        "REVERSE",
+        SupportLevel::Native,
+        "Reversed area. Native over blank media and over boxes; otherwise a raster fallback.",
+    ),
+    tspl(
+        "TEXT",
+        SupportLevel::Native,
+        "Upright scalable text with equal height and width, drawn with a substitute face.",
+    ),
+    tspl(
+        "BARCODE",
+        SupportLevel::Native,
+        "Upright Code 128 without human-readable line.",
+    ),
+    tspl(
+        "BITMAP",
+        SupportLevel::Native,
+        "Embedded image, imported as a graphic layer. Modes 1 (OR) and 2 (XOR); mode 0 \
+         (OVERWRITE) only where nothing was drawn before.",
+    ),
+    tspl("GAP", SupportLevel::Ignored, "Gap between labels."),
+    tspl("BLINE", SupportLevel::Ignored, "Black mark between labels."),
+    tspl("OFFSET", SupportLevel::Ignored, "Feed after each label."),
+    tspl("SPEED", SupportLevel::Ignored, "Print speed."),
+    tspl("DENSITY", SupportLevel::Ignored, "Print darkness."),
+    tspl("SET", SupportLevel::Ignored, "Printer settings."),
+    tspl(
+        "CODEPAGE",
+        SupportLevel::Ignored,
+        "Character set selection: text is read as UTF-8.",
+    ),
+    tspl("COUNTRY", SupportLevel::Ignored, "Keyboard country code."),
 ];
 
 /// Returns the support matrix: every command the import pipeline knows.
@@ -230,14 +300,28 @@ pub fn support_matrix_markdown() -> String {
     out
 }
 
-/// Returns the support level of an upper-case command name such as `^GB`.
+/// Returns the support level of an upper-case ZPL command name such as `^GB`.
 ///
-/// The level comes from [`support_matrix`]; a name absent from it is unsupported.
+/// The level comes from the ZPL rows of [`support_matrix`]; a name absent from them is
+/// unsupported. TSPL command words are looked up with
+/// [`tspl_support_level`](crate::tspl_support_level).
 #[must_use]
 pub fn support_level(name: &str) -> SupportLevel {
+    matrix_level(LegacyLanguage::Zpl, name)
+}
+
+/// Returns the level the matrix gives the command `name` of `language`.
+///
+/// Rows of other languages are not considered, so a name two languages share keeps one
+/// level per language.
+pub(crate) fn matrix_level(language: LegacyLanguage, name: &str) -> SupportLevel {
+    let label = match language {
+        LegacyLanguage::Zpl => ZPL_LABEL,
+        LegacyLanguage::Tspl => TSPL_LABEL,
+    };
     SUPPORT_MATRIX
         .iter()
-        .find(|entry| entry.command == name)
+        .find(|entry| entry.language == label && entry.command == name)
         .map_or(SupportLevel::Unsupported, |entry| entry.level)
 }
 

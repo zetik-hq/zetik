@@ -35,6 +35,7 @@ fn element(kind: ElementKind, bounds: DotRect) -> DrawnElement {
         offset: 3,
         line: 1,
         barcode: None,
+        rasterized: false,
     }
 }
 
@@ -46,6 +47,36 @@ fn barcode(bounds: DotRect, data: &str, module_dots: i64) -> DrawnElement {
             module_dots,
         }),
         ..element(ElementKind::Barcode, bounds)
+    }
+}
+
+#[test]
+fn rasterized_text_is_judged_by_the_dot_rule_with_the_shape_tolerance() {
+    // A text the Zetik side draws from a raster copy has no glyph box to compare: the
+    // dots themselves must match within one dot.
+    let bounds = DotRect::new(20, 10, 30, 8);
+    let legacy_elements = [element(ElementKind::Text, bounds)];
+    let zetik_elements = [DrawnElement {
+        rasterized: true,
+        ..element(ElementKind::Text, bounds)
+    }];
+    let legacy_raster = filled(&[bounds]);
+
+    for (shift, expected, passed) in [
+        (1, Equivalence::Equivalent, true),
+        (2, Equivalence::NotEquivalent, false),
+    ] {
+        let zetik_raster = filled(&[DotRect::new(20 + shift, 10, 30, 8)]);
+        let verdict = compare(
+            &side(&legacy_raster, &legacy_elements),
+            &side(&zetik_raster, &zetik_elements),
+            &Tolerances::default(),
+        );
+        assert_eq!(verdict.outcome, expected, "shift {shift}");
+        assert_eq!(verdict.layers.len(), 1);
+        assert_eq!(verdict.layers[0].kind, ElementKind::Text);
+        assert_eq!(verdict.layers[0].rule, LayerRule::Dots);
+        assert_eq!(verdict.layers[0].passed, passed);
     }
 }
 

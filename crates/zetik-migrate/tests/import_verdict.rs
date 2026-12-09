@@ -144,6 +144,106 @@ fn tspl_stream_gets_a_verdict_like_a_zpl_stream() {
 }
 
 #[test]
+fn embedded_graphic_is_resolved_from_the_import_assets_and_judged_by_dots() {
+    // 6 bytes, 2 per row: rows FF00, FF00, 0FF0 at (8,4).
+    let report = run("^XA^PW40^LL30^FO8,4^GFA,6,6,2,FF00FF000FF0^FS^XZ").report;
+    assert_eq!(report.embedded_images.len(), 1);
+    let verdict = report.verdict.expect("verdict");
+    assert_eq!(verdict.outcome, Equivalence::Equivalent, "{verdict:#?}");
+    assert_eq!(verdict.layers.len(), 1);
+    let layer = &verdict.layers[0];
+    assert_eq!(
+        (layer.kind, layer.rule, layer.passed),
+        (ElementKind::Graphic, LayerRule::Dots, true)
+    );
+    assert_eq!(layer.layer_ids, [report.embedded_images[0].layer_id.clone()]);
+}
+
+#[test]
+fn raster_fallback_of_a_shape_is_a_layer_judged_by_dots() {
+    // The box runs past the right edge of the label, which no native layer expresses.
+    let report = run("^XA^PW40^LL30^FO35,4^GB10,6,3^FS^XZ").report;
+    assert_eq!(report.raster_fallbacks.len(), 1);
+    assert!(report.native_elements.is_empty());
+    let verdict = report.verdict.expect("verdict");
+    assert_eq!(verdict.outcome, Equivalence::Equivalent, "{verdict:#?}");
+    assert_eq!(verdict.layers.len(), 1);
+    let layer = &verdict.layers[0];
+    assert_eq!(
+        (layer.kind, layer.rule, layer.passed),
+        (ElementKind::Box, LayerRule::Dots, true)
+    );
+    assert_eq!(layer.offset, report.raster_fallbacks[0].offset);
+    assert_eq!(layer.layer_ids, [report.raster_fallbacks[0].layer_id.clone()]);
+}
+
+#[test]
+fn raster_fallback_of_a_barcode_is_judged_by_dots_next_to_a_native_box() {
+    let report =
+        run("^XA^PW200^LL60^FO2,2^GB10,6,3^FS^BY1^FO40,10^BCN,40,N,N,N^FDAb^FS^XZ").report;
+    assert_eq!(report.native_elements.len(), 1);
+    assert_eq!(report.raster_fallbacks.len(), 1);
+    assert_eq!(report.raster_fallbacks[0].kind, ElementKind::Barcode);
+    let verdict = report.verdict.expect("verdict");
+    assert_eq!(verdict.outcome, Equivalence::Equivalent, "{verdict:#?}");
+    let judged: Vec<_> = verdict
+        .layers
+        .iter()
+        .map(|layer| (layer.kind, layer.rule, layer.passed))
+        .collect();
+    assert_eq!(
+        judged,
+        [
+            (ElementKind::Box, LayerRule::Dots, true),
+            (ElementKind::Barcode, LayerRule::Dots, true),
+        ]
+    );
+}
+
+#[test]
+fn field_number_variable_is_rendered_with_the_data_of_the_stream() {
+    let report = run("^XA^PW400^LL100^FO20,10^A0N,30,30^FN1^FDJohn^FS^XZ").report;
+    assert_eq!(report.variables.len(), 1);
+    let verdict = report.verdict.expect("verdict");
+    assert_eq!(verdict.outcome, Equivalence::Equivalent, "{verdict:#?}");
+    assert_eq!(verdict.layers.len(), 1);
+    assert_eq!(verdict.layers[0].rule, LayerRule::TextBox);
+}
+
+#[test]
+fn counter_is_rendered_with_its_start_value() {
+    let report = run("^XA^PW400^LL100^FO20,10^A0N,30,30^SN0042,5,Y^FS^XZ").report;
+    assert_eq!(report.variables.len(), 1);
+    let verdict = report.verdict.expect("verdict");
+    assert_eq!(verdict.outcome, Equivalence::Equivalent, "{verdict:#?}");
+    assert_eq!(verdict.layers.len(), 1);
+    assert!(verdict.layers[0].passed);
+}
+
+#[test]
+fn tspl_bitmap_is_imported_as_an_embedded_image_with_an_equivalent_verdict() {
+    // One byte per row, two rows, a zero bit is a black dot: 0x7F and 0xFE leave one
+    // black dot per row.
+    let mut source = b"SIZE 50 mm,30 mm\nCLS\nBITMAP 8,4,1,2,0,".to_vec();
+    source.extend_from_slice(&[0x7F, 0xFE]);
+    source.extend_from_slice(b"\nPRINT 1\n");
+    let imported =
+        import(&parse_tspl(&source), &ImportOptions::new(DOC_ID)).expect("stream imports");
+    let report = imported.report;
+    assert!(!report.incomplete);
+    assert_eq!(report.embedded_images.len(), 1);
+    assert_eq!(report.embedded_images[0].command, "BITMAP");
+    assert!(imported.assets.contains_key(&report.embedded_images[0].asset_ref));
+    let verdict = report.verdict.expect("verdict");
+    assert_eq!(verdict.outcome, Equivalence::Equivalent, "{verdict:#?}");
+    assert_eq!(verdict.layers.len(), 1);
+    assert_eq!(
+        (verdict.layers[0].kind, verdict.layers[0].rule),
+        (ElementKind::Graphic, LayerRule::Dots)
+    );
+}
+
+#[test]
 fn strict_mode_fails_on_an_unknown_tspl_command() {
     let stream = parse_tspl(TSPL_BAR_AND_UNKNOWN.as_bytes());
     let strict = ImportOptions::new(DOC_ID).with_strict(true);

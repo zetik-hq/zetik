@@ -14,9 +14,7 @@ use zetik_migrate::{
     ElementKind, Import, ImportOptions, MigrateError, ReferenceRender, SkipReason, decompile,
     interpret, parse_tspl,
 };
-use zetik_render::{
-    Bitmap1Bit, DotRect, EmptyAssetResolver, ThermalHeadProfile, prepare_label, rasterize,
-};
+use zetik_render::{Bitmap1Bit, DotRect, ThermalHeadProfile, prepare_label, rasterize};
 
 const SHAPES: &[u8] = include_bytes!("fixtures/tspl/shapes.tspl");
 const REVERSE: &[u8] = include_bytes!("fixtures/tspl/reverse.tspl");
@@ -55,7 +53,7 @@ fn both_rasters(tspl: &[u8], profile: ThermalHeadProfile) -> (ReferenceRender, B
         &import.document,
         &EvalContext::new(),
         profile,
-        &EmptyAssetResolver,
+        &import.assets,
     )
     .expect("imported document quantizes");
     assert_eq!(pages.len(), 1);
@@ -292,13 +290,82 @@ fn carton_label_round_trips_outside_its_text() {
     assert!(zetik.get_dot(565, 385) && !zetik.get_dot(660, 410));
 }
 
+/// A stream with one bar at (4,4), 8 x 2 dots, then a `BITMAP` of one byte per row.
+fn bar_then_bitmap(x: i64, mode: u8, rows: &[u8]) -> Vec<u8> {
+    let header = format!(
+        "SIZE 40 dot,30 dot\nCLS\nBAR 4,4,8,2\nBITMAP {x},4,1,{},{mode},",
+        rows.len()
+    );
+    let mut source = header.into_bytes();
+    source.extend_from_slice(rows);
+    source.extend_from_slice(b"\nPRINT 1\n");
+    source
+}
+
+#[test]
+fn bitmap_round_trips_dot_exact_as_an_embedded_image() {
+    // Away from the bar, overwrite mode. A zero bit is black: 0x0F is black on the four
+    // left dots, 0xF0 on the four right dots.
+    let source = bar_then_bitmap(20, 0, &[0x0F, 0xF0]);
+    let zetik = assert_dot_exact(&source, ThermalHeadProfile::Dpi203);
+    assert_eq!(zetik.black_dot_count(), 16 + 8);
+    assert!(zetik.get_dot(20, 4) && !zetik.get_dot(24, 4));
+    assert!(!zetik.get_dot(20, 5) && zetik.get_dot(24, 5));
+
+    let (_, import) = import(&source, ThermalHeadProfile::Dpi203);
+    assert_eq!(import.report.embedded_images.len(), 1);
+    assert_eq!(
+        import.report.embedded_images[0].bounds,
+        DotRect::new(20, 4, 8, 2)
+    );
+    assert!(import.report.raster_fallbacks.is_empty());
+}
+
+#[test]
+fn bitmap_modes_or_and_xor_combine_with_the_dots_below() {
+    // The image covers the bar exactly; its left half is black on both rows.
+    let or = assert_dot_exact(
+        &bar_then_bitmap(4, 1, &[0x0F, 0x0F]),
+        ThermalHeadProfile::Dpi203,
+    );
+    assert_eq!(or.black_dot_count(), 16);
+    // XOR turns the left half of the bar white.
+    let xor = assert_dot_exact(
+        &bar_then_bitmap(4, 2, &[0x0F, 0x0F]),
+        ThermalHeadProfile::Dpi203,
+    );
+    assert_eq!(xor.black_dot_count(), 8);
+    assert!(!xor.get_dot(4, 4) && xor.get_dot(8, 4));
+}
+
+#[test]
+fn bitmap_in_overwrite_mode_over_another_element_is_reported_not_drawn() {
+    let (reference, import) = import(
+        &bar_then_bitmap(4, 0, &[0x0F, 0x0F]),
+        ThermalHeadProfile::Dpi203,
+    );
+    assert!(reference.incomplete && import.report.incomplete);
+    assert_eq!(reference.raster.black_dot_count(), 16);
+    assert!(import.report.embedded_images.is_empty());
+    let skipped = &import.report.skipped_commands[0];
+    assert_eq!(
+        (skipped.name.as_str(), skipped.line, skipped.reason),
+        ("BITMAP", 4, SkipReason::UnsupportedParameters)
+    );
+}
+
 #[test]
 fn unknown_commands_are_skipped_and_reported() {
     let (reference, import) = import(UNKNOWN_COMMANDS, ThermalHeadProfile::Dpi203);
 
     assert!(reference.incomplete && import.report.incomplete);
-    assert_eq!(reference.raster.black_dot_count(), 60);
-    assert_eq!(import.report.native_elements.len(), 1);
+    // The bar draws 60 dots; the `BITMAP` on line 5 is imported as an embedded image and
+    // adds one black dot per row (bytes 0x7F and 0xFE, a zero bit is black).
+    assert_eq!(reference.raster.black_dot_count(), 62);
+    assert_eq!(import.report.native_elements.len(), 2);
+    assert_eq!(import.report.embedded_images.len(), 1);
+    assert_eq!(import.report.embedded_images[0].command, "BITMAP");
+    assert_eq!(import.report.embedded_images[0].line, 5);
     let skipped: Vec<(&str, u32, SkipReason)> = import
         .report
         .skipped_commands
@@ -309,7 +376,6 @@ fn unknown_commands_are_skipped_and_reported() {
         skipped,
         vec![
             ("QRCODE", 4, SkipReason::UnknownCommand),
-            ("BITMAP", 5, SkipReason::UnknownCommand),
             ("TEXT", 6, SkipReason::UnsupportedParameters),
             ("BAR", 8, SkipReason::OutsideFormat),
         ]

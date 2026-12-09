@@ -8,8 +8,8 @@
 
 use zetik_expr::EvalContext;
 use zetik_render::{
-    Bitmap1Bit, DotRect, EmptyAssetResolver, QuantizedLabel, QuantizedLayer, RenderError,
-    ThermalHeadProfile, prepare_label, rasterize,
+    Bitmap1Bit, DotRect, QuantizedLabel, QuantizedLayer, RenderError, ThermalHeadProfile,
+    prepare_label, rasterize,
 };
 
 use crate::comparator::{LabelSide, compare, union};
@@ -23,7 +23,8 @@ use crate::parser::LegacyStream;
 pub struct IrRender {
     /// Raster of the first page of the document.
     pub raster: Bitmap1Bit,
-    /// One element per native element of the import report, in drawing order.
+    /// One element per native element and per raster fallback of the import report, in
+    /// drawing order.
     pub elements: Vec<DrawnElement>,
     /// `true` when the import left part of the label out of the document.
     pub incomplete: bool,
@@ -43,14 +44,21 @@ impl IrRender {
 
 /// Renders an imported document and lists the elements its layers draw.
 ///
-/// The document is rendered without variables and without external assets. Each native
-/// element of the report becomes one element, measured on the quantized layers:
+/// The document is rendered with the assets of the import (embedded images and fallback
+/// rasters) and with one value per imported variable: the start value of a counter, the
+/// data the legacy stream prints for a `^FN` field, or an empty string when the stream
+/// carries none. Each native element of the report becomes one element, measured on the
+/// quantized layers:
 ///
 /// - text: bounding box of the black dots of the text block;
 /// - barcode: bar area without quiet zones, with the symbology, encoded data and module
 ///   width of the layer;
 /// - other kinds: bounding box of the layers that draw the element. A line is grown by
 ///   its stroke on every side, which covers its dots whatever its direction.
+///
+/// Each raster fallback of the report becomes one element with the kind and the bounds
+/// of the legacy element and [`DrawnElement::rasterized`] set, so the comparator judges
+/// it by the dot rule.
 ///
 /// # Examples
 ///
@@ -72,23 +80,44 @@ impl IrRender {
 /// Returns [`MigrateError::IrRender`] when the Zetik engine rejects the document or
 /// produces no page.
 pub fn render_ir(import: &Import, profile: ThermalHeadProfile) -> Result<IrRender, MigrateError> {
-    let pages = prepare_label(
-        &import.document,
-        &EvalContext::new(),
-        profile,
-        &EmptyAssetResolver,
-    )
-    .map_err(render_error)?;
+    let mut context = EvalContext::new();
+    for variable in &import.report.variables {
+        let value = variable
+            .counter
+            .as_ref()
+            .map(|counter| counter.start.as_str())
+            .or(variable.sample.as_deref())
+            .unwrap_or_default();
+        context.set_var(variable.name.as_str(), value);
+    }
+    let pages = prepare_label(&import.document, &context, profile, &import.assets)
+        .map_err(render_error)?;
     let page = pages.first().ok_or_else(|| MigrateError::IrRender {
         reason: "the document has no page".to_owned(),
     })?;
     let raster = rasterize(page).map_err(render_error)?;
-    let elements = import
+    let mut elements: Vec<DrawnElement> = import
         .report
         .native_elements
         .iter()
         .map(|native| drawn_element(native, page))
         .collect();
+    elements.extend(
+        import
+            .report
+            .raster_fallbacks
+            .iter()
+            .map(|fallback| DrawnElement {
+                kind: fallback.kind,
+                bounds: fallback.bounds,
+                offset: fallback.offset,
+                line: fallback.line,
+                barcode: None,
+                rasterized: true,
+            }),
+    );
+    // Source order is drawing order for both lists.
+    elements.sort_by_key(|element| element.offset);
     Ok(IrRender {
         raster,
         elements,
@@ -142,6 +171,13 @@ pub fn import(stream: &LegacyStream, options: &ImportOptions) -> Result<Import, 
             .find(|native| native.offset == layer.offset)
         {
             layer.layer_ids.clone_from(&native.layer_ids);
+        } else if let Some(fallback) = import
+            .report
+            .raster_fallbacks
+            .iter()
+            .find(|fallback| fallback.offset == layer.offset)
+        {
+            layer.layer_ids = vec![fallback.layer_id.clone()];
         }
     }
     import.report.verdict = Some(verdict);
@@ -207,6 +243,7 @@ fn drawn_element(native: &NativeElement, page: &QuantizedLabel) -> DrawnElement 
         offset: native.offset,
         line: native.line,
         barcode,
+        rasterized: false,
     }
 }
 
