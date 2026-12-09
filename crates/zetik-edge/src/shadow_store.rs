@@ -1,0 +1,618 @@
+//! SQLite and file persistence of shadow campaigns, sinks, and captures on [`EdgeStore`].
+//!
+//! Capture metadata lives in `shadow_captures`. The raw stream of a capture is a file
+//! named by its lowercase hexadecimal `SHA-256` in [`EdgeStore::shadow_capture_dir`],
+//! so identical streams share one file.
+
+// Rust guideline compliant 2026-12-09
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension as _, Row, TransactionBehavior, params};
+use zetik_crypto::compute_sha256;
+
+use crate::auth::{encode_hex, generate_id};
+use crate::clock::format_unix_ms_rfc3339;
+use crate::error::EdgeError;
+use crate::shadow::{
+    CreateShadowCampaignInput, CreateShadowSinkInput, DEFAULT_SHADOW_SINK_DPI,
+    DEFAULT_SHADOW_SIZE_CAP_BYTES, NewShadowCapture, ShadowCampaignRecord, ShadowCampaignStatus,
+    ShadowCaptureOutcome, ShadowCaptureRecord, ShadowLanguage, ShadowReplyMode, ShadowSinkRecord,
+};
+use crate::store::EdgeStore;
+
+/// Length of a lowercase hexadecimal `SHA-256` digest.
+const SHA256_HEX_LEN: usize = 64;
+
+const CAMPAIGN_COLUMNS: &str = "c.id, c.name, c.site_id, c.status, c.size_cap_bytes,
+    (SELECT COALESCE(SUM(k.size_bytes), 0) FROM shadow_captures k WHERE k.campaign_id = c.id),
+    c.opened_at, c.closed_at, c.capture_stopped_at";
+
+const SINK_COLUMNS: &str = "id, campaign_id, name, tcp_port, dpi, language, reply_mode, created_at";
+
+const CAPTURE_COLUMNS: &str =
+    "id, campaign_id, sink_id, captured_at, sha256, size_bytes, language, reply, verdict";
+
+fn map_shadow_sqlite_err(context: &str, err: &rusqlite::Error) -> EdgeError {
+    if let rusqlite::Error::SqliteFailure(code, _) = err
+        && code.code == rusqlite::ErrorCode::ConstraintViolation
+    {
+        return EdgeError::Conflict(format!("{context}: {err}"));
+    }
+    EdgeError::Storage(format!("{context}: {err}"))
+}
+
+fn to_u64(value: i64, column: &str) -> Result<u64, EdgeError> {
+    u64::try_from(value)
+        .map_err(|_| EdgeError::Storage(format!("negative value in shadow column `{column}`")))
+}
+
+fn to_i64(value: u64, what: &str) -> Result<i64, EdgeError> {
+    i64::try_from(value).map_err(|_| EdgeError::BadRequest(format!("{what} is too large")))
+}
+
+/// Raw campaign row, converted to a record outside the `rusqlite` row closure.
+type CampaignRow = (
+    String,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    String,
+    Option<String>,
+    Option<String>,
+);
+
+fn read_campaign_row(row: &Row<'_>) -> rusqlite::Result<CampaignRow> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
+        row.get(8)?,
+    ))
+}
+
+fn campaign_from_row(raw: CampaignRow) -> Result<ShadowCampaignRecord, EdgeError> {
+    let (id, name, site_id, status, cap, captured, opened_at, closed_at, capture_stopped_at) = raw;
+    Ok(ShadowCampaignRecord {
+        id,
+        name,
+        site_id,
+        status: ShadowCampaignStatus::parse(&status)?,
+        size_cap_bytes: to_u64(cap, "size_cap_bytes")?,
+        captured_bytes: to_u64(captured, "size_bytes")?,
+        opened_at,
+        closed_at,
+        capture_stopped_at,
+    })
+}
+
+fn load_campaign(conn: &Connection, campaign_id: &str) -> Result<ShadowCampaignRecord, EdgeError> {
+    let raw = conn
+        .query_row(
+            &format!("SELECT {CAMPAIGN_COLUMNS} FROM shadow_campaigns c WHERE c.id = ?1"),
+            params![campaign_id],
+            read_campaign_row,
+        )
+        .optional()
+        .map_err(|err| map_shadow_sqlite_err("load shadow campaign", &err))?
+        .ok_or_else(|| EdgeError::NotFound(format!("shadow campaign `{campaign_id}` not found")))?;
+    campaign_from_row(raw)
+}
+
+type SinkRow = (String, String, String, i64, i64, String, String, String);
+
+fn read_sink_row(row: &Row<'_>) -> rusqlite::Result<SinkRow> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
+    ))
+}
+
+fn sink_from_row(raw: SinkRow) -> Result<ShadowSinkRecord, EdgeError> {
+    let (id, campaign_id, name, tcp_port, dpi, language, reply_mode, created_at) = raw;
+    Ok(ShadowSinkRecord {
+        id,
+        campaign_id,
+        name,
+        tcp_port: u16::try_from(tcp_port)
+            .map_err(|_| EdgeError::Storage("shadow sink port out of range".to_owned()))?,
+        dpi: u32::try_from(dpi)
+            .map_err(|_| EdgeError::Storage("shadow sink dpi out of range".to_owned()))?,
+        language: ShadowLanguage::parse(&language)?,
+        reply_mode: ShadowReplyMode::parse(&reply_mode)?,
+        created_at,
+    })
+}
+
+fn query_sinks(
+    conn: &Connection,
+    sql: &str,
+    args: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<ShadowSinkRecord>, EdgeError> {
+    let mut stmt = conn
+        .prepare(sql)
+        .map_err(|err| map_shadow_sqlite_err("prepare shadow sinks", &err))?;
+    let rows = stmt
+        .query_map(args, read_sink_row)
+        .map_err(|err| map_shadow_sqlite_err("query shadow sinks", &err))?;
+    let mut sinks = Vec::new();
+    for row in rows {
+        let raw = row.map_err(|err| map_shadow_sqlite_err("read shadow sink", &err))?;
+        sinks.push(sink_from_row(raw)?);
+    }
+    Ok(sinks)
+}
+
+fn validate_sha256_hex(sha256: &str) -> Result<(), EdgeError> {
+    let well_formed = sha256.len() == SHA256_HEX_LEN
+        && sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if well_formed {
+        Ok(())
+    } else {
+        Err(EdgeError::BadRequest(
+            "capture digest must be 64 lowercase hexadecimal characters".to_owned(),
+        ))
+    }
+}
+
+/// Writes `stream` as `<dir>/<sha256>` unless that file already exists.
+fn store_stream_file(
+    dir: &Path,
+    sha256: &str,
+    capture_id: &str,
+    stream: &[u8],
+) -> Result<(), EdgeError> {
+    fs::create_dir_all(dir)?;
+    let target = dir.join(sha256);
+    if target.try_exists()? {
+        return Ok(());
+    }
+    // Write beside the target, then rename: a crash never leaves a truncated
+    // file under a digest name.
+    let staging = dir.join(format!("{sha256}.{capture_id}.tmp"));
+    fs::write(&staging, stream)?;
+    fs::rename(&staging, &target)?;
+    Ok(())
+}
+
+impl EdgeStore {
+    /// Opens a shadow campaign.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] if the name or site is blank or the size cap
+    /// is zero, and [`EdgeError::Storage`] if the write fails.
+    pub fn create_shadow_campaign(
+        &self,
+        input: &CreateShadowCampaignInput,
+    ) -> Result<ShadowCampaignRecord, EdgeError> {
+        let name = input.name.trim().to_owned();
+        let site_id = input.site_id.trim().to_owned();
+        if name.is_empty() || site_id.is_empty() {
+            return Err(EdgeError::BadRequest(
+                "shadow campaign name and site_id must not be blank".to_owned(),
+            ));
+        }
+        let size_cap_bytes = input
+            .size_cap_bytes
+            .unwrap_or(DEFAULT_SHADOW_SIZE_CAP_BYTES);
+        if size_cap_bytes == 0 {
+            return Err(EdgeError::BadRequest(
+                "shadow campaign size_cap_bytes must be positive".to_owned(),
+            ));
+        }
+        let cap = to_i64(size_cap_bytes, "shadow campaign size_cap_bytes")?;
+        let id = generate_id("shc")?;
+
+        self.run_write(move |conn, _head, now_ms, _se, _si, _sk| {
+            let opened_at = format_unix_ms_rfc3339(now_ms);
+            conn.execute(
+                "INSERT INTO shadow_campaigns (id, name, site_id, status, size_cap_bytes, opened_at)
+                 VALUES (?1, ?2, ?3, 'OPEN', ?4, ?5)",
+                params![id, name, site_id, cap, opened_at],
+            )
+            .map_err(|err| map_shadow_sqlite_err("insert shadow campaign", &err))?;
+            Ok(ShadowCampaignRecord {
+                id,
+                name,
+                site_id,
+                status: ShadowCampaignStatus::Open,
+                size_cap_bytes,
+                captured_bytes: 0,
+                opened_at,
+                closed_at: None,
+                capture_stopped_at: None,
+            })
+        })
+    }
+
+    /// Returns one shadow campaign.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::NotFound`] if no campaign has this identifier.
+    pub fn get_shadow_campaign(
+        &self,
+        campaign_id: &str,
+    ) -> Result<ShadowCampaignRecord, EdgeError> {
+        self.run_read(|conn| load_campaign(conn, campaign_id))
+    }
+
+    /// Lists all shadow campaigns, most recently opened first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] if the read fails.
+    pub fn list_shadow_campaigns(&self) -> Result<Vec<ShadowCampaignRecord>, EdgeError> {
+        self.run_read(|conn| {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT {CAMPAIGN_COLUMNS} FROM shadow_campaigns c
+                     ORDER BY c.opened_at DESC, c.id"
+                ))
+                .map_err(|err| map_shadow_sqlite_err("prepare shadow campaigns", &err))?;
+            let rows = stmt
+                .query_map([], read_campaign_row)
+                .map_err(|err| map_shadow_sqlite_err("query shadow campaigns", &err))?;
+            let mut campaigns = Vec::new();
+            for row in rows {
+                let raw = row.map_err(|err| map_shadow_sqlite_err("read shadow campaign", &err))?;
+                campaigns.push(campaign_from_row(raw)?);
+            }
+            Ok(campaigns)
+        })
+    }
+
+    /// Closes a shadow campaign; closing an already closed campaign changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::NotFound`] if no campaign has this identifier.
+    pub fn close_shadow_campaign(
+        &self,
+        campaign_id: &str,
+    ) -> Result<ShadowCampaignRecord, EdgeError> {
+        let id = campaign_id.to_owned();
+        self.run_write(move |conn, _head, now_ms, _se, _si, _sk| {
+            let closed_at = format_unix_ms_rfc3339(now_ms);
+            conn.execute(
+                "UPDATE shadow_campaigns SET status = 'CLOSED', closed_at = ?1
+                 WHERE id = ?2 AND status = 'OPEN'",
+                params![closed_at, id],
+            )
+            .map_err(|err| map_shadow_sqlite_err("close shadow campaign", &err))?;
+            load_campaign(conn, &id)
+        })
+    }
+
+    /// Declares a shadow sink on an open campaign.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::NotFound`] if the campaign does not exist,
+    /// [`EdgeError::Conflict`] if it is closed or another open campaign already
+    /// uses the port, and [`EdgeError::BadRequest`] if the input is invalid.
+    pub fn create_shadow_sink(
+        &self,
+        campaign_id: &str,
+        input: &CreateShadowSinkInput,
+    ) -> Result<ShadowSinkRecord, EdgeError> {
+        let name = input.name.trim().to_owned();
+        if name.is_empty() {
+            return Err(EdgeError::BadRequest(
+                "shadow sink name must not be blank".to_owned(),
+            ));
+        }
+        if input.tcp_port == 0 {
+            return Err(EdgeError::BadRequest(
+                "shadow sink tcp_port must be between 1 and 65535".to_owned(),
+            ));
+        }
+        let dpi = input.dpi.unwrap_or(DEFAULT_SHADOW_SINK_DPI);
+        if dpi == 0 {
+            return Err(EdgeError::BadRequest(
+                "shadow sink dpi must be positive".to_owned(),
+            ));
+        }
+        let record = ShadowSinkRecord {
+            id: generate_id("shs")?,
+            campaign_id: campaign_id.to_owned(),
+            name,
+            tcp_port: input.tcp_port,
+            dpi,
+            language: input.language,
+            reply_mode: input.reply_mode,
+            created_at: String::new(),
+        };
+
+        self.run_write(move |conn, _head, now_ms, _se, _si, _sk| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_shadow_sqlite_err("begin shadow sink tx", &err))?;
+            let campaign = load_campaign(&tx, &record.campaign_id)?;
+            if campaign.status != ShadowCampaignStatus::Open {
+                return Err(EdgeError::Conflict(format!(
+                    "shadow campaign `{}` is closed",
+                    campaign.id
+                )));
+            }
+            let port_taken: bool = tx
+                .query_row(
+                    "SELECT EXISTS (
+                         SELECT 1 FROM shadow_sinks s
+                         JOIN shadow_campaigns c ON c.id = s.campaign_id
+                         WHERE s.tcp_port = ?1 AND c.status = 'OPEN'
+                     )",
+                    params![i64::from(record.tcp_port)],
+                    |row| row.get(0),
+                )
+                .map_err(|err| map_shadow_sqlite_err("check shadow sink port", &err))?;
+            if port_taken {
+                return Err(EdgeError::Conflict(format!(
+                    "TCP port {} is already used by a shadow sink of an open campaign",
+                    record.tcp_port
+                )));
+            }
+            let created_at = format_unix_ms_rfc3339(now_ms);
+            tx.execute(
+                "INSERT INTO shadow_sinks
+                    (id, campaign_id, name, tcp_port, dpi, language, reply_mode, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    record.id,
+                    record.campaign_id,
+                    record.name,
+                    i64::from(record.tcp_port),
+                    i64::from(record.dpi),
+                    record.language.as_str(),
+                    record.reply_mode.as_str(),
+                    created_at,
+                ],
+            )
+            .map_err(|err| map_shadow_sqlite_err("insert shadow sink", &err))?;
+            tx.commit()
+                .map_err(|err| map_shadow_sqlite_err("commit shadow sink", &err))?;
+            Ok(ShadowSinkRecord {
+                created_at,
+                ..record
+            })
+        })
+    }
+
+    /// Removes a sink declaration whose listener could not start.
+    pub(crate) fn delete_shadow_sink(&self, sink_id: &str) -> Result<(), EdgeError> {
+        let id = sink_id.to_owned();
+        self.run_write(move |conn, _head, _now_ms, _se, _si, _sk| {
+            conn.execute("DELETE FROM shadow_sinks WHERE id = ?1", params![id])
+                .map_err(|err| map_shadow_sqlite_err("delete shadow sink", &err))?;
+            Ok(())
+        })
+    }
+
+    /// Lists the sinks declared on one campaign, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::NotFound`] if no campaign has this identifier.
+    pub fn list_shadow_sinks(&self, campaign_id: &str) -> Result<Vec<ShadowSinkRecord>, EdgeError> {
+        self.run_read(|conn| {
+            let _ = load_campaign(conn, campaign_id)?;
+            query_sinks(
+                conn,
+                &format!(
+                    "SELECT {SINK_COLUMNS} FROM shadow_sinks
+                     WHERE campaign_id = ?1 ORDER BY created_at, id"
+                ),
+                &[&campaign_id],
+            )
+        })
+    }
+
+    /// Lists the sinks of every open campaign; these are the ones that must listen.
+    pub(crate) fn list_open_shadow_sinks(&self) -> Result<Vec<ShadowSinkRecord>, EdgeError> {
+        self.run_read(|conn| {
+            query_sinks(
+                conn,
+                "SELECT s.id, s.campaign_id, s.name, s.tcp_port, s.dpi, s.language,
+                        s.reply_mode, s.created_at
+                 FROM shadow_sinks s
+                 JOIN shadow_campaigns c ON c.id = s.campaign_id
+                 WHERE c.status = 'OPEN'
+                 ORDER BY s.created_at, s.id",
+                &[],
+            )
+        })
+    }
+
+    /// Records one received stream as a capture of an open campaign.
+    ///
+    /// The stream file is written once per distinct `SHA-256`; every call that
+    /// stores a stream adds its own capture row. A stream that would take the
+    /// campaign past its size cap is discarded and capture stops for good.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] if the stream is empty,
+    /// [`EdgeError::NotFound`] if the campaign does not exist,
+    /// [`EdgeError::Conflict`] if it is closed, and [`EdgeError::Io`] or
+    /// [`EdgeError::Storage`] if persistence fails.
+    pub fn record_shadow_capture(
+        &self,
+        capture: NewShadowCapture,
+    ) -> Result<ShadowCaptureOutcome, EdgeError> {
+        if capture.stream.is_empty() {
+            return Err(EdgeError::BadRequest(
+                "shadow capture stream must not be empty".to_owned(),
+            ));
+        }
+        let size_bytes = capture.stream.len() as u64;
+        let size = to_i64(size_bytes, "shadow capture stream")?;
+        let sha256 = encode_hex(&compute_sha256(&capture.stream));
+        let id = generate_id("shx")?;
+        let dir = self.shadow_capture_dir().to_path_buf();
+
+        self.run_write(move |conn, _head, now_ms, _se, _si, _sk| {
+            let now = format_unix_ms_rfc3339(now_ms);
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_shadow_sqlite_err("begin shadow capture tx", &err))?;
+            let campaign = load_campaign(&tx, &capture.campaign_id)?;
+            if campaign.status != ShadowCampaignStatus::Open {
+                return Err(EdgeError::Conflict(format!(
+                    "shadow campaign `{}` is closed",
+                    campaign.id
+                )));
+            }
+            if campaign.capture_stopped_at.is_some() {
+                return Ok(ShadowCaptureOutcome::Stopped {
+                    campaign,
+                    newly_stopped: false,
+                });
+            }
+            if campaign.captured_bytes.saturating_add(size_bytes) > campaign.size_cap_bytes {
+                tx.execute(
+                    "UPDATE shadow_campaigns SET capture_stopped_at = ?1 WHERE id = ?2",
+                    params![now, campaign.id],
+                )
+                .map_err(|err| map_shadow_sqlite_err("stop shadow capture", &err))?;
+                tx.commit()
+                    .map_err(|err| map_shadow_sqlite_err("commit shadow capture stop", &err))?;
+                return Ok(ShadowCaptureOutcome::Stopped {
+                    campaign: ShadowCampaignRecord {
+                        capture_stopped_at: Some(now),
+                        ..campaign
+                    },
+                    newly_stopped: true,
+                });
+            }
+
+            store_stream_file(&dir, &sha256, &id, &capture.stream)?;
+            tx.execute(
+                "INSERT INTO shadow_captures
+                    (id, campaign_id, sink_id, captured_at, sha256, size_bytes, language, reply)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    id,
+                    capture.campaign_id,
+                    capture.sink_id,
+                    now,
+                    sha256,
+                    size,
+                    capture.language.as_str(),
+                    capture.reply,
+                ],
+            )
+            .map_err(|err| map_shadow_sqlite_err("insert shadow capture", &err))?;
+            tx.commit()
+                .map_err(|err| map_shadow_sqlite_err("commit shadow capture", &err))?;
+            Ok(ShadowCaptureOutcome::Stored(ShadowCaptureRecord {
+                id,
+                campaign_id: capture.campaign_id,
+                sink_id: capture.sink_id,
+                captured_at: now,
+                sha256,
+                size_bytes,
+                language: capture.language,
+                reply: capture.reply,
+                verdict: None,
+            }))
+        })
+    }
+
+    /// Lists the captures of one campaign in recording order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::NotFound`] if no campaign has this identifier.
+    pub fn list_shadow_captures(
+        &self,
+        campaign_id: &str,
+    ) -> Result<Vec<ShadowCaptureRecord>, EdgeError> {
+        type CaptureRow = (
+            String,
+            String,
+            Option<String>,
+            String,
+            String,
+            i64,
+            String,
+            Vec<u8>,
+            Option<String>,
+        );
+        self.run_read(|conn| {
+            let _ = load_campaign(conn, campaign_id)?;
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT {CAPTURE_COLUMNS} FROM shadow_captures
+                     WHERE campaign_id = ?1 ORDER BY rowid"
+                ))
+                .map_err(|err| map_shadow_sqlite_err("prepare shadow captures", &err))?;
+            let rows = stmt
+                .query_map(params![campaign_id], |row| -> rusqlite::Result<CaptureRow> {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                    ))
+                })
+                .map_err(|err| map_shadow_sqlite_err("query shadow captures", &err))?;
+            let mut captures = Vec::new();
+            for row in rows {
+                let (id, campaign_id, sink_id, captured_at, sha256, size, language, reply, verdict) =
+                    row.map_err(|err| map_shadow_sqlite_err("read shadow capture", &err))?;
+                captures.push(ShadowCaptureRecord {
+                    id,
+                    campaign_id,
+                    sink_id,
+                    captured_at,
+                    sha256,
+                    size_bytes: to_u64(size, "size_bytes")?,
+                    language: ShadowLanguage::parse(&language)?,
+                    reply,
+                    verdict,
+                });
+            }
+            Ok(captures)
+        })
+    }
+
+    /// Reads the raw stream stored under `sha256`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] if `sha256` is not a lowercase hexadecimal
+    /// `SHA-256`, and [`EdgeError::NotFound`] if no stream has this digest.
+    pub fn read_shadow_capture_stream(&self, sha256: &str) -> Result<Vec<u8>, EdgeError> {
+        validate_sha256_hex(sha256)?;
+        match fs::read(self.shadow_capture_dir().join(sha256)) {
+            Ok(bytes) => Ok(bytes),
+            Err(err) if err.kind() == ErrorKind::NotFound => Err(EdgeError::NotFound(format!(
+                "no shadow capture stream with digest `{sha256}`"
+            ))),
+            Err(err) => Err(err.into()),
+        }
+    }
+}

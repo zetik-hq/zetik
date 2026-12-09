@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,6 +51,7 @@ use crate::clock::{Clock, format_unix_ms_rfc3339};
 use crate::cloud_tunnel::{
     CloudTunnelConfig, CloudTunnelHandle, CloudTunnelStatus, spawn_cloud_tunnel,
 };
+use crate::entitlement::{CommunityEntitlementProvider, EdgeCapability, EntitlementProvider};
 use crate::error::EdgeError;
 use crate::events::{EdgeEvent, OdometerEvent, PoolStateEvent};
 use crate::ledger::{
@@ -82,6 +83,8 @@ use crate::scale::{
     ScaleWithHealth, UpdateScaleInput, VirtualScaleReading, read_virtual_scale_weight,
     validate_scale_id,
 };
+use crate::shadow_routes::with_shadow_routes;
+use crate::shadow_sink::ShadowSinkManager;
 use crate::sscc::{SsccAllocateRequest, SsccAllocateResponse};
 use crate::station::{StationSessionManager, StationStateSnapshot};
 use crate::station_routes::with_station_routes;
@@ -142,6 +145,10 @@ pub struct EdgeServerConfig {
     /// Templates with `rfid.lock_epc` are refused while this is `None`.
     /// Its `Debug` output is redacted.
     pub rfid_lock_secret: Option<RfidLockSecret>,
+    /// License policy deciding which capabilities this edge serves.
+    pub entitlement: Arc<dyn EntitlementProvider>,
+    /// Local address shadow sinks listen on; all IPv4 interfaces by default.
+    pub shadow_sink_bind_ip: IpAddr,
 }
 
 impl Default for EdgeServerConfig {
@@ -162,6 +169,8 @@ impl Default for EdgeServerConfig {
             webhook_tls_root_certs_der: Vec::new(),
             cloud_tunnel: None,
             rfid_lock_secret: None,
+            entitlement: Arc::new(CommunityEntitlementProvider),
+            shadow_sink_bind_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         }
     }
 }
@@ -228,6 +237,7 @@ struct EdgeServerInner {
     cloud_tunnel_status: Arc<std::sync::Mutex<CloudTunnelStatus>>,
     station_manager: StationSessionManager,
     rfid_reconciler: RfidReconciler,
+    shadow_sinks: ShadowSinkManager,
 }
 
 impl std::fmt::Debug for EdgeServer {
@@ -266,6 +276,7 @@ impl EdgeServerHandle {
         if let Some(ap) = self.auto_print_handle.take() {
             ap.shutdown().await;
         }
+        self.server.shutdown_shadow_sinks().await;
         self.server.shutdown_scales().await;
         self.server.shutdown_mqtt_bridges().await;
         if let Some(wh) = self.webhook_handle.take() {
@@ -315,6 +326,7 @@ impl EdgeServer {
                 cloud_tunnel_status: Arc::new(std::sync::Mutex::new(CloudTunnelStatus::default())),
                 station_manager: StationSessionManager::new(),
                 rfid_reconciler: RfidReconciler::default(),
+                shadow_sinks: ShadowSinkManager::default(),
             }),
         };
         server.hydrate_existing_pools_sync()?;
@@ -332,6 +344,37 @@ impl EdgeServer {
 
     pub(crate) fn rfid_reconciler(&self) -> &RfidReconciler {
         &self.inner.rfid_reconciler
+    }
+
+    pub(crate) fn shadow_sinks(&self) -> &ShadowSinkManager {
+        &self.inner.shadow_sinks
+    }
+
+    pub(crate) fn shadow_sink_bind_ip(&self) -> IpAddr {
+        self.inner.config.shadow_sink_bind_ip
+    }
+
+    /// Returns whether the active license policy enables `capability`.
+    pub(crate) fn has_capability(&self, capability: EdgeCapability) -> bool {
+        self.inner.config.entitlement.is_enabled(capability)
+    }
+
+    /// Refuses a request for `feature` unless the license policy enables `capability`.
+    ///
+    /// The refusal names the edition the caller needs.
+    pub(crate) fn require_capability(
+        &self,
+        capability: EdgeCapability,
+        feature: &str,
+    ) -> Result<(), EdgeError> {
+        if self.has_capability(capability) {
+            return Ok(());
+        }
+        Err(EdgeError::Forbidden(format!(
+            "{feature} require the {} edition (active edition: {})",
+            capability.required_edition(),
+            self.inner.config.entitlement.edition_label()
+        )))
     }
 
     pub(crate) fn authenticate_request(
@@ -640,7 +683,7 @@ impl EdgeServer {
                     .delete(delete_watched_folder_handler),
             )
             .route("/api/v1/events", get(events_sse_handler));
-        with_station_routes(base)
+        with_shadow_routes(with_station_routes(base))
             .fallback(serve_spa_fallback)
             .layer(middleware::from_fn_with_state(
                 self.clone(),
@@ -736,6 +779,7 @@ impl EdgeServer {
 
         self.reload_mqtt_bridges().await;
         self.reload_scales().await;
+        self.reload_shadow_sinks().await;
         let auto_print_handle = AutoPrintCoordinatorHandle::spawn(self.clone());
 
         let cloud_tunnel_handle = self.inner.config.cloud_tunnel.clone().map(|tunnel_cfg| {

@@ -12,6 +12,7 @@ mod envelope;
 mod error;
 mod hmac;
 mod password;
+mod sha256;
 mod signature;
 mod suite;
 mod tag;
@@ -38,6 +39,8 @@ pub use error::CryptoError;
 pub use hmac::{HMAC_SHA256_LEN, compute_hmac_sha256, verify_hmac_sha256};
 #[doc(inline)]
 pub use password::{hash_password, verify_password};
+#[doc(inline)]
+pub use sha256::{SHA256_LEN, compute_sha256};
 #[doc(inline)]
 pub use signature::{CompositeSignature, CompositeSigningKey, CompositeVerifyingKey};
 #[doc(inline)]
