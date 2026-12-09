@@ -132,8 +132,10 @@ fn is_transient_name(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return true;
     };
-    let lower = name.to_ascii_lowercase();
-    name.starts_with('.') || lower.ends_with(".tmp") || lower.ends_with(".part")
+    name.starts_with('.')
+        || path.extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("tmp") || extension.eq_ignore_ascii_case("part")
+        })
 }
 
 impl EdgeServer {

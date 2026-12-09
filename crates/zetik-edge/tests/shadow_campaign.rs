@@ -657,7 +657,7 @@ async fn running_edge_scans_the_watched_folder_and_purges_on_its_own() {
     let later = rig.open_campaign_watching(&folder);
     fs::write(folder.join("after-stop.zpl"), BOX_LABEL).expect("drop file");
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(rig.captures(&later.id).is_empty());
+    assert_eq!(rig.captures(&later.id).len(), 0);
     assert!(folder.join("after-stop.zpl").exists());
 }
 
@@ -697,7 +697,7 @@ async fn community_edition_refuses_the_campaign_additions_and_scans_nothing() {
 
     fs::write(folder.join("carton.zpl"), BOX_LABEL).expect("drop file");
     assert_eq!(rig.scan_until_stable(), 0);
-    assert!(rig.captures(&campaign.id).is_empty());
+    assert_eq!(rig.captures(&campaign.id).len(), 0);
     assert!(folder.join("carton.zpl").exists());
     handle.shutdown().await;
 }
