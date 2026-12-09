@@ -93,7 +93,6 @@ fn default_signing_key_path(db_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-
 fn parse_args<I>(args: I) -> Result<Command, String>
 where
     I: IntoIterator<Item = String>,

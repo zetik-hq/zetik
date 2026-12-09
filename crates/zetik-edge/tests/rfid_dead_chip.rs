@@ -508,7 +508,11 @@ async fn paused_job_seals_the_tags_it_verified_before_the_pause() {
         .iter()
         .filter(|e| e.event_type == PRINT_PAUSED_EVENT_TYPE)
         .collect();
-    assert_eq!(paused.len(), 1, "one PRINT_PAUSED row seals the verified tags");
+    assert_eq!(
+        paused.len(),
+        1,
+        "one PRINT_PAUSED row seals the verified tags"
+    );
     let job_id = paused[0].job_id.clone().expect("paused row names the job");
     let payload = decode_deterministic_cbor(&paused[0].payload_cbor).expect("decode paused");
     assert_eq!(

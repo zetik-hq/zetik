@@ -53,7 +53,9 @@ use crate::cloud_tunnel::{
 };
 use crate::error::EdgeError;
 use crate::events::{EdgeEvent, OdometerEvent, PoolStateEvent};
-use crate::ledger::{LABEL_REPRINTED_EVENT_TYPE, LedgerEventInput, PRINT_PAUSED_EVENT_TYPE, SealReason};
+use crate::ledger::{
+    LABEL_REPRINTED_EVENT_TYPE, LedgerEventInput, PRINT_PAUSED_EVENT_TYPE, SealReason,
+};
 use crate::models::{
     AdminUserRecord, ApiKeyRecord, CreatePrinterEndpointInput, CreatePrinterPoolInput,
     CreateTemplateCommitInput, CreateTemplateInput, CreateWatchedFolderRuleInput,
@@ -3270,7 +3272,13 @@ async fn record_burst_ledger_and_telemetry(
 
     let primary_printer = report.printed_by_printer.keys().next().map(String::as_str);
     let printed_u32 = u32::try_from(printed_labels).unwrap_or(u32::MAX);
-    end_print_job(&server.inner.store, job_id, primary_printer, printed_u32, end)?;
+    end_print_job(
+        &server.inner.store,
+        job_id,
+        primary_printer,
+        printed_u32,
+        end,
+    )?;
 
     let mut print_payload = BTreeMap::new();
     print_payload.insert("pool_id".to_owned(), CborValue::Text(pool_id.to_owned()));

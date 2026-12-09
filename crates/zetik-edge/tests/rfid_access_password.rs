@@ -93,7 +93,10 @@ fn lock_key_is_created_once_then_reloaded_unchanged() -> Result<(), EdgeError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        assert_eq!(std::fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&path)?.permissions().mode() & 0o777,
+            0o600
+        );
     }
     Ok(())
 }
@@ -107,7 +110,10 @@ fn lock_key_with_a_wrong_length_is_refused() -> Result<(), EdgeError> {
     let Err(err) = RfidLockSecret::load_or_create(&path) else {
         panic!("a 16-byte key must be refused");
     };
-    assert!(err.to_string().contains("expected 32 bytes, found 16"), "{err}");
+    assert!(
+        err.to_string().contains("expected 32 bytes, found 16"),
+        "{err}"
+    );
     Ok(())
 }
 
