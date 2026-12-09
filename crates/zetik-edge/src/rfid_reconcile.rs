@@ -13,22 +13,16 @@
 //!
 //! No branch spends a serial twice or skips one.
 
-// Rust guideline compliant 2026-12-08
+// Rust guideline compliant 2026-12-09
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
-use axum::extract::{Path, State};
-use axum::http::HeaderMap;
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use zetik_spool::{PrinterPoolSpooler, RfidCounters};
 
-use crate::auth::ApiKeyScope;
 use crate::error::EdgeError;
-use crate::server::{ApiResult, EdgeServer};
 
 /// A paused RFID label waiting for the operator to confirm or void it.
 ///
@@ -284,67 +278,6 @@ fn classify(before: RfidCounters, after: RfidCounters) -> Option<Reconciliation>
         (0, 1) => Some(Reconciliation::Voided),
         _ => None,
     }
-}
-
-/// Operator answer posted to `POST /api/v1/rfid/decisions/{decision_id}`.
-#[derive(Debug, Clone, Copy, Deserialize)]
-struct RfidDecisionRequest {
-    decision: RfidDecision,
-}
-
-/// Acknowledgement returned once the paused job received the answer.
-#[derive(Debug, Clone, Serialize)]
-struct RfidDecisionResponse {
-    decision_id: String,
-    decision: RfidDecision,
-    actor_id: String,
-}
-
-/// Attaches the RFID decision routes used by the Station prompt.
-pub(crate) fn with_rfid_decision_routes(router: Router<EdgeServer>) -> Router<EdgeServer> {
-    router
-        .route("/api/v1/rfid/decisions", get(list_rfid_decisions_handler))
-        .route(
-            "/api/v1/rfid/decisions/{decision_id}",
-            post(resolve_rfid_decision_handler),
-        )
-}
-
-const DECISION_SCOPES: [ApiKeyScope; 3] = [
-    ApiKeyScope::Station,
-    ApiKeyScope::Supervise,
-    ApiKeyScope::Admin,
-];
-
-async fn list_rfid_decisions_handler(
-    State(server): State<EdgeServer>,
-    headers: HeaderMap,
-) -> ApiResult<Json<Vec<RfidPendingDecision>>> {
-    let principal = server.authenticate_request(&headers)?;
-    principal.require_any_scope(&DECISION_SCOPES)?;
-    Ok(Json(server.rfid_reconciler().pending()))
-}
-
-async fn resolve_rfid_decision_handler(
-    State(server): State<EdgeServer>,
-    Path(decision_id): Path<String>,
-    headers: HeaderMap,
-    Json(req): Json<RfidDecisionRequest>,
-) -> ApiResult<Json<RfidDecisionResponse>> {
-    let principal = server.authenticate_request(&headers)?;
-    principal.require_any_scope(&DECISION_SCOPES)?;
-    server.rfid_reconciler().resolve(
-        &decision_id,
-        RfidOperatorDecision {
-            decision: req.decision,
-            actor_id: principal.actor_id.clone(),
-        },
-    )?;
-    Ok(Json(RfidDecisionResponse {
-        decision_id,
-        decision: req.decision,
-        actor_id: principal.actor_id,
-    }))
 }
 
 #[cfg(test)]

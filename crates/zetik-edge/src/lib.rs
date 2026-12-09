@@ -20,6 +20,7 @@ pub mod mqtt;
 pub mod pairing;
 pub mod render_pipeline;
 pub mod rfid;
+mod rfid_decision_routes;
 mod rfid_dispatch;
 pub mod rfid_lock;
 pub mod rfid_reconcile;
