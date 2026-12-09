@@ -242,8 +242,7 @@ fn asset_file(
             "asset '{asset_ref}' is not a 1-bit bitmap"
         )));
     };
-    let mut bytes =
-        format!("P4\n{} {}\n", bitmap.width_dots(), bitmap.height_dots()).into_bytes();
+    let mut bytes = format!("P4\n{} {}\n", bitmap.width_dots(), bitmap.height_dots()).into_bytes();
     bytes.extend_from_slice(bitmap.as_bytes());
     Ok((assets_dir.join(format!("{asset_ref}.pbm")), bytes))
 }

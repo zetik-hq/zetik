@@ -625,7 +625,9 @@ impl Resolver {
         let Some(&[x, y, width_bytes, height, mode]) = ints(head).as_deref() else {
             return Err(SHAPE);
         };
-        let width = width_bytes.checked_mul(8).ok_or("dimensions out of range")?;
+        let width = width_bytes
+            .checked_mul(8)
+            .ok_or("dimensions out of range")?;
         if !(1..=MAX_DOTS).contains(&width) || !(1..=MAX_DOTS).contains(&height) {
             return Err("dimensions out of range");
         }

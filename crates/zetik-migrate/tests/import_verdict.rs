@@ -156,7 +156,10 @@ fn embedded_graphic_is_resolved_from_the_import_assets_and_judged_by_dots() {
         (layer.kind, layer.rule, layer.passed),
         (ElementKind::Graphic, LayerRule::Dots, true)
     );
-    assert_eq!(layer.layer_ids, [report.embedded_images[0].layer_id.clone()]);
+    assert_eq!(
+        layer.layer_ids,
+        [report.embedded_images[0].layer_id.clone()]
+    );
 }
 
 #[test]
@@ -174,13 +177,15 @@ fn raster_fallback_of_a_shape_is_a_layer_judged_by_dots() {
         (ElementKind::Box, LayerRule::Dots, true)
     );
     assert_eq!(layer.offset, report.raster_fallbacks[0].offset);
-    assert_eq!(layer.layer_ids, [report.raster_fallbacks[0].layer_id.clone()]);
+    assert_eq!(
+        layer.layer_ids,
+        [report.raster_fallbacks[0].layer_id.clone()]
+    );
 }
 
 #[test]
 fn raster_fallback_of_a_barcode_is_judged_by_dots_next_to_a_native_box() {
-    let report =
-        run("^XA^PW200^LL60^FO2,2^GB10,6,3^FS^BY1^FO40,10^BCN,40,N,N,N^FDAb^FS^XZ").report;
+    let report = run("^XA^PW200^LL60^FO2,2^GB10,6,3^FS^BY1^FO40,10^BCN,40,N,N,N^FDAb^FS^XZ").report;
     assert_eq!(report.native_elements.len(), 1);
     assert_eq!(report.raster_fallbacks.len(), 1);
     assert_eq!(report.raster_fallbacks[0].kind, ElementKind::Barcode);
@@ -233,7 +238,11 @@ fn tspl_bitmap_is_imported_as_an_embedded_image_with_an_equivalent_verdict() {
     assert!(!report.incomplete);
     assert_eq!(report.embedded_images.len(), 1);
     assert_eq!(report.embedded_images[0].command, "BITMAP");
-    assert!(imported.assets.contains_key(&report.embedded_images[0].asset_ref));
+    assert!(
+        imported
+            .assets
+            .contains_key(&report.embedded_images[0].asset_ref)
+    );
     let verdict = report.verdict.expect("verdict");
     assert_eq!(verdict.outcome, Equivalence::Equivalent, "{verdict:#?}");
     assert_eq!(verdict.layers.len(), 1);

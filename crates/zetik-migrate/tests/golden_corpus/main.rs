@@ -195,7 +195,11 @@ fn torture_case_fails_when_a_barcode_became_a_raster_fallback() {
 #[test]
 fn torture_case_may_keep_shapes_and_stream_images_as_rasters() {
     let report = run(&[case("torture", SHAPE_FALLBACK_AND_GRAPHIC_ZPL, true, false)]);
-    assert!(report.outcomes()[0].passed, "{}", report.outcomes()[0].reason);
+    assert!(
+        report.outcomes()[0].passed,
+        "{}",
+        report.outcomes()[0].reason
+    );
 }
 
 fn tspl_case(name: &str, extension: &str, stream: &str) -> Case {

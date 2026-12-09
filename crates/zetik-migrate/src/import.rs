@@ -90,8 +90,8 @@ pub fn render_ir(import: &Import, profile: ThermalHeadProfile) -> Result<IrRende
             .unwrap_or_default();
         context.set_var(variable.name.as_str(), value);
     }
-    let pages = prepare_label(&import.document, &context, profile, &import.assets)
-        .map_err(render_error)?;
+    let pages =
+        prepare_label(&import.document, &context, profile, &import.assets).map_err(render_error)?;
     let page = pages.first().ok_or_else(|| MigrateError::IrRender {
         reason: "the document has no page".to_owned(),
     })?;
