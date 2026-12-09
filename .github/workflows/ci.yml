@@ -56,6 +56,8 @@ jobs:
           command: check advisories bans licenses sources
       - name: Verify Open Core boundary and no-float guards
         run: bash scripts/check-open-core-boundary.sh
+      - name: Verify every crate-root public type asserts Send + Sync (M-TYPES-SEND)
+        run: bash scripts/check-types-send.sh
       - name: Lint GitHub Actions workflows (actionlint and workflow trigger guard)
         env:
           ACTIONLINT_VERSION: "1.7.12"

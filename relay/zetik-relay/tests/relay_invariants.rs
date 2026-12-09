@@ -29,6 +29,11 @@ fn relay_public_types_are_send_and_sync() {
     assert_send_sync::<RelayConfig>();
     assert_send_sync::<RelayTlsConfig>();
     assert_send_sync::<RelayError>();
+    assert_send_sync::<zetik_relay::HostRegistration>();
+    assert_send_sync::<zetik_relay::ManualRelayClock>();
+    assert_send_sync::<zetik_relay::PairedSessionTicket>();
+    assert_send_sync::<zetik_relay::RelayServerHandle>();
+    assert_send_sync::<zetik_relay::SystemRelayClock>();
 }
 
 #[test]

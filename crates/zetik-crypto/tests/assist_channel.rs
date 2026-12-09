@@ -19,6 +19,8 @@ fn assist_channel_types_are_send_and_sync() {
     assert_send_sync::<AssistCipherState>();
     assert_send_sync::<Ed25519TlsKey>();
     assert_send_sync::<Pkcs8DerKey>();
+    assert_send_sync::<zetik_crypto::AssistRole>();
+    assert_send_sync::<zetik_crypto::AssistSupportHandshake>();
 }
 
 #[test]
