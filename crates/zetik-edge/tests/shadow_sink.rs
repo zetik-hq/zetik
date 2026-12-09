@@ -55,7 +55,7 @@ fn migration_v13_creates_shadow_campaign_sink_and_capture_tables() {
     let clock = Arc::new(ManualClock::new(T0_MS));
     let store = open_store(&dir, &clock);
 
-    assert_eq!(store.schema_version().expect("schema version"), 13);
+    assert_eq!(store.schema_version().expect("schema version"), 14);
     let tables = store.list_tables().expect("list tables");
     for table in SHADOW_TABLES {
         assert!(
@@ -157,7 +157,10 @@ fn same_stream_received_twice_is_stored_once_with_two_capture_rows() {
         assert_eq!(row.sha256, STREAM_001_SHA256);
         assert_eq!(row.size_bytes, 33);
         assert_eq!(row.language, ShadowLanguage::Zpl);
-        assert_eq!(row.verdict, None, "nothing computes the verdict yet");
+        assert_eq!(
+            row.verdict, None,
+            "recording at the store seam runs no comparison"
+        );
     }
     assert_eq!(rows[0].captured_at, "2026-12-09T00:00:00.000Z");
     assert_eq!(rows[1].captured_at, "2026-12-09T00:00:01.500Z");

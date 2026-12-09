@@ -2,9 +2,13 @@
 //!
 //! A shadow campaign observes the label streams a legacy system sends, without
 //! printing them. A shadow sink is a TCP listener that receives those streams; each
-//! received stream becomes a capture.
+//! received stream becomes a capture. A watched folder is the second capture source.
+//! Each capture carries an equivalence verdict, and the raw streams of a campaign are
+//! purged a configurable delay after it closes.
 
 // Rust guideline compliant 2026-12-09
+
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -16,6 +20,12 @@ pub const DEFAULT_SHADOW_SIZE_CAP_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Default print resolution of a shadow sink, in dots per inch.
 pub const DEFAULT_SHADOW_SINK_DPI: u32 = 203;
+
+/// Default delay between the closing of a campaign and the purge of its raw streams: 30 days.
+pub const DEFAULT_SHADOW_PURGE_DELAY: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// Default interval between two watched folder scans and purge checks.
+pub const DEFAULT_SHADOW_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Lifecycle state of a shadow campaign.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -126,6 +136,46 @@ impl ShadowReplyMode {
     }
 }
 
+/// Equivalence verdict of one capture: reference raster against the Zetik rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ShadowVerdict {
+    /// Both renderings are complete and every layer passes its rule.
+    Equivalent,
+    /// Both renderings are complete and at least one layer fails its rule.
+    NotEquivalent,
+    /// Part of the stream was not understood; it can never be equivalent.
+    Incomplete,
+}
+
+impl ShadowVerdict {
+    /// Returns the canonical database and API string representation.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Equivalent => "EQUIVALENT",
+            Self::NotEquivalent => "NOT_EQUIVALENT",
+            Self::Incomplete => "INCOMPLETE",
+        }
+    }
+
+    /// Parses a canonical verdict string from SQLite.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] when the verdict string is unknown.
+    pub fn parse(raw: &str) -> Result<Self, EdgeError> {
+        match raw {
+            "EQUIVALENT" => Ok(Self::Equivalent),
+            "NOT_EQUIVALENT" => Ok(Self::NotEquivalent),
+            "INCOMPLETE" => Ok(Self::Incomplete),
+            other => Err(EdgeError::Storage(format!(
+                "unknown shadow verdict `{other}`"
+            ))),
+        }
+    }
+}
+
 /// Input for opening a shadow campaign.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct CreateShadowCampaignInput {
@@ -136,6 +186,14 @@ pub struct CreateShadowCampaignInput {
     /// Size cap in received bytes; [`DEFAULT_SHADOW_SIZE_CAP_BYTES`] when `None`.
     #[serde(default)]
     pub size_cap_bytes: Option<u64>,
+}
+
+/// Input for setting or clearing the watched folder of a shadow campaign.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SetShadowWatchedFolderInput {
+    /// Absolute path of the folder to watch; `None` stops watching.
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 /// Persisted shadow campaign.
@@ -159,6 +217,36 @@ pub struct ShadowCampaignRecord {
     pub closed_at: Option<String>,
     /// UTC RFC 3339 timestamp at which the size cap stopped capture.
     pub capture_stopped_at: Option<String>,
+    /// Absolute path of the folder whose dropped files become captures.
+    pub watched_folder: Option<String>,
+    /// UTC RFC 3339 timestamp at which the raw streams were purged.
+    pub raw_purged_at: Option<String>,
+}
+
+/// Counts of one comparison run over the stored captures of a campaign.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShadowComparisonSummary {
+    /// Campaign whose captures were compared.
+    pub campaign_id: String,
+    /// Number of captures whose verdict was written.
+    pub compared: u64,
+    /// Captures found equivalent.
+    pub equivalent: u64,
+    /// Captures found not equivalent.
+    pub not_equivalent: u64,
+    /// Captures that could not be compared in full.
+    pub incomplete: u64,
+}
+
+/// Result of purging the raw streams of one closed campaign.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShadowPurgeReport {
+    /// Campaign whose raw streams were purged.
+    pub campaign_id: String,
+    /// UTC RFC 3339 timestamp of the purge.
+    pub purged_at: String,
+    /// Number of stream files deleted; a stream another campaign still holds is kept.
+    pub deleted_streams: u64,
 }
 
 /// Input for declaring a shadow sink on an open campaign.
@@ -234,7 +322,8 @@ pub struct ShadowCaptureRecord {
     /// Bytes written back to the sender for this stream; empty when none.
     #[serde(rename = "reply_hex", serialize_with = "serialize_hex")]
     pub reply: Vec<u8>,
-    /// Equivalence verdict; `None` until a comparison fills it.
+    /// Equivalence verdict, one of the [`ShadowVerdict`] strings; `None` only for a
+    /// capture recorded without a comparison.
     pub verdict: Option<String>,
 }
 

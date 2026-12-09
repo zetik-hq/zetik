@@ -1,0 +1,437 @@
+//! Watched folder capture, capture comparison, and raw stream purge of shadow campaigns.
+//!
+//! A watched folder is the second capture source of a campaign, next to its TCP
+//! sinks. Every capture is compared when it is recorded: the legacy stream is
+//! interpreted into a reference raster and checked against the Zetik rendering of
+//! its import. The comparison can be run again on the stored streams while the
+//! campaign is open. Once a campaign has been closed for the configured delay, its
+//! raw streams are deleted and only metadata and verdicts remain.
+
+// Rust guideline compliant 2026-12-09
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+use tokio::time::MissedTickBehavior;
+use tracing::{Level, event};
+use zetik_crypto::compute_sha256;
+use zetik_ir::DocumentId;
+use zetik_migrate::{Equivalence, ImportOptions, import, parse_zpl};
+use zetik_render::ThermalHeadProfile;
+
+use crate::entitlement::EdgeCapability;
+use crate::error::EdgeError;
+use crate::server::EdgeServer;
+use crate::shadow::{
+    DEFAULT_SHADOW_SINK_DPI, NewShadowCapture, ShadowCampaignRecord, ShadowCampaignStatus,
+    ShadowCaptureOutcome, ShadowComparisonSummary, ShadowLanguage, ShadowPurgeReport,
+    ShadowVerdict,
+};
+
+/// ZPL host status probe a sender appends to a label; it prints nothing.
+const HOST_STATUS_QUERY: &[u8] = b"~HS";
+
+/// ZPL start-of-label command, used to tell ZPL from TSPL in a dropped file.
+const ZPL_LABEL_START: &[u8] = b"^XA";
+
+/// Shortest interval the maintenance task accepts between two passes.
+const MIN_MAINTENANCE_INTERVAL: Duration = Duration::from_millis(10);
+
+/// What a scan saw of one dropped file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SeenFile {
+    len: u64,
+    modified: Option<SystemTime>,
+    /// True once this exact file content became a capture but could not be removed.
+    captured: bool,
+}
+
+/// Dropped files seen by the previous scan, keyed by path.
+pub(crate) type SeenFiles = BTreeMap<PathBuf, SeenFile>;
+
+/// Compares one legacy stream against the Zetik rendering of its import.
+///
+/// A stream that cannot be interpreted in full is [`ShadowVerdict::Incomplete`],
+/// never equivalent.
+pub(crate) fn compare_shadow_stream(
+    language: ShadowLanguage,
+    dpi: u32,
+    stream: &[u8],
+) -> ShadowVerdict {
+    let profile = match dpi {
+        203 => ThermalHeadProfile::Dpi203,
+        300 => ThermalHeadProfile::Dpi300,
+        600 => ThermalHeadProfile::Dpi600,
+        _ => return ShadowVerdict::Incomplete,
+    };
+    match language {
+        ShadowLanguage::Zpl => {
+            let label = without_host_status_queries(stream);
+            let digest = compute_sha256(&label);
+            let mut id = [0_u8; 16];
+            id.copy_from_slice(&digest[..16]);
+            let options = ImportOptions::new(DocumentId::from_bytes(id)).with_profile(profile);
+            let Ok(imported) = import(&parse_zpl(&label), &options) else {
+                return ShadowVerdict::Incomplete;
+            };
+            match imported.report.verdict.as_ref().map(|v| v.outcome) {
+                Some(Equivalence::Equivalent) => ShadowVerdict::Equivalent,
+                Some(Equivalence::NotEquivalent) => ShadowVerdict::NotEquivalent,
+                Some(Equivalence::Incomplete) | None => ShadowVerdict::Incomplete,
+            }
+        }
+        // No TSPL interpreter is wired into shadow campaigns yet.
+        ShadowLanguage::Tspl => ShadowVerdict::Incomplete,
+    }
+}
+
+/// Returns `stream` without its `~HS` probes, in either letter case.
+fn without_host_status_queries(stream: &[u8]) -> Vec<u8> {
+    let mut label = Vec::with_capacity(stream.len());
+    let mut rest = stream;
+    while !rest.is_empty() {
+        if rest.len() >= HOST_STATUS_QUERY.len()
+            && rest[..HOST_STATUS_QUERY.len()].eq_ignore_ascii_case(HOST_STATUS_QUERY)
+        {
+            rest = &rest[HOST_STATUS_QUERY.len()..];
+        } else {
+            label.push(rest[0]);
+            rest = &rest[1..];
+        }
+    }
+    label
+}
+
+/// Names the printer language of a dropped file from its extension, then its content.
+fn dropped_file_language(path: &Path, stream: &[u8]) -> ShadowLanguage {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    match extension.as_deref() {
+        Some("zpl") => ShadowLanguage::Zpl,
+        Some("tspl") => ShadowLanguage::Tspl,
+        _ => {
+            let has_zpl_start = stream
+                .windows(ZPL_LABEL_START.len())
+                .any(|window| window.eq_ignore_ascii_case(ZPL_LABEL_START));
+            if has_zpl_start {
+                ShadowLanguage::Zpl
+            } else {
+                ShadowLanguage::Tspl
+            }
+        }
+    }
+}
+
+/// True for names a sender uses while it is still writing the file.
+fn is_transient_name(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return true;
+    };
+    let lower = name.to_ascii_lowercase();
+    name.starts_with('.') || lower.ends_with(".tmp") || lower.ends_with(".part")
+}
+
+impl EdgeServer {
+    /// Captures the files dropped in the watched folders of open campaigns.
+    ///
+    /// A file becomes a capture once two scans in a row see it with the same size
+    /// and modification time, so a file still being written is left alone. A
+    /// captured file is removed from the folder. Hidden files, `.tmp` and `.part`
+    /// files, empty files and directories are ignored. Returns the number of
+    /// captures stored. Does nothing when the license policy does not enable
+    /// shadow campaigns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] if the campaigns cannot be listed. A folder
+    /// or file that cannot be read is logged and skipped.
+    pub fn scan_shadow_watched_folders(&self) -> Result<u64, EdgeError> {
+        if !self.has_capability(EdgeCapability::ShadowCampaigns) {
+            return Ok(0);
+        }
+        let campaigns = self.store().list_shadow_watching_campaigns()?;
+        let mut seen = self
+            .shadow_seen_files()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut now_seen = SeenFiles::new();
+        let mut stored = 0_u64;
+        for campaign in &campaigns {
+            if campaign.capture_stopped_at.is_some() {
+                continue;
+            }
+            let Some(folder) = campaign.watched_folder.as_deref() else {
+                continue;
+            };
+            stored +=
+                self.scan_one_shadow_folder(campaign, Path::new(folder), &seen, &mut now_seen);
+        }
+        *seen = now_seen;
+        Ok(stored)
+    }
+
+    fn scan_one_shadow_folder(
+        &self,
+        campaign: &ShadowCampaignRecord,
+        folder: &Path,
+        seen: &SeenFiles,
+        now_seen: &mut SeenFiles,
+    ) -> u64 {
+        let mut files: Vec<PathBuf> = match fs::read_dir(folder) {
+            Ok(entries) => entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| !is_transient_name(path))
+                .collect(),
+            Err(err) => {
+                event!(
+                    Level::WARN,
+                    campaign_id = %campaign.id,
+                    error = %err,
+                    "shadow watched folder cannot be read"
+                );
+                return 0;
+            }
+        };
+        files.sort();
+
+        let mut stored = 0_u64;
+        for path in files {
+            let Ok(metadata) = fs::metadata(&path) else {
+                continue;
+            };
+            if !metadata.is_file() || metadata.len() == 0 {
+                continue;
+            }
+            let mut observed = SeenFile {
+                len: metadata.len(),
+                modified: metadata.modified().ok(),
+                captured: false,
+            };
+            let previous = seen.get(&path);
+            let unchanged =
+                previous.is_some_and(|p| p.len == observed.len && p.modified == observed.modified);
+            if unchanged && previous.is_some_and(|p| p.captured) {
+                observed.captured = true;
+                now_seen.insert(path, observed);
+                continue;
+            }
+            if !unchanged {
+                now_seen.insert(path, observed);
+                continue;
+            }
+            match self.capture_dropped_file(campaign, &path, observed.len) {
+                Ok(Some(true)) => stored += 1,
+                Ok(Some(false)) => {
+                    stored += 1;
+                    observed.captured = true;
+                    now_seen.insert(path, observed);
+                }
+                Ok(None) => {
+                    now_seen.insert(path, observed);
+                }
+                Err(err) => {
+                    event!(
+                        Level::WARN,
+                        campaign_id = %campaign.id,
+                        error = %err,
+                        "dropped file was not captured"
+                    );
+                    now_seen.insert(path, observed);
+                }
+            }
+        }
+        stored
+    }
+
+    /// Captures one stable dropped file.
+    ///
+    /// Returns `Some(true)` when the file was captured and removed, `Some(false)`
+    /// when it was captured but could not be removed, and `None` when it was not
+    /// captured.
+    fn capture_dropped_file(
+        &self,
+        campaign: &ShadowCampaignRecord,
+        path: &Path,
+        expected_len: u64,
+    ) -> Result<Option<bool>, EdgeError> {
+        let stream = match fs::read(path) {
+            Ok(stream) => stream,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        if stream.len() as u64 != expected_len {
+            // Still changing: the next scans decide.
+            return Ok(None);
+        }
+        let capture = NewShadowCapture {
+            campaign_id: campaign.id.clone(),
+            sink_id: None,
+            language: dropped_file_language(path, &stream),
+            stream,
+            reply: Vec::new(),
+        };
+        match self.ingest_shadow_capture(capture, DEFAULT_SHADOW_SINK_DPI)? {
+            ShadowCaptureOutcome::Stored(_) => match fs::remove_file(path) {
+                Ok(()) => Ok(Some(true)),
+                Err(err) => {
+                    event!(
+                        Level::WARN,
+                        campaign_id = %campaign.id,
+                        error = %err,
+                        "captured file could not be removed from the shadow watched folder"
+                    );
+                    Ok(Some(false))
+                }
+            },
+            ShadowCaptureOutcome::Stopped { .. } => Ok(None),
+        }
+    }
+
+    /// Runs the comparison again on the stored captures of an open campaign.
+    ///
+    /// Nothing is captured: each stored stream is read, compared, and its verdict
+    /// rewritten. A capture whose stream file is missing keeps its verdict and is
+    /// not counted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::NotFound`] if the campaign does not exist and
+    /// [`EdgeError::Conflict`] if it is closed: the verdicts of a closed campaign
+    /// are final.
+    pub fn rerun_shadow_comparison(
+        &self,
+        campaign_id: &str,
+    ) -> Result<ShadowComparisonSummary, EdgeError> {
+        let store = self.store();
+        let campaign = store.get_shadow_campaign(campaign_id)?;
+        if campaign.status != ShadowCampaignStatus::Open {
+            return Err(EdgeError::Conflict(format!(
+                "shadow campaign `{}` is closed; its verdicts are final",
+                campaign.id
+            )));
+        }
+        let sink_dpi: BTreeMap<String, u32> = store
+            .list_shadow_sinks(campaign_id)?
+            .into_iter()
+            .map(|sink| (sink.id, sink.dpi))
+            .collect();
+
+        let mut summary = ShadowComparisonSummary {
+            campaign_id: campaign.id,
+            compared: 0,
+            equivalent: 0,
+            not_equivalent: 0,
+            incomplete: 0,
+        };
+        let mut verdicts = Vec::new();
+        for capture in store.list_shadow_captures(campaign_id)? {
+            let stream = match store.read_shadow_capture_stream(&capture.sha256) {
+                Ok(stream) => stream,
+                Err(EdgeError::NotFound(_)) => continue,
+                Err(err) => return Err(err),
+            };
+            let dpi = capture
+                .sink_id
+                .as_ref()
+                .and_then(|sink_id| sink_dpi.get(sink_id).copied())
+                .unwrap_or(DEFAULT_SHADOW_SINK_DPI);
+            let verdict = compare_shadow_stream(capture.language, dpi, &stream);
+            summary.compared += 1;
+            match verdict {
+                ShadowVerdict::Equivalent => summary.equivalent += 1,
+                ShadowVerdict::NotEquivalent => summary.not_equivalent += 1,
+                ShadowVerdict::Incomplete => summary.incomplete += 1,
+            }
+            verdicts.push((capture.id, verdict));
+        }
+        store.update_shadow_capture_verdicts(campaign_id, verdicts)?;
+        Ok(summary)
+    }
+
+    /// Deletes the raw streams of campaigns closed for the configured purge delay.
+    ///
+    /// The delay is [`EdgeServerConfig::shadow_purge_delay`](crate::EdgeServerConfig).
+    /// Capture rows and verdicts are kept. The purge runs whatever the license
+    /// policy says, because it removes data the edge must not keep.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Io`] if a stream file cannot be deleted and
+    /// [`EdgeError::Storage`] if the write fails.
+    pub fn purge_shadow_raw_streams(&self) -> Result<Vec<ShadowPurgeReport>, EdgeError> {
+        let reports = self
+            .store()
+            .purge_shadow_raw_streams(self.shadow_purge_delay())?;
+        for report in &reports {
+            event!(
+                Level::INFO,
+                campaign_id = %report.campaign_id,
+                deleted_streams = report.deleted_streams,
+                "raw streams of a closed shadow campaign were purged"
+            );
+        }
+        Ok(reports)
+    }
+
+    /// Runs one watched folder scan and one purge check.
+    fn run_shadow_maintenance(&self) {
+        if let Err(err) = self.scan_shadow_watched_folders() {
+            event!(Level::WARN, error = %err, "shadow watched folder scan failed");
+        }
+        if let Err(err) = self.purge_shadow_raw_streams() {
+            event!(Level::WARN, error = %err, "shadow raw stream purge failed");
+        }
+    }
+}
+
+/// Handle to the task that scans watched folders and purges raw streams.
+#[derive(Debug)]
+pub(crate) struct ShadowMaintenanceHandle {
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    join_handle: JoinHandle<()>,
+}
+
+impl ShadowMaintenanceHandle {
+    /// Spawns the task; it runs one pass immediately, then one per `interval`.
+    pub(crate) fn spawn(server: EdgeServer, interval: Duration) -> Self {
+        let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
+        let join_handle = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval.max(MIN_MAINTENANCE_INTERVAL));
+            ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown_rx => break,
+                    _ = ticker.tick() => {
+                        let server = server.clone();
+                        let pass = tokio::task::spawn_blocking(move || {
+                            server.run_shadow_maintenance();
+                        });
+                        if let Err(err) = pass.await {
+                            event!(Level::WARN, error = %err, "shadow maintenance pass panicked");
+                        }
+                    }
+                }
+            }
+        });
+        Self {
+            shutdown_tx: Some(shutdown_tx),
+            join_handle,
+        }
+    }
+
+    /// Stops the task after its current pass.
+    pub(crate) async fn shutdown(mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        let _ = self.join_handle.await;
+    }
+}

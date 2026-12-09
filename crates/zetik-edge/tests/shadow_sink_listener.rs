@@ -359,7 +359,10 @@ async fn ready_status_sink_lets_the_spooler_complete_a_five_label_burst() {
         );
         assert_eq!(capture.sink_id.as_deref(), Some(sink_id.as_str()));
         assert_eq!(capture.captured_at, T0_RFC3339);
-        assert_eq!(capture.verdict, None);
+        assert!(
+            capture.verdict.is_some(),
+            "a sink capture is compared when it is recorded"
+        );
         assert_eq!(capture.reply.len(), READY_STATUS_LEN);
         let status = HostStatus::parse_zpl_hs(&String::from_utf8_lossy(&capture.reply))
             .expect("stored reply is a host status");

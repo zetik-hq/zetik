@@ -14,17 +14,17 @@ below answers `403` and the message names Enterprise.
 
 ## What is in this release
 
-The edge can open and close a campaign, run shadow sinks, and store captures.
-The following parts of Shadow Mode come in a later release. This guide
-describes the behavior they are specified to have where you need it to plan a
-campaign:
+The edge can open and close a campaign, run shadow sinks, watch a folder as a
+second capture source, compare each capture and store its verdict, re-run the
+comparison on stored captures, and purge the raw streams after the campaign
+closes.
 
-- the watched folder as a second capture source
-- the purge of raw captures after the campaign closes
-- re-running the comparison on stored captures
-- the PDF certificate of optical equivalence
+The PDF certificate of optical equivalence comes in a later release. This guide
+describes the behavior it is specified to have where you need it to plan a
+campaign.
 
-Until the comparison ships, the `verdict` of every capture is `null`.
+TSPL streams are captured, but this release does not compare them: their
+verdict is always `INCOMPLETE`.
 
 ## How a sink fits in the print flow
 
@@ -103,6 +103,34 @@ jobs as the production queue.
 Start with one low-volume line. Watch the mirror queue for the first hour: see
 [Third-party senders](#third-party-senders-not-measured).
 
+### 3b. Or drop files in a watched folder
+
+A campaign can also capture files. This suits a legacy system that prints to
+file, or a set of sample streams you already have.
+
+```bash
+curl -X PUT "$EDGE/api/v1/shadow/campaigns/$CAMPAIGN_ID/watched-folder" \
+  -H "Authorization: $ZETIK_AUTH" -H "Content-Type: application/json" \
+  -d '{"path": "/var/lib/zetik/legacy-drop"}'
+```
+
+- `path` must be absolute and readable and writable by the edge service
+  account. Send `{"path": null}` to stop watching.
+- Two open campaigns cannot watch the same folder (`409`).
+- The edge scans the folder once a minute. A file becomes a capture when two
+  scans in a row see it with the same size and modification time, so allow up
+  to two minutes.
+- A captured file is **deleted from the folder**. Drop copies, not originals.
+- The language is ZPL for `.zpl` files and TSPL for `.tspl` files. For any
+  other extension, such as `.prn`, a file that contains `^XA` is ZPL and
+  anything else is TSPL.
+- Files are compared at 203 dpi.
+- Hidden files, `.tmp` and `.part` files, empty files and subfolders are
+  ignored. Each file is one capture, whatever it contains.
+- A folder capture has `"sink_id": null` and an empty `reply_hex`.
+- Files count toward the [size cap](#size-cap). Once the cap is reached, or the
+  campaign is closed, files stay in the folder untouched.
+
 ### 4. Check what arrives
 
 ```bash
@@ -114,6 +142,31 @@ Each capture lists its `sha256`, `size_bytes`, `language`, `captured_at`, the
 `sink_id` that received it, and `reply_hex`: the exact bytes the sink wrote
 back for that stream, or an empty string when it wrote none. This is the record
 to show if someone asks what the edge sent on the wire.
+
+Each capture also carries its `verdict`, set when the capture is recorded:
+
+- `EQUIVALENT`: the legacy stream and the Zetik rendering of its import match
+  within the tolerances.
+- `NOT_EQUIVALENT`: both were rendered in full and at least one layer differs.
+- `INCOMPLETE`: part of the stream was not understood, so nothing is claimed.
+  An unknown command, a TSPL stream, or a sink declared at a density other than
+  203, 300 or 600 dpi gives this verdict.
+
+A capture that holds several labels gets one verdict for the whole stream. The
+`~HS` probes in a stream are ignored by the comparison.
+
+To compute the verdicts again on the stored streams, for example after an edge
+upgrade that understands more commands:
+
+```bash
+curl -X POST "$EDGE/api/v1/shadow/campaigns/$CAMPAIGN_ID/compare" \
+  -H "Authorization: $ZETIK_AUTH"
+```
+
+The response counts the captures `compared` and how many are `equivalent`,
+`not_equivalent` and `incomplete`. Nothing is captured again. The re-run only
+works while the campaign is open: on a closed campaign it answers `409` and the
+verdicts stay as they were.
 
 Other read routes:
 
@@ -254,8 +307,9 @@ The edge stores it without encryption:
   SHA-256 of its content: `<database directory>/shadow-captures/<sha256>`. The
   bytes are exactly what the sender sent. Encryption of captures at rest is out
   of scope for Shadow Mode.
-- **Capture metadata** is in the edge database: campaign, sink, timestamp,
-  SHA-256, size, language, the reply bytes, and the verdict.
+- **Capture metadata** is in the edge database: campaign, sink (none for a
+  file from the watched folder), timestamp, SHA-256, size, language, the reply
+  bytes, and the verdict.
 
 Anyone who can read the edge data directory can read every captured label.
 Restrict that directory to the edge service account, and remember that backups
@@ -278,9 +332,25 @@ enough captures.
 The purge removes the raw streams only. Metadata, verdicts and the certificate
 are kept so the homologation record survives.
 
-The purge is not in this release. An edge running this release keeps raw
-streams until an administrator deletes them. If you close a campaign before
-the purge ships, plan the deletion of `shadow-captures` yourself and record it.
+The delay is set for the whole edge when it starts:
+
+```bash
+zetik-edge --shadow-purge-delay-days 14
+```
+
+The edge checks once a minute. A campaign is purged at the first check after
+its `closed_at` plus the delay, and the campaign then shows the time in
+`raw_purged_at`. The purge only runs while the edge is running: an edge that is
+stopped deletes nothing until it starts again. It runs on every edition, so a
+license downgrade does not leave raw streams behind.
+
+A stream that another campaign also captured stays on disk until every
+campaign that holds it has been purged.
+
+Close a campaign only when you no longer need to re-run the comparison: a
+closed campaign cannot be compared again, and after the purge its streams are
+gone. Files still sitting in a watched folder are yours: the purge does not
+touch them.
 
 ### The certificate sample outlives the purge
 

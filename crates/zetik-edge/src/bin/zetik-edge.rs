@@ -22,9 +22,9 @@ use zetik_crypto::{CompositeSigningKey, Ed25519TlsKey, SuiteId};
 use zetik_edge::{
     ADMIN_SESSION_COOKIE_NAME, CloudTunnelConfig, CloudTunnelTlsConfig,
     DEFAULT_ASSIST_SESSION_DURATION_MS, DEFAULT_CLOUD_TUNNEL_INITIAL_BACKOFF,
-    DEFAULT_CLOUD_TUNNEL_MAX_BACKOFF, DEFAULT_FALLBACK_SCAN_INTERVAL, DEFAULT_STABILITY_WINDOW,
-    EdgeAssistRuntimeConfig, EdgeServer, EdgeServerConfig, EdgeStore, EdgeStoreConfig,
-    LegacyImportRequest, RfidLockSecret, SystemClock, WatchedFolderConfig,
+    DEFAULT_CLOUD_TUNNEL_MAX_BACKOFF, DEFAULT_FALLBACK_SCAN_INTERVAL, DEFAULT_SHADOW_PURGE_DELAY,
+    DEFAULT_STABILITY_WINDOW, EdgeAssistRuntimeConfig, EdgeServer, EdgeServerConfig, EdgeStore,
+    EdgeStoreConfig, LegacyImportRequest, RfidLockSecret, SystemClock, WatchedFolderConfig,
     default_rfid_lock_key_path, import_legacy_file,
 };
 use zetik_migrate::Equivalence;
@@ -63,6 +63,7 @@ struct ServeOptions {
     rfid_lock_key_path: Option<PathBuf>,
     watched_folder_scan_ms: Option<u64>,
     watched_folder_stability_ms: Option<u64>,
+    shadow_purge_delay_days: Option<u64>,
     loopback_relay: bool,
     relay_url: Option<String>,
     relay_ca_der: Option<PathBuf>,
@@ -137,6 +138,7 @@ impl Default for ServeOptions {
             rfid_lock_key_path: None,
             watched_folder_scan_ms: None,
             watched_folder_stability_ms: None,
+            shadow_purge_delay_days: None,
             loopback_relay: false,
             relay_url: None,
             relay_ca_der: None,
@@ -362,6 +364,15 @@ fn parse_serve_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, 
                     .map_err(|err| format!("invalid --watched-folder-scan-ms '{raw}': {err}"))?;
                 opts.watched_folder_scan_ms = Some(ms.max(10));
             }
+            "--shadow-purge-delay-days" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --shadow-purge-delay-days".to_owned())?;
+                let days = raw
+                    .parse::<u64>()
+                    .map_err(|err| format!("invalid --shadow-purge-delay-days '{raw}': {err}"))?;
+                opts.shadow_purge_delay_days = Some(days);
+            }
             "--watched-folder-stability-ms" => {
                 let raw = iter
                     .next()
@@ -412,6 +423,7 @@ fn print_help() {
            --rfid-lock-key <PATH>              RFID tag access password key path (default: <db>.rfid-lock.key)\n\
            --watched-folder-scan-ms <MS>       Fallback watched folder scan interval in ms\n\
            --watched-folder-stability-ms <MS>  Minimum file stability window in ms\n\
+           --shadow-purge-delay-days <DAYS>    Days raw shadow captures are kept after a campaign closes (default: 30)\n\
            --loopback-relay                    Spawn an in-process loopback zetik-relay for zetik-assist\n\
            --relay-url <URL>                   External zetik-relay WSS/HTTPS URL (e.g. wss://relay.zetik.io:443)\n\
            --relay-ca-der <PATH>               Optional DER root CA certificate for --relay-url\n\
@@ -939,6 +951,11 @@ async fn run_serve(opts: ServeOptions) -> ExitCode {
         public_edge_url: opts.public_edge_url,
         cloud_tunnel: cloud_tunnel_cfg,
         rfid_lock_secret: Some(rfid_lock_secret),
+        shadow_purge_delay: opts
+            .shadow_purge_delay_days
+            .map_or(DEFAULT_SHADOW_PURGE_DELAY, |days| {
+                Duration::from_secs(days.saturating_mul(24 * 60 * 60))
+            }),
         ..EdgeServerConfig::default()
     };
 

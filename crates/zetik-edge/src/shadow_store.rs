@@ -9,6 +9,7 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension as _, Row, TransactionBehavior, params};
 use zetik_crypto::compute_sha256;
@@ -19,7 +20,8 @@ use crate::error::EdgeError;
 use crate::shadow::{
     CreateShadowCampaignInput, CreateShadowSinkInput, DEFAULT_SHADOW_SINK_DPI,
     DEFAULT_SHADOW_SIZE_CAP_BYTES, NewShadowCapture, ShadowCampaignRecord, ShadowCampaignStatus,
-    ShadowCaptureOutcome, ShadowCaptureRecord, ShadowLanguage, ShadowReplyMode, ShadowSinkRecord,
+    ShadowCaptureOutcome, ShadowCaptureRecord, ShadowLanguage, ShadowPurgeReport, ShadowReplyMode,
+    ShadowSinkRecord, ShadowVerdict,
 };
 use crate::store::EdgeStore;
 
@@ -28,7 +30,7 @@ const SHA256_HEX_LEN: usize = 64;
 
 const CAMPAIGN_COLUMNS: &str = "c.id, c.name, c.site_id, c.status, c.size_cap_bytes,
     (SELECT COALESCE(SUM(k.size_bytes), 0) FROM shadow_captures k WHERE k.campaign_id = c.id),
-    c.opened_at, c.closed_at, c.capture_stopped_at";
+    c.opened_at, c.closed_at, c.capture_stopped_at, c.watched_folder, c.raw_purged_at";
 
 const SINK_COLUMNS: &str = "id, campaign_id, name, tcp_port, dpi, language, reply_mode, created_at";
 
@@ -64,6 +66,8 @@ type CampaignRow = (
     String,
     Option<String>,
     Option<String>,
+    Option<String>,
+    Option<String>,
 );
 
 fn read_campaign_row(row: &Row<'_>) -> rusqlite::Result<CampaignRow> {
@@ -77,11 +81,25 @@ fn read_campaign_row(row: &Row<'_>) -> rusqlite::Result<CampaignRow> {
         row.get(6)?,
         row.get(7)?,
         row.get(8)?,
+        row.get(9)?,
+        row.get(10)?,
     ))
 }
 
 fn campaign_from_row(raw: CampaignRow) -> Result<ShadowCampaignRecord, EdgeError> {
-    let (id, name, site_id, status, cap, captured, opened_at, closed_at, capture_stopped_at) = raw;
+    let (
+        id,
+        name,
+        site_id,
+        status,
+        cap,
+        captured,
+        opened_at,
+        closed_at,
+        capture_stopped_at,
+        watched_folder,
+        raw_purged_at,
+    ) = raw;
     Ok(ShadowCampaignRecord {
         id,
         name,
@@ -92,7 +110,28 @@ fn campaign_from_row(raw: CampaignRow) -> Result<ShadowCampaignRecord, EdgeError
         opened_at,
         closed_at,
         capture_stopped_at,
+        watched_folder,
+        raw_purged_at,
     })
+}
+
+fn query_campaigns(
+    conn: &Connection,
+    sql: &str,
+    args: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<ShadowCampaignRecord>, EdgeError> {
+    let mut stmt = conn
+        .prepare(sql)
+        .map_err(|err| map_shadow_sqlite_err("prepare shadow campaigns", &err))?;
+    let rows = stmt
+        .query_map(args, read_campaign_row)
+        .map_err(|err| map_shadow_sqlite_err("query shadow campaigns", &err))?;
+    let mut campaigns = Vec::new();
+    for row in rows {
+        let raw = row.map_err(|err| map_shadow_sqlite_err("read shadow campaign", &err))?;
+        campaigns.push(campaign_from_row(raw)?);
+    }
+    Ok(campaigns)
 }
 
 fn load_campaign(conn: &Connection, campaign_id: &str) -> Result<ShadowCampaignRecord, EdgeError> {
@@ -239,6 +278,8 @@ impl EdgeStore {
                 opened_at,
                 closed_at: None,
                 capture_stopped_at: None,
+                watched_folder: None,
+                raw_purged_at: None,
             })
         })
     }
@@ -262,21 +303,99 @@ impl EdgeStore {
     /// Returns [`EdgeError::Storage`] if the read fails.
     pub fn list_shadow_campaigns(&self) -> Result<Vec<ShadowCampaignRecord>, EdgeError> {
         self.run_read(|conn| {
-            let mut stmt = conn
-                .prepare(&format!(
+            query_campaigns(
+                conn,
+                &format!(
                     "SELECT {CAMPAIGN_COLUMNS} FROM shadow_campaigns c
                      ORDER BY c.opened_at DESC, c.id"
-                ))
-                .map_err(|err| map_shadow_sqlite_err("prepare shadow campaigns", &err))?;
-            let rows = stmt
-                .query_map([], read_campaign_row)
-                .map_err(|err| map_shadow_sqlite_err("query shadow campaigns", &err))?;
-            let mut campaigns = Vec::new();
-            for row in rows {
-                let raw = row.map_err(|err| map_shadow_sqlite_err("read shadow campaign", &err))?;
-                campaigns.push(campaign_from_row(raw)?);
+                ),
+                &[],
+            )
+        })
+    }
+
+    /// Lists the open campaigns that watch a folder, oldest first.
+    pub(crate) fn list_shadow_watching_campaigns(
+        &self,
+    ) -> Result<Vec<ShadowCampaignRecord>, EdgeError> {
+        self.run_read(|conn| {
+            query_campaigns(
+                conn,
+                &format!(
+                    "SELECT {CAMPAIGN_COLUMNS} FROM shadow_campaigns c
+                     WHERE c.status = 'OPEN' AND c.watched_folder IS NOT NULL
+                     ORDER BY c.opened_at, c.id"
+                ),
+                &[],
+            )
+        })
+    }
+
+    /// Sets or clears the watched folder of an open campaign.
+    ///
+    /// Files dropped in the folder become captures of the campaign. Two open
+    /// campaigns cannot watch the same folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] if the path is not absolute,
+    /// [`EdgeError::NotFound`] if the campaign does not exist, and
+    /// [`EdgeError::Conflict`] if it is closed or another open campaign already
+    /// watches this folder.
+    pub fn set_shadow_watched_folder(
+        &self,
+        campaign_id: &str,
+        path: Option<&str>,
+    ) -> Result<ShadowCampaignRecord, EdgeError> {
+        let folder = path.map(str::trim).filter(|path| !path.is_empty());
+        if let Some(folder) = folder
+            && !Path::new(folder).is_absolute()
+        {
+            return Err(EdgeError::BadRequest(
+                "shadow watched folder must be an absolute path".to_owned(),
+            ));
+        }
+        let folder = folder.map(str::to_owned);
+        let id = campaign_id.to_owned();
+        self.run_write(move |conn, _head, _now_ms, _se, _si, _sk| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_shadow_sqlite_err("begin shadow watched folder tx", &err))?;
+            let campaign = load_campaign(&tx, &id)?;
+            if campaign.status != ShadowCampaignStatus::Open {
+                return Err(EdgeError::Conflict(format!(
+                    "shadow campaign `{}` is closed",
+                    campaign.id
+                )));
             }
-            Ok(campaigns)
+            if let Some(folder) = &folder {
+                let taken: bool = tx
+                    .query_row(
+                        "SELECT EXISTS (
+                             SELECT 1 FROM shadow_campaigns
+                             WHERE watched_folder = ?1 AND status = 'OPEN' AND id <> ?2
+                         )",
+                        params![folder, id],
+                        |row| row.get(0),
+                    )
+                    .map_err(|err| map_shadow_sqlite_err("check shadow watched folder", &err))?;
+                if taken {
+                    return Err(EdgeError::Conflict(format!(
+                        "folder `{folder}` is already watched by another open shadow campaign"
+                    )));
+                }
+            }
+            tx.execute(
+                "UPDATE shadow_campaigns SET watched_folder = ?1 WHERE id = ?2",
+                params![folder, id],
+            )
+            .map_err(|err| map_shadow_sqlite_err("set shadow watched folder", &err))?;
+            tx.commit()
+                .map_err(|err| map_shadow_sqlite_err("commit shadow watched folder", &err))?;
+            Ok(ShadowCampaignRecord {
+                watched_folder: folder,
+                ..campaign
+            })
         })
     }
 
@@ -457,6 +576,15 @@ impl EdgeStore {
         &self,
         capture: NewShadowCapture,
     ) -> Result<ShadowCaptureOutcome, EdgeError> {
+        self.record_shadow_capture_with_verdict(capture, None)
+    }
+
+    /// Records one received stream together with its equivalence verdict.
+    pub(crate) fn record_shadow_capture_with_verdict(
+        &self,
+        capture: NewShadowCapture,
+        verdict: Option<ShadowVerdict>,
+    ) -> Result<ShadowCaptureOutcome, EdgeError> {
         if capture.stream.is_empty() {
             return Err(EdgeError::BadRequest(
                 "shadow capture stream must not be empty".to_owned(),
@@ -506,8 +634,9 @@ impl EdgeStore {
             store_stream_file(&dir, &sha256, &id, &capture.stream)?;
             tx.execute(
                 "INSERT INTO shadow_captures
-                    (id, campaign_id, sink_id, captured_at, sha256, size_bytes, language, reply)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    (id, campaign_id, sink_id, captured_at, sha256, size_bytes, language, reply,
+                     verdict)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     id,
                     capture.campaign_id,
@@ -517,6 +646,7 @@ impl EdgeStore {
                     size,
                     capture.language.as_str(),
                     capture.reply,
+                    verdict.map(ShadowVerdict::as_str),
                 ],
             )
             .map_err(|err| map_shadow_sqlite_err("insert shadow capture", &err))?;
@@ -531,8 +661,120 @@ impl EdgeStore {
                 size_bytes,
                 language: capture.language,
                 reply: capture.reply,
-                verdict: None,
+                verdict: verdict.map(|verdict| verdict.as_str().to_owned()),
             }))
+        })
+    }
+
+    /// Writes new verdicts on stored captures of an open campaign.
+    ///
+    /// All verdicts are written in one transaction, so a refused update changes none.
+    pub(crate) fn update_shadow_capture_verdicts(
+        &self,
+        campaign_id: &str,
+        verdicts: Vec<(String, ShadowVerdict)>,
+    ) -> Result<(), EdgeError> {
+        let id = campaign_id.to_owned();
+        self.run_write(move |conn, _head, _now_ms, _se, _si, _sk| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_shadow_sqlite_err("begin shadow verdict tx", &err))?;
+            let campaign = load_campaign(&tx, &id)?;
+            if campaign.status != ShadowCampaignStatus::Open {
+                return Err(EdgeError::Conflict(format!(
+                    "shadow campaign `{}` is closed; its verdicts are final",
+                    campaign.id
+                )));
+            }
+            for (capture_id, verdict) in &verdicts {
+                tx.execute(
+                    "UPDATE shadow_captures SET verdict = ?1 WHERE id = ?2 AND campaign_id = ?3",
+                    params![verdict.as_str(), capture_id, id],
+                )
+                .map_err(|err| map_shadow_sqlite_err("update shadow verdict", &err))?;
+            }
+            tx.commit()
+                .map_err(|err| map_shadow_sqlite_err("commit shadow verdicts", &err))
+        })
+    }
+
+    /// Deletes the raw streams of every campaign closed for at least `delay`.
+    ///
+    /// Capture rows, verdicts and the campaign itself are kept; only the stream
+    /// files go. A stream that a campaign not yet purged also holds is kept until
+    /// that campaign is purged. Each campaign is purged once.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Io`] if a stream file cannot be deleted and
+    /// [`EdgeError::Storage`] if the write fails.
+    pub fn purge_shadow_raw_streams(
+        &self,
+        delay: Duration,
+    ) -> Result<Vec<ShadowPurgeReport>, EdgeError> {
+        let delay_ms = i64::try_from(delay.as_millis()).unwrap_or(i64::MAX);
+        let dir = self.shadow_capture_dir().to_path_buf();
+        self.run_write(move |conn, _head, now_ms, _se, _si, _sk| {
+            let now = format_unix_ms_rfc3339(now_ms);
+            // RFC 3339 timestamps of this store have a fixed width, so they sort as text.
+            let cutoff = format_unix_ms_rfc3339(now_ms.saturating_sub(delay_ms));
+            let due: Vec<String> = {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id FROM shadow_campaigns
+                         WHERE status = 'CLOSED' AND raw_purged_at IS NULL AND closed_at <= ?1
+                         ORDER BY closed_at, id",
+                    )
+                    .map_err(|err| map_shadow_sqlite_err("prepare shadow purge", &err))?;
+                let rows = stmt
+                    .query_map(params![cutoff], |row| row.get(0))
+                    .map_err(|err| map_shadow_sqlite_err("query shadow purge", &err))?;
+                rows.collect::<rusqlite::Result<_>>()
+                    .map_err(|err| map_shadow_sqlite_err("read shadow purge", &err))?
+            };
+
+            let mut reports = Vec::with_capacity(due.len());
+            for campaign_id in due {
+                let orphaned: Vec<String> = {
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT DISTINCT k.sha256 FROM shadow_captures k
+                             WHERE k.campaign_id = ?1 AND NOT EXISTS (
+                                 SELECT 1 FROM shadow_captures o
+                                 JOIN shadow_campaigns c ON c.id = o.campaign_id
+                                 WHERE o.sha256 = k.sha256 AND o.campaign_id <> ?1
+                                   AND c.raw_purged_at IS NULL
+                             )",
+                        )
+                        .map_err(|err| map_shadow_sqlite_err("prepare shadow purge", &err))?;
+                    let rows = stmt
+                        .query_map(params![campaign_id], |row| row.get(0))
+                        .map_err(|err| map_shadow_sqlite_err("query shadow purge", &err))?;
+                    rows.collect::<rusqlite::Result<_>>()
+                        .map_err(|err| map_shadow_sqlite_err("read shadow purge", &err))?
+                };
+                let mut deleted_streams = 0_u64;
+                for sha256 in orphaned {
+                    validate_sha256_hex(&sha256)?;
+                    match fs::remove_file(dir.join(&sha256)) {
+                        Ok(()) => deleted_streams += 1,
+                        Err(err) if err.kind() == ErrorKind::NotFound => {}
+                        Err(err) => return Err(err.into()),
+                    }
+                }
+                // Marked after the files are gone: a failed deletion is retried.
+                conn.execute(
+                    "UPDATE shadow_campaigns SET raw_purged_at = ?1 WHERE id = ?2",
+                    params![now, campaign_id],
+                )
+                .map_err(|err| map_shadow_sqlite_err("mark shadow purge", &err))?;
+                reports.push(ShadowPurgeReport {
+                    campaign_id,
+                    purged_at: now.clone(),
+                    deleted_streams,
+                });
+            }
+            Ok(reports)
         })
     }
 

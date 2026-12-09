@@ -7,7 +7,7 @@
 
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use tracing::{Level, event};
 
@@ -16,8 +16,8 @@ use crate::entitlement::EdgeCapability;
 use crate::error::EdgeError;
 use crate::server::{ApiResult, EdgeServer};
 use crate::shadow::{
-    CreateShadowCampaignInput, CreateShadowSinkInput, ShadowCampaignRecord, ShadowCaptureRecord,
-    ShadowSinkRecord,
+    CreateShadowCampaignInput, CreateShadowSinkInput, SetShadowWatchedFolderInput,
+    ShadowCampaignRecord, ShadowCaptureRecord, ShadowComparisonSummary, ShadowSinkRecord,
 };
 
 /// Attaches the shadow campaign, sink, and capture routes.
@@ -42,6 +42,14 @@ pub(crate) fn with_shadow_routes(router: Router<EdgeServer>) -> Router<EdgeServe
         .route(
             "/api/v1/shadow/campaigns/{campaign_id}/captures",
             get(list_captures_handler),
+        )
+        .route(
+            "/api/v1/shadow/campaigns/{campaign_id}/watched-folder",
+            put(set_watched_folder_handler),
+        )
+        .route(
+            "/api/v1/shadow/campaigns/{campaign_id}/compare",
+            post(rerun_comparison_handler),
         )
 }
 
@@ -161,4 +169,30 @@ async fn list_captures_handler(
 ) -> ApiResult<Json<Vec<ShadowCaptureRecord>>> {
     server.authorize_shadow_request(&headers)?;
     Ok(Json(server.store().list_shadow_captures(&campaign_id)?))
+}
+
+async fn set_watched_folder_handler(
+    State(server): State<EdgeServer>,
+    Path(campaign_id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<SetShadowWatchedFolderInput>,
+) -> ApiResult<Json<ShadowCampaignRecord>> {
+    server.authorize_shadow_request(&headers)?;
+    Ok(Json(server.store().set_shadow_watched_folder(
+        &campaign_id,
+        input.path.as_deref(),
+    )?))
+}
+
+async fn rerun_comparison_handler(
+    State(server): State<EdgeServer>,
+    Path(campaign_id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<Json<ShadowComparisonSummary>> {
+    server.authorize_shadow_request(&headers)?;
+    // Rendering every stored stream is CPU work; keep it off the async workers.
+    let summary = tokio::task::spawn_blocking(move || server.rerun_shadow_comparison(&campaign_id))
+        .await
+        .map_err(|err| EdgeError::Storage(format!("shadow comparison task failed: {err}")))??;
+    Ok(Json(summary))
 }

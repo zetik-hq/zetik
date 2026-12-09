@@ -25,6 +25,7 @@ use crate::error::EdgeError;
 use crate::events::EdgeEvent;
 use crate::server::EdgeServer;
 use crate::shadow::{NewShadowCapture, ShadowCaptureOutcome, ShadowReplyMode, ShadowSinkRecord};
+use crate::shadow_campaign::compare_shadow_stream;
 
 /// ZPL host status query a sender uses as its synchronous barrier.
 const HOST_STATUS_QUERY: &[u8] = b"~HS";
@@ -127,12 +128,17 @@ impl EdgeServer {
     /// Records one shadow stream and raises the alert when it first reaches the cap.
     ///
     /// Every source of shadow streams goes through this method so the size cap
-    /// alert is raised exactly once per campaign.
+    /// alert is raised exactly once per campaign. The stream is compared at `dpi`
+    /// and its verdict stored in the capture row.
     pub(crate) fn ingest_shadow_capture(
         &self,
         capture: NewShadowCapture,
+        dpi: u32,
     ) -> Result<ShadowCaptureOutcome, EdgeError> {
-        let outcome = self.store().record_shadow_capture(capture)?;
+        let verdict = compare_shadow_stream(capture.language, dpi, &capture.stream);
+        let outcome = self
+            .store()
+            .record_shadow_capture_with_verdict(capture, Some(verdict))?;
         if let ShadowCaptureOutcome::Stopped {
             campaign,
             newly_stopped: true,
@@ -251,7 +257,7 @@ fn record(server: &EdgeServer, sink: &ShadowSinkRecord, stream: Vec<u8>, reply: 
         stream,
         reply,
     };
-    if let Err(err) = server.ingest_shadow_capture(capture) {
+    if let Err(err) = server.ingest_shadow_capture(capture, sink.dpi) {
         event!(Level::WARN, sink_id = %sink.id, error = %err, "shadow capture was not recorded");
     }
 }
