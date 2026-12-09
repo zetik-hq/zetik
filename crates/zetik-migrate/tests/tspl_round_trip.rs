@@ -318,7 +318,7 @@ fn bitmap_round_trips_dot_exact_as_an_embedded_image() {
         import.report.embedded_images[0].bounds,
         DotRect::new(20, 4, 8, 2)
     );
-    assert!(import.report.raster_fallbacks.is_empty());
+    assert_eq!(import.report.raster_fallbacks.len(), 0);
 }
 
 #[test]
@@ -346,7 +346,7 @@ fn bitmap_in_overwrite_mode_over_another_element_is_reported_not_drawn() {
     );
     assert!(reference.incomplete && import.report.incomplete);
     assert_eq!(reference.raster.black_dot_count(), 16);
-    assert!(import.report.embedded_images.is_empty());
+    assert_eq!(import.report.embedded_images.len(), 0);
     let skipped = &import.report.skipped_commands[0];
     assert_eq!(
         (skipped.name.as_str(), skipped.line, skipped.reason),
@@ -392,8 +392,8 @@ fn element_without_a_native_equivalent_falls_back_to_a_raster_under_its_tspl_nam
     );
 
     assert!(!import.report.incomplete);
-    assert!(import.report.skipped_commands.is_empty());
-    assert!(import.report.native_elements.is_empty());
+    assert_eq!(import.report.skipped_commands.len(), 0);
+    assert_eq!(import.report.native_elements.len(), 0);
     let fallbacks = &import.report.raster_fallbacks;
     assert_eq!(fallbacks.len(), 1);
     assert_eq!(fallbacks[0].command, "BAR");

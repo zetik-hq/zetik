@@ -167,7 +167,7 @@ fn raster_fallback_of_a_shape_is_a_layer_judged_by_dots() {
     // The box runs past the right edge of the label, which no native layer expresses.
     let report = run("^XA^PW40^LL30^FO35,4^GB10,6,3^FS^XZ").report;
     assert_eq!(report.raster_fallbacks.len(), 1);
-    assert!(report.native_elements.is_empty());
+    assert_eq!(report.native_elements.len(), 0);
     let verdict = report.verdict.expect("verdict");
     assert_eq!(verdict.outcome, Equivalence::Equivalent, "{verdict:#?}");
     assert_eq!(verdict.layers.len(), 1);

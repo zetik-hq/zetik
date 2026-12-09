@@ -2,8 +2,6 @@
 
 // Rust guideline compliant 2026-10-09
 
-#![expect(clippy::expect_used, reason = "integration test assertions")]
-
 use zetik_ir::DocumentId;
 use zetik_migrate::{
     ImportOptions, LegacyLanguage, SupportLevel, decompile, detect_language, parse_legacy,
@@ -73,7 +71,7 @@ fn bitmap_with_a_truncated_payload_ends_the_stream() {
     )
     .expect("stream decompiles");
     assert!(import.report.incomplete);
-    assert!(import.report.embedded_images.is_empty());
+    assert_eq!(import.report.embedded_images.len(), 0);
     assert_eq!(import.report.skipped_commands[0].name, "BITMAP");
 }
 
