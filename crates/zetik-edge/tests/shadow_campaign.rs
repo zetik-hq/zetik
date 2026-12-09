@@ -926,13 +926,18 @@ async fn running_edge_scans_the_watched_folder_and_purges_on_its_own() {
     let gone = rig.store.read_shadow_capture_stream(BOX_LABEL_SHA256);
     assert!(matches!(gone, Err(EdgeError::NotFound(_))), "{gone:?}");
 
-    // A stopped edge scans nothing.
+    // `shutdown` returns once the maintenance task has ended, so nothing scans behind
+    // the test anymore. A file is captured on the second scan that finds it unchanged:
+    // had a background scan seen the file dropped afterward, the first explicit scan
+    // would capture it.
     handle.shutdown().await;
     let later = rig.open_campaign_watching(&folder);
     fs::write(folder.join("after-stop.zpl"), BOX_LABEL).expect("drop file");
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(rig.server.scan_shadow_watched_folders().expect("scan"), 0);
     assert_eq!(rig.captures(&later.id).len(), 0);
-    assert!(folder.join("after-stop.zpl").exists());
+    assert_eq!(rig.server.scan_shadow_watched_folders().expect("scan"), 1);
+    assert_eq!(rig.captures(&later.id).len(), 1);
+    assert!(!folder.join("after-stop.zpl").exists());
 }
 
 #[tokio::test]
