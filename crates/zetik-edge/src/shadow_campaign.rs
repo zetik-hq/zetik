@@ -21,7 +21,7 @@ use tokio::time::MissedTickBehavior;
 use tracing::{Level, event};
 use zetik_crypto::compute_sha256;
 use zetik_ir::DocumentId;
-use zetik_migrate::{Equivalence, ImportOptions, import, parse_tspl, parse_zpl};
+use zetik_migrate::{Equivalence, ImportOptions, LegacyStream, import, parse_tspl, parse_zpl};
 use zetik_render::ThermalHeadProfile;
 
 use crate::entitlement::EdgeCapability;
@@ -63,22 +63,11 @@ pub(crate) fn compare_shadow_stream(
     dpi: u32,
     stream: &[u8],
 ) -> ShadowVerdict {
-    let profile = match dpi {
-        203 => ThermalHeadProfile::Dpi203,
-        300 => ThermalHeadProfile::Dpi300,
-        600 => ThermalHeadProfile::Dpi600,
-        _ => return ShadowVerdict::Incomplete,
+    let Some(profile) = shadow_head_profile(dpi) else {
+        return ShadowVerdict::Incomplete;
     };
-    let parsed = match language {
-        ShadowLanguage::Zpl => parse_zpl(&without_host_status_queries(stream)),
-        ShadowLanguage::Tspl => parse_tspl(stream),
-    };
-    // The document identifier is derived from the stream so a re-run is repeatable.
-    let digest = compute_sha256(stream);
-    let mut id = [0_u8; 16];
-    id.copy_from_slice(&digest[..16]);
-    let options = ImportOptions::new(DocumentId::from_bytes(id)).with_profile(profile);
-    let Ok(imported) = import(&parsed, &options) else {
+    let parsed = parse_shadow_stream(language, stream);
+    let Ok(imported) = import(&parsed, &shadow_import_options(stream, profile)) else {
         return ShadowVerdict::Incomplete;
     };
     match imported.report.verdict.as_ref().map(|v| v.outcome) {
@@ -86,6 +75,34 @@ pub(crate) fn compare_shadow_stream(
         Some(Equivalence::NotEquivalent) => ShadowVerdict::NotEquivalent,
         Some(Equivalence::Incomplete) | None => ShadowVerdict::Incomplete,
     }
+}
+
+/// Returns the thermal head profile of a print density the comparison supports.
+pub(crate) fn shadow_head_profile(dpi: u32) -> Option<ThermalHeadProfile> {
+    match dpi {
+        203 => Some(ThermalHeadProfile::Dpi203),
+        300 => Some(ThermalHeadProfile::Dpi300),
+        600 => Some(ThermalHeadProfile::Dpi600),
+        _ => None,
+    }
+}
+
+/// Parses a captured stream the way the comparison reads it.
+pub(crate) fn parse_shadow_stream(language: ShadowLanguage, stream: &[u8]) -> LegacyStream {
+    match language {
+        ShadowLanguage::Zpl => parse_zpl(&without_host_status_queries(stream)),
+        ShadowLanguage::Tspl => parse_tspl(stream),
+    }
+}
+
+/// Returns the import options of a captured stream.
+///
+/// The document identifier is derived from the stream so a re-run is repeatable.
+pub(crate) fn shadow_import_options(stream: &[u8], profile: ThermalHeadProfile) -> ImportOptions {
+    let digest = compute_sha256(stream);
+    let mut id = [0_u8; 16];
+    id.copy_from_slice(&digest[..16]);
+    ImportOptions::new(DocumentId::from_bytes(id)).with_profile(profile)
 }
 
 /// Returns `stream` without its `~HS` probes, in either letter case.

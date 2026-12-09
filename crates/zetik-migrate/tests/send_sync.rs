@@ -3,12 +3,14 @@
 // Rust guideline compliant 2026-10-09
 
 use zetik_migrate::{
-    BarcodeDetail, BatchImport, DrawnElement, ElementKind, EmbeddedImage, Equivalence,
-    EquivalenceVerdict, FieldReport, FieldRole, GroupField, GroupImport, GroupReport, Import,
-    ImportOptions, ImportReport, ImportedVariable, IrRender, LabelSide, LayerResult, LayerRule,
-    LegacyCommand, LegacyCounter, LegacyLanguage, LegacyStream, MigrateError, NativeElement,
-    RasterFallback, ReferenceRender, SkipReason, SkippedCommand, StreamFailure, StreamReport,
-    StructureGroup, SupportEntry, SupportLevel, Tolerances, VariableKind,
+    BarcodeDetail, BatchImport, Certificate, CertificateAnnexEntry, CertificateCapture,
+    CertificateOutcome, CertificateScope, CertificateSink, CertificateStructure, CertificateTotals,
+    DrawnElement, ElementKind, EmbeddedImage, Equivalence, EquivalenceVerdict, FieldReport,
+    FieldRole, GroupField, GroupImport, GroupReport, Import, ImportOptions, ImportReport,
+    ImportedVariable, IrRender, LabelSide, LayerResult, LayerRule, LegacyCommand, LegacyCounter,
+    LegacyLanguage, LegacyStream, MigrateError, NativeElement, RasterFallback, ReferenceRender,
+    SkipReason, SkippedCommand, StreamFailure, StreamReport, StructureGroup, SupportEntry,
+    SupportLevel, Tolerances, VariableKind,
 };
 
 const fn assert_send_sync<T: Send + Sync>() {}
@@ -17,6 +19,14 @@ const fn assert_send_sync<T: Send + Sync>() {}
 fn public_types_are_send_and_sync() {
     assert_send_sync::<BarcodeDetail>();
     assert_send_sync::<BatchImport>();
+    assert_send_sync::<Certificate>();
+    assert_send_sync::<CertificateAnnexEntry>();
+    assert_send_sync::<CertificateCapture>();
+    assert_send_sync::<CertificateOutcome>();
+    assert_send_sync::<CertificateScope>();
+    assert_send_sync::<CertificateSink>();
+    assert_send_sync::<CertificateStructure>();
+    assert_send_sync::<CertificateTotals>();
     assert_send_sync::<FieldReport>();
     assert_send_sync::<FieldRole>();
     assert_send_sync::<GroupField>();

@@ -31,6 +31,8 @@ pub mod scale;
 pub mod server;
 pub mod shadow;
 mod shadow_campaign;
+mod shadow_certificate;
+mod shadow_certificate_pdf;
 mod shadow_routes;
 mod shadow_sink;
 mod shadow_store;
@@ -162,6 +164,8 @@ pub use shadow::{
     ShadowCaptureOutcome, ShadowCaptureRecord, ShadowComparisonSummary, ShadowLanguage,
     ShadowPurgeReport, ShadowReplyMode, ShadowSinkRecord, ShadowVerdict,
 };
+#[doc(inline)]
+pub use shadow_certificate::ShadowSampleImage;
 #[doc(inline)]
 pub use sscc::{
     DEFAULT_SSCC_COMPANY_PREFIX, DEFAULT_SSCC_LEASE_BLOCK_SIZE, DEFAULT_SSCC_POOL_ID,

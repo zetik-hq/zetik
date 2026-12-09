@@ -31,6 +31,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod certificate;
 mod comparator;
 mod decompiler;
 mod error;
@@ -42,6 +43,12 @@ mod language;
 mod parser;
 mod tspl;
 
+#[doc(inline)]
+pub use certificate::{
+    ATTESTATION, Certificate, CertificateAnnexEntry, CertificateCapture, CertificateOutcome,
+    CertificateScope, CertificateSink, CertificateStructure, CertificateTotals, ENGINE_VERSION,
+    TEXT_RULE, build_certificate,
+};
 #[doc(inline)]
 pub use comparator::{
     Equivalence, EquivalenceVerdict, LabelSide, LayerResult, LayerRule, Tolerances, compare,

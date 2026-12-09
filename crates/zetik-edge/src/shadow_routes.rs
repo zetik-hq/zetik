@@ -6,10 +6,13 @@
 // Rust guideline compliant 2026-12-09
 
 use axum::extract::{Path, State};
-use axum::http::HeaderMap;
+use axum::http::header::CONTENT_TYPE;
+use axum::http::{HeaderMap, HeaderValue};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use tracing::{Level, event};
+use zetik_migrate::Certificate;
 
 use crate::auth::ApiKeyScope;
 use crate::entitlement::EdgeCapability;
@@ -19,6 +22,7 @@ use crate::shadow::{
     CreateShadowCampaignInput, CreateShadowSinkInput, SetShadowWatchedFolderInput,
     ShadowCampaignRecord, ShadowCaptureRecord, ShadowComparisonSummary, ShadowSinkRecord,
 };
+use crate::shadow_certificate::ShadowSampleImage;
 
 /// Attaches the shadow campaign, sink, and capture routes.
 pub(crate) fn with_shadow_routes(router: Router<EdgeServer>) -> Router<EdgeServer> {
@@ -50,6 +54,18 @@ pub(crate) fn with_shadow_routes(router: Router<EdgeServer>) -> Router<EdgeServe
         .route(
             "/api/v1/shadow/campaigns/{campaign_id}/compare",
             post(rerun_comparison_handler),
+        )
+        .route(
+            "/api/v1/shadow/campaigns/{campaign_id}/certificate",
+            post(issue_certificate_handler).get(get_certificate_handler),
+        )
+        .route(
+            "/api/v1/shadow/campaigns/{campaign_id}/certificate.pdf",
+            get(get_certificate_pdf_handler),
+        )
+        .route(
+            "/api/v1/shadow/campaigns/{campaign_id}/certificate/samples/{structure}/{image}",
+            get(get_certificate_sample_handler),
         )
 }
 
@@ -195,4 +211,54 @@ async fn rerun_comparison_handler(
         .await
         .map_err(|err| EdgeError::Storage(format!("shadow comparison task failed: {err}")))??;
     Ok(Json(summary))
+}
+
+async fn issue_certificate_handler(
+    State(server): State<EdgeServer>,
+    Path(campaign_id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Certificate>> {
+    server.authorize_shadow_request(&headers)?;
+    // Rendering the sample rasters and the PDF is CPU work.
+    let certificate =
+        tokio::task::spawn_blocking(move || server.issue_shadow_certificate(&campaign_id))
+            .await
+            .map_err(|err| {
+                EdgeError::Storage(format!("shadow certificate task failed: {err}"))
+            })??;
+    Ok(Json(certificate))
+}
+
+async fn get_certificate_handler(
+    State(server): State<EdgeServer>,
+    Path(campaign_id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Certificate>> {
+    server.authorize_shadow_request(&headers)?;
+    Ok(Json(server.shadow_certificate(&campaign_id)?))
+}
+
+async fn get_certificate_pdf_handler(
+    State(server): State<EdgeServer>,
+    Path(campaign_id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    server.authorize_shadow_request(&headers)?;
+    let pdf = server.shadow_certificate_pdf(&campaign_id)?;
+    Ok((
+        [(CONTENT_TYPE, HeaderValue::from_static("application/pdf"))],
+        pdf,
+    )
+        .into_response())
+}
+
+async fn get_certificate_sample_handler(
+    State(server): State<EdgeServer>,
+    Path((campaign_id, structure, image)): Path<(String, u32, String)>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    server.authorize_shadow_request(&headers)?;
+    let image = ShadowSampleImage::parse(&image)?;
+    let png = server.shadow_certificate_sample(&campaign_id, structure, image)?;
+    Ok(([(CONTENT_TYPE, HeaderValue::from_static("image/png"))], png).into_response())
 }

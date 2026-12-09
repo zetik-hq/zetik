@@ -13,7 +13,9 @@ axum = { workspace = true, features = ["http1", "json", "matched-path", "query",
 csv = { workspace = true }
 futures-util = { workspace = true, features = ["io", "sink", "std"] }
 getrandom = { workspace = true }
+miniz_oxide = { workspace = true, features = ["with-alloc"] }
 notify = { workspace = true }
+pdf-writer = { workspace = true }
 png = { workspace = true }
 rcgen = { workspace = true }
 roxmltree = { workspace = true, features = ["std"] }

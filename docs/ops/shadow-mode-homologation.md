@@ -16,12 +16,8 @@ below answers `403` and the message names Enterprise.
 
 The edge can open and close a campaign, run shadow sinks, watch a folder as a
 second capture source, compare each capture and store its verdict, re-run the
-comparison on stored captures, and purge the raw streams after the campaign
-closes.
-
-The PDF certificate of optical equivalence comes in a later release. This guide
-describes the behavior it is specified to have where you need it to plan a
-campaign.
+comparison on stored captures, issue the optical equivalence certificate of a
+closed campaign as a PDF, and purge the raw streams after the campaign closes.
 
 
 ## How a sink fits in the print flow
@@ -187,6 +183,56 @@ and no new capture, and it cannot be reopened. Closing it twice changes nothing.
 While a campaign is open its sinks survive an edge restart: the edge starts
 them again when it comes back up.
 
+### 6. Issue the certificate
+
+The certificate is not issued when the campaign closes. Ask for it:
+
+```bash
+curl -X POST "$EDGE/api/v1/shadow/campaigns/$CAMPAIGN_ID/certificate" \
+  -H "Authorization: $ZETIK_AUTH"
+
+curl -o certificate.pdf \
+  "$EDGE/api/v1/shadow/campaigns/$CAMPAIGN_ID/certificate.pdf" \
+  -H "Authorization: $ZETIK_AUTH"
+```
+
+- `POST .../certificate` issues the certificate and returns its data as JSON.
+  The campaign must be closed (`409` otherwise). A second call returns the
+  certificate already issued, with its original issue date.
+- `GET .../certificate` returns the same JSON, `404` if none was issued.
+- `GET .../certificate.pdf` returns the PDF.
+- `GET .../certificate/samples/{structure}/{image}` returns one sample image as
+  PNG. `structure` is the page number of the label structure, starting at 1;
+  `image` is `reference`, `zetik` or `difference`.
+
+**Issue the certificate before the purge.** Issuing it renders the sample
+captures from the raw streams. Once the raw streams of a campaign are purged, a
+certificate that was not issued can no longer be: the route answers `409`. With
+the default delay you have 30 days after closing.
+
+What the PDF contains:
+
+- A header: campaign, site, sinks, opening, closing and issue dates, engine
+  version, support matrix version, dpi, tolerances, and the rule applied to
+  text.
+- Totals: captures, label structures, equivalent, not equivalent, incomplete.
+- One page per label structure, with one sample capture: reference raster,
+  Zetik raster, difference overlay, the layer table of that sample, and the
+  number of captures the structure covers. When a structure has a capture that
+  is not equivalent or incomplete, the first such capture is the sample.
+- An annex with the SHA-256 of every capture and its verdict.
+
+The word "certified" is printed only when every capture is equivalent. One
+capture that is not equivalent or incomplete removes it, and the first page
+then says that equivalence is not established. A capture that was never
+compared counts as incomplete, so run the comparison before you close.
+
+What the certificate proves, and what it does not: each verdict compares the
+Zetik rendering of a captured stream with the reference raster drawn by the
+Zetik legacy interpreter. No physical printer output is measured, and the PDF
+says so on its first page. Text is compared by bounding box, not dot by dot.
+The PDF is not digitally signed.
+
 ## How a stream becomes a capture
 
 The sink cuts the inbound bytes into captures like this:
@@ -308,6 +354,11 @@ The edge stores it without encryption:
 - **Capture metadata** is in the edge database: campaign, sink (none for a
   file from the watched folder), timestamp, SHA-256, size, language, the reply
   bytes, and the verdict.
+- **Certificates** are files in the `shadow-certificates` directory next to
+  the edge database, one directory per campaign:
+  `<database directory>/shadow-certificates/<campaign id>/`. It holds
+  `certificate.json`, `certificate.pdf` and three PNG images per label
+  structure (`structure-0001-reference.png`, `-zetik.png`, `-difference.png`).
 
 Anyone who can read the edge data directory can read every captured label.
 Restrict that directory to the edge service account, and remember that backups
@@ -327,8 +378,10 @@ delay. A 3-week campaign with the default delay keeps label content on the edge
 for up to 51 days. Keep campaigns short and close them as soon as you have
 enough captures.
 
-The purge removes the raw streams only. Metadata, verdicts and the certificate
-are kept so the homologation record survives.
+The purge removes the raw streams only. Metadata, verdicts and an issued
+certificate with its sample images are kept so the homologation record
+survives. The purge never deletes anything in `shadow-certificates`; remove a
+certificate directory by hand when the record is no longer needed.
 
 The delay is set for the whole edge when it starts:
 
@@ -420,3 +473,9 @@ Before closing:
 
 - [ ] `capture_stopped_at` is empty, or the gap is understood.
 - [ ] The mirror queues are removed from the legacy system.
+- [ ] The comparison has run on every capture.
+
+After closing:
+
+- [ ] The certificate is issued and the PDF downloaded before the purge delay
+      ends.
