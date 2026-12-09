@@ -31,6 +31,10 @@ const GOOD_ZPL: &str = "^XA^PW600^LL200\
 /// `^XX` is outside the support matrix, so strict mode refuses the stream.
 const UNKNOWN_ZPL: &str = "^XA^PW40^LL30^FO5,4^GB10,6,3^FS^XX1^XZ";
 
+/// A filled bar, a text and a Code 128 in TSPL: imports completely and is equivalent.
+const GOOD_TSPL: &str = "SIZE 600 dot,200 dot\r\nCLS\r\nBAR 5,4,100,6\r\n\
+TEXT 10,20,\"0\",0,12,12,\"HI\"\r\nBARCODE 60,80,\"128\",40,0,0,2,4,\"Ab12\"\r\nPRINT 1\r\n";
+
 const HAND_WRITTEN: &str = r#"{
   "language": "zpl",
   "dpi": 203,
@@ -74,7 +78,9 @@ fn manifest_dir() -> PathBuf {
 }
 
 fn fixture(name: &str) -> PathBuf {
-    manifest_dir().join("tests/golden_corpus/fixtures").join(name)
+    manifest_dir()
+        .join("tests/golden_corpus/fixtures")
+        .join(name)
 }
 
 fn corpus_dir() -> PathBuf {
@@ -137,7 +143,7 @@ fn stream_imported_completely_passes_and_counts_its_layers() {
     // One frame, one text, one barcode: three layers judged, three passing.
     assert_eq!(report.layer_rate(), (3, 3));
     assert_eq!(report.layer_rate_of("Barcode"), Some((1, 1)));
-    assert!(report.failures().is_empty());
+    assert_eq!(report.failures(), Vec::<String>::new());
 }
 
 #[test]
@@ -156,6 +162,36 @@ fn stream_whose_extension_contradicts_its_record_fails() {
     assert_eq!(report.passing(), 0);
     let reason = &report.outcomes()[0].reason;
     assert!(reason.contains("extension"), "{reason}");
+}
+
+fn tspl_case(name: &str, extension: &str, stream: &str) -> Case {
+    let mut tspl = case(name, stream, false, false);
+    extension.clone_into(&mut tspl.extension);
+    tspl.record = CaseRecord::parse(&HAND_WRITTEN.replace("zpl", "tspl")).expect("record");
+    tspl
+}
+
+#[test]
+fn tspl_stream_is_imported_with_the_tspl_parser() {
+    let report = run(&[tspl_case("tspl", "tspl", GOOD_TSPL)]);
+    assert_eq!(report.passing(), 1, "{}", report.outcomes()[0].reason);
+    assert_eq!(report.layer_rate(), (3, 3));
+}
+
+#[test]
+fn prn_stream_is_read_by_content_and_must_match_its_record() {
+    let report = run(&[
+        tspl_case("driver-tspl", "prn", GOOD_TSPL),
+        tspl_case("driver-zpl", "prn", GOOD_ZPL),
+    ]);
+    assert!(
+        report.outcomes()[0].passed,
+        "{}",
+        report.outcomes()[0].reason
+    );
+    assert!(!report.outcomes()[1].passed);
+    let reason = &report.outcomes()[1].reason;
+    assert!(reason.contains("ZPL II"), "{reason}");
 }
 
 #[test]
@@ -184,12 +220,12 @@ fn run_fails_under_23_passing_torture_cases_out_of_25() {
 
 #[test]
 fn run_holds_at_23_passing_torture_cases_out_of_25() {
-    assert!(torture_run(23, 2).failures().is_empty());
+    assert_eq!(torture_run(23, 2).failures(), Vec::<String>::new());
 }
 
 #[test]
 fn torture_threshold_is_inert_below_25_torture_cases() {
-    assert!(torture_run(0, 24).failures().is_empty());
+    assert_eq!(torture_run(0, 24).failures(), Vec::<String>::new());
 }
 
 #[test]
@@ -200,10 +236,19 @@ fn summary_gives_passing_count_torture_count_and_layer_rate() {
     ]);
     let summary = report.summary();
     assert!(summary.contains("| Passing cases | 1 / 2 |"), "{summary}");
-    assert!(summary.contains("| Passing torture cases | 1 / 1 |"), "{summary}");
-    assert!(summary.contains("| All layers | 3 / 3 | 100% |"), "{summary}");
+    assert!(
+        summary.contains("| Passing torture cases | 1 / 1 |"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("| All layers | 3 / 3 | 100% |"),
+        "{summary}"
+    );
     assert!(summary.contains("| Text | 1 / 1 | 100% |"), "{summary}");
-    assert!(summary.contains("unknown"), "failing cases are listed: {summary}");
+    assert!(
+        summary.contains("unknown"),
+        "failing cases are listed: {summary}"
+    );
 }
 
 #[test]
@@ -211,7 +256,13 @@ fn cases_are_discovered_by_file_in_name_order() {
     let cases = load_cases(&fixture("two_cases")).expect("fixture corpus loads");
     let found: Vec<_> = cases
         .iter()
-        .map(|case| (case.name.as_str(), case.extension.as_str(), case.record.locked))
+        .map(|case| {
+            (
+                case.name.as_str(),
+                case.extension.as_str(),
+                case.record.locked,
+            )
+        })
         .collect();
     assert_eq!(found, [("a-box", "zpl", true), ("b-unknown", "prn", false)]);
     let report = run(&cases);
@@ -255,5 +306,9 @@ fn golden_corpus_holds() {
         write_summary(Path::new(&path), &summary);
     }
     let failures = report.failures();
-    assert!(failures.is_empty(), "golden corpus failed:\n{}", failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "golden corpus failed:\n{}",
+        failures.join("\n")
+    );
 }

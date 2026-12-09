@@ -14,7 +14,9 @@ use std::path::Path;
 
 use serde::Deserialize;
 use zetik_ir::DocumentId;
-use zetik_migrate::{Equivalence, ImportOptions, LegacyStream, import, parse_zpl};
+use zetik_migrate::{
+    Equivalence, ImportOptions, LegacyLanguage, LegacyStream, detect_language, import, parse_legacy,
+};
 use zetik_render::ThermalHeadProfile;
 
 /// Number of torture cases of the complete corpus. The threshold applies from this count.
@@ -42,6 +44,13 @@ impl Language {
         match self {
             Self::Zpl => "zpl",
             Self::Tspl => "tspl",
+        }
+    }
+
+    const fn engine(self) -> LegacyLanguage {
+        match self {
+            Self::Zpl => LegacyLanguage::Zpl,
+            Self::Tspl => LegacyLanguage::Tspl,
         }
     }
 }
@@ -206,8 +215,7 @@ pub fn load_cases(dir: &Path) -> Result<Vec<Case>, String> {
         let json = records
             .remove(&name)
             .ok_or_else(|| format!("{name}.{extension} has no record {name}.json"))?;
-        let record =
-            CaseRecord::parse(&json).map_err(|error| format!("{name}.json: {error}"))?;
+        let record = CaseRecord::parse(&json).map_err(|error| format!("{name}.json: {error}"))?;
         cases.push(Case {
             name,
             extension,
@@ -230,8 +238,8 @@ pub fn run(cases: &[Case]) -> CorpusReport {
 
 /// Imports one case in strict mode and decides whether it passes.
 ///
-/// A case passes when its verdict is equivalent. A torture case must also keep raster
-/// fallback to the elements that were already images in the stream.
+/// A case passes when its verdict is equivalent. Strict mode already refuses a stream with
+/// a command outside the support matrix, and a skipped command leaves the verdict incomplete.
 fn judge(case: &Case) -> CaseOutcome {
     let mut outcome = CaseOutcome {
         name: case.name.clone(),
@@ -263,7 +271,7 @@ fn judge(case: &Case) -> CaseOutcome {
         }
     };
     let Some(verdict) = report.verdict else {
-        outcome.reason = "the import report carries no verdict".to_owned();
+        "the import report carries no verdict".clone_into(&mut outcome.reason);
         return outcome;
     };
     outcome.layers = verdict
@@ -291,7 +299,10 @@ fn judge(case: &Case) -> CaseOutcome {
     outcome
 }
 
-/// Parses the stream of a case after checking its extension against its record.
+/// Parses the stream of a case after checking its language against its record.
+///
+/// The extension gives the language of a `.zpl` or `.tspl` file. A `.prn` file is read by
+/// content, as the engine does for driver output.
 fn parse(case: &Case) -> Result<LegacyStream, String> {
     let language = case.record.language;
     let agrees = match case.extension.as_str() {
@@ -307,10 +318,19 @@ fn parse(case: &Case) -> Result<LegacyStream, String> {
             language.label()
         ));
     }
-    match language {
-        Language::Zpl => Ok(parse_zpl(&case.stream)),
-        Language::Tspl => Err("TSPL import is not available in this build".to_owned()),
+    if case.extension == "prn" {
+        match detect_language(&case.stream) {
+            Some(detected) if detected == language.engine() => {}
+            Some(detected) => {
+                return Err(format!(
+                    "content is detected as {detected}, which contradicts the record language {}",
+                    language.label()
+                ));
+            }
+            None => return Err("content is neither ZPL II nor TSPL".to_owned()),
+        }
     }
+    Ok(parse_legacy(&case.stream, language.engine()))
 }
 
 /// Outcomes of a corpus run and the figures derived from them.
@@ -376,9 +396,20 @@ impl CorpusReport {
         let locked = self.count(|outcome| outcome.locked);
         let locked_passing = self.count(|outcome| outcome.locked && outcome.passed);
         // Writing to a `String` cannot fail.
-        let _ = writeln!(text, "| Passing cases | {} / {} |", self.passing(), self.total());
-        let _ = writeln!(text, "| Passing torture cases | {torture_passing} / {torture} |");
-        let _ = writeln!(text, "| Passing locked cases | {locked_passing} / {locked} |");
+        let _ = writeln!(
+            text,
+            "| Passing cases | {} / {} |",
+            self.passing(),
+            self.total()
+        );
+        let _ = writeln!(
+            text,
+            "| Passing torture cases | {torture_passing} / {torture} |"
+        );
+        let _ = writeln!(
+            text,
+            "| Passing locked cases | {locked_passing} / {locked} |"
+        );
         if torture < TORTURE_CASES {
             let _ = writeln!(
                 text,
@@ -389,14 +420,24 @@ impl CorpusReport {
 
         text.push_str("\n| Layers | Passing | Rate |\n| --- | --- | --- |\n");
         let (passed, judged) = self.layer_rate();
-        let _ = writeln!(text, "| All layers | {passed} / {judged} | {} |", percent(passed, judged));
+        let _ = writeln!(
+            text,
+            "| All layers | {passed} / {judged} | {} |",
+            percent(passed, judged)
+        );
         for (kind, (passed, judged)) in self.layer_rates() {
-            let _ = writeln!(text, "| {kind} | {passed} / {judged} | {} |", percent(passed, judged));
+            let _ = writeln!(
+                text,
+                "| {kind} | {passed} / {judged} | {} |",
+                percent(passed, judged)
+            );
         }
 
         let failing: Vec<&CaseOutcome> = self.outcomes.iter().filter(|o| !o.passed).collect();
         if !failing.is_empty() {
-            text.push_str("\n| Failing case | Torture | Locked | Reason |\n| --- | --- | --- | --- |\n");
+            text.push_str(
+                "\n| Failing case | Torture | Locked | Reason |\n| --- | --- | --- | --- |\n",
+            );
             for outcome in failing {
                 let _ = writeln!(
                     text,
@@ -415,7 +456,11 @@ impl CorpusReport {
             .map(|outcome| outcome.name.as_str())
             .collect();
         if !unlocked.is_empty() {
-            let _ = writeln!(text, "\nPassing but not locked yet: {}.", unlocked.join(", "));
+            let _ = writeln!(
+                text,
+                "\nPassing but not locked yet: {}.",
+                unlocked.join(", ")
+            );
         }
         let failures = self.failures();
         if failures.is_empty() {
@@ -447,11 +492,9 @@ impl CorpusReport {
 
 /// Whole percentage of `passed` in `judged`, rounded down; a dash when nothing was judged.
 fn percent(passed: usize, judged: usize) -> String {
-    if judged == 0 {
-        "-".to_owned()
-    } else {
-        format!("{}%", passed * 100 / judged)
-    }
+    (passed * 100)
+        .checked_div(judged)
+        .map_or_else(|| "-".to_owned(), |rate| format!("{rate}%"))
 }
 
 const fn yes_no(flag: bool) -> &'static str {

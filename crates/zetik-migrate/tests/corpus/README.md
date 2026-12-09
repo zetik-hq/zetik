@@ -75,9 +75,13 @@ a record without a stream are errors too.
 A case passes when it imports in strict mode (no command outside the support matrix) and
 its equivalence verdict is equivalent.
 
-A torture case must also keep raster fallback to the elements that were already images in
-the stream (`^GF`, `~DG`, `BITMAP`, `PUTBMP`). A torture case that only passes because
-text or barcodes were turned into bitmaps fails.
+A command the engine skips (for example a barcode whose module is below the minimum
+width) leaves the verdict incomplete, so the case fails, and the reason names the command.
+
+Not enforced yet: a torture case must also keep raster fallback to the elements that were
+already images in the stream (`^GF`, `~DG`, `BITMAP`, `PUTBMP`). The runner gains this rule
+when the import report lists raster fallbacks. Until then no engine path turns text or
+barcodes into bitmaps, so the rule cannot be broken.
 
 ## When the run fails
 
@@ -93,7 +97,7 @@ its reason, and the per-layer rate shows how close it is.
 
 1. Put the stream in `cases/` under a new name. Use the prefix `hw-` for a hand-written
    case and `torture-` for a torture case, then the language, a number and a short slug:
-   `hw-zpl-013-pallet`, `torture-tspl-004-nicelabel-carton`.
+   `hw-zpl-014-pallet`, `torture-tspl-004-nicelabel-carton`.
 2. Write `<name>.json` next to it with `"locked": false`.
 3. Run the corpus. If the case uses a command outside the support matrix, add the command
    to the engine first: the command scope is driven by the corpus.
@@ -128,24 +132,30 @@ invented data, and their provenance is `hand-written`. 45 are ZPL II and 30 are 
 | Embedded images | Logos carried by the stream (`^GF`, `~DG`, `BITMAP`, `PUTBMP`), kept as raster layers | 4 | 2 |
 | Total | | 45 | 30 |
 
-First batch, committed with the runner: 12 ZPL cases (`hw-zpl-001` to `hw-zpl-012`).
+First batch, committed with the runner: 12 ZPL cases (`hw-zpl-001` to `hw-zpl-012`) and
+6 TSPL cases (`hw-tspl-001` to `hw-tspl-006`), all locked.
 
 | Group | Cases |
 | --- | --- |
-| Shapes | `hw-zpl-001-frame`, `hw-zpl-002-rules`, `hw-zpl-003-filled-blocks` |
-| Text | `hw-zpl-004-text-sizes`, `hw-zpl-005-default-font` |
-| Barcodes | `hw-zpl-006-code128`, `hw-zpl-007-code128-modules` |
-| Reverse areas | `hw-zpl-008-reverse-banner` |
+| Shapes | `hw-zpl-001-frame`, `hw-zpl-002-rules`, `hw-zpl-003-filled-blocks`, `hw-tspl-001-frame-and-rules`, `hw-tspl-002-filled-blocks` |
+| Text | `hw-zpl-004-text-sizes`, `hw-zpl-005-default-font`, `hw-tspl-003-text-sizes` |
+| Barcodes | `hw-zpl-006-code128`, `hw-zpl-007-code128-modules`, `hw-tspl-004-code128` |
+| Reverse areas | `hw-zpl-008-reverse-banner`, `hw-tspl-005-reverse-banner` |
 | Layout | `hw-zpl-009-label-home`, `hw-zpl-011-shelf-tag-300dpi` |
-| Complete labels | `hw-zpl-010-shipping`, `hw-zpl-012-warehouse-bin` |
+| Complete labels | `hw-zpl-010-shipping`, `hw-zpl-012-warehouse-bin`, `hw-tspl-006-carton` |
 
-Plan for the remaining 63 cases:
+One more case is committed unlocked because it does not pass yet:
+`hw-zpl-013-code128-digits` (Barcodes). The engine skips a Code 128 in mode N whose data
+holds a run of digits, because the Zetik encoder would compact the run with subset C. Lock
+the case when the engine imports it.
 
-1. The other 33 ZPL cases, group by group in the order of the table. A group that needs a
+Plan for the remaining 56 cases:
+
+1. The other 32 ZPL cases, group by group in the order of the table. A group that needs a
    command outside the support matrix (other barcode symbologies, `^GF`, `~DG`) waits for
    that command to enter the matrix.
-2. The 30 TSPL cases in the same order, starting with the groups the TSPL support matrix
-   already covers.
+2. The other 24 TSPL cases in the same order, starting with the groups the TSPL support
+   matrix already covers.
 3. The embedded-image group last, in both languages, because it depends on raster
    fallback for images.
 
