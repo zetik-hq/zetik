@@ -21,7 +21,7 @@ use tokio::time::MissedTickBehavior;
 use tracing::{Level, event};
 use zetik_crypto::compute_sha256;
 use zetik_ir::DocumentId;
-use zetik_migrate::{Equivalence, ImportOptions, import, parse_zpl};
+use zetik_migrate::{Equivalence, ImportOptions, import, parse_tspl, parse_zpl};
 use zetik_render::ThermalHeadProfile;
 
 use crate::entitlement::EdgeCapability;
@@ -69,24 +69,22 @@ pub(crate) fn compare_shadow_stream(
         600 => ThermalHeadProfile::Dpi600,
         _ => return ShadowVerdict::Incomplete,
     };
-    match language {
-        ShadowLanguage::Zpl => {
-            let label = without_host_status_queries(stream);
-            let digest = compute_sha256(&label);
-            let mut id = [0_u8; 16];
-            id.copy_from_slice(&digest[..16]);
-            let options = ImportOptions::new(DocumentId::from_bytes(id)).with_profile(profile);
-            let Ok(imported) = import(&parse_zpl(&label), &options) else {
-                return ShadowVerdict::Incomplete;
-            };
-            match imported.report.verdict.as_ref().map(|v| v.outcome) {
-                Some(Equivalence::Equivalent) => ShadowVerdict::Equivalent,
-                Some(Equivalence::NotEquivalent) => ShadowVerdict::NotEquivalent,
-                Some(Equivalence::Incomplete) | None => ShadowVerdict::Incomplete,
-            }
-        }
-        // No TSPL interpreter is wired into shadow campaigns yet.
-        ShadowLanguage::Tspl => ShadowVerdict::Incomplete,
+    let parsed = match language {
+        ShadowLanguage::Zpl => parse_zpl(&without_host_status_queries(stream)),
+        ShadowLanguage::Tspl => parse_tspl(stream),
+    };
+    // The document identifier is derived from the stream so a re-run is repeatable.
+    let digest = compute_sha256(stream);
+    let mut id = [0_u8; 16];
+    id.copy_from_slice(&digest[..16]);
+    let options = ImportOptions::new(DocumentId::from_bytes(id)).with_profile(profile);
+    let Ok(imported) = import(&parsed, &options) else {
+        return ShadowVerdict::Incomplete;
+    };
+    match imported.report.verdict.as_ref().map(|v| v.outcome) {
+        Some(Equivalence::Equivalent) => ShadowVerdict::Equivalent,
+        Some(Equivalence::NotEquivalent) => ShadowVerdict::NotEquivalent,
+        Some(Equivalence::Incomplete) | None => ShadowVerdict::Incomplete,
     }
 }
 

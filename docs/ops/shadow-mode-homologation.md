@@ -23,8 +23,6 @@ The PDF certificate of optical equivalence comes in a later release. This guide
 describes the behavior it is specified to have where you need it to plan a
 campaign.
 
-TSPL streams are captured, but this release does not compare them: their
-verdict is always `INCOMPLETE`.
 
 ## How a sink fits in the print flow
 
@@ -149,8 +147,8 @@ Each capture also carries its `verdict`, set when the capture is recorded:
   within the tolerances.
 - `NOT_EQUIVALENT`: both were rendered in full and at least one layer differs.
 - `INCOMPLETE`: part of the stream was not understood, so nothing is claimed.
-  An unknown command, a TSPL stream, or a sink declared at a density other than
-  203, 300 or 600 dpi gives this verdict.
+  An unknown command, or a sink declared at a density other than 203, 300 or
+  600 dpi, gives this verdict.
 
 A capture that holds several labels gets one verdict for the whole stream. The
 `~HS` probes in a stream are ignored by the comparison.

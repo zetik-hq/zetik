@@ -326,9 +326,8 @@ fn every_capture_from_the_watched_folder_gets_a_verdict_stored_in_its_row() {
         .collect();
     assert_eq!(
         verdicts,
-        [Some("EQUIVALENT"), Some("INCOMPLETE"), Some("INCOMPLETE")],
-        "files are captured in name order; an unknown command and a language \
-         without an interpreter are never reported as equivalent"
+        [Some("EQUIVALENT"), Some("INCOMPLETE"), Some("EQUIVALENT")],
+        "files are captured in name order; an unknown command is never reported as equivalent"
     );
 }
 
