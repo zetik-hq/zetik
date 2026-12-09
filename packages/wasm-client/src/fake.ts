@@ -11,6 +11,7 @@ import type {
   IsoOpticalGrade,
   LabelAuditReport,
   LabelDocument,
+  NdefOutcome,
   OverlayBox,
   PreviewFrameResult,
   PreviewOptions,
@@ -328,12 +329,68 @@ function previewEpc(doc: LabelDocument, data: Record<string, unknown>): EpcOutco
   }
 }
 
+/** NFC Forum URI identifier codes, longest prefix first. */
+const NDEF_URI_PREFIXES: ReadonlyArray<readonly [number, string]> = [
+  [0x02, "https://www."],
+  [0x01, "http://www."],
+  [0x04, "https://"],
+  [0x03, "http://"],
+];
+const NDEF_SHORT_RECORD_MAX_PAYLOAD = 0xff;
+
+function toHexByte(value: number): string {
+  return value.toString(16).toUpperCase().padStart(2, "0");
+}
+
+/**
+ * Builds the NDEF URI record of a Digital Link. The fake only checks the URI
+ * shape (http(s) with a 14-digit AI 01); it does not verify GS1 check digits.
+ */
+function previewNdef(digitalLink: string): NdefOutcome {
+  const trimmed = digitalLink.trim();
+  const match = /^(https?:\/\/[^/?#]+)(\/.*)$/i.exec(trimmed);
+  if (!match?.[1] || !match[2] || !/\/01\/\d{14}(?:[/?]|$)/.test(match[2])) {
+    return {
+      status: "invalid",
+      code: "invalid_digital_link",
+      message: `"${digitalLink}" is not a GS1 Digital Link URI`,
+    };
+  }
+  const uri = `${match[1].toLowerCase()}${match[2]}`;
+  const prefix = NDEF_URI_PREFIXES.find(([, text]) => uri.startsWith(text));
+  const identifierCode = prefix?.[0] ?? 0x00;
+  const rest = new TextEncoder().encode(uri.slice(prefix?.[1].length ?? 0));
+  const payloadLength = rest.length + 1;
+  const shortRecord = payloadLength <= NDEF_SHORT_RECORD_MAX_PAYLOAD;
+  const header = shortRecord
+    ? [0xd1, 0x01, payloadLength]
+    : [
+        0xc1,
+        0x01,
+        (payloadLength >>> 24) & 0xff,
+        (payloadLength >>> 16) & 0xff,
+        (payloadLength >>> 8) & 0xff,
+        payloadLength & 0xff,
+      ];
+  const bytes = [...header, 0x55, identifierCode, ...rest];
+  return {
+    status: "ok",
+    uri,
+    ndef_hex: bytes.map(toHexByte).join(""),
+    identifier_code: identifierCode,
+    short_record: shortRecord,
+    byte_length: bytes.length,
+    signed: /[?&]91=/.test(uri),
+  };
+}
+
 type FakeCancellableChannel =
   | "renderPreview"
   | "auditLabel"
   | "auditGs1String"
   | "previewRfidEpc"
-  | "decodeEpc";
+  | "decodeEpc"
+  | "previewNdefUri";
 
 interface FakePendingEntry {
   channel?: FakeCancellableChannel;
@@ -663,6 +720,10 @@ export function createFakeWasmClient(options: FakeWasmClientOptions = {}): WasmC
     decodeEpc(hex: string): Promise<EpcOutcome> {
       // The fake decodes every valid hex string as a raw EPC; GS1 headers are not parsed.
       return runChannel(() => rawEpcOutcome(hex), "decodeEpc");
+    },
+
+    previewNdefUri(digitalLink: string): Promise<NdefOutcome> {
+      return runChannel(() => previewNdef(digitalLink), "previewNdefUri");
     },
 
     dispose(): void {

@@ -13,7 +13,9 @@ import {
   type ControlledReprintRequest,
   type ControlledReprintResponse,
   type MatchVerifyLockInfo,
+  type RfidDecision,
   type RfidFailoverAlert,
+  type RfidReconciliationRequiredEvent,
   type RfidVoidState,
   type ScaleWeightSnapshot,
   type StationApiClient,
@@ -32,6 +34,7 @@ import { ControlledReprintModal } from "./components/ControlledReprintModal.js";
 import { MatchVerifyLockOverlay } from "./components/MatchVerifyLockOverlay.js";
 import { MatchVerifyStatusCard } from "./components/MatchVerifyStatusCard.js";
 import { OperatorAuthGate } from "./components/OperatorAuthGate.js";
+import { RfidDecisionPrompt } from "./components/RfidDecisionPrompt.js";
 import { RfidFailoverBanner } from "./components/RfidFailoverBanner.js";
 import { RfidVoidBanner } from "./components/RfidVoidBanner.js";
 import { TopBar } from "./components/TopBar.js";
@@ -73,6 +76,9 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
   const [lastPrint, setLastPrint] = useState<StationPrintResponse | null>(null);
   const [rfidVoids, setRfidVoids] = useState<RfidVoidState | null>(null);
   const [rfidFailover, setRfidFailover] = useState<RfidFailoverAlert | null>(null);
+  const [rfidDecision, setRfidDecision] = useState<RfidReconciliationRequiredEvent | null>(null);
+  const [rfidDecisionBusy, setRfidDecisionBusy] = useState<boolean>(false);
+  const [rfidDecisionError, setRfidDecisionError] = useState<string | null>(null);
   const [stationProfile, setStationProfile] = useState<StationProfileRecord | null>(null);
   const [reprintOpen, setReprintOpen] = useState<boolean>(false);
   const [recentJobs, setRecentJobs] = useState<StationPrintJobSummary[]>([]);
@@ -256,6 +262,16 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
           audio.playAlertTone();
         }
       },
+      onRfidReconciliationRequired: (event) => {
+        if (boundPoolIdRef.current && event.pool_id === boundPoolIdRef.current) {
+          setRfidDecision(event);
+          setRfidDecisionError(null);
+          audio.playAlertTone();
+        }
+      },
+      onRfidReconciliationResolved: (event) => {
+        setRfidDecision((prev) => (prev?.decision_id === event.decision_id ? null : prev));
+      },
       onScaleWeight: (incoming) => {
         if (boundScaleIdRef.current && incoming.scale_id === boundScaleIdRef.current) {
           setLiveWeight(incoming);
@@ -399,6 +415,25 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
       setErrorMessage(err instanceof Error ? err.message : "Failed to select work order");
     } finally {
       setBusy(false);
+    }
+  };
+
+  // The print request stays open while the edge waits for this decision, so
+  // the prompt keeps its own busy flag instead of the shared print one.
+  const handleRfidDecision = async (decision: RfidDecision) => {
+    const pending = rfidDecision;
+    if (!pending || rfidDecisionBusy || !client.decideRfidReconciliation) {
+      return;
+    }
+    setRfidDecisionBusy(true);
+    setRfidDecisionError(null);
+    try {
+      await client.decideRfidReconciliation(pending.decision_id, decision);
+      setRfidDecision((prev) => (prev?.decision_id === pending.decision_id ? null : prev));
+    } catch (err) {
+      setRfidDecisionError(err instanceof Error ? err.message : "Failed to record the decision");
+    } finally {
+      setRfidDecisionBusy(false);
     }
   };
 
@@ -657,6 +692,12 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
         <main className="grid flex-1 grid-cols-1 gap-5 p-5 lg:grid-cols-12">
           <RfidFailoverBanner alert={rfidFailover} />
           <RfidVoidBanner voids={rfidVoids} />
+          <RfidDecisionPrompt
+            pending={rfidDecision}
+            errorMessage={rfidDecisionError}
+            busy={rfidDecisionBusy}
+            onDecide={(decision) => void handleRfidDecision(decision)}
+          />
           {errorMessage && (
             <div
               role="status"

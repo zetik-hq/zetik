@@ -22,7 +22,7 @@ pub use odometer::{
     WearThresholds,
 };
 #[doc(inline)]
-pub use protocol::{FaultKind, HostStatus};
+pub use protocol::{FaultKind, HostStatus, RfidCounters};
 #[doc(inline)]
 pub use sim_rfid::{SimulatedTag, VoidedLabel};
 #[doc(inline)]

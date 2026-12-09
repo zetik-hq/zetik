@@ -1,7 +1,15 @@
 import { useEffect, useId, useState, type KeyboardEvent } from "react";
 import { ShieldAlert } from "lucide-react";
 import { useI18n } from "@zetik/ui";
-import type { EpcOutcome, LabelDocument, RfidScheme, RfidSpec } from "@zetik/wasm-client";
+import {
+  isWasmCancelledError,
+  type EpcOutcome,
+  type LabelDocument,
+  type NdefOutcome,
+  type RfidScheme,
+  type RfidSpec,
+  type WasmClient,
+} from "@zetik/wasm-client";
 import { RIGHT_INSPECTOR_DICTIONARY } from "../../i18n/right-inspector-dictionary.js";
 import { useStudioStore } from "../../store/StudioStoreProvider.js";
 
@@ -98,9 +106,10 @@ function CommitTextInput({ label, value, mono, testId, onCommit }: CommitTextInp
 /**
  * RFID EPC editor: scheme, GS1 company prefix, serial expression and filter value, with a live
  * EPC hex and pure identity URI preview resolved by the Wasm engine. An invalid EPC shows inline
- * and blocks export.
+ * and blocks export. With a WasmClient, it also previews the NFC NDEF URI record of a GS1
+ * Digital Link.
  */
-export function RfidSection() {
+export function RfidSection({ client }: { client?: WasmClient } = {}) {
   const { t } = useI18n(RIGHT_INSPECTOR_DICTIONARY);
   const document = useStudioStore((s) => s.document);
   const rfidEpc = useStudioStore((s) => s.rfidEpc);
@@ -182,7 +191,126 @@ export function RfidSection() {
 
         <RfidEpcPreview outcome={rfidEpc} />
       </div>
+
+      {client !== undefined && <NdefUriPreview client={client} />}
     </section>
+  );
+}
+
+const KNOWN_NDEF_ERROR_CODES = ["invalid_digital_link", "invalid_ndef"] as const;
+
+type KnownNdefErrorCode = (typeof KNOWN_NDEF_ERROR_CODES)[number];
+
+function isKnownNdefErrorCode(code: string): code is KnownNdefErrorCode {
+  return (KNOWN_NDEF_ERROR_CODES as readonly string[]).includes(code);
+}
+
+/**
+ * NFC NDEF URI payload preview for a GS1 Digital Link (#86). The builder only previews the
+ * record bytes; it does not block export because NFC encoding is not part of the print job yet.
+ */
+function NdefUriPreview({ client }: { client: WasmClient }) {
+  const { t } = useI18n(RIGHT_INSPECTOR_DICTIONARY);
+  const [digitalLink, setDigitalLink] = useState("");
+  const [outcome, setOutcome] = useState<NdefOutcome | null>(null);
+
+  useEffect(() => {
+    if (digitalLink.trim() === "") {
+      setOutcome(null);
+      return;
+    }
+    let cancelled = false;
+    client.previewNdefUri(digitalLink).then(
+      (next) => {
+        if (!cancelled) {
+          setOutcome(next);
+        }
+      },
+      (err: unknown) => {
+        if (cancelled || isWasmCancelledError(err)) {
+          return;
+        }
+        setOutcome({
+          status: "invalid",
+          code: "engine_error",
+          message: err instanceof Error ? err.message : String(err),
+        });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [client, digitalLink]);
+
+  return (
+    <div
+      data-testid="inspector-ndef-section"
+      className="flex flex-col gap-2.5 rounded-[var(--radius-inner)] border border-[var(--border-subtle)] bg-[var(--surface-2)] p-2.5"
+    >
+      <CommitTextInput
+        label={t("labelNdefDigitalLink")}
+        value={digitalLink}
+        mono
+        testId="ndef-digital-link-input"
+        onCommit={setDigitalLink}
+      />
+      {outcome !== null && <NdefOutcomeView outcome={outcome} />}
+    </div>
+  );
+}
+
+function NdefOutcomeView({ outcome }: { outcome: NdefOutcome }) {
+  const { t } = useI18n(RIGHT_INSPECTOR_DICTIONARY);
+
+  if (outcome.status === "invalid") {
+    const summary = isKnownNdefErrorCode(outcome.code)
+      ? t(`ndefError_${outcome.code}`)
+      : t("ndefError_unknown");
+    return (
+      <div
+        role="alert"
+        data-testid="ndef-error"
+        data-code={outcome.code}
+        className="flex flex-col gap-1 rounded-[var(--radius-inner)] border border-[var(--color-safety-red)] bg-[var(--color-safety-red)]/12 p-2 text-xs text-[var(--color-safety-red)]"
+      >
+        <div className="flex items-center gap-1.5 font-semibold">
+          <ShieldAlert className="h-4 w-4 shrink-0" strokeWidth={2} />
+          <span>{summary}</span>
+        </div>
+        <p className="break-all font-mono text-[11px] opacity-90">{outcome.message}</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-1.5 border-t border-[var(--border-subtle)] pt-2 text-[11px]">
+      <dl className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-0.5">
+          <dt className="text-[var(--text-muted)]">{t("ndefUriLabel")}</dt>
+          <dd data-testid="ndef-uri" className="break-all font-mono text-[var(--text-primary)]">
+            {outcome.uri}
+          </dd>
+        </div>
+        <div className="flex flex-col gap-0.5">
+          <dt className="text-[var(--text-muted)]">
+            {t("ndefHexLabel")} ({t("ndefRecordSummary", { length: outcome.byte_length })})
+          </dt>
+          <dd data-testid="ndef-hex" className="break-all font-mono text-[var(--text-primary)]">
+            {outcome.ndef_hex}
+          </dd>
+        </div>
+      </dl>
+      {!outcome.signed && (
+        <p
+          role="status"
+          data-testid="ndef-unsigned-warning"
+          className="flex items-center gap-1.5 text-[var(--text-secondary)]"
+        >
+          <ShieldAlert className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+          <span>{t("ndefUnsignedWarning")}</span>
+        </p>
+      )}
+    </div>
   );
 }
 

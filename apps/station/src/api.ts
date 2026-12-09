@@ -236,6 +236,49 @@ export type RfidFailoverAlert =
   | { kind: "failover"; event: RfidFailoverEvent }
   | { kind: "paused"; event: RfidPausedEvent };
 
+/** Cumulative `~RV` encode counters of one RFID printer. */
+export interface RfidCounters {
+  valid: number;
+  void: number;
+}
+
+/** Operator choice for a lost read-back the counters could not explain. */
+export type RfidDecision = "confirm" | "void";
+
+/** Lost read-back awaiting an operator decision, streamed as `rfid_reconciliation_required`. */
+export interface RfidReconciliationRequiredEvent {
+  type?: "rfid_reconciliation_required";
+  decision_id: string;
+  job_id: string;
+  pool_id: string;
+  printer_id?: string;
+  sequence: number;
+  /** Serial at stake; absent for SGTIN-96 and raw hex labels. */
+  sscc?: string;
+  intended_epc: string;
+  /** Counters the edge expected before the label, when known. */
+  expected?: RfidCounters;
+  /** Counters the printer reported after the label, when readable. */
+  observed?: RfidCounters;
+}
+
+/** Recorded operator decision, streamed as `rfid_reconciliation_resolved`. */
+export interface RfidReconciliationResolvedEvent {
+  type?: "rfid_reconciliation_resolved";
+  decision_id: string;
+  job_id: string;
+  pool_id: string;
+  decision: RfidDecision;
+  actor_id: string;
+}
+
+/** Edge acknowledgement of a recorded decision. */
+export interface RfidDecisionResponse {
+  decision_id: string;
+  decision: RfidDecision;
+  actor_id: string;
+}
+
 /** Per-job VOID state shown by the Station banner. */
 export interface RfidVoidState {
   job_id: string;
@@ -311,6 +354,8 @@ export interface StationSseHandlers {
   onRfidVoided?: (event: RfidVoidedEvent) => void;
   onRfidFailover?: (event: RfidFailoverEvent) => void;
   onRfidPaused?: (event: RfidPausedEvent) => void;
+  onRfidReconciliationRequired?: (event: RfidReconciliationRequiredEvent) => void;
+  onRfidReconciliationResolved?: (event: RfidReconciliationResolvedEvent) => void;
   onConnectionChange: (connected: boolean) => void;
 }
 
@@ -350,6 +395,10 @@ export interface StationApiClient {
     stationId: string,
     credentials: { badge?: string; pin?: string; operator_id?: string; note?: string },
   ) => Promise<MatchVerifyUnlockResponse>;
+  decideRfidReconciliation?: (
+    decisionId: string,
+    decision: RfidDecision,
+  ) => Promise<RfidDecisionResponse>;
   subscribeEvents(handlers: StationSseHandlers): () => void;
 }
 
@@ -480,6 +529,14 @@ export function createHttpStationApiClient(baseUrl = ""): StationApiClient {
           body: JSON.stringify(credentials),
         },
       ),
+    decideRfidReconciliation: (decisionId, decision) =>
+      request<RfidDecisionResponse>(
+        `/api/v1/rfid/decisions/${encodeURIComponent(decisionId)}`,
+        {
+          method: "POST",
+          body: JSON.stringify({ decision }),
+        },
+      ),
     subscribeEvents: (handlers) => {
       if (typeof EventSource === "undefined") {
         handlers.onConnectionChange(false);
@@ -547,6 +604,32 @@ export function createHttpStationApiClient(baseUrl = ""): StationApiClient {
         try {
           const parsed = JSON.parse((event as MessageEvent<string>).data) as RfidPausedEvent;
           handlers.onRfidPaused(parsed);
+        } catch {
+          // ignore malformed event payload
+        }
+      });
+      source.addEventListener("rfid_reconciliation_required", (event) => {
+        if (!handlers.onRfidReconciliationRequired) {
+          return;
+        }
+        try {
+          const parsed = JSON.parse(
+            (event as MessageEvent<string>).data,
+          ) as RfidReconciliationRequiredEvent;
+          handlers.onRfidReconciliationRequired(parsed);
+        } catch {
+          // ignore malformed event payload
+        }
+      });
+      source.addEventListener("rfid_reconciliation_resolved", (event) => {
+        if (!handlers.onRfidReconciliationResolved) {
+          return;
+        }
+        try {
+          const parsed = JSON.parse(
+            (event as MessageEvent<string>).data,
+          ) as RfidReconciliationResolvedEvent;
+          handlers.onRfidReconciliationResolved(parsed);
         } catch {
           // ignore malformed event payload
         }

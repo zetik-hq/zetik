@@ -22,6 +22,7 @@ mod digital_link;
 mod element;
 mod epc;
 mod error;
+mod ndef;
 mod optimizer;
 mod relations;
 
@@ -63,6 +64,8 @@ pub use epc::{
 };
 #[doc(inline)]
 pub use error::{Gs1Error, SgtinSerialViolation};
+#[doc(inline)]
+pub use ndef::NdefUriRecord;
 #[doc(inline)]
 pub use optimizer::{EncodedGs1, FNC1_SEPARATOR, Gs1Builder, Gs1Token};
 #[doc(inline)]

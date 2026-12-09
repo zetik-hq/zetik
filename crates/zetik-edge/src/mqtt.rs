@@ -797,6 +797,8 @@ async fn handle_edge_event_publish(
         }
         EdgeEvent::AssistSessionStarted { .. }
         | EdgeEvent::RfidVoided { .. }
+        | EdgeEvent::RfidReconciliationRequired(_)
+        | EdgeEvent::RfidReconciliationResolved { .. }
         | EdgeEvent::AssistSessionExtended { .. }
         | EdgeEvent::AssistSessionEnded { .. }
         | EdgeEvent::ScaleWeight(_)

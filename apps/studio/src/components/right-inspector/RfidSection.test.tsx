@@ -95,3 +95,50 @@ describe("@zetik/studio RFID panel (#79)", () => {
     });
   });
 });
+
+describe("@zetik/studio NFC NDEF preview (#86)", () => {
+  it("previews the NDEF URI record hex of a signed GS1 Digital Link", async () => {
+    const user = userEvent.setup();
+    renderStudio();
+
+    const linkInput = screen.getByLabelText("GS1 Digital Link (NFC)");
+    await user.type(linkInput, "https://id.gs1.org/01/09506000134352?91=ABCD");
+    fireEvent.blur(linkInput);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("ndef-uri")).toHaveTextContent(
+        "https://id.gs1.org/01/09506000134352?91=ABCD",
+      );
+    });
+    expect(screen.getByTestId("ndef-hex")).toHaveTextContent(
+      "D10125550469642E6773312E6F72672F30312F30393530363030303133343335323F39313D41424344",
+    );
+    expect(screen.queryByTestId("ndef-unsigned-warning")).not.toBeInTheDocument();
+    expect(screen.getByTestId("studio-export-button")).toBeEnabled();
+  });
+
+  it("warns on an unsigned link and shows an inline error for a non Digital Link", async () => {
+    const user = userEvent.setup();
+    renderStudio();
+
+    const linkInput = screen.getByLabelText("GS1 Digital Link (NFC)");
+    await user.type(linkInput, "https://id.gs1.org/01/09506000134352");
+    fireEvent.blur(linkInput);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("ndef-unsigned-warning")).toBeInTheDocument();
+    });
+
+    await user.clear(linkInput);
+    await user.type(linkInput, "https://example.com/no-gtin");
+    fireEvent.blur(linkInput);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("ndef-error")).toHaveAttribute(
+        "data-code",
+        "invalid_digital_link",
+      );
+    });
+    expect(screen.queryByTestId("ndef-hex")).not.toBeInTheDocument();
+  });
+});

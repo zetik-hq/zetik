@@ -8,6 +8,7 @@ use zetik_spool::{FailoverRecord, PrinterSnapshot, WearAlert};
 use crate::match_verify::{MatchVerifyClearedEvent, MatchVerifyLockedEvent};
 use crate::models::is_zero_u32;
 use crate::rfid::RfidTagRecord;
+use crate::rfid_reconcile::{RfidDecision, RfidPendingDecision};
 use crate::scale::ScaleWeightSnapshot;
 use crate::station::StationStateSnapshot;
 
@@ -175,6 +176,23 @@ pub enum EdgeEvent {
         /// Consecutive voided tags that triggered the pause.
         consecutive_voids: u32,
     },
+    /// A lost read-back the `~RV` counters cannot explain paused an RFID job.
+    ///
+    /// The job waits until an operator confirms or voids the label.
+    RfidReconciliationRequired(RfidPendingDecision),
+    /// An operator confirmed or voided a paused RFID label.
+    RfidReconciliationResolved {
+        /// Answered decision identifier.
+        decision_id: String,
+        /// Resumed print job identifier.
+        job_id: String,
+        /// Target printer pool identifier.
+        pool_id: String,
+        /// Operator answer: `confirm` or `void`.
+        decision: RfidDecision,
+        /// Principal that answered.
+        actor_id: String,
+    },
     /// A zero-SSH post-quantum tele-maintenance session became active (shows amber banner).
     AssistSessionStarted {
         /// Unique assist session identifier.
@@ -230,6 +248,8 @@ impl EdgeEvent {
             Self::RfidVoided { .. } => "rfid_voided",
             Self::RfidFailover { .. } => "rfid_failover",
             Self::RfidPaused { .. } => "rfid_paused",
+            Self::RfidReconciliationRequired(_) => "rfid_reconciliation_required",
+            Self::RfidReconciliationResolved { .. } => "rfid_reconciliation_resolved",
             Self::AssistSessionStarted { .. } => "assist_session_started",
             Self::AssistSessionExtended { .. } => "assist_session_extended",
             Self::AssistSessionEnded { .. } => "assist_session_ended",

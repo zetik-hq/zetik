@@ -215,6 +215,7 @@ describe("@zetik/wasm-client worker protocol", () => {
       compile_to_printer_lang: () => new Uint8Array([94, 88, 65]),
       preview_rfid_epc: () => "{}",
       decode_epc: () => "{}",
+      preview_ndef_uri: () => "{}",
     };
 
     const postMessage = vi.fn();
@@ -304,6 +305,26 @@ describe("@zetik/wasm-client worker protocol", () => {
       code: "invalid_epc",
       message: "bad",
     });
+
+    const ndef = client.previewNdefUri("https://id.gs1.org/01/09506000134352");
+    const ndefReq = worker.posted[3];
+    expect(ndefReq).toMatchObject({
+      method: "previewNdefUri",
+      digitalLink: "https://id.gs1.org/01/09506000134352",
+    });
+    if (ndefReq) {
+      worker.emitResponse({
+        id: ndefReq.id,
+        ok: true,
+        method: "previewNdefUri",
+        result: { status: "invalid", code: "invalid_digital_link", message: "bad" },
+      });
+    }
+    await expect(ndef).resolves.toEqual({
+      status: "invalid",
+      code: "invalid_digital_link",
+      message: "bad",
+    });
     client.dispose();
   });
 
@@ -320,6 +341,15 @@ describe("@zetik/wasm-client worker protocol", () => {
       pure_identity_uri: null,
       tag_uri: "urn:epc:raw:32.xE2801160",
     });
+    const ndefJson = JSON.stringify({
+      status: "ok",
+      uri: "https://id.gs1.org/01/09506000134352",
+      ndef_hex: "D1011D550469642E6773312E6F72672F30312F3039353036303030313334333532",
+      identifier_code: 4,
+      short_record: true,
+      byte_length: 33,
+      signed: false,
+    });
     const mockWasm: ZetikWasmModule = {
       render_preview_rgba: () => {
         throw new Error("unused");
@@ -330,6 +360,7 @@ describe("@zetik/wasm-client worker protocol", () => {
       preview_rfid_epc: (docJson, dataJson) =>
         docJson === "doc" && dataJson === "data" ? previewJson : "{}",
       decode_epc: (hex) => (hex === "E2801160" ? decodeJson : "{}"),
+      preview_ndef_uri: (link) => (link === "https://id.gs1.org/01/09506000134352" ? ndefJson : "{}"),
     };
     const postMessage = vi.fn();
 
@@ -339,6 +370,11 @@ describe("@zetik/wasm-client worker protocol", () => {
       postMessage,
     );
     handleWorkerRequest(mockWasm, { id: 8, method: "decodeEpc", hex: "E2801160" }, postMessage);
+    handleWorkerRequest(
+      mockWasm,
+      { id: 9, method: "previewNdefUri", digitalLink: "https://id.gs1.org/01/09506000134352" },
+      postMessage,
+    );
 
     expect(postMessage.mock.calls[0]?.[0]).toEqual({
       id: 7,
@@ -351,6 +387,12 @@ describe("@zetik/wasm-client worker protocol", () => {
       ok: true,
       method: "decodeEpc",
       result: JSON.parse(decodeJson) as unknown,
+    });
+    expect(postMessage.mock.calls[2]?.[0]).toEqual({
+      id: 9,
+      ok: true,
+      method: "previewNdefUri",
+      result: JSON.parse(ndefJson) as unknown,
     });
   });
 });
@@ -457,6 +499,27 @@ describe("createFakeWasmClient deterministic test double", () => {
     await expect(client.decodeEpc("E28")).resolves.toMatchObject({
       status: "invalid",
       code: "invalid_epc",
+    });
+    client.dispose();
+  });
+
+  it("previews the NFC NDEF URI record of a GS1 Digital Link", async () => {
+    const client = createFakeWasmClient();
+    await expect(
+      client.previewNdefUri("https://id.gs1.org/01/09506000134352?91=ABCD"),
+    ).resolves.toEqual({
+      status: "ok",
+      uri: "https://id.gs1.org/01/09506000134352?91=ABCD",
+      ndef_hex:
+        "D10125550469642E6773312E6F72672F30312F30393530363030303133343335323F39313D41424344",
+      identifier_code: 4,
+      short_record: true,
+      byte_length: 41,
+      signed: true,
+    });
+    await expect(client.previewNdefUri("https://example.com/no-gtin")).resolves.toMatchObject({
+      status: "invalid",
+      code: "invalid_digital_link",
     });
     client.dispose();
   });

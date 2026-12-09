@@ -144,7 +144,10 @@ async fn sscc96_labels_are_verified_and_sealed_with_rfid_block() {
     let auth = format!("Bearer {}", print_key.api_key);
 
     let printer = VirtualPrinter::spawn(
-        VirtualPrinterConfig::new("RFID-ZT411").with_rfid_tid_seed(0x1234_5678),
+        VirtualPrinterConfig::new("RFID-ZT411")
+            .with_tcp_bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .with_snmp_bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .with_rfid_tid_seed(0x1234_5678),
     )
     .await
     .expect("virtual printer");
