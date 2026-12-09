@@ -57,21 +57,183 @@ impl LegacyStream {
     }
 }
 
+/// Version of the published support matrix.
+///
+/// Bump it whenever [`support_matrix`] changes: minor for a command that gains support,
+/// major for a command that loses it. The committed document
+/// `docs/migrate/support-matrix.md` carries the same version and is checked against
+/// [`support_matrix_markdown`] by the test suite.
+pub const SUPPORT_MATRIX_VERSION: &str = "1.0.0";
+
+/// One row of the support matrix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SupportEntry {
+    /// Legacy language of the command, such as `ZPL`.
+    pub language: &'static str,
+    /// Upper-case command name including its prefix, such as `^GB`.
+    pub command: &'static str,
+    /// How the import pipeline treats the command.
+    pub level: SupportLevel,
+    /// What is covered, and the limits inside the command.
+    pub summary: &'static str,
+}
+
+const fn zpl(command: &'static str, level: SupportLevel, summary: &'static str) -> SupportEntry {
+    SupportEntry {
+        language: "ZPL",
+        command,
+        level,
+        summary,
+    }
+}
+
+/// The support matrix: the single table the parser tags commands from.
+const SUPPORT_MATRIX: &[SupportEntry] = &[
+    zpl("^XA", SupportLevel::Native, "Start of the label format."),
+    zpl(
+        "^XZ",
+        SupportLevel::Native,
+        "End of the label format. Only the first format of a stream is imported.",
+    ),
+    zpl("^PW", SupportLevel::Native, "Print width in dots."),
+    zpl("^LL", SupportLevel::Native, "Label length in dots."),
+    zpl("^LH", SupportLevel::Native, "Label home offset."),
+    zpl("^FO", SupportLevel::Native, "Field origin."),
+    zpl("^FD", SupportLevel::Native, "Field data."),
+    zpl("^FS", SupportLevel::Native, "Field separator."),
+    zpl(
+        "^FR",
+        SupportLevel::Native,
+        "Reverse field. Native over blank media and over boxes; otherwise a raster fallback.",
+    ),
+    zpl(
+        "^A",
+        SupportLevel::Native,
+        "Upright scalable font 0 with equal height and width, drawn with a substitute face.",
+    ),
+    zpl(
+        "^CF",
+        SupportLevel::Native,
+        "Default font: scalable font 0 with equal height and width.",
+    ),
+    zpl(
+        "^GB",
+        SupportLevel::Native,
+        "Black box or line with square corners.",
+    ),
+    zpl(
+        "^BY",
+        SupportLevel::Native,
+        "Barcode module width and height defaults.",
+    ),
+    zpl(
+        "^BC",
+        SupportLevel::Native,
+        "Upright Code 128 without interpretation line, subset modes N and A.",
+    ),
+    zpl(
+        "^GF",
+        SupportLevel::Native,
+        "Embedded graphic in ASCII hexadecimal (format A), imported as a graphic layer.",
+    ),
+    zpl(
+        "~DG",
+        SupportLevel::Native,
+        "Graphic download in ASCII hexadecimal, kept for a later ^XG of the same stream.",
+    ),
+    zpl(
+        "^XG",
+        SupportLevel::Native,
+        "Recall of a graphic downloaded in the same stream, without magnification.",
+    ),
+    zpl(
+        "^FN",
+        SupportLevel::Native,
+        "Field number: the field becomes a string variable; ^FD in the field is its sample.",
+    ),
+    zpl(
+        "^SN",
+        SupportLevel::Native,
+        "Serialization data: the field becomes a counter reference.",
+    ),
+    zpl(
+        "^SF",
+        SupportLevel::Native,
+        "Serialization of the ^FD data: the field becomes a counter reference.",
+    ),
+    zpl("^FX", SupportLevel::Ignored, "Comment."),
+    zpl(
+        "^PQ",
+        SupportLevel::Ignored,
+        "Print quantity: one label is imported.",
+    ),
+    zpl(
+        "^CI",
+        SupportLevel::Ignored,
+        "Character set selection: field data is read as UTF-8.",
+    ),
+];
+
+/// Returns the support matrix: every command the import pipeline knows.
+///
+/// A command absent from the matrix is [`SupportLevel::Unsupported`].
+#[must_use]
+pub const fn support_matrix() -> &'static [SupportEntry] {
+    SUPPORT_MATRIX
+}
+
+/// Renders the support matrix as the Markdown document published with the product.
+///
+/// The output is deterministic, so the committed document can be compared byte for byte.
+#[must_use]
+pub fn support_matrix_markdown() -> String {
+    let mut out = format!(
+        "# Legacy import support matrix\n\n\
+         Version {SUPPORT_MATRIX_VERSION}. Generated from the `zetik-migrate` parser table; \
+         do not edit by hand.\n\n\
+         - `native`: the command is interpreted. Its element becomes native layers when the \
+         document model can express it exactly; otherwise that one element becomes a raster \
+         layer covering only its own area (a raster fallback), listed in the import report.\n\
+         - `ignored`: the command does not change the printed dots of the supported subset \
+         and is dropped without a report entry.\n\
+         - Any command not listed is unsupported: it is skipped, listed in the import \
+         report, and the label is flagged incomplete.\n\n\
+         Variable fields (`^FN`, `^SN`, `^SF`) never fall back to raster. No other field \
+         becomes a variable in a single import.\n\n\
+         | Language | Command | Level | Coverage |\n\
+         | --- | --- | --- | --- |\n"
+    );
+    for entry in SUPPORT_MATRIX {
+        let level = match entry.level {
+            SupportLevel::Native => "native",
+            SupportLevel::Ignored => "ignored",
+            SupportLevel::Unsupported => "unsupported",
+        };
+        let row = [
+            "| ",
+            entry.language,
+            " | `",
+            entry.command,
+            "` | ",
+            level,
+            " | ",
+            entry.summary,
+            " |\n",
+        ];
+        out.extend(row);
+    }
+    out
+}
+
 /// Returns the support level of an upper-case command name such as `^GB`.
 ///
-/// The native set covers label framing and size (`^XA`, `^XZ`, `^PW`, `^LL`, `^LH`), fields
-/// (`^FO`, `^FD`, `^FS`, `^FR`), scalable text (`^A`, `^CF`), boxes and lines (`^GB`) and
-/// Code 128 (`^BY`, `^BC`). Comments, print quantity and the character set selection
-/// (`^FX`, `^PQ`, `^CI`) never change the printed dots of the supported subset and are
-/// ignored. Every other name is unsupported.
+/// The level comes from [`support_matrix`]; a name absent from it is unsupported.
 #[must_use]
 pub fn support_level(name: &str) -> SupportLevel {
-    match name {
-        "^XA" | "^XZ" | "^PW" | "^LL" | "^LH" | "^FO" | "^FD" | "^FS" | "^FR" | "^A" | "^CF"
-        | "^GB" | "^BY" | "^BC" => SupportLevel::Native,
-        "^FX" | "^PQ" | "^CI" => SupportLevel::Ignored,
-        _ => SupportLevel::Unsupported,
-    }
+    SUPPORT_MATRIX
+        .iter()
+        .find(|entry| entry.command == name)
+        .map_or(SupportLevel::Unsupported, |entry| entry.level)
 }
 
 /// Parses legacy ZPL bytes into positioned commands.

@@ -11,6 +11,7 @@ authors.workspace = true
 [dependencies]
 serde = { workspace = true, features = ["derive", "std"] }
 thiserror = { workspace = true, features = ["std"] }
+zetik-backends = { workspace = true }
 zetik-ir = { workspace = true }
 zetik-render = { workspace = true }
 

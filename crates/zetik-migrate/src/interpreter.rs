@@ -1,7 +1,8 @@
 //! Legacy interpreter: commands and print density in, reference raster out.
 //!
 //! The interpreter is the in-house reference for what a legacy stream prints. Boxes, lines,
-//! reverse areas and barcode bars are drawn dot-exact. Text is drawn with the embedded
+//! reverse areas, barcode bars and embedded graphics are drawn dot-exact. A variable field
+//! is drawn with the sample data the stream carries for it. Text is drawn with the embedded
 //! substitute face for the printer's scalable font, so only its bounding box is meaningful.
 //! The result is a pure function of the command list and the print density.
 
@@ -12,7 +13,7 @@ use zetik_ir::Barcode1dSymbology;
 use zetik_render::{Bitmap1Bit, DotRect, ThermalHeadProfile};
 
 use crate::error::MigrateError;
-use crate::field::{ElementKind, Shape, SkippedCommand, ink_rects, resolve};
+use crate::field::{Element, ElementKind, LabelSize, Shape, SkippedCommand, ink_rects, resolve};
 use crate::parser::LegacyStream;
 
 /// Barcode facts the equivalence comparator matches instead of raw dots.
@@ -84,6 +85,44 @@ pub fn interpret(
 ) -> Result<ReferenceRender, MigrateError> {
     let resolved = resolve(stream, profile);
     let size = resolved.label_size()?;
+    let raster = draw(resolved.elements.iter(), size)?;
+
+    let mut elements = Vec::with_capacity(resolved.elements.len());
+    for element in &resolved.elements {
+        let barcode = match &element.shape {
+            Shape::Barcode {
+                module_dots, data, ..
+            } => Some(BarcodeDetail {
+                symbology: Barcode1dSymbology::Code128Raw,
+                data: data.clone(),
+                module_dots: *module_dots,
+            }),
+            _ => None,
+        };
+        elements.push(DrawnElement {
+            kind: element.kind,
+            bounds: element.bounds(),
+            offset: element.offset,
+            line: element.line,
+            barcode,
+        });
+    }
+
+    let incomplete = !resolved.skipped.is_empty();
+    Ok(ReferenceRender {
+        dpi: profile.dpi(),
+        raster,
+        elements,
+        skipped: resolved.skipped,
+        incomplete,
+    })
+}
+
+/// Draws `elements` in order into a blank raster of the label size.
+pub(crate) fn draw<'a>(
+    elements: impl Iterator<Item = &'a Element>,
+    size: LabelSize,
+) -> Result<Bitmap1Bit, MigrateError> {
     let out_of_range = || MigrateError::LabelSizeOutOfRange {
         width_dots: size.width_dots,
         height_dots: size.height_dots,
@@ -94,10 +133,7 @@ pub fn interpret(
     let mut raster = Bitmap1Bit::new(width, height).map_err(|err| MigrateError::Raster {
         reason: err.to_string(),
     })?;
-
-    let mut elements = Vec::with_capacity(resolved.elements.len());
-    for element in &resolved.elements {
-        let mut barcode = None;
+    for element in elements {
         match &element.shape {
             Shape::Rect { rect, thickness } => {
                 for strip in ink_rects(*rect, *thickness) {
@@ -120,8 +156,8 @@ pub fn interpret(
                 y,
                 module_dots,
                 height_dots,
-                data,
                 modules,
+                ..
             } => {
                 let mut left = *x;
                 for module in modules {
@@ -131,30 +167,13 @@ pub fn interpret(
                     }
                     left += module_dots;
                 }
-                barcode = Some(BarcodeDetail {
-                    symbology: Barcode1dSymbology::Code128Raw,
-                    data: data.clone(),
-                    module_dots: *module_dots,
-                });
+            }
+            Shape::Graphic { x, y, bitmap, .. } => {
+                paint_bitmap(&mut raster, bitmap, *x, *y, element.reverse);
             }
         }
-        elements.push(DrawnElement {
-            kind: element.kind,
-            bounds: element.bounds(),
-            offset: element.offset,
-            line: element.line,
-            barcode,
-        });
     }
-
-    let incomplete = !resolved.skipped.is_empty();
-    Ok(ReferenceRender {
-        dpi: profile.dpi(),
-        raster,
-        elements,
-        skipped: resolved.skipped,
-        incomplete,
-    })
+    Ok(raster)
 }
 
 /// Paints one dot: black for normal fields, inverted for reverse fields.

@@ -2,9 +2,18 @@
 //!
 //! Every resolved element becomes native IR layers when the IR can express it exactly.
 //! An element the IR cannot express (it is clipped by the label edge, it inverts text, its
-//! barcode module is below the normative minimum, ...) is left out, listed in the report
-//! and marks the label incomplete. The IR has no inverting layer, so a reverse field is
-//! imported as the set of black rectangles it leaves on the label.
+//! barcode module is below the normative minimum, ...) becomes one raster layer that
+//! covers only the element: a raster fallback, cut out of the reference raster and listed
+//! in the report. The IR has no inverting layer, so a reverse field is imported as the set
+//! of black rectangles it leaves on the label.
+//!
+//! Layers composite by darkening, so a raster fallback is exact as long as no native layer
+//! is black where the label is white. A reverse fallback therefore takes over the area it
+//! inverts: boxes lose that area and other elements under it fall back too.
+//!
+//! A stream-embedded image (`^GF`, `^XG`) is a graphic layer of its own and is reported
+//! apart from fallbacks. A `^FN` field becomes a string variable and a serialized field a
+//! counter reference; a variable field is never frozen into a raster.
 
 // Rust guideline compliant 2026-10-09
 
@@ -12,17 +21,19 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use zetik_ir::{
-    Barcode1dLayer, Barcode1dSymbology, Canvas, DocumentId, IrVersion, LabelDocument, Layer,
-    LineLayer, MediaType, Orientation, RichTextLayer, ShapeBoxLayer, TextAlign,
+    Barcode1dLayer, Barcode1dSymbology, Canvas, DitherMode, DocumentId, IrVersion, LabelDocument,
+    Layer, LineLayer, MediaType, MonochromeGraphicLayer, Orientation, RichTextLayer, ShapeBoxLayer,
+    TextAlign, VariableSpec,
 };
-use zetik_render::{DotRect, ThermalHeadProfile};
+use zetik_render::{Bitmap1Bit, DotRect, ResolvedAsset, ThermalHeadProfile};
 
 use crate::error::MigrateError;
 use crate::field::{
-    Element, ElementKind, LabelSize, Shape, SkipReason, SkippedCommand, TEXT_FAMILY, dots_to_um,
-    ink_rects, resolve, text_ascender_dots, text_descender_dots,
+    Binding, Element, ElementKind, LabelSize, LegacyCounter, Shape, SkipReason, SkippedCommand,
+    TEXT_FAMILY, dots_to_um, ink_rects, resolve, text_ascender_dots, text_descender_dots,
 };
-use crate::parser::LegacyStream;
+use crate::interpreter::draw;
+use crate::parser::{LegacyStream, SUPPORT_MATRIX_VERSION};
 
 /// Options of one legacy import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +77,77 @@ pub struct NativeElement {
     pub line: u32,
 }
 
+/// One legacy element imported as a raster layer because the IR cannot express it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RasterFallback {
+    /// Kind of the legacy element.
+    pub kind: ElementKind,
+    /// Legacy command that draws the element, such as `^GB` or `^BC`.
+    pub command: String,
+    /// Why the element has no native equivalent.
+    pub reason: String,
+    /// Identifier of the graphic layer that holds the raster.
+    pub layer_id: String,
+    /// Asset reference of the raster, a key of [`Import::assets`].
+    pub asset_ref: String,
+    /// Area the raster covers, in dots: the element bounds clipped to the label.
+    pub bounds: DotRect,
+    /// Byte offset in the source of the command that draws the element.
+    pub offset: usize,
+    /// One-based source line of that command.
+    pub line: u32,
+}
+
+/// One image the legacy stream carries itself, imported as a graphic layer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmbeddedImage {
+    /// Legacy command that draws the image, such as `^GF` or `^XG`.
+    pub command: String,
+    /// Identifier of the graphic layer that holds the image.
+    pub layer_id: String,
+    /// Asset reference of the image, a key of [`Import::assets`].
+    pub asset_ref: String,
+    /// Area the image covers, in dots.
+    pub bounds: DotRect,
+    /// Byte offset in the source of the command that draws the image.
+    pub offset: usize,
+    /// One-based source line of that command.
+    pub line: u32,
+}
+
+/// How an imported variable gets its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VariableKind {
+    /// String supplied per print, from a `^FN` field.
+    String,
+    /// Reference to a counter pool, from a serialized field.
+    Counter,
+}
+
+/// One variable the import declared in the document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedVariable {
+    /// Name of the variable in the document.
+    pub name: String,
+    /// How the variable gets its value.
+    pub kind: VariableKind,
+    /// Legacy command that makes the field variable: `^FN`, `^SN` or `^SF`.
+    pub command: String,
+    /// Field number, for a `^FN` variable.
+    pub field_number: Option<u32>,
+    /// Data the legacy stream prints for the field, when it carries some.
+    pub sample: Option<String>,
+    /// Legacy serialization settings, for a counter.
+    pub counter: Option<LegacyCounter>,
+    /// Identifiers of the layers that print the variable.
+    pub layer_ids: Vec<String>,
+    /// Byte offset in the source of the first field that uses the variable.
+    pub offset: usize,
+    /// One-based source line of that field.
+    pub line: u32,
+}
+
 /// Report of one legacy import.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportReport {
@@ -82,9 +164,19 @@ pub struct ImportReport {
     /// `true` when at least one command was skipped: the document misses part of the label.
     pub incomplete: bool,
     /// Elements imported as native layers, in drawing order.
+    ///
+    /// Embedded images are listed here and in `embedded_images`; raster fallbacks are not.
     pub native_elements: Vec<NativeElement>,
+    /// Elements imported as raster layers because the IR cannot express them.
+    pub raster_fallbacks: Vec<RasterFallback>,
+    /// Images the stream carries itself, imported as graphic layers.
+    pub embedded_images: Vec<EmbeddedImage>,
+    /// Variables declared in the document, in drawing order.
+    pub variables: Vec<ImportedVariable>,
     /// Commands left out of the document, in source order.
     pub skipped_commands: Vec<SkippedCommand>,
+    /// Version of the support matrix the import was made with.
+    pub support_matrix_version: String,
 }
 
 /// Result of one legacy import.
@@ -94,6 +186,11 @@ pub struct Import {
     pub document: LabelDocument,
     /// What was imported and what was skipped.
     pub report: ImportReport,
+    /// Rasters of the graphic layers, by asset reference.
+    ///
+    /// The map is an asset resolver for `zetik_render::prepare_label`. Each raster has
+    /// exactly the dot size of its layer at the import print density.
+    pub assets: BTreeMap<String, ResolvedAsset>,
 }
 
 /// Maps a parsed legacy stream to a native IR document and an import report.
@@ -125,28 +222,57 @@ pub fn decompile(stream: &LegacyStream, options: &ImportOptions) -> Result<Impor
         scale: Scale::new(profile, size)?,
         items: Vec::new(),
         skipped: resolved.skipped,
+        counters: 0,
     };
     for element in &resolved.elements {
         builder.add(element);
     }
     builder.skipped.sort_by_key(|s| s.offset);
 
-    let mut counters: BTreeMap<ElementKind, u32> = BTreeMap::new();
-    let mut layers = Vec::new();
-    let mut native_elements = Vec::new();
+    // Fallbacks are cut out of the label as the legacy stream prints it, without the
+    // variable fields: their data changes per print.
+    let has_fallback = builder
+        .items
+        .iter()
+        .any(|item| matches!(item.body, Body::Fallback { .. }));
+    let fixed_raster = if has_fallback {
+        let fixed = resolved.elements.iter().filter(|e| e.binding.is_none());
+        Some(draw(fixed, size)?)
+    } else {
+        None
+    };
+
+    let mut output = Output {
+        counters: BTreeMap::new(),
+        layers: Vec::new(),
+        assets: BTreeMap::new(),
+        variables: BTreeMap::new(),
+        report: ImportReport {
+            dpi: profile.dpi(),
+            width_dots: size.width_dots,
+            height_dots: size.height_dots,
+            width_inferred: size.width_inferred,
+            height_inferred: size.height_inferred,
+            incomplete: !builder.skipped.is_empty(),
+            native_elements: Vec::new(),
+            raster_fallbacks: Vec::new(),
+            embedded_images: Vec::new(),
+            variables: Vec::new(),
+            skipped_commands: Vec::new(),
+            support_matrix_version: SUPPORT_MATRIX_VERSION.to_owned(),
+        },
+    };
     for item in &builder.items {
-        let counter = counters.entry(item.kind).or_insert(0);
-        *counter += 1;
-        let base_id = format!("{}_{counter}", kind_prefix(item.kind));
-        let item_layers = builder.scale.layers(item, &base_id)?;
-        native_elements.push(NativeElement {
-            kind: item.kind,
-            layer_ids: item_layers.iter().map(layer_id).collect(),
-            offset: item.offset,
-            line: item.line,
-        });
-        layers.extend(item_layers);
+        output.emit(&builder.scale, item, fixed_raster.as_ref())?;
     }
+    let Output {
+        layers,
+        assets,
+        variables,
+        mut report,
+        ..
+    } = output;
+    report.skipped_commands = builder.skipped;
 
     let document = LabelDocument {
         ir_version: IrVersion::V1_0,
@@ -159,24 +285,165 @@ pub fn decompile(stream: &LegacyStream, options: &ImportOptions) -> Result<Impor
             media_type: MediaType::DirectThermal,
             orientation: Orientation::Deg0,
         },
-        variables: BTreeMap::new(),
+        variables,
         computed: BTreeMap::new(),
         fragments: Vec::new(),
         rfid: None,
         translations: BTreeMap::new(),
         layers,
     };
-    let report = ImportReport {
-        dpi: profile.dpi(),
-        width_dots: size.width_dots,
-        height_dots: size.height_dots,
-        width_inferred: size.width_inferred,
-        height_inferred: size.height_inferred,
-        incomplete: !builder.skipped.is_empty(),
-        native_elements,
-        skipped_commands: builder.skipped,
+    Ok(Import {
+        document,
+        report,
+        assets,
+    })
+}
+
+/// What the import has produced so far: layers, assets, variables and the report.
+struct Output {
+    /// Number of layer groups emitted per identifier prefix.
+    counters: BTreeMap<&'static str, u32>,
+    layers: Vec<Layer>,
+    assets: BTreeMap<String, ResolvedAsset>,
+    variables: BTreeMap<String, VariableSpec>,
+    report: ImportReport,
+}
+
+impl Output {
+    /// Emits the layers of `item` and records it in the report.
+    ///
+    /// `fixed_raster` is the label without its variable fields; fallbacks are cut out
+    /// of it.
+    fn emit(
+        &mut self,
+        scale: &Scale,
+        item: &Item,
+        fixed_raster: Option<&Bitmap1Bit>,
+    ) -> Result<(), MigrateError> {
+        let prefix = match item.body {
+            Body::Fallback { .. } => "fallback",
+            _ => kind_prefix(item.kind),
+        };
+        let counter = self.counters.entry(prefix).or_insert(0);
+        *counter += 1;
+        let base_id = format!("{prefix}_{counter}");
+        let asset_ref = format!("{ASSET_PREFIX}{base_id}");
+        let item_layers = scale.layers(item, &base_id)?;
+        let layer_ids: Vec<String> = item_layers
+            .iter()
+            .map(|layer| layer.layer_id().to_owned())
+            .collect();
+        let native = NativeElement {
+            kind: item.kind,
+            layer_ids,
+            offset: item.offset,
+            line: item.line,
+        };
+        match &item.body {
+            Body::Fallback { region, reason } => {
+                let raster = fixed_raster
+                    .map_or_else(|| Bitmap1Bit::new(1, 1), |fixed| crop(fixed, *region));
+                let raster = raster.map_err(|err| MigrateError::Raster {
+                    reason: err.to_string(),
+                })?;
+                self.assets
+                    .insert(asset_ref.clone(), ResolvedAsset::Bitmap1Bit(raster));
+                self.report.raster_fallbacks.push(RasterFallback {
+                    kind: item.kind,
+                    command: item.command.clone(),
+                    reason: reason.clone(),
+                    layer_id: base_id,
+                    asset_ref,
+                    bounds: *region,
+                    offset: item.offset,
+                    line: item.line,
+                });
+            }
+            Body::Graphic { rect, bitmap } => {
+                self.assets
+                    .insert(asset_ref.clone(), ResolvedAsset::Bitmap1Bit(bitmap.clone()));
+                self.report.embedded_images.push(EmbeddedImage {
+                    command: item.command.clone(),
+                    layer_id: base_id,
+                    asset_ref,
+                    bounds: *rect,
+                    offset: item.offset,
+                    line: item.line,
+                });
+                self.report.native_elements.push(native);
+            }
+            Body::Rects { .. } | Body::Text { .. } | Body::Barcode { .. } => {
+                if let Some(variable) = &item.variable {
+                    self.variables
+                        .insert(variable.name.clone(), variable.spec());
+                    declare(
+                        &mut self.report.variables,
+                        variable,
+                        item,
+                        &native.layer_ids,
+                    );
+                }
+                self.report.native_elements.push(native);
+            }
+        }
+        self.layers.extend(item_layers);
+        Ok(())
+    }
+}
+
+/// Prefix of the asset references the import creates.
+const ASSET_PREFIX: &str = "legacy/";
+
+/// Adds `variable` to the report, or adds the layers to its existing entry.
+fn declare(
+    entries: &mut Vec<ImportedVariable>,
+    variable: &Variable,
+    item: &Item,
+    layer_ids: &[String],
+) {
+    let sample = Some(variable.sample.clone()).filter(|sample| !sample.is_empty());
+    if let Some(entry) = entries.iter_mut().find(|e| e.name == variable.name) {
+        entry.layer_ids.extend_from_slice(layer_ids);
+        if entry.sample.is_none() {
+            entry.sample = sample;
+        }
+        return;
+    }
+    let (kind, command, field_number, counter) = match &variable.binding {
+        Binding::FieldNumber(number) => (VariableKind::String, "^FN", Some(*number), None),
+        Binding::Counter(counter) => (
+            VariableKind::Counter,
+            if counter.mask.is_some() { "^SF" } else { "^SN" },
+            None,
+            Some(counter.clone()),
+        ),
     };
-    Ok(Import { document, report })
+    entries.push(ImportedVariable {
+        name: variable.name.clone(),
+        kind,
+        command: command.to_owned(),
+        field_number,
+        sample,
+        counter,
+        layer_ids: layer_ids.to_vec(),
+        offset: item.offset,
+        line: item.line,
+    });
+}
+
+/// Copies the dots of `region` out of `raster`.
+fn crop(raster: &Bitmap1Bit, region: DotRect) -> Result<Bitmap1Bit, zetik_render::RenderError> {
+    let width = u32::try_from(region.width).unwrap_or(0);
+    let height = u32::try_from(region.height).unwrap_or(0);
+    let mut out = Bitmap1Bit::new(width, height)?;
+    for y in 0..region.height {
+        for x in 0..region.width {
+            if raster.get_dot(region.x + x, region.y + y) {
+                out.set_dot(x, y, true);
+            }
+        }
+    }
+    Ok(out)
 }
 
 const fn kind_prefix(kind: ElementKind) -> &'static str {
@@ -186,16 +453,7 @@ const fn kind_prefix(kind: ElementKind) -> &'static str {
         ElementKind::Box => "box",
         ElementKind::ReverseArea => "reverse",
         ElementKind::Barcode => "barcode",
-    }
-}
-
-fn layer_id(layer: &Layer) -> String {
-    match layer {
-        Layer::RichText(text) => text.layer_id.clone(),
-        Layer::Barcode1d(barcode) => barcode.layer_id.clone(),
-        Layer::ShapeBox(shape) => shape.layer_id.clone(),
-        Layer::Line(line) => line.layer_id.clone(),
-        _ => String::new(),
+        ElementKind::Graphic => "graphic",
     }
 }
 
@@ -222,14 +480,45 @@ enum Body {
         module_dots: i64,
         data: String,
     },
+    /// Stream-embedded image that covers `rect`.
+    Graphic { rect: DotRect, bitmap: Bitmap1Bit },
+    /// Raster fallback that covers `region`, for an element the IR cannot express.
+    Fallback { region: DotRect, reason: String },
 }
 
-/// One element accepted for native import.
+/// Variable bound to one imported field.
+#[derive(Debug, Clone)]
+struct Variable {
+    name: String,
+    binding: Binding,
+    /// Data the legacy stream prints for the field; empty when it carries none.
+    sample: String,
+}
+
+impl Variable {
+    fn spec(&self) -> VariableSpec {
+        match &self.binding {
+            Binding::FieldNumber(_) => VariableSpec::String {
+                regex: None,
+                max_length: None,
+            },
+            Binding::Counter(_) => VariableSpec::CounterRef {
+                pool_id: format!("legacy_{}", self.name),
+            },
+        }
+    }
+}
+
+/// One element accepted for import.
 #[derive(Debug, Clone)]
 struct Item {
     kind: ElementKind,
     offset: usize,
     line: u32,
+    command: String,
+    /// Dots the element can blacken, clipped to the label.
+    region: DotRect,
+    variable: Option<Variable>,
     body: Body,
 }
 
@@ -239,6 +528,8 @@ impl Item {
         match &self.body {
             Body::Rects { ink, .. } => ink.clone(),
             Body::Text { frame, .. } | Body::Barcode { frame, .. } => vec![*frame],
+            Body::Graphic { rect, .. } => vec![*rect],
+            Body::Fallback { region, .. } => vec![*region],
         }
     }
 }
@@ -247,35 +538,121 @@ struct Builder {
     scale: Scale,
     items: Vec<Item>,
     skipped: Vec<SkippedCommand>,
+    /// Number of counter variables named so far.
+    counters: u32,
 }
 
 impl Builder {
     fn add(&mut self, element: &Element) {
-        match self.body(element) {
-            Ok(body) => self.items.push(Item {
-                kind: element.kind,
-                offset: element.offset,
-                line: element.line,
-                body,
-            }),
-            Err(detail) => self.skipped.push(SkippedCommand {
-                name: command_name(element).to_owned(),
-                offset: element.offset,
-                line: element.line,
-                reason: SkipReason::NotNative,
-                detail: detail.to_owned(),
-            }),
-        }
+        let command = command_name(element);
+        let region = clip(element.bounds(), self.label());
+        let (body, variable) = match (self.body(element), &element.binding) {
+            (Ok(body), binding) => (body, binding.clone().map(|b| self.variable(element, b))),
+            (Err(detail), None) if region.width > 0 && region.height > 0 => {
+                if element.reverse {
+                    self.give_way(region);
+                }
+                let reason = detail.to_owned();
+                (Body::Fallback { region, reason }, None)
+            }
+            // Nothing of the element is on the label, or its data changes per print: a
+            // raster would be empty or would freeze the data.
+            (Err(detail), _) => {
+                self.skip(&command, element.offset, element.line, detail);
+                return;
+            }
+        };
+        self.items.push(Item {
+            kind: element.kind,
+            offset: element.offset,
+            line: element.line,
+            command,
+            region,
+            variable,
+            body,
+        });
     }
 
-    /// Builds the native body of `element`, or tells why the IR cannot express it.
-    fn body(&mut self, element: &Element) -> Result<Body, &'static str> {
-        let label = DotRect::new(
+    fn label(&self) -> DotRect {
+        DotRect::new(
             0,
             0,
             self.scale.size.width_dots,
             self.scale.size.height_dots,
-        );
+        )
+    }
+
+    fn skip(&mut self, command: &str, offset: usize, line: u32, detail: &str) {
+        self.skipped.push(SkippedCommand {
+            name: command.to_owned(),
+            offset,
+            line,
+            reason: SkipReason::NotNative,
+            detail: detail.to_owned(),
+        });
+    }
+
+    /// Names the variable of a field: `fn_<number>` or `counter_<rank>`.
+    fn variable(&mut self, element: &Element, binding: Binding) -> Variable {
+        let name = match &binding {
+            Binding::FieldNumber(number) => format!("fn_{number}"),
+            Binding::Counter(_) => {
+                self.counters += 1;
+                format!("counter_{}", self.counters)
+            }
+        };
+        let sample = match &element.shape {
+            Shape::Text { text, .. } => text.clone(),
+            Shape::Barcode { data, .. } => data.clone(),
+            Shape::Rect { .. } | Shape::Graphic { .. } => String::new(),
+        };
+        Variable {
+            name,
+            binding,
+            sample,
+        }
+    }
+
+    /// Hands `region` over to a reverse raster fallback.
+    ///
+    /// The fallback holds the final dots of the region, white ones included. Boxes lose
+    /// the region; any other element that reaches into it falls back too, so that no
+    /// native layer blackens a dot the reverse field turned white.
+    fn give_way(&mut self, region: DotRect) {
+        let mut kept = Vec::with_capacity(self.items.len());
+        for mut item in std::mem::take(&mut self.items) {
+            if !item.cover().iter().any(|rect| intersects(*rect, region)) {
+                kept.push(item);
+                continue;
+            }
+            match &mut item.body {
+                Body::Rects { ink, pristine, .. } => {
+                    *ink = subtract_all(ink, &[region]);
+                    *pristine = false;
+                }
+                Body::Fallback { .. } => {}
+                Body::Text { .. } | Body::Barcode { .. } | Body::Graphic { .. } => {
+                    let detail = "a reverse field drawn over it has no native equivalent";
+                    if item.variable.is_some() {
+                        self.skip(&item.command, item.offset, item.line, detail);
+                        continue;
+                    }
+                    if item.region.width > 0 && item.region.height > 0 {
+                        item.body = Body::Fallback {
+                            region: item.region,
+                            reason: detail.to_owned(),
+                        };
+                    }
+                }
+            }
+            kept.push(item);
+        }
+        self.items = kept;
+    }
+
+    /// Builds the native body of `element`, or tells why the IR cannot express it.
+    fn body(&mut self, element: &Element) -> Result<Body, &'static str> {
+        let label = self.label();
         match &element.shape {
             Shape::Rect { rect, thickness } => {
                 if !contains(label, *rect) {
@@ -311,10 +688,16 @@ impl Builder {
                     .map_err(|_| "the font size is out of range")?;
                 let cell_height = text_ascender_dots(font_um, self.scale.profile)
                     + text_descender_dots(font_um, self.scale.profile);
-                let width = (*advance_dots).max(ink.x + ink.width - x).max(1);
+                // A variable takes the rest of the line: its value can be longer than the
+                // data the legacy stream carries for it.
+                let width = if element.binding.is_some() {
+                    label.width - x
+                } else {
+                    (*advance_dots).max(ink.x + ink.width - x).max(1)
+                };
                 let height = cell_height.max(ink.y + ink.height - y).max(1);
                 let frame = DotRect::new(*x, *y, width, height);
-                if !contains(label, frame) {
+                if width < 1 || !contains(label, frame) {
                     return Err("the text cell extends past the label edge");
                 }
                 if element.reverse && self.touches_ink(frame) {
@@ -351,6 +734,19 @@ impl Builder {
                     data: data.clone(),
                 })
             }
+            Shape::Graphic { bitmap, .. } => {
+                let rect = element.bounds();
+                if !contains(label, rect) {
+                    return Err("the graphic extends past the label edge");
+                }
+                if element.reverse && self.touches_ink(rect) {
+                    return Err("a reverse graphic over other elements has no native equivalent");
+                }
+                Ok(Body::Graphic {
+                    rect,
+                    bitmap: bitmap.clone(),
+                })
+            }
         }
     }
 
@@ -362,13 +758,14 @@ impl Builder {
         own: &[DotRect],
     ) -> Result<Body, &'static str> {
         let inverts_glyphs = self.items.iter().any(|item| match &item.body {
-            Body::Text { frame, .. } | Body::Barcode { frame, .. } => {
-                own.iter().any(|strip| intersects(*strip, *frame))
-            }
             Body::Rects { .. } => false,
+            _ => item
+                .cover()
+                .iter()
+                .any(|frame| own.iter().any(|strip| intersects(*strip, *frame))),
         });
         if inverts_glyphs {
-            return Err("a reverse box over text or a barcode has no native equivalent");
+            return Err("a reverse box over text, a barcode or an image has no native equivalent");
         }
         let mut remaining = own.to_vec();
         for item in &mut self.items {
@@ -399,12 +796,25 @@ impl Builder {
 }
 
 /// Name of the command that draws `element`, for the report.
-const fn command_name(element: &Element) -> &'static str {
-    match element.shape {
-        Shape::Rect { .. } => "^GB",
-        Shape::Text { .. } => "^FD",
-        Shape::Barcode { .. } => "^BC",
-    }
+fn command_name(element: &Element) -> String {
+    let name = match (&element.shape, &element.binding) {
+        (Shape::Rect { .. }, _) => "^GB",
+        (Shape::Barcode { .. }, _) => "^BC",
+        (Shape::Graphic { command, .. }, _) => command,
+        (Shape::Text { .. }, Some(Binding::Counter(counter))) if counter.mask.is_none() => "^SN",
+        (Shape::Text { text, .. }, Some(Binding::FieldNumber(_))) if text.is_empty() => "^FN",
+        (Shape::Text { .. }, _) => "^FD",
+    };
+    name.to_owned()
+}
+
+/// Returns the part of `rect` inside `bounds`; its size is zero when they do not meet.
+fn clip(rect: DotRect, bounds: DotRect) -> DotRect {
+    let left = rect.x.max(bounds.x);
+    let top = rect.y.max(bounds.y);
+    let right = (rect.x + rect.width).min(bounds.x + bounds.width);
+    let bottom = (rect.y + rect.height).min(bounds.y + bounds.height);
+    DotRect::new(left, top, (right - left).max(0), (bottom - top).max(0))
 }
 
 fn contains(outer: DotRect, inner: DotRect) -> bool {
@@ -498,7 +908,25 @@ impl Scale {
 
     /// Builds the IR layers of one accepted element.
     fn layers(&self, item: &Item, base_id: &str) -> Result<Vec<Layer>, MigrateError> {
+        let expr = |literal: &str| {
+            item.variable
+                .as_ref()
+                .map_or_else(|| string_literal(literal), |variable| variable.name.clone())
+        };
         match &item.body {
+            Body::Graphic { rect, .. } | Body::Fallback { region: rect, .. } => {
+                let (x_um, y_um, width_um, height_um) = self.rect_um(*rect)?;
+                Ok(vec![Layer::MonochromeGraphic(MonochromeGraphicLayer {
+                    layer_id: base_id.to_owned(),
+                    x_um,
+                    y_um,
+                    width_um,
+                    height_um,
+                    asset_ref: format!("{ASSET_PREFIX}{base_id}"),
+                    dither_mode: DitherMode::Threshold,
+                    rotation: Orientation::Deg0,
+                })])
+            }
             Body::Rects {
                 rect,
                 thickness,
@@ -531,7 +959,7 @@ impl Scale {
                     font_family: TEXT_FAMILY.canonical_name().to_owned(),
                     font_size_um: self.um(*height_dots)?,
                     auto_shrink_min_um: None,
-                    text_expr: string_literal(text),
+                    text_expr: expr(text),
                     align: TextAlign::Left,
                     inco_formatter: None,
                     rotation: Orientation::Deg0,
@@ -554,7 +982,7 @@ impl Scale {
                     target_module_um: self.um(*module_dots)?,
                     quiet_zone_modules: symbology.min_quiet_zone_modules(),
                     show_human_readable: false,
-                    data_expr: Some(string_literal(data)),
+                    data_expr: Some(expr(data)),
                     gs1_elements: Vec::new(),
                     rotation: Orientation::Deg0,
                 })])

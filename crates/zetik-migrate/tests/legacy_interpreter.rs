@@ -139,12 +139,12 @@ fn default_font_command_applies_to_later_text_fields() {
 
 #[test]
 fn unknown_command_is_skipped_reported_and_marks_the_label_incomplete() {
-    let render = run("^XA^PW40^LL30^FO1,1^GB4,4,4^FS^FO20,20^GFA,2,2,1,FFFF^FS^XZ");
+    let render = run("^XA^PW40^LL30^FO1,1^GB4,4,4^FS^FO20,20^GE4,4,1^FS^XZ");
 
     assert!(render.incomplete);
     assert_eq!(render.raster.black_dot_count(), 16);
     assert_eq!(render.skipped.len(), 1);
-    assert_eq!(render.skipped[0].name, "^GF");
+    assert_eq!(render.skipped[0].name, "^GE");
     assert_eq!(render.skipped[0].offset, 38);
     assert_eq!(render.skipped[0].reason, SkipReason::UnknownCommand);
 }

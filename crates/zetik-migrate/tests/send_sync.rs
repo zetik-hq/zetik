@@ -3,9 +3,10 @@
 // Rust guideline compliant 2026-10-09
 
 use zetik_migrate::{
-    BarcodeDetail, DrawnElement, ElementKind, Import, ImportOptions, ImportReport, LegacyCommand,
-    LegacyStream, MigrateError, NativeElement, ReferenceRender, SkipReason, SkippedCommand,
-    SupportLevel,
+    BarcodeDetail, DrawnElement, ElementKind, EmbeddedImage, Import, ImportOptions, ImportReport,
+    ImportedVariable, LegacyCommand, LegacyCounter, LegacyStream, MigrateError, NativeElement,
+    RasterFallback, ReferenceRender, SkipReason, SkippedCommand, SupportEntry, SupportLevel,
+    VariableKind,
 };
 
 const fn assert_send_sync<T: Send + Sync>() {}
@@ -15,6 +16,12 @@ fn public_types_are_send_and_sync() {
     assert_send_sync::<BarcodeDetail>();
     assert_send_sync::<DrawnElement>();
     assert_send_sync::<ElementKind>();
+    assert_send_sync::<EmbeddedImage>();
+    assert_send_sync::<ImportedVariable>();
+    assert_send_sync::<LegacyCounter>();
+    assert_send_sync::<RasterFallback>();
+    assert_send_sync::<SupportEntry>();
+    assert_send_sync::<VariableKind>();
     assert_send_sync::<Import>();
     assert_send_sync::<ImportOptions>();
     assert_send_sync::<ImportReport>();

@@ -11,7 +11,9 @@
 //!    [`ImportReport`].
 //!
 //! A command outside the support matrix is never fatal: it is skipped, listed in the
-//! report, and marks the label incomplete. The crate performs no I/O and builds for
+//! report, and marks the label incomplete. An element the document model cannot express
+//! becomes a raster layer of its own, listed in the report as a raster fallback. The
+//! matrix itself is [`support_matrix`], published as `docs/migrate/support-matrix.md`. The crate performs no I/O and builds for
 //! `wasm32-unknown-unknown`.
 
 // Rust guideline compliant 2026-10-09
@@ -26,12 +28,18 @@ mod interpreter;
 mod parser;
 
 #[doc(inline)]
-pub use decompiler::{Import, ImportOptions, ImportReport, NativeElement, decompile};
+pub use decompiler::{
+    EmbeddedImage, Import, ImportOptions, ImportReport, ImportedVariable, NativeElement,
+    RasterFallback, VariableKind, decompile,
+};
 #[doc(inline)]
 pub use error::MigrateError;
 #[doc(inline)]
-pub use field::{ElementKind, SkipReason, SkippedCommand};
+pub use field::{ElementKind, LegacyCounter, SkipReason, SkippedCommand};
 #[doc(inline)]
 pub use interpreter::{BarcodeDetail, DrawnElement, ReferenceRender, interpret};
 #[doc(inline)]
-pub use parser::{LegacyCommand, LegacyStream, SupportLevel, parse_zpl, support_level};
+pub use parser::{
+    LegacyCommand, LegacyStream, SUPPORT_MATRIX_VERSION, SupportEntry, SupportLevel, parse_zpl,
+    support_level, support_matrix, support_matrix_markdown,
+};

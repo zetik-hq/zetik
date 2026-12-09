@@ -2576,6 +2576,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "zetik-backends",
  "zetik-expr",
  "zetik-ir",
  "zetik-render",

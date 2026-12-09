@@ -68,7 +68,7 @@ fn support_matrix_separates_native_ignored_and_unknown_commands() {
     assert_eq!(support_level("^GB"), SupportLevel::Native);
     assert_eq!(support_level("^BC"), SupportLevel::Native);
     assert_eq!(support_level("^PQ"), SupportLevel::Ignored);
-    assert_eq!(support_level("^GF"), SupportLevel::Unsupported);
+    assert_eq!(support_level("^GE"), SupportLevel::Unsupported);
     assert_eq!(support_level("~HS"), SupportLevel::Unsupported);
 }
 

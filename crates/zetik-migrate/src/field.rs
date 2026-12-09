@@ -8,7 +8,10 @@
 
 // Rust guideline compliant 2026-10-09
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+use zetik_backends::decode_zpl_gfa;
 use zetik_render::{
     Bitmap1Bit, DotRect, EmbeddedFontFamily, FontWeight, ThermalHeadProfile, encode_code128_raw,
     rasterize_glyph,
@@ -41,6 +44,8 @@ const DEFAULT_MODULE_DOTS: i64 = 2;
 const DEFAULT_BAR_HEIGHT_DOTS: i64 = 10;
 /// Largest narrow-bar width `^BY` accepts, in dots.
 const MAX_MODULE_DOTS: i64 = 10;
+/// Largest field number `^FN` accepts.
+const MAX_FIELD_NUMBER: u32 = 9_999;
 
 /// Kind of a drawn or imported label element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -56,6 +61,8 @@ pub enum ElementKind {
     ReverseArea,
     /// Linear barcode.
     Barcode,
+    /// Bitmap image carried by the stream itself, such as `^GF` data.
+    Graphic,
 }
 
 /// Why a legacy command was skipped.
@@ -101,6 +108,31 @@ impl SkippedCommand {
     }
 }
 
+/// Legacy serialization settings of a counter field (`^SN` or `^SF`).
+///
+/// The IR only references a counter pool, so these settings are carried in the import
+/// report for whoever configures that pool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyCounter {
+    /// Value printed on the first label.
+    pub start: String,
+    /// Increment or decrement applied per label, as written in the stream.
+    pub increment: String,
+    /// `^SF` mask string; `None` for `^SN`.
+    pub mask: Option<String>,
+    /// `true` when `^SN` asks for leading zeros.
+    pub leading_zeros: bool,
+}
+
+/// What makes a field variable in the legacy stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Binding {
+    /// `^FN` field number: the data is supplied per print.
+    FieldNumber(u32),
+    /// `^SN` or `^SF` serialization: the printer counts per label.
+    Counter(LegacyCounter),
+}
+
 /// One glyph bitmap placed relative to the field origin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PlacedGlyph {
@@ -132,6 +164,16 @@ pub(crate) enum Shape {
         data: String,
         modules: Vec<bool>,
     },
+    /// Stream-embedded bitmap whose top-left corner is `(x, y)`.
+    ///
+    /// `command` names the legacy command that carries the image, so another language can
+    /// reuse the shape for its own bitmap commands.
+    Graphic {
+        x: i64,
+        y: i64,
+        bitmap: Bitmap1Bit,
+        command: String,
+    },
 }
 
 /// One resolved element with the source position of the command that draws it.
@@ -142,6 +184,8 @@ pub(crate) struct Element {
     pub(crate) offset: usize,
     pub(crate) line: u32,
     pub(crate) shape: Shape,
+    /// Set when the field is variable; `None` for static fields.
+    pub(crate) binding: Option<Binding>,
 }
 
 impl Element {
@@ -151,6 +195,12 @@ impl Element {
     pub(crate) fn bounds(&self) -> DotRect {
         match &self.shape {
             Shape::Rect { rect, .. } => *rect,
+            Shape::Graphic { x, y, bitmap, .. } => DotRect::new(
+                *x,
+                *y,
+                i64::from(bitmap.width_dots()),
+                i64::from(bitmap.height_dots()),
+            ),
             Shape::Barcode {
                 x,
                 y,
@@ -308,6 +358,17 @@ enum Content<'a> {
         height: i64,
         mode: SubsetMode,
     },
+    Graphic {
+        cmd: &'a LegacyCommand,
+        bitmap: Bitmap1Bit,
+    },
+}
+
+/// Serialization command of the open field.
+#[derive(Debug, Clone)]
+struct Serial<'a> {
+    cmd: &'a LegacyCommand,
+    counter: LegacyCounter,
 }
 
 #[derive(Debug, Clone)]
@@ -319,6 +380,8 @@ struct OpenField<'a> {
     font_height: Option<i64>,
     content: Option<Content<'a>>,
     data: Option<&'a LegacyCommand>,
+    number: Option<(u32, &'a LegacyCommand)>,
+    serial: Option<Serial<'a>>,
 }
 
 struct Resolver<'a> {
@@ -331,6 +394,8 @@ struct Resolver<'a> {
     bar_height_dots: i64,
     field: Option<OpenField<'a>>,
     orphan_poison: bool,
+    /// Graphics downloaded by `~DG`, by normalized object name.
+    graphics: BTreeMap<String, Bitmap1Bit>,
     elements: Vec<Element>,
     skipped: Vec<SkippedCommand>,
 }
@@ -350,6 +415,7 @@ pub(crate) fn resolve(stream: &LegacyStream, profile: ThermalHeadProfile) -> Res
         bar_height_dots: DEFAULT_BAR_HEIGHT_DOTS,
         field: None,
         orphan_poison: false,
+        graphics: BTreeMap::new(),
         elements: Vec::new(),
         skipped: Vec::new(),
     };
@@ -425,6 +491,8 @@ impl<'a> Resolver<'a> {
             font_height: None,
             content: None,
             data: None,
+            number: None,
+            serial: None,
         })
     }
 
@@ -480,6 +548,12 @@ impl<'a> Resolver<'a> {
             "^GB" => self.apply_box(cmd, &parts),
             "^BY" => self.apply_barcode_defaults(cmd, &parts),
             "^BC" => self.apply_code128(cmd, &parts),
+            "^FN" => self.apply_field_number(cmd),
+            "^SN" => self.apply_serial_number(cmd, &parts),
+            "^SF" => self.apply_serial_format(cmd, &parts),
+            "^GF" => self.apply_graphic_field(cmd),
+            "~DG" => self.apply_download_graphic(cmd),
+            "^XG" => self.apply_recall_graphic(cmd, &parts),
             _ => {}
         }
     }
@@ -623,16 +697,128 @@ impl<'a> Resolver<'a> {
         self.field().content = Some(Content::Barcode { cmd, height, mode });
     }
 
+    /// `^FN<n>`: the field takes its data per print. A quoted prompt after the number is
+    /// dropped.
+    fn apply_field_number(&mut self, cmd: &'a LegacyCommand) {
+        let digits: String = cmd
+            .params
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        match digits.parse::<u32>() {
+            Ok(number) if number <= MAX_FIELD_NUMBER => {
+                self.field().number = Some((number, cmd));
+            }
+            _ => {
+                self.field();
+                self.reject(cmd, "invalid field number");
+            }
+        }
+    }
+
+    /// `^SN start,increment,leading zeros`: the start value is the field data.
+    fn apply_serial_number(&mut self, cmd: &'a LegacyCommand, parts: &[&str]) {
+        let start = parts.first().copied().unwrap_or_default();
+        if start.is_empty() {
+            self.field();
+            self.reject(cmd, "serialization without a start value");
+            return;
+        }
+        let increment = parts.get(1).copied().filter(|p| !p.is_empty());
+        let leading_zeros = parts.get(2).is_some_and(|z| z.eq_ignore_ascii_case("Y"));
+        self.field().serial = Some(Serial {
+            cmd,
+            counter: LegacyCounter {
+                start: start.to_owned(),
+                increment: increment.unwrap_or("1").to_owned(),
+                mask: None,
+                leading_zeros,
+            },
+        });
+    }
+
+    /// `^SF mask,increment`: serializes the `^FD` data of the same field.
+    fn apply_serial_format(&mut self, cmd: &'a LegacyCommand, parts: &[&str]) {
+        let mask = parts.first().copied().unwrap_or_default();
+        if mask.is_empty() {
+            self.field();
+            self.reject(cmd, "serialization without a mask");
+            return;
+        }
+        let increment = parts.get(1).copied().filter(|p| !p.is_empty());
+        self.field().serial = Some(Serial {
+            cmd,
+            counter: LegacyCounter {
+                start: String::new(),
+                increment: increment.unwrap_or("1").to_owned(),
+                mask: Some(mask.to_owned()),
+                leading_zeros: false,
+            },
+        });
+    }
+
+    /// `^GF format,binary bytes,field bytes,bytes per row,data`.
+    fn apply_graphic_field(&mut self, cmd: &'a LegacyCommand) {
+        self.field();
+        let mut parts = cmd.params.splitn(5, ',');
+        let mut next = || parts.next().map(str::trim).unwrap_or_default();
+        let (format, _binary, total, per_row, data) = (next(), next(), next(), next(), next());
+        if !format.eq_ignore_ascii_case("A") {
+            self.reject(
+                cmd,
+                "only ASCII hexadecimal graphics (format A) are supported",
+            );
+            return;
+        }
+        match decode_graphic(data, total, per_row) {
+            Ok(bitmap) => self.field().content = Some(Content::Graphic { cmd, bitmap }),
+            Err(detail) => self.reject(cmd, &detail),
+        }
+    }
+
+    /// `~DG name,total bytes,bytes per row,data`: stores a graphic for a later `^XG`.
+    fn apply_download_graphic(&mut self, cmd: &LegacyCommand) {
+        let mut parts = cmd.params.splitn(4, ',');
+        let mut next = || parts.next().map(str::trim).unwrap_or_default();
+        let (name, total, per_row, data) = (next(), next(), next(), next());
+        match decode_graphic(data, total, per_row) {
+            Ok(bitmap) => {
+                self.graphics.insert(graphic_name(name), bitmap);
+            }
+            Err(detail) => self.skip(cmd, SkipReason::UnsupportedParameters, &detail),
+        }
+    }
+
+    /// `^XG name,x magnification,y magnification`: draws a graphic stored by `~DG`.
+    fn apply_recall_graphic(&mut self, cmd: &'a LegacyCommand, parts: &[&str]) {
+        self.field();
+        let unscaled = |idx: usize| matches!(int_at(parts, idx), Ok(None | Some(1)));
+        if !(unscaled(1) && unscaled(2)) {
+            self.reject(cmd, "magnified graphics are not supported");
+            return;
+        }
+        let name = graphic_name(parts.first().copied().unwrap_or_default());
+        match self.graphics.get(&name).cloned() {
+            Some(bitmap) => self.field().content = Some(Content::Graphic { cmd, bitmap }),
+            None => self.reject(cmd, "the graphic is not downloaded in this stream"),
+        }
+    }
+
     fn close_field(&mut self) {
         let Some(field) = self.field.take() else {
             return;
         };
+        let content_cmd = match &field.content {
+            Some(
+                Content::Rect { cmd, .. }
+                | Content::Barcode { cmd, .. }
+                | Content::Graphic { cmd, .. },
+            ) => Some(*cmd),
+            None => None,
+        };
+        let serial_cmd = field.serial.as_ref().map(|serial| serial.cmd);
         if field.poisoned {
-            let content_cmd = match &field.content {
-                Some(Content::Rect { cmd, .. } | Content::Barcode { cmd, .. }) => Some(*cmd),
-                None => None,
-            };
-            for cmd in content_cmd.into_iter().chain(field.data) {
+            for cmd in content_cmd.into_iter().chain(field.data).chain(serial_cmd) {
                 self.skip(
                     cmd,
                     SkipReason::DependsOnSkipped,
@@ -641,7 +827,42 @@ impl<'a> Resolver<'a> {
             }
             return;
         }
-        match (&field.content, field.data) {
+        // Field data and what makes it variable. `^SN` carries its own data; `^SF`
+        // serializes the `^FD` data; a bare `^FN` field has no data in this stream.
+        let (data, binding): (Option<(&LegacyCommand, &str)>, Option<Binding>) =
+            match (&field.serial, field.data, field.number) {
+                (Some(serial), fd, _) if serial.counter.mask.is_none() || fd.is_some() => {
+                    let mut counter = serial.counter.clone();
+                    let source = match fd.filter(|_| counter.mask.is_some()) {
+                        Some(fd) => {
+                            counter.start.clone_from(&fd.params);
+                            fd
+                        }
+                        None => serial.cmd,
+                    };
+                    let text = if counter.mask.is_some() {
+                        source.params.as_str()
+                    } else {
+                        serial.counter.start.as_str()
+                    };
+                    (Some((source, text)), Some(Binding::Counter(counter)))
+                }
+                (_, Some(fd), number) => (
+                    Some((fd, fd.params.as_str())),
+                    number.map(|(n, _)| Binding::FieldNumber(n)),
+                ),
+                (_, None, Some((n, cmd))) => (Some((cmd, "")), Some(Binding::FieldNumber(n))),
+                (_, None, None) => (None, None),
+            };
+        if let (Some(serial), false) = (&field.serial, matches!(binding, Some(Binding::Counter(_))))
+        {
+            self.skip(
+                serial.cmd,
+                SkipReason::UnsupportedParameters,
+                "serialization without field data",
+            );
+        }
+        match (&field.content, data) {
             (
                 Some(Content::Rect {
                     cmd,
@@ -651,12 +872,37 @@ impl<'a> Resolver<'a> {
                 }),
                 _,
             ) => self.push_rect(&field, cmd, *width, *height, *thickness),
-            (Some(Content::Barcode { cmd, height, mode }), Some(data)) => {
-                self.push_barcode(&field, cmd, data, *height, *mode);
+            (Some(Content::Graphic { cmd, bitmap }), _) => self.push_graphic(&field, cmd, bitmap),
+            (Some(Content::Barcode { cmd, height, mode }), Some((data, text))) => {
+                self.push_barcode(&field, cmd, data, text, binding, (*height, *mode));
             }
-            (None, Some(data)) => self.push_text(&field, data),
+            (None, Some((data, text))) => self.push_text(&field, data, text, binding),
             (Some(Content::Barcode { .. }) | None, None) => {}
         }
+    }
+
+    fn push_graphic(&mut self, field: &OpenField<'_>, cmd: &LegacyCommand, bitmap: &Bitmap1Bit) {
+        if !in_range(field.x, field.y) {
+            self.skip(
+                cmd,
+                SkipReason::UnsupportedParameters,
+                "field origin out of range",
+            );
+            return;
+        }
+        self.elements.push(Element {
+            kind: ElementKind::Graphic,
+            reverse: field.reverse,
+            offset: cmd.offset,
+            line: cmd.line,
+            shape: Shape::Graphic {
+                x: field.x,
+                y: field.y,
+                bitmap: bitmap.clone(),
+                command: cmd.name.clone(),
+            },
+            binding: None,
+        });
     }
 
     fn push_rect(
@@ -693,6 +939,7 @@ impl<'a> Resolver<'a> {
                 rect: DotRect::new(field.x, field.y, width, height),
                 thickness,
             },
+            binding: None,
         });
     }
 
@@ -701,10 +948,18 @@ impl<'a> Resolver<'a> {
         field: &OpenField<'_>,
         cmd: &LegacyCommand,
         data: &LegacyCommand,
-        height: i64,
-        mode: SubsetMode,
+        text: &str,
+        binding: Option<Binding>,
+        (height, mode): (i64, SubsetMode),
     ) {
-        let text = data.params.as_str();
+        if text.is_empty() && binding.is_some() {
+            self.skip(
+                cmd,
+                SkipReason::UnsupportedParameters,
+                "a variable barcode needs sample data to be sized",
+            );
+            return;
+        }
         let reject = |this: &mut Self, detail: &str| {
             this.skip(cmd, SkipReason::UnsupportedParameters, detail);
             this.skip(
@@ -753,12 +1008,18 @@ impl<'a> Resolver<'a> {
                 data: text.to_owned(),
                 modules: symbol.modules,
             },
+            binding,
         });
     }
 
-    fn push_text(&mut self, field: &OpenField<'_>, data: &LegacyCommand) {
-        let text = data.params.as_str();
-        if text.is_empty() {
+    fn push_text(
+        &mut self,
+        field: &OpenField<'_>,
+        data: &LegacyCommand,
+        text: &str,
+        binding: Option<Binding>,
+    ) {
+        if text.is_empty() && binding.is_none() {
             return;
         }
         let Some(height) = field.font_height.or(self.default_font_height) else {
@@ -798,8 +1059,45 @@ impl<'a> Resolver<'a> {
                 text: text.to_owned(),
                 glyphs,
             },
+            binding,
         });
     }
+}
+
+/// Decodes `^GF`/`~DG` ASCII hexadecimal data into a bitmap `bytes per row * 8` dots wide.
+fn decode_graphic(data: &str, total: &str, per_row: &str) -> Result<Bitmap1Bit, String> {
+    let invalid = || "invalid graphic size".to_owned();
+    let total: usize = total.parse().map_err(|_| invalid())?;
+    let per_row: usize = per_row.parse().map_err(|_| invalid())?;
+    if per_row == 0 || total == 0 || !total.is_multiple_of(per_row) {
+        return Err(invalid());
+    }
+    let rows = total / per_row;
+    let width = u32::try_from(per_row * 8).map_err(|_| invalid())?;
+    let height = u32::try_from(rows).map_err(|_| invalid())?;
+    if i64::from(width) > MAX_DOTS || i64::from(height) > MAX_DOTS {
+        return Err("graphic size out of range".to_owned());
+    }
+    let bytes = decode_zpl_gfa(data, per_row, rows).map_err(|err| err.to_string())?;
+    let mut bitmap = Bitmap1Bit::new(width, height).map_err(|err| err.to_string())?;
+    for (row, line) in (0_i64..).zip(bytes.chunks_exact(per_row)) {
+        for (col, byte) in (0_i64..).zip(line) {
+            for bit in 0..8_u8 {
+                // The most significant bit is the leftmost dot.
+                if byte & (0x80 >> bit) != 0 {
+                    bitmap.set_dot(col * 8 + i64::from(bit), row, true);
+                }
+            }
+        }
+    }
+    Ok(bitmap)
+}
+
+/// Normalizes a stored graphic name: no device prefix, no `.GRF` extension, upper case.
+fn graphic_name(raw: &str) -> String {
+    let upper = raw.trim().to_ascii_uppercase();
+    let object = upper.rsplit(':').next().unwrap_or_default();
+    object.strip_suffix(".GRF").unwrap_or(object).to_owned()
 }
 
 /// Rasterizes one line of text and returns its glyphs and total advance in dots.

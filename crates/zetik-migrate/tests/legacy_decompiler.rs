@@ -145,12 +145,12 @@ fn code128_becomes_a_barcode_layer_with_its_quiet_zones() {
 
 #[test]
 fn unknown_command_is_skipped_listed_and_marks_the_label_incomplete() {
-    let out = import("^XA^PW40^LL30^FO1,1^GFA,1,1,1,FF^FS^FO5,4^GB10,6,3^FS^XZ");
+    let out = import("^XA^PW40^LL30^FO1,1^GE4,4,1^FS^FO5,4^GB10,6,3^FS^XZ");
 
     assert!(out.report.incomplete);
     assert_eq!(out.report.skipped_commands.len(), 1);
     let skipped = &out.report.skipped_commands[0];
-    assert_eq!(skipped.name, "^GF");
+    assert_eq!(skipped.name, "^GE");
     assert_eq!(skipped.reason, SkipReason::UnknownCommand);
     assert_eq!(skipped.offset, 19);
     assert_eq!(out.document.layers.len(), 1);
@@ -212,42 +212,42 @@ fn reverse_field_over_a_box_keeps_only_the_dots_that_stay_black() {
 }
 
 #[test]
-fn reverse_field_over_text_is_reported_as_not_native() {
-    let out = import("^XA^PW200^LL100^FO10,5^A0N,30,30^FDHI^FS^FO0,0^FR^GB200,100,100^FS^XZ");
+fn element_without_a_native_equivalent_is_a_raster_fallback_not_a_skipped_command() {
+    // A reverse box over text, a one-dot barcode module (125 µm, below the 190 µm Code 128
+    // minimum), a barcode 5 dots from the edge (its quiet zone needs 20), a clipped box.
+    for (zpl, command) in [
+        (
+            "^XA^PW200^LL100^FO10,5^A0N,30,30^FDHI^FS^FO0,0^FR^GB200,100,100^FS^XZ",
+            "^GB",
+        ),
+        ("^XA^PW200^LL60^BY1^FO40,10^BCN,40,N,N,N^FDAb^FS^XZ", "^BC"),
+        ("^XA^PW200^LL60^BY2^FO5,10^BCN,40,N,N,N^FDAb^FS^XZ", "^BC"),
+        ("^XA^PW40^LL30^FO35,4^GB10,6,3^FS^XZ", "^GB"),
+    ] {
+        let out = import(zpl);
 
-    assert!(out.report.incomplete);
-    assert_eq!(out.document.layers.len(), 1);
-    let skipped = &out.report.skipped_commands[0];
-    assert_eq!(skipped.name, "^GB");
-    assert_eq!(skipped.reason, SkipReason::NotNative);
+        assert!(!out.report.incomplete, "{zpl}");
+        assert!(out.report.skipped_commands.is_empty(), "{zpl}");
+        assert!(out.report.native_elements.is_empty(), "{zpl}");
+        let last = out.report.raster_fallbacks.last().expect("one fallback");
+        assert_eq!(last.command, command, "{zpl}");
+        assert!(
+            out.document
+                .layers
+                .iter()
+                .all(|layer| matches!(layer, Layer::MonochromeGraphic(_))),
+            "{zpl}"
+        );
+    }
 }
 
 #[test]
-fn barcode_module_below_the_normative_minimum_is_not_native() {
-    // One dot at 203 dpi is 125 µm, below the 190 µm Code 128 minimum.
-    let out = import("^XA^PW200^LL60^BY1^FO40,10^BCN,40,N,N,N^FDAb^FS^XZ");
+fn element_entirely_off_the_label_is_skipped_as_not_native() {
+    let out = import("^XA^PW40^LL30^FO45,4^GB10,6,3^FS^XZ");
 
     assert_eq!(out.document.layers.len(), 0);
     assert!(out.report.incomplete);
-    assert_eq!(out.report.skipped_commands[0].name, "^BC");
-    assert_eq!(out.report.skipped_commands[0].reason, SkipReason::NotNative);
-}
-
-#[test]
-fn barcode_without_room_for_its_quiet_zone_is_not_native() {
-    // The first bar is 5 dots from the edge; the quiet zone needs 20.
-    let out = import("^XA^PW200^LL60^BY2^FO5,10^BCN,40,N,N,N^FDAb^FS^XZ");
-
-    assert_eq!(out.document.layers.len(), 0);
-    assert_eq!(out.report.skipped_commands[0].reason, SkipReason::NotNative);
-}
-
-#[test]
-fn element_past_the_label_edge_is_not_native() {
-    let out = import("^XA^PW40^LL30^FO35,4^GB10,6,3^FS^XZ");
-
-    assert_eq!(out.document.layers.len(), 0);
-    assert!(out.report.incomplete);
+    assert_eq!(out.report.raster_fallbacks, []);
     assert_eq!(out.report.skipped_commands[0].reason, SkipReason::NotNative);
 }
 
@@ -294,7 +294,7 @@ fn imported_document_passes_standard_validation_and_serializes() {
 
 #[test]
 fn report_serializes_with_snake_case_reasons() {
-    let out = import("^XA^PW40^LL30^FO1,1^GFA,1,1,1,FF^FS^FO5,4^GB10,6,3^FS^XZ");
+    let out = import("^XA^PW40^LL30^FO1,1^GE4,4,1^FS^FO5,4^GB10,6,3^FS^XZ");
 
     let json = serde_json::to_value(&out.report).expect("report serializes");
     assert_eq!(json["dpi"], 203);
