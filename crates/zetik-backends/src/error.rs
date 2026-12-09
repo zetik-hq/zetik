@@ -29,6 +29,18 @@ pub enum BackendError {
         target: BackendTarget,
     },
 
+    /// The target printer language cannot honor a requested job feature.
+    ///
+    /// Raised instead of silently dropping the feature, for example when RFID
+    /// read-after-write verification is requested on a TSPL2, SBPL or DPL printer.
+    #[error("backend target '{target:?}' does not support {feature}")]
+    UnsupportedFeature {
+        /// Target printer language that was requested.
+        target: BackendTarget,
+        /// Short description of the unsupported feature.
+        feature: &'static str,
+    },
+
     /// Underlying `zetik-render` rasterization or dot conversion failed.
     #[error("render failure during backend compilation: {0}")]
     Render(#[from] RenderError),

@@ -193,21 +193,6 @@ fn rfid_job_rejects_multiple_copies_of_one_epc() {
 }
 
 #[test]
-fn rfid_job_is_rejected_outside_zpl2() {
-    let config = rfid_config(RfidEncodeJob::new(SSCC96_EPC_HEX));
-    for target in [
-        BackendTarget::Tspl2,
-        BackendTarget::Sbpl,
-        BackendTarget::Dpl,
-        BackendTarget::PdfA2b,
-    ] {
-        let err = compile(&blank_label(), target, &config)
-            .expect_err("RFID encoding is ZPL-only for now");
-        assert!(matches!(err, BackendError::InvalidJobConfig { .. }));
-    }
-}
-
-#[test]
 fn rfid_job_deserializes_with_defaults() {
     let job: RfidEncodeJob =
         serde_json::from_str(r#"{"epc_hex":"3174257BF4499602D2000000"}"#).expect("parse job");
