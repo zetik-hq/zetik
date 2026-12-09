@@ -18,6 +18,7 @@ use zetik_render::{
 };
 
 use crate::error::MigrateError;
+use crate::language::LegacyLanguage;
 use crate::parser::{LegacyCommand, LegacyStream, SupportLevel};
 
 /// Largest label dimension and field coordinate accepted, in dots (the ZPL `^LL` limit).
@@ -402,9 +403,13 @@ struct Resolver<'a> {
 
 /// Resolves a parsed stream into drawable elements and skipped commands.
 ///
+/// A TSPL stream is resolved by the TSPL module; the rest of this function is ZPL.
 /// Only the first label format (up to the first `^XZ`) is resolved; later commands are
 /// reported as [`SkipReason::OutsideFormat`].
 pub(crate) fn resolve(stream: &LegacyStream, profile: ThermalHeadProfile) -> Resolved {
+    if stream.language == LegacyLanguage::Tspl {
+        return crate::tspl::resolve_tspl(stream, profile);
+    }
     let mut resolver = Resolver {
         profile,
         width_dots: None,
@@ -921,17 +926,8 @@ impl<'a> Resolver<'a> {
             );
             return;
         }
-        let is_line = (height <= thickness && width > thickness)
-            || (width <= thickness && height > thickness);
-        let kind = if field.reverse {
-            ElementKind::ReverseArea
-        } else if is_line {
-            ElementKind::Line
-        } else {
-            ElementKind::Box
-        };
         self.elements.push(Element {
-            kind,
+            kind: rect_kind(width, height, thickness, field.reverse),
             reverse: field.reverse,
             offset: cmd.offset,
             line: cmd.line,
@@ -1100,10 +1096,25 @@ fn graphic_name(raw: &str) -> String {
     object.strip_suffix(".GRF").unwrap_or(object).to_owned()
 }
 
+/// Names the kind of a rectangle from its size, border thickness and reverse flag.
+///
+/// A rectangle no thicker than its border in one direction only is a line.
+pub(crate) fn rect_kind(width: i64, height: i64, thickness: i64, reverse: bool) -> ElementKind {
+    let is_line =
+        (height <= thickness && width > thickness) || (width <= thickness && height > thickness);
+    if reverse {
+        ElementKind::ReverseArea
+    } else if is_line {
+        ElementKind::Line
+    } else {
+        ElementKind::Box
+    }
+}
+
 /// Rasterizes one line of text and returns its glyphs and total advance in dots.
 ///
 /// Returns `None` when a character is a control character or cannot be rasterized.
-fn shape_text(
+pub(crate) fn shape_text(
     text: &str,
     height_dots: i64,
     profile: ThermalHeadProfile,
@@ -1168,7 +1179,7 @@ fn origin(parts: &[&str]) -> Option<(i64, i64)> {
     in_range(x, y).then_some((x, y))
 }
 
-fn in_range(x: i64, y: i64) -> bool {
+pub(crate) fn in_range(x: i64, y: i64) -> bool {
     (0..=MAX_DOTS).contains(&x) && (0..=MAX_DOTS).contains(&y)
 }
 

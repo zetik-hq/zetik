@@ -1,4 +1,4 @@
-//! Legacy label import: `.zpl` file in, IR document and import report out.
+//! Legacy label import: `.zpl`, `.tspl` or `.prn` file in, IR document and import report out.
 //!
 //! All public types of the import module are also checked for `Send + Sync`.
 
@@ -9,6 +9,7 @@ use std::process::Command;
 
 use serde_json::Value;
 use zetik_edge::{EdgeError, LegacyImportOutcome, LegacyImportRequest, import_legacy_file};
+use zetik_migrate::Equivalence;
 
 const BOX_AND_UNKNOWN: &str = "^XA^PW400^LL240^FO5,4^GB10,6,3^FS^XX1^XZ";
 
@@ -169,5 +170,236 @@ fn cli_import_rejects_an_unknown_print_density() {
         .expect("binary runs");
 
     assert_eq!(output.status.code(), Some(2));
+    assert!(!dir.path().join("carton.ir.json").exists());
+}
+
+const TSPL_BAR: &str = "SIZE 50 mm,30 mm\r\nCLS\r\nBAR 5,4,10,6\r\nPRINT 1\r\n";
+const TSPL_BAR_AND_UNKNOWN: &str =
+    "SIZE 50 mm,30 mm\r\nCLS\r\nBAR 5,4,10,6\r\nQRCODE 10,10,M,4,A,0,\"demo\"\r\nPRINT 1\r\n";
+
+#[test]
+fn tspl_file_is_imported_into_an_ir_document_and_a_report() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("carton.tspl");
+    fs::write(&input, TSPL_BAR_AND_UNKNOWN).expect("write input");
+
+    let outcome = import_legacy_file(&LegacyImportRequest::new(&input)).expect("import succeeds");
+
+    assert_eq!(outcome.language.to_string(), "TSPL");
+    assert!(outcome.incomplete);
+    assert_eq!(outcome.native_elements, 1);
+    let ir = read_json(&outcome.ir_path);
+    assert_eq!(ir["canvas"]["width_um"], 50_000);
+    assert_eq!(ir["canvas"]["height_um"], 30_000);
+    assert_eq!(ir["layers"].as_array().map(Vec::len), Some(1));
+    let report = read_json(&outcome.report_path);
+    assert_eq!(report["skipped_commands"][0]["name"], "QRCODE");
+    assert_eq!(report["skipped_commands"][0]["reason"], "unknown_command");
+    assert_eq!(report["skipped_commands"][0]["line"], 4);
+}
+
+#[test]
+fn prn_file_is_read_as_the_language_its_content_shows() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let zpl = dir.path().join("zebra.prn");
+    let tspl = dir.path().join("tsc.PRN");
+    fs::write(&zpl, BOX_AND_UNKNOWN).expect("write input");
+    fs::write(&tspl, TSPL_BAR_AND_UNKNOWN).expect("write input");
+
+    let from_zpl = import_legacy_file(&LegacyImportRequest::new(&zpl)).expect("import succeeds");
+    let from_tspl = import_legacy_file(&LegacyImportRequest::new(&tspl)).expect("import succeeds");
+
+    assert_eq!(from_zpl.language.to_string(), "ZPL II");
+    assert_eq!(from_tspl.language.to_string(), "TSPL");
+    assert_eq!(
+        read_json(&from_zpl.report_path)["skipped_commands"][0]["name"],
+        "^XX"
+    );
+    assert_eq!(
+        read_json(&from_tspl.report_path)["skipped_commands"][0]["name"],
+        "QRCODE"
+    );
+}
+
+#[test]
+fn report_file_carries_the_verdict_and_the_result_per_layer() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("carton.zpl");
+    fs::write(&input, "^XA^PW400^LL240^FO5,4^GB10,6,3^FS^XZ").expect("write input");
+
+    let outcome = import_legacy_file(&LegacyImportRequest::new(&input)).expect("import succeeds");
+
+    assert_eq!(outcome.verdict, Equivalence::Equivalent);
+    let report = read_json(&outcome.report_path);
+    assert_eq!(report["verdict"]["outcome"], "equivalent");
+    assert_eq!(report["verdict"]["tolerances"]["shape_dots"], 1);
+    assert_eq!(report["verdict"]["tolerances"]["text_dots"], 2);
+    assert_eq!(report["verdict"]["layers"][0]["kind"], "box");
+    assert_eq!(report["verdict"]["layers"][0]["rule"], "dots");
+    assert_eq!(report["verdict"]["layers"][0]["passed"], true);
+}
+
+#[test]
+fn label_with_an_unknown_command_is_reported_incomplete() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("carton.zpl");
+    fs::write(&input, BOX_AND_UNKNOWN).expect("write input");
+
+    let outcome = import_legacy_file(&LegacyImportRequest::new(&input)).expect("import succeeds");
+
+    assert_eq!(outcome.verdict, Equivalence::Incomplete);
+    assert_eq!(
+        read_json(&outcome.report_path)["verdict"]["outcome"],
+        "incomplete"
+    );
+}
+
+#[test]
+fn tspl_import_carries_the_verdict_in_the_outcome_and_the_report() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let complete = dir.path().join("complete.tspl");
+    let partial = dir.path().join("partial.tspl");
+    fs::write(&complete, TSPL_BAR).expect("write input");
+    fs::write(&partial, TSPL_BAR_AND_UNKNOWN).expect("write input");
+
+    let from_complete =
+        import_legacy_file(&LegacyImportRequest::new(&complete)).expect("import succeeds");
+    let from_partial =
+        import_legacy_file(&LegacyImportRequest::new(&partial)).expect("import succeeds");
+
+    assert_eq!(from_complete.verdict, Equivalence::Equivalent);
+    let report = read_json(&from_complete.report_path);
+    assert_eq!(report["verdict"]["outcome"], "equivalent");
+    assert_eq!(report["verdict"]["layers"][0]["passed"], true);
+    assert_eq!(from_partial.verdict, Equivalence::Incomplete);
+    assert_eq!(
+        read_json(&from_partial.report_path)["verdict"]["outcome"],
+        "incomplete"
+    );
+}
+
+#[test]
+fn strict_tspl_import_fails_on_an_unknown_command_and_writes_nothing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("carton.prn");
+    fs::write(&input, TSPL_BAR_AND_UNKNOWN).expect("write input");
+
+    let err = import_legacy_file(&LegacyImportRequest::new(&input).with_strict(true))
+        .expect_err("strict mode refuses QRCODE");
+
+    assert!(matches!(err, EdgeError::BadRequest(_)), "{err}");
+    assert!(err.to_string().contains("unknown command QRCODE"), "{err}");
+    assert!(!dir.path().join("carton.ir.json").exists());
+    assert!(!dir.path().join("carton.report.json").exists());
+}
+
+#[test]
+fn prn_file_in_no_known_language_is_refused_and_writes_nothing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("mystery.prn");
+    fs::write(&input, b"\x1b@\x1bE some other printer language\n").expect("write input");
+
+    let err = import_legacy_file(&LegacyImportRequest::new(&input)).expect_err("refused");
+
+    assert!(matches!(err, EdgeError::BadRequest(_)), "{err:?}");
+    let message = err.to_string();
+    assert!(message.contains("mystery.prn"), "{message}");
+    assert!(
+        message.contains("ZPL II") && message.contains("TSPL"),
+        "{message}"
+    );
+    assert!(!dir.path().join("mystery.ir.json").exists());
+    assert!(!dir.path().join("mystery.report.json").exists());
+}
+
+#[test]
+fn cli_import_reads_a_prn_capture_and_names_its_language() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("capture.prn");
+    fs::write(&input, TSPL_BAR_AND_UNKNOWN).expect("write input");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_zetik-edge"))
+        .arg("import")
+        .arg(&input)
+        .output()
+        .expect("binary runs");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("TSPL"), "{stdout}");
+    assert!(stdout.contains("verdict: incomplete"), "{stdout}");
+    assert!(dir.path().join("capture.ir.json").exists());
+    assert!(dir.path().join("capture.report.json").exists());
+}
+
+#[test]
+fn cli_import_refuses_an_undetectable_prn_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("mystery.prn");
+    fs::write(&input, "not a label\n").expect("write input");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_zetik-edge"))
+        .arg("import")
+        .arg(&input)
+        .output()
+        .expect("binary runs");
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("cannot tell the label language"),
+        "{stderr}"
+    );
+    assert!(!dir.path().join("mystery.ir.json").exists());
+}
+
+#[test]
+fn strict_import_fails_on_an_unknown_command_and_writes_nothing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("carton.zpl");
+    fs::write(&input, BOX_AND_UNKNOWN).expect("write input");
+
+    let err = import_legacy_file(&LegacyImportRequest::new(&input).with_strict(true))
+        .expect_err("strict mode refuses ^XX");
+
+    assert!(matches!(err, EdgeError::BadRequest(_)), "{err}");
+    assert!(err.to_string().contains("^XX"), "{err}");
+    assert!(!dir.path().join("carton.ir.json").exists());
+    assert!(!dir.path().join("carton.report.json").exists());
+}
+
+#[test]
+fn cli_import_prints_the_verdict() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("carton.zpl");
+    fs::write(&input, "^XA^PW400^LL240^FO5,4^GB10,6,3^FS^XZ").expect("write input");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_zetik-edge"))
+        .arg("import")
+        .arg(&input)
+        .output()
+        .expect("binary runs");
+
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).expect("utf-8 stdout");
+    assert!(stdout.contains("verdict: equivalent"), "{stdout}");
+}
+
+#[test]
+fn cli_strict_import_fails_on_an_unknown_command() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("carton.zpl");
+    fs::write(&input, BOX_AND_UNKNOWN).expect("write input");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_zetik-edge"))
+        .arg("import")
+        .arg(&input)
+        .arg("--strict")
+        .output()
+        .expect("binary runs");
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).expect("utf-8 stderr");
+    assert!(stderr.contains("unknown command ^XX"), "{stderr}");
     assert!(!dir.path().join("carton.ir.json").exists());
 }

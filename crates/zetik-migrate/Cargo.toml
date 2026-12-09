@@ -12,12 +12,12 @@ authors.workspace = true
 serde = { workspace = true, features = ["derive", "std"] }
 thiserror = { workspace = true, features = ["std"] }
 zetik-backends = { workspace = true }
+zetik-expr = { workspace = true }
 zetik-ir = { workspace = true }
 zetik-render = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true, features = ["std"] }
-zetik-expr = { workspace = true }
 
 [lints]
 workspace = true

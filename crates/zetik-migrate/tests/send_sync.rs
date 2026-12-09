@@ -3,10 +3,11 @@
 // Rust guideline compliant 2026-10-09
 
 use zetik_migrate::{
-    BarcodeDetail, DrawnElement, ElementKind, EmbeddedImage, Import, ImportOptions, ImportReport,
-    ImportedVariable, LegacyCommand, LegacyCounter, LegacyStream, MigrateError, NativeElement,
-    RasterFallback, ReferenceRender, SkipReason, SkippedCommand, SupportEntry, SupportLevel,
-    VariableKind,
+    BarcodeDetail, DrawnElement, ElementKind, EmbeddedImage, Equivalence, EquivalenceVerdict,
+    Import, ImportOptions, ImportReport, ImportedVariable, IrRender, LabelSide, LayerResult,
+    LayerRule, LegacyCommand, LegacyCounter, LegacyLanguage, LegacyStream, MigrateError,
+    NativeElement, RasterFallback, ReferenceRender, SkipReason, SkippedCommand, SupportEntry,
+    SupportLevel, Tolerances, VariableKind,
 };
 
 const fn assert_send_sync<T: Send + Sync>() {}
@@ -22,10 +23,18 @@ fn public_types_are_send_and_sync() {
     assert_send_sync::<RasterFallback>();
     assert_send_sync::<SupportEntry>();
     assert_send_sync::<VariableKind>();
+    assert_send_sync::<Equivalence>();
+    assert_send_sync::<EquivalenceVerdict>();
     assert_send_sync::<Import>();
+    assert_send_sync::<IrRender>();
+    assert_send_sync::<LabelSide<'_>>();
+    assert_send_sync::<LayerResult>();
+    assert_send_sync::<LayerRule>();
+    assert_send_sync::<Tolerances>();
     assert_send_sync::<ImportOptions>();
     assert_send_sync::<ImportReport>();
     assert_send_sync::<LegacyCommand>();
+    assert_send_sync::<LegacyLanguage>();
     assert_send_sync::<LegacyStream>();
     assert_send_sync::<MigrateError>();
     assert_send_sync::<NativeElement>();

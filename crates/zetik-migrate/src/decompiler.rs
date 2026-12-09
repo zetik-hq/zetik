@@ -27,12 +27,14 @@ use zetik_ir::{
 };
 use zetik_render::{Bitmap1Bit, DotRect, ResolvedAsset, ThermalHeadProfile};
 
+use crate::comparator::{EquivalenceVerdict, Tolerances};
 use crate::error::MigrateError;
 use crate::field::{
     Binding, Element, ElementKind, LabelSize, LegacyCounter, Shape, SkipReason, SkippedCommand,
     TEXT_FAMILY, dots_to_um, ink_rects, resolve, text_ascender_dots, text_descender_dots,
 };
 use crate::interpreter::draw;
+use crate::language::LegacyLanguage;
 use crate::parser::{LegacyStream, SUPPORT_MATRIX_VERSION};
 
 /// Options of one legacy import.
@@ -42,15 +44,21 @@ pub struct ImportOptions {
     pub profile: ThermalHeadProfile,
     /// Identifier given to the imported document.
     pub document_id: DocumentId,
+    /// `true` to refuse a stream that holds a command outside the support matrix.
+    pub strict: bool,
+    /// Tolerances of the equivalence verdict.
+    pub tolerances: Tolerances,
 }
 
 impl ImportOptions {
-    /// Creates options for the default print density, 203 dpi.
+    /// Creates lenient options for 203 dpi with the default tolerances.
     #[must_use]
     pub const fn new(document_id: DocumentId) -> Self {
         Self {
             profile: ThermalHeadProfile::Dpi203,
             document_id,
+            strict: false,
+            tolerances: Tolerances::STARTING,
         }
     }
 
@@ -58,6 +66,23 @@ impl ImportOptions {
     #[must_use]
     pub const fn with_profile(mut self, profile: ThermalHeadProfile) -> Self {
         self.profile = profile;
+        self
+    }
+
+    /// Turns strict mode on or off.
+    ///
+    /// In strict mode the first command outside the support matrix is an error. In
+    /// lenient mode, the default, it is skipped and marks the label incomplete.
+    #[must_use]
+    pub const fn with_strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
+    }
+
+    /// Sets the tolerances of the equivalence verdict.
+    #[must_use]
+    pub const fn with_tolerances(mut self, tolerances: Tolerances) -> Self {
+        self.tolerances = tolerances;
         self
     }
 }
@@ -177,6 +202,12 @@ pub struct ImportReport {
     pub skipped_commands: Vec<SkippedCommand>,
     /// Version of the support matrix the import was made with.
     pub support_matrix_version: String,
+    /// Equivalence verdict with the result per layer.
+    ///
+    /// Filled by [`import`](crate::import); `None` when the document was not compared
+    /// with the legacy stream.
+    #[serde(default)]
+    pub verdict: Option<EquivalenceVerdict>,
 }
 
 /// Result of one legacy import.
@@ -214,7 +245,18 @@ pub struct Import {
 /// Returns [`MigrateError::EmptyLabel`] when the stream declares no size and draws
 /// nothing, [`MigrateError::LabelSizeOutOfRange`] when a dimension exceeds 32 000 dots,
 /// and [`MigrateError::CoordinateOverflow`] when a coordinate does not fit micrometers.
+/// In strict mode, returns [`MigrateError::UnknownCommand`] for the first command outside
+/// the support matrix.
 pub fn decompile(stream: &LegacyStream, options: &ImportOptions) -> Result<Import, MigrateError> {
+    if options.strict
+        && let Some(unknown) = stream.unsupported().next()
+    {
+        return Err(MigrateError::UnknownCommand {
+            name: unknown.name.clone(),
+            offset: unknown.offset,
+            line: unknown.line,
+        });
+    }
     let profile = options.profile;
     let resolved = resolve(stream, profile);
     let size = resolved.label_size()?;
@@ -225,7 +267,7 @@ pub fn decompile(stream: &LegacyStream, options: &ImportOptions) -> Result<Impor
         counters: 0,
     };
     for element in &resolved.elements {
-        builder.add(element);
+        builder.add(element, command_name(stream, element));
     }
     builder.skipped.sort_by_key(|s| s.offset);
 
@@ -260,6 +302,7 @@ pub fn decompile(stream: &LegacyStream, options: &ImportOptions) -> Result<Impor
             variables: Vec::new(),
             skipped_commands: Vec::new(),
             support_matrix_version: SUPPORT_MATRIX_VERSION.to_owned(),
+            verdict: None,
         },
     };
     for item in &builder.items {
@@ -543,8 +586,7 @@ struct Builder {
 }
 
 impl Builder {
-    fn add(&mut self, element: &Element) {
-        let command = command_name(element);
+    fn add(&mut self, element: &Element, command: String) {
         let region = clip(element.bounds(), self.label());
         let (body, variable) = match (self.body(element), &element.binding) {
             (Ok(body), binding) => (body, binding.clone().map(|b| self.variable(element, b))),
@@ -796,7 +838,15 @@ impl Builder {
 }
 
 /// Name of the command that draws `element`, for the report.
-fn command_name(element: &Element) -> String {
+///
+/// A TSPL element is named after the command found at its source offset; a ZPL element
+/// after its shape and binding, because a ZPL field spans several commands.
+fn command_name(stream: &LegacyStream, element: &Element) -> String {
+    if stream.language == LegacyLanguage::Tspl
+        && let Some(cmd) = stream.commands.iter().find(|c| c.offset == element.offset)
+    {
+        return cmd.name.clone();
+    }
     let name = match (&element.shape, &element.binding) {
         (Shape::Rect { .. }, _) => "^GB",
         (Shape::Barcode { .. }, _) => "^BC",

@@ -32,4 +32,20 @@ pub enum MigrateError {
     /// A dot coordinate could not be converted to micrometers without overflow.
     #[error("coordinate overflow while converting dots to micrometers")]
     CoordinateOverflow,
+    /// Strict mode met a command outside the support matrix.
+    #[error("unknown command {name} at byte {offset}, line {line} (strict mode)")]
+    UnknownCommand {
+        /// Command name with its prefix, such as `^XX`.
+        name: String,
+        /// Byte offset of the command in the source.
+        offset: usize,
+        /// One-based source line of the command.
+        line: u32,
+    },
+    /// The imported document could not be rendered for the equivalence verdict.
+    #[error("imported document could not be rendered: {reason}")]
+    IrRender {
+        /// Underlying renderer message.
+        reason: String,
+    },
 }

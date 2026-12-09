@@ -1,0 +1,449 @@
+//! TSPL import: hand-written streams through the interpreter, the decompiler and Zetik.
+//!
+//! The streams live in `tests/fixtures/tspl/` so the corpus harness can run them too.
+//! Each one is small enough to check by hand, and each test pins hand-counted facts so
+//! the legacy interpreter and Zetik cannot agree on a shared mistake. Shapes, reverse
+//! areas and barcodes must match dot for dot. Text uses a substitute font on both sides,
+//! so only its bounding box is compared, within two dots.
+
+#![expect(clippy::expect_used, reason = "integration test assertions")]
+
+use zetik_expr::EvalContext;
+use zetik_ir::{Barcode1dSymbology, DocumentId, ValidationProfile};
+use zetik_migrate::{
+    ElementKind, Import, ImportOptions, MigrateError, ReferenceRender, SkipReason, decompile,
+    interpret, parse_tspl,
+};
+use zetik_render::{
+    Bitmap1Bit, DotRect, EmptyAssetResolver, ThermalHeadProfile, prepare_label, rasterize,
+};
+
+const SHAPES: &[u8] = include_bytes!("fixtures/tspl/shapes.tspl");
+const REVERSE: &[u8] = include_bytes!("fixtures/tspl/reverse.tspl");
+const CODE128: &[u8] = include_bytes!("fixtures/tspl/code128.tspl");
+const TEXT: &[u8] = include_bytes!("fixtures/tspl/text.tspl");
+const CARTON: &[u8] = include_bytes!("fixtures/tspl/carton.tspl");
+const UNKNOWN_COMMANDS: &[u8] = include_bytes!("fixtures/tspl/unknown_commands.tspl");
+
+const ALL_PROFILES: [ThermalHeadProfile; 3] = [
+    ThermalHeadProfile::Dpi203,
+    ThermalHeadProfile::Dpi300,
+    ThermalHeadProfile::Dpi600,
+];
+
+fn import(tspl: &[u8], profile: ThermalHeadProfile) -> (ReferenceRender, Import) {
+    let stream = parse_tspl(tspl);
+    let reference = interpret(&stream, profile).expect("stream interprets");
+    let options = ImportOptions::new(DocumentId::from_bytes([3; 16])).with_profile(profile);
+    let import = decompile(&stream, &options).expect("stream decompiles");
+    (reference, import)
+}
+
+/// Returns `(reference render, Zetik raster)` for a stream that must import completely.
+fn both_rasters(tspl: &[u8], profile: ThermalHeadProfile) -> (ReferenceRender, Bitmap1Bit) {
+    let (reference, import) = import(tspl, profile);
+    assert!(!reference.incomplete, "skipped: {:?}", reference.skipped);
+    assert!(
+        !import.report.incomplete,
+        "skipped: {:?}",
+        import.report.skipped_commands
+    );
+    let validation = import.document.validate(ValidationProfile::Standard);
+    assert!(validation.is_valid(), "{:?}", validation.diagnostics);
+
+    let pages = prepare_label(
+        &import.document,
+        &EvalContext::new(),
+        profile,
+        &EmptyAssetResolver,
+    )
+    .expect("imported document quantizes");
+    assert_eq!(pages.len(), 1);
+    let zetik = rasterize(&pages[0]).expect("imported document rasterizes");
+    assert_eq!(
+        (zetik.width_dots(), zetik.height_dots()),
+        (
+            reference.raster.width_dots(),
+            reference.raster.height_dots()
+        )
+    );
+    (reference, zetik)
+}
+
+fn assert_dot_exact(tspl: &[u8], profile: ThermalHeadProfile) -> Bitmap1Bit {
+    let (reference, zetik) = both_rasters(tspl, profile);
+    assert!(zetik == reference.raster, "rasters differ at {profile:?}");
+    zetik
+}
+
+/// Bounding box of the black dots of `raster` inside `area`.
+fn ink_bounds(raster: &Bitmap1Bit, area: DotRect) -> DotRect {
+    let (mut left, mut top, mut right, mut bottom) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+    for y in area.y..area.y + area.height {
+        for x in area.x..area.x + area.width {
+            if raster.get_dot(x, y) {
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x);
+                bottom = bottom.max(y);
+            }
+        }
+    }
+    assert!(left <= right, "area has no black dot");
+    DotRect::new(left, top, right - left + 1, bottom - top + 1)
+}
+
+fn whole(raster: &Bitmap1Bit) -> DotRect {
+    DotRect::new(
+        0,
+        0,
+        i64::from(raster.width_dots()),
+        i64::from(raster.height_dots()),
+    )
+}
+
+fn assert_within_two_dots(actual: DotRect, expected: DotRect) {
+    for (name, got, want) in [
+        ("left", actual.x, expected.x),
+        ("top", actual.y, expected.y),
+        (
+            "right",
+            actual.x + actual.width,
+            expected.x + expected.width,
+        ),
+        (
+            "bottom",
+            actual.y + actual.height,
+            expected.y + expected.height,
+        ),
+    ] {
+        assert!(
+            (got - want).abs() <= 2,
+            "{name} edge: Zetik {got}, reference {want}"
+        );
+    }
+}
+
+#[test]
+fn bars_and_boxes_round_trip_dot_exact() {
+    for profile in ALL_PROFILES {
+        let zetik = assert_dot_exact(SHAPES, profile);
+        // BAR 10 x 6, BOX 20 x 10 minus its 16 x 6 interior, BAR 30 x 3.
+        assert_eq!(zetik.black_dot_count(), 60 + 104 + 90);
+        assert_eq!(
+            ink_bounds(&zetik, whole(&zetik)),
+            DotRect::new(4, 4, 34, 19)
+        );
+        // BOX corners are inclusive: dot (37, 13) is ink, the interior is white.
+        assert!(zetik.get_dot(37, 13) && !zetik.get_dot(38, 13));
+        assert!(zetik.get_dot(19, 5) && !zetik.get_dot(20, 6));
+    }
+}
+
+#[test]
+fn shapes_are_interpreted_with_their_kind_and_bounds() {
+    let (reference, import) = import(SHAPES, ThermalHeadProfile::Dpi203);
+
+    let seen: Vec<(ElementKind, DotRect, u32)> = reference
+        .elements
+        .iter()
+        .map(|e| (e.kind, e.bounds, e.line))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            (ElementKind::Line, DotRect::new(5, 4, 10, 6), 6),
+            (ElementKind::Box, DotRect::new(18, 4, 20, 10), 7),
+            (ElementKind::Line, DotRect::new(4, 20, 30, 3), 8),
+        ]
+    );
+    assert_eq!(
+        (import.report.width_dots, import.report.height_dots),
+        (40, 30)
+    );
+    assert!(!import.report.width_inferred && !import.report.height_inferred);
+    assert_eq!(import.report.native_elements.len(), 3);
+}
+
+#[test]
+fn reverse_area_over_a_bar_round_trips_dot_exact() {
+    for profile in ALL_PROFILES {
+        let zetik = assert_dot_exact(REVERSE, profile);
+        // Columns 0..=9 and 20..=29 stay black, columns 10..=19 are inverted to white.
+        assert_eq!(zetik.black_dot_count(), 200);
+        assert!(!zetik.get_dot(15, 5));
+        assert!(zetik.get_dot(25, 5));
+    }
+}
+
+#[test]
+fn code128_round_trips_dot_exact() {
+    let (reference, zetik) = both_rasters(CODE128, ThermalHeadProfile::Dpi203);
+    assert!(zetik == reference.raster, "rasters differ");
+    // 75 mm x 7.5 mm at 8 dots per millimeter.
+    assert_eq!((zetik.width_dots(), zetik.height_dots()), (600, 60));
+    // Start B is 11010010000 with a 2-dot module: bar, bar, space, bar.
+    assert!(!zetik.get_dot(59, 10));
+    assert!(zetik.get_dot(60, 10) && zetik.get_dot(63, 49));
+    assert!(!zetik.get_dot(64, 10));
+    assert!(zetik.get_dot(66, 10));
+    assert!(!zetik.get_dot(60, 9) && !zetik.get_dot(60, 50));
+
+    let barcode = reference.elements[0]
+        .barcode
+        .as_ref()
+        .expect("barcode facts");
+    assert_eq!(barcode.symbology, Barcode1dSymbology::Code128Raw);
+    assert_eq!(barcode.data, "Ab12");
+    assert_eq!(barcode.module_dots, 2);
+    // Start, four data characters and the check character at 11 modules, stop at 13.
+    assert_eq!(reference.elements[0].bounds, DotRect::new(60, 10, 158, 40));
+}
+
+#[test]
+fn code128_round_trips_at_every_density() {
+    // The module must reach 190 µm: 2 dots at 203 dpi, 3 at 300 dpi, 5 at 600 dpi.
+    for (profile, module) in [
+        (ThermalHeadProfile::Dpi203, 2_i64),
+        (ThermalHeadProfile::Dpi300, 3),
+        (ThermalHeadProfile::Dpi600, 5),
+    ] {
+        let tspl = format!(
+            "SIZE 1200 dot,60 dot\r\nCLS\r\nBARCODE 60,10,\"128\",40,0,0,{module},{},\"12345678\"\r\nPRINT 1\r\n",
+            2 * module
+        );
+        let zetik = assert_dot_exact(tspl.as_bytes(), profile);
+        assert!(zetik.get_dot(60, 10));
+    }
+}
+
+#[test]
+fn text_bounding_box_round_trips_within_two_dots() {
+    for profile in ALL_PROFILES {
+        let (reference, zetik) = both_rasters(TEXT, profile);
+        let expected = ink_bounds(&reference.raster, whole(&zetik));
+        assert_within_two_dots(ink_bounds(&zetik, whole(&zetik)), expected);
+        // The cell starts at the TEXT position, so the ink never starts above or left of it.
+        assert!(expected.x >= 10 && expected.y >= 5);
+    }
+}
+
+#[test]
+fn scalable_font_size_is_read_in_points() {
+    // 12 points are one sixth of an inch: 34 dots at 203 dpi, 50 at 300, 100 at 600.
+    for (profile, cell_dots) in [
+        (ThermalHeadProfile::Dpi203, 34_i64),
+        (ThermalHeadProfile::Dpi300, 50),
+        (ThermalHeadProfile::Dpi600, 100),
+    ] {
+        let (reference, _) = import(TEXT, profile);
+        let ink = reference.elements[0].bounds;
+        // Capital letters fill between half and all of the cell height.
+        assert!(
+            ink.height * 2 > cell_dots && ink.height <= cell_dots,
+            "{profile:?}: ink height {} for a {cell_dots}-dot cell",
+            ink.height
+        );
+    }
+}
+
+#[test]
+fn carton_label_round_trips_outside_its_text() {
+    let (reference, zetik) = both_rasters(CARTON, ThermalHeadProfile::Dpi203);
+
+    assert_eq!((zetik.width_dots(), zetik.height_dots()), (800, 480));
+    let kinds: Vec<ElementKind> = reference.elements.iter().map(|e| e.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ElementKind::Box,
+            ElementKind::Line,
+            ElementKind::Text,
+            ElementKind::Text,
+            ElementKind::Barcode,
+            ElementKind::Line,
+            ElementKind::ReverseArea,
+        ]
+    );
+
+    let text_areas: Vec<DotRect> = reference
+        .elements
+        .iter()
+        .filter(|e| e.kind == ElementKind::Text)
+        .map(|e| e.bounds)
+        .collect();
+    for area in &text_areas {
+        assert_within_two_dots(ink_bounds(&zetik, *area), *area);
+    }
+    let in_text = |x: i64, y: i64| {
+        text_areas.iter().any(|a| {
+            (a.x - 2..a.x + a.width + 2).contains(&x) && (a.y - 2..a.y + a.height + 2).contains(&y)
+        })
+    };
+    for y in 0..480 {
+        for x in 0..800 {
+            assert!(
+                in_text(x, y) || zetik.get_dot(x, y) == reference.raster.get_dot(x, y),
+                "dot ({x}, {y}) differs outside the text"
+            );
+        }
+    }
+    // The reverse area turns the middle of the 200 x 60 bar white and keeps its rim.
+    assert!(zetik.get_dot(565, 385) && !zetik.get_dot(660, 410));
+}
+
+#[test]
+fn unknown_commands_are_skipped_and_reported() {
+    let (reference, import) = import(UNKNOWN_COMMANDS, ThermalHeadProfile::Dpi203);
+
+    assert!(reference.incomplete && import.report.incomplete);
+    assert_eq!(reference.raster.black_dot_count(), 60);
+    assert_eq!(import.report.native_elements.len(), 1);
+    let skipped: Vec<(&str, u32, SkipReason)> = import
+        .report
+        .skipped_commands
+        .iter()
+        .map(|s| (s.name.as_str(), s.line, s.reason))
+        .collect();
+    assert_eq!(
+        skipped,
+        vec![
+            ("QRCODE", 4, SkipReason::UnknownCommand),
+            ("BITMAP", 5, SkipReason::UnknownCommand),
+            ("TEXT", 6, SkipReason::UnsupportedParameters),
+            ("BAR", 8, SkipReason::OutsideFormat),
+        ]
+    );
+    assert_eq!(reference.skipped, import.report.skipped_commands);
+}
+
+#[test]
+fn element_without_a_native_equivalent_falls_back_to_a_raster_under_its_tspl_name() {
+    // The bar runs 5 dots past the right edge of the 40-dot label.
+    let (_, import) = import(
+        b"SIZE 40 dot,30 dot\nCLS\nBAR 35,4,10,6\nPRINT 1\n",
+        ThermalHeadProfile::Dpi203,
+    );
+
+    assert!(!import.report.incomplete);
+    assert!(import.report.skipped_commands.is_empty());
+    assert!(import.report.native_elements.is_empty());
+    let fallbacks = &import.report.raster_fallbacks;
+    assert_eq!(fallbacks.len(), 1);
+    assert_eq!(fallbacks[0].command, "BAR");
+    assert_eq!(fallbacks[0].kind, ElementKind::Line);
+    assert_eq!(fallbacks[0].line, 3);
+    // Clipped to the label: columns 35..=39, rows 4..=9.
+    assert_eq!(fallbacks[0].bounds, DotRect::new(35, 4, 5, 6));
+    assert!(import.assets.contains_key(&fallbacks[0].asset_ref));
+}
+
+#[test]
+fn label_size_accepts_millimeters_inches_and_dots() {
+    for (size, profile, expected) in [
+        ("SIZE 100 mm,60 mm", ThermalHeadProfile::Dpi203, (800, 480)),
+        (
+            "SIZE 101.6 mm, 50.8 mm",
+            ThermalHeadProfile::Dpi300,
+            (1200, 600),
+        ),
+        ("SIZE 4,2.5", ThermalHeadProfile::Dpi600, (2400, 1500)),
+        (
+            "SIZE 812 dot,406 dot",
+            ThermalHeadProfile::Dpi203,
+            (812, 406),
+        ),
+    ] {
+        let tspl = format!("{size}\nCLS\nBAR 0,0,4,4\nPRINT 1\n");
+        let (_, import) = import(tspl.as_bytes(), profile);
+        assert_eq!(
+            (import.report.width_dots, import.report.height_dots),
+            expected,
+            "{size}"
+        );
+    }
+}
+
+#[test]
+fn reference_point_moves_every_position() {
+    let (reference, _) = import(
+        b"SIZE 40 dot,30 dot\nREFERENCE 3,2\nCLS\nBAR 5,4,10,6\nBOX 0,0,9,9,1\nPRINT 1\n",
+        ThermalHeadProfile::Dpi203,
+    );
+
+    assert_eq!(reference.elements[0].bounds, DotRect::new(8, 6, 10, 6));
+    assert_eq!(reference.elements[1].bounds, DotRect::new(3, 2, 10, 10));
+}
+
+#[test]
+fn clearing_the_image_buffer_drops_what_was_drawn_before() {
+    let (reference, _) = import(
+        b"SIZE 40 dot,30 dot\nBAR 0,0,40,30\nCLS\nBAR 5,4,10,6\nPRINT 1\n",
+        ThermalHeadProfile::Dpi203,
+    );
+
+    assert_eq!(reference.raster.black_dot_count(), 60);
+    assert!(!reference.incomplete);
+}
+
+#[test]
+fn unsupported_parameters_are_reported_per_command() {
+    let (reference, _) = import(
+        b"SIZE 40 dot,30 dot\n\
+          DIRECTION 1,1\n\
+          CLS\n\
+          BAR 5,4,10,6\n\
+          BOX 0,0,20,20,2,5\n\
+          TEXT 1,1,\"0\",90,10,10,\"turned\"\n\
+          TEXT 1,1,\"0\",0,10,10,\"open\n\
+          BARCODE 1,1,\"39\",20,0,0,2,4,\"X\"\n\
+          BARCODE 1,1,\"128\",20,1,0,2,4,\"X\"\n\
+          PRINT 1\n",
+        ThermalHeadProfile::Dpi203,
+    );
+
+    assert_eq!(reference.elements.len(), 1);
+    let skipped: Vec<(&str, u32)> = reference
+        .skipped
+        .iter()
+        .map(|s| (s.name.as_str(), s.line))
+        .collect();
+    assert_eq!(
+        skipped,
+        vec![
+            ("DIRECTION", 2),
+            ("BOX", 5),
+            ("TEXT", 6),
+            ("TEXT", 7),
+            ("BARCODE", 8),
+            ("BARCODE", 9),
+        ]
+    );
+    assert!(
+        reference
+            .skipped
+            .iter()
+            .all(|s| s.reason == SkipReason::UnsupportedParameters)
+    );
+}
+
+#[test]
+fn escaped_quote_in_text_is_part_of_the_content() {
+    let (_, import) = import(
+        b"SIZE 400 dot,100 dot\nCLS\nTEXT 10,5,\"0\",0,12,12,\"5\\[\"] bolt\"\nPRINT 1\n",
+        ThermalHeadProfile::Dpi203,
+    );
+
+    assert!(!import.report.incomplete);
+    let json = import.document.to_canonical_json().expect("document JSON");
+    assert!(json.contains(r#"5\\\" bolt"#), "{json}");
+}
+
+#[test]
+fn stream_that_draws_nothing_and_declares_no_size_is_an_error() {
+    let stream = parse_tspl(b"CLS\nPRINT 1\n");
+    assert_eq!(
+        interpret(&stream, ThermalHeadProfile::Dpi203),
+        Err(MigrateError::EmptyLabel)
+    );
+}

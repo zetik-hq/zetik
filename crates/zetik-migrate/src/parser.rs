@@ -9,6 +9,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::language::LegacyLanguage;
+
 /// Format command prefix byte.
 const CARET: u8 = b'^';
 /// Control command prefix byte.
@@ -44,6 +46,9 @@ pub struct LegacyCommand {
 /// Ordered commands parsed from one legacy byte stream.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct LegacyStream {
+    /// Language the commands were parsed as.
+    #[serde(default)]
+    pub language: LegacyLanguage,
     /// Commands in source order.
     pub commands: Vec<LegacyCommand>,
 }
@@ -293,7 +298,10 @@ pub fn parse_zpl(bytes: &[u8]) -> LegacyStream {
         idx = params_end;
     }
 
-    LegacyStream { commands }
+    LegacyStream {
+        language: LegacyLanguage::Zpl,
+        commands,
+    }
 }
 
 const fn is_prefix(byte: u8) -> bool {
