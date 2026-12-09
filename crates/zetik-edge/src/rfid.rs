@@ -745,33 +745,8 @@ mod tests {
         })
     }
 
-    #[test]
-    fn plan_rejects_lock_epc_outside_zpl() {
-        let mut doc = sscc96_doc(false);
-        doc.rfid.as_mut().expect("rfid config").lock_epc = true;
-        let secret = RfidLockSecret::from_bytes([7; crate::RFID_LOCK_SECRET_LEN]);
-        let plan = |format| {
-            RfidPrintJob::plan(RfidPlanRequest {
-                doc: Some(&doc),
-                has_raw_payload: false,
-                format,
-                dpi: 203,
-                items: vec![serde_json::Value::Null],
-                lock_secret: Some(&secret),
-            })
-        };
-        assert!(plan(PayloadFormat::Zpl2).expect("zpl").is_some());
-        for format in [
-            PayloadFormat::Tspl2,
-            PayloadFormat::Sbpl,
-            PayloadFormat::Dpl,
-        ] {
-            let Err(EdgeError::BadRequest(msg)) = plan(format) else {
-                panic!("{format:?} must reject lock_epc");
-            };
-            assert!(msg.contains("lock_epc"), "{msg}");
-        }
-    }
+    // Refusing verify_after_write and lock_epc outside ZPL2 is public behavior,
+    // covered over HTTP in tests/rfid_target_capabilities.rs.
 
     #[test]
     fn plan_encodes_rfid_on_tspl_sbpl_and_dpl_without_verification() {
@@ -784,22 +759,6 @@ mod tests {
         ] {
             let job = plan_for(&doc, format).expect("plan");
             assert!(job.is_some(), "{format:?} must take the RFID path");
-        }
-    }
-
-    #[test]
-    fn plan_rejects_verify_after_write_outside_zpl() {
-        let doc = sscc96_doc(true);
-        assert!(plan_for(&doc, PayloadFormat::Zpl2).expect("zpl").is_some());
-        for format in [
-            PayloadFormat::Tspl2,
-            PayloadFormat::Sbpl,
-            PayloadFormat::Dpl,
-        ] {
-            let Err(EdgeError::BadRequest(msg)) = plan_for(&doc, format) else {
-                panic!("{format:?} must reject verify_after_write");
-            };
-            assert!(msg.contains("verify_after_write"), "{msg}");
         }
     }
 

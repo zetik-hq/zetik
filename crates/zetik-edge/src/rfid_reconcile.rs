@@ -312,16 +312,6 @@ mod tests {
         assert_eq!(classify(counters(3, 0), counters(0, 0)), None);
     }
 
-    #[test]
-    fn unknown_decision_is_not_found() {
-        let reconciler = RfidReconciler::default();
-        let answer = RfidOperatorDecision {
-            decision: RfidDecision::Confirm,
-            actor_id: "apikey:station-1".to_owned(),
-        };
-        assert!(matches!(
-            reconciler.resolve("rfd-missing", answer),
-            Err(EdgeError::NotFound(_))
-        ));
-    }
+    // An unknown decision answering 404 is public behavior, covered over HTTP
+    // in tests/rfid_read_back_lost.rs.
 }
