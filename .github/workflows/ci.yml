@@ -119,6 +119,7 @@ jobs:
           -p zetik-expr
           -p zetik-render
           -p zetik-backends
+          -p zetik-migrate
           -p zetik-wasm
 
   frontend:
