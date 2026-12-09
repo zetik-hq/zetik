@@ -23,6 +23,7 @@ use crate::entitlement::{EdgeCapability, EntitlementProvider, require_capability
 use crate::error::EdgeError;
 use crate::legacy_import::{
     MAX_LEGACY_FILE_BYTES, asset_file, language_of, new_document_id, profile_for, read_bounded,
+    write_import_outputs,
 };
 
 /// Print density assumed when the caller gives none, in dots per inch.
@@ -404,14 +405,7 @@ fn write_group(
         .map(|(asset_ref, asset)| asset_file(&assets_dir, asset_ref, asset))
         .collect::<Result<Vec<_>, _>>()?;
 
-    fs::write(&ir_path, ir_json)?;
-    fs::write(&report_path, report_json)?;
-    for (path, bytes) in &asset_files {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(path, bytes)?;
-    }
+    write_import_outputs(&ir_path, &ir_json, &report_path, &report_json, &asset_files)?;
 
     let entry = BatchGroupEntry {
         structure,

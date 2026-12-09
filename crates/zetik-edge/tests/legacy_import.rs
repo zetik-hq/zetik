@@ -55,6 +55,25 @@ fn import_writes_the_ir_document_and_the_report_next_to_the_source() {
 }
 
 #[test]
+fn import_that_cannot_write_its_report_leaves_no_output_behind() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let input = dir.path().join("carton.zpl");
+    fs::write(&input, BOX_AND_UNKNOWN).expect("write input");
+    // The report directory does not exist, so the report cannot be written.
+    let request = LegacyImportRequest::new(&input)
+        .with_report_path(dir.path().join("missing").join("carton.report.json"));
+
+    let err = import_legacy_file(&request).expect_err("the report cannot be written");
+
+    assert!(matches!(err, EdgeError::Io(_)), "got {err:?}");
+    let left: Vec<_> = fs::read_dir(dir.path())
+        .expect("list dir")
+        .map(|entry| entry.expect("dir entry").file_name())
+        .collect();
+    assert_eq!(left, vec![std::ffi::OsString::from("carton.zpl")]);
+}
+
+#[test]
 fn written_ir_document_loads_back_as_a_valid_label_document() {
     let dir = tempfile::tempdir().expect("temp dir");
     let input = dir.path().join("carton.zpl");

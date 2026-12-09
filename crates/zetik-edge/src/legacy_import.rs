@@ -159,7 +159,8 @@ pub struct LegacyImportOutcome {
 /// A `.zpl` file is read as ZPL II and a `.tspl` file as TSPL. Any other file, such as
 /// a `.prn` printer capture, is read as the language its content shows. The report
 /// carries the equivalence verdict and the result per layer. Nothing is
-/// written unless the whole import succeeds.
+/// written unless the stream imports, and no output file is left behind when one of them
+/// cannot be written.
 ///
 /// An embedded graphic or a raster fallback is an image layer whose asset reference is
 /// `legacy/<layer id>`. Each such image is written as a binary PBM (`P4`) file to
@@ -207,14 +208,7 @@ pub fn import_legacy_file(request: &LegacyImportRequest) -> Result<LegacyImportO
         .map(|(asset_ref, asset)| asset_file(&assets_dir, asset_ref, asset))
         .collect::<Result<Vec<_>, _>>()?;
 
-    fs::write(&ir_path, ir_json)?;
-    fs::write(&report_path, report_json)?;
-    for (path, bytes) in &asset_files {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(path, bytes)?;
-    }
+    write_import_outputs(&ir_path, &ir_json, &report_path, &report_json, &asset_files)?;
 
     Ok(LegacyImportOutcome {
         language,
@@ -228,6 +222,77 @@ pub fn import_legacy_file(request: &LegacyImportRequest) -> Result<LegacyImportO
         skipped_commands: import.report.skipped_commands.len(),
         verdict,
     })
+}
+
+/// Suffix of a file that is written but not yet published under its final name.
+const STAGED_SUFFIX: &str = ".zetik-tmp";
+/// Outputs every import writes before its image files: the IR document and the report.
+const FIXED_OUTPUTS: usize = 2;
+
+/// Writes the IR document, the report and the image files of one import, all or none.
+///
+/// Every file is first written next to its final path under a temporary name, then
+/// renamed. When a write or a rename fails, the temporary files and the files already
+/// renamed are removed, and so is an assets directory this call left empty.
+pub(crate) fn write_import_outputs(
+    ir_path: &Path,
+    ir_json: &str,
+    report_path: &Path,
+    report_json: &str,
+    asset_files: &[(PathBuf, Vec<u8>)],
+) -> std::io::Result<()> {
+    let mut files: Vec<(&Path, &[u8])> = vec![
+        (ir_path, ir_json.as_bytes()),
+        (report_path, report_json.as_bytes()),
+    ];
+    files.extend(
+        asset_files
+            .iter()
+            .map(|(path, bytes)| (path.as_path(), bytes.as_slice())),
+    );
+
+    let mut staged: Vec<PathBuf> = Vec::with_capacity(files.len());
+    let mut published = 0_usize;
+    let result = (|| {
+        for (index, (path, bytes)) in files.iter().enumerate() {
+            // Only the assets directory is created; the caller chose the other two paths.
+            if index >= FIXED_OUTPUTS
+                && let Some(parent) = path.parent()
+            {
+                fs::create_dir_all(parent)?;
+            }
+            let mut name = path.file_name().unwrap_or_default().to_os_string();
+            name.push(STAGED_SUFFIX);
+            let temp = path.with_file_name(name);
+            // The path is recorded first so a partial write is removed too.
+            staged.push(temp.clone());
+            fs::write(&temp, bytes)?;
+        }
+        for ((path, _), temp) in files.iter().zip(&staged) {
+            fs::rename(temp, path)?;
+            published += 1;
+        }
+        Ok(())
+    })();
+
+    if result.is_err() {
+        // Best effort: the first error is the one to report.
+        for (index, temp) in staged.iter().enumerate() {
+            let left = if index < published {
+                files[index].0
+            } else {
+                temp.as_path()
+            };
+            let _ = fs::remove_file(left);
+        }
+        for (path, _) in asset_files {
+            // `remove_dir` only removes an empty directory.
+            for dir in path.ancestors().skip(1).take(2) {
+                let _ = fs::remove_dir(dir);
+            }
+        }
+    }
+    result
 }
 
 /// Imports one legacy stream of a known language under a fresh document identifier.
