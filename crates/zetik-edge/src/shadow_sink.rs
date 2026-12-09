@@ -24,7 +24,10 @@ use zetik_spool::HostStatus;
 use crate::error::EdgeError;
 use crate::events::EdgeEvent;
 use crate::server::EdgeServer;
-use crate::shadow::{NewShadowCapture, ShadowCaptureOutcome, ShadowReplyMode, ShadowSinkRecord};
+use crate::shadow::{
+    NewShadowCapture, ShadowCampaignStatus, ShadowCaptureOutcome, ShadowReplyMode,
+    ShadowSinkRecord,
+};
 use crate::shadow_campaign::compare_shadow_stream;
 
 /// ZPL host status query a sender uses as its synchronous barrier.
@@ -135,10 +138,29 @@ impl EdgeServer {
         capture: NewShadowCapture,
         dpi: u32,
     ) -> Result<ShadowCaptureOutcome, EdgeError> {
-        let verdict = compare_shadow_stream(capture.language, dpi, &capture.stream);
+        // A stream the campaign will refuse is never compared: the comparison renders
+        // the label twice, and the store only needs it for a stream it keeps.
+        let campaign = self.store().get_shadow_campaign(&capture.campaign_id)?;
+        if campaign.status != ShadowCampaignStatus::Open {
+            return Err(EdgeError::Conflict(format!(
+                "shadow campaign `{}` is closed",
+                campaign.id
+            )));
+        }
+        if campaign.capture_stopped_at.is_some() {
+            return Ok(ShadowCaptureOutcome::Stopped {
+                campaign,
+                newly_stopped: false,
+            });
+        }
+        let size_bytes = capture.stream.len() as u64;
+        let fits = campaign.captured_bytes.saturating_add(size_bytes) <= campaign.size_cap_bytes;
+        let verdict = (fits && !capture.stream.is_empty())
+            .then(|| compare_shadow_stream(capture.language, dpi, &capture.stream));
+        // The store checks again inside its transaction; it alone decides.
         let outcome = self
             .store()
-            .record_shadow_capture_with_verdict(capture, Some(verdict))?;
+            .record_shadow_capture_with_verdict(capture, verdict)?;
         if let ShadowCaptureOutcome::Stopped {
             campaign,
             newly_stopped: true,
@@ -168,6 +190,7 @@ async fn run_listener(
     sink: ShadowSinkRecord,
     mut shutdown: watch::Receiver<bool>,
 ) {
+    let max_sessions = server.shadow_sink_max_sessions();
     let mut sessions = JoinSet::new();
     loop {
         tokio::select! {
@@ -175,6 +198,18 @@ async fn run_listener(
             _ = shutdown.changed() => break,
             accepted = listener.accept() => match accepted {
                 Ok((stream, _peer)) => {
+                    // The sink is unauthenticated: without a cap, anyone who reaches
+                    // the port could hold an unbounded number of sessions open.
+                    if sessions.len() >= max_sessions {
+                        event!(
+                            Level::WARN,
+                            sink_id = %sink.id,
+                            max_sessions,
+                            "shadow sink session refused: session cap reached"
+                        );
+                        drop(stream);
+                        continue;
+                    }
                     sessions.spawn(serve_session(
                         stream,
                         server.clone(),
@@ -202,21 +237,27 @@ async fn serve_session(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let ready_status = HostStatus::ready().to_zpl_hs().into_bytes();
+    let idle_timeout = server.shadow_sink_idle_timeout();
     let mut pending: Vec<u8> = Vec::new();
+    // Bytes of `pending` already searched for a query, so a search never starts over.
+    let mut scanned = 0_usize;
     let mut buf = vec![0_u8; READ_BUFFER_LEN];
     'session: loop {
         let read = tokio::select! {
             _ = shutdown.changed() => break 'session,
-            read = stream.read(&mut buf) => read,
+            read = tokio::time::timeout(idle_timeout, stream.read(&mut buf)) => read,
         };
         let len = match read {
-            Ok(0) | Err(_) => break 'session,
-            Ok(len) => len,
+            // A silent sender is cut off; what it sent so far is still recorded.
+            Err(_idle) => break 'session,
+            Ok(Ok(0) | Err(_)) => break 'session,
+            Ok(Ok(len)) => len,
         };
         pending.extend_from_slice(&buf[..len]);
 
-        while let Some(end) = find_host_status_query_end(&pending) {
+        while let Some(end) = find_host_status_query_end(&pending, scanned) {
             let captured: Vec<u8> = pending.drain(..end).collect();
+            scanned = 0;
             let reply = match sink.reply_mode {
                 ShadowReplyMode::NeverReply => Vec::new(),
                 ShadowReplyMode::ReadyStatus => {
@@ -225,31 +266,43 @@ async fn serve_session(
                         ready_status.clone()
                     } else {
                         // The sender is gone: record what arrived, with no reply.
-                        record(&server, &sink, captured, Vec::new());
+                        record(&server, &sink, captured, Vec::new()).await;
                         break 'session;
                     }
                 }
             };
-            record(&server, &sink, captured, reply);
+            record(&server, &sink, captured, reply).await;
         }
+        scanned = pending.len();
         if pending.len() >= MAX_PENDING_STREAM_BYTES {
-            record(&server, &sink, std::mem::take(&mut pending), Vec::new());
+            record(&server, &sink, std::mem::take(&mut pending), Vec::new()).await;
+            scanned = 0;
         }
     }
     if !pending.is_empty() {
-        record(&server, &sink, pending, Vec::new());
+        record(&server, &sink, pending, Vec::new()).await;
     }
 }
 
 /// Returns the index just past the first `~HS` in `bytes`, in either letter case.
-fn find_host_status_query_end(bytes: &[u8]) -> Option<usize> {
-    bytes
+///
+/// The first `scanned` bytes were searched before and hold no complete query, so
+/// the search resumes just before them: a query may straddle that boundary.
+fn find_host_status_query_end(bytes: &[u8], scanned: usize) -> Option<usize> {
+    let from = scanned
+        .saturating_sub(HOST_STATUS_QUERY.len() - 1)
+        .min(bytes.len());
+    bytes[from..]
         .windows(HOST_STATUS_QUERY.len())
         .position(|window| window.eq_ignore_ascii_case(HOST_STATUS_QUERY))
-        .map(|start| start + HOST_STATUS_QUERY.len())
+        .map(|start| from + start + HOST_STATUS_QUERY.len())
 }
 
-fn record(server: &EdgeServer, sink: &ShadowSinkRecord, stream: Vec<u8>, reply: Vec<u8>) {
+/// Records one capture off the async workers.
+///
+/// Recording parses, imports, and renders the stream twice, then writes to SQLite
+/// and to disk; all of that is blocking work.
+async fn record(server: &EdgeServer, sink: &ShadowSinkRecord, stream: Vec<u8>, reply: Vec<u8>) {
     let capture = NewShadowCapture {
         campaign_id: sink.campaign_id.clone(),
         sink_id: Some(sink.id.clone()),
@@ -257,7 +310,18 @@ fn record(server: &EdgeServer, sink: &ShadowSinkRecord, stream: Vec<u8>, reply: 
         stream,
         reply,
     };
-    if let Err(err) = server.ingest_shadow_capture(capture, sink.dpi) {
-        event!(Level::WARN, sink_id = %sink.id, error = %err, "shadow capture was not recorded");
+    let dpi = sink.dpi;
+    let blocking_server = server.clone();
+    let recorded =
+        tokio::task::spawn_blocking(move || blocking_server.ingest_shadow_capture(capture, dpi))
+            .await;
+    match recorded {
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => {
+            event!(Level::WARN, sink_id = %sink.id, error = %err, "shadow capture was not recorded");
+        }
+        Err(err) => {
+            event!(Level::WARN, sink_id = %sink.id, error = %err, "shadow capture task failed");
+        }
     }
 }

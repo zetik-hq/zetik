@@ -66,6 +66,10 @@ struct Rig {
 }
 
 fn rig(enterprise: bool) -> Rig {
+    rig_with(enterprise, |_| {})
+}
+
+fn rig_with(enterprise: bool, configure: impl FnOnce(&mut EdgeServerConfig)) -> Rig {
     let dir = tempdir().expect("tempdir");
     let clock = Arc::new(ManualClock::new(T0_MS));
     let key = CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &[102_u8; 64]).expect("key");
@@ -85,6 +89,7 @@ fn rig(enterprise: bool) -> Rig {
     if enterprise {
         config.entitlement = Arc::new(EnterpriseEntitlement);
     }
+    configure(&mut config);
     let server = EdgeServer::new(store.clone(), clock.clone(), config).expect("server");
     Rig {
         store,
@@ -476,6 +481,93 @@ async fn never_reply_sink_writes_zero_bytes_and_the_spooler_faults() {
         "a never-reply sink writes nothing: {:?}",
         captures[0].reply
     );
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn sink_refuses_sessions_beyond_its_concurrent_session_cap() {
+    let rig = rig_with(true, |config| config.shadow_sink_max_sessions = 2);
+    let handle = rig
+        .server
+        .spawn(SocketAddr::new(LOOPBACK, 0))
+        .await
+        .expect("spawn");
+    let edge = handle.local_addr();
+    let port = free_port().await;
+    let campaign_id = open_campaign(edge, &rig.auth, None).await;
+    let (status, body) = declare_sink(edge, &rig.auth, &campaign_id, port, "READY_STATUS").await;
+    assert_eq!(status, 200, "declare sink: {body}");
+
+    // Two senders hold a session each; a reply proves each session is served.
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let mut sender = TcpStream::connect(SocketAddr::new(LOOPBACK, port))
+            .await
+            .expect("connect sink");
+        sender.write_all(b"~HS").await.expect("write");
+        let mut reply = [0_u8; READY_STATUS_LEN];
+        sender.read_exact(&mut reply).await.expect("read reply");
+        held.push(sender);
+    }
+
+    // A third session is closed at once and records nothing.
+    let mut refused = TcpStream::connect(SocketAddr::new(LOOPBACK, port))
+        .await
+        .expect("connect sink");
+    let mut written = Vec::new();
+    let end = tokio::time::timeout(Duration::from_secs(10), refused.read_to_end(&mut written))
+        .await
+        .expect("the sink closes a session beyond its cap");
+    assert!(
+        end.is_err() || written.is_empty(),
+        "sink wrote {written:?}"
+    );
+
+    // The held sessions are still served.
+    held[0].write_all(b"~HS").await.expect("write");
+    let mut reply = [0_u8; READY_STATUS_LEN];
+    held[0].read_exact(&mut reply).await.expect("read reply");
+
+    let captures = close_and_list_captures(&rig, edge, &campaign_id).await;
+    assert_eq!(captures.len(), 3, "captures: {captures:?}");
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn sink_ends_a_session_that_stays_idle_and_keeps_what_it_received() {
+    let rig = rig_with(true, |config| {
+        config.shadow_sink_idle_timeout = Duration::from_millis(50);
+    });
+    let handle = rig
+        .server
+        .spawn(SocketAddr::new(LOOPBACK, 0))
+        .await
+        .expect("spawn");
+    let edge = handle.local_addr();
+    let port = free_port().await;
+    let campaign_id = open_campaign(edge, &rig.auth, None).await;
+    let (status, body) = declare_sink(edge, &rig.auth, &campaign_id, port, "NEVER_REPLY").await;
+    assert_eq!(status, 200, "declare sink: {body}");
+
+    // The sender writes a label, then holds the session open without a word.
+    let mut sender = TcpStream::connect(SocketAddr::new(LOOPBACK, port))
+        .await
+        .expect("connect sink");
+    sender.write_all(b"^XA^FDA^FS^XZ").await.expect("write");
+    let mut written = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), sender.read_to_end(&mut written))
+        .await
+        .expect("the sink ends an idle session")
+        .expect("read");
+    assert!(written.is_empty(), "sink wrote {written:?}");
+
+    // The session ended on the sink side, so its bytes are already a capture.
+    let captures = rig
+        .store
+        .list_shadow_captures(&campaign_id)
+        .expect("list captures");
+    assert_eq!(captures.len(), 1, "captures: {captures:?}");
+    assert_eq!(captures[0].size_bytes, 13);
     handle.shutdown().await;
 }
 

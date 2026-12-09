@@ -21,6 +21,14 @@ pub const DEFAULT_SHADOW_SIZE_CAP_BYTES: u64 = 1024 * 1024 * 1024;
 /// Default print resolution of a shadow sink, in dots per inch.
 pub const DEFAULT_SHADOW_SINK_DPI: u32 = 203;
 
+/// Default number of inbound sessions one shadow sink serves at once.
+pub const DEFAULT_SHADOW_SINK_MAX_SESSIONS: usize = 32;
+
+/// Default silence after which a shadow sink ends a session.
+///
+/// The value is 5 minutes.
+pub const DEFAULT_SHADOW_SINK_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
 /// Default delay between closing a campaign and purging its raw streams.
 ///
 /// The value is 30 days.

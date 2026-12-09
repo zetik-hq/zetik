@@ -85,7 +85,10 @@ use crate::scale::{
     ScaleWithHealth, UpdateScaleInput, VirtualScaleReading, read_virtual_scale_weight,
     validate_scale_id,
 };
-use crate::shadow::{DEFAULT_SHADOW_MAINTENANCE_INTERVAL, DEFAULT_SHADOW_PURGE_DELAY};
+use crate::shadow::{
+    DEFAULT_SHADOW_MAINTENANCE_INTERVAL, DEFAULT_SHADOW_PURGE_DELAY,
+    DEFAULT_SHADOW_SINK_IDLE_TIMEOUT, DEFAULT_SHADOW_SINK_MAX_SESSIONS,
+};
 use crate::shadow_campaign::{SeenFiles, ShadowMaintenanceHandle};
 use crate::shadow_routes::with_shadow_routes;
 use crate::shadow_sink::ShadowSinkManager;
@@ -157,6 +160,10 @@ pub struct EdgeServerConfig {
     pub shadow_purge_delay: Duration,
     /// Interval between two shadow watched folder scans and purge checks.
     pub shadow_maintenance_interval: Duration,
+    /// Most inbound sessions one shadow sink serves at once; further ones are closed.
+    pub shadow_sink_max_sessions: usize,
+    /// Longest silence of a shadow sink session before the sink ends it.
+    pub shadow_sink_idle_timeout: Duration,
     /// Only directory shadow watched folders may sit under.
     ///
     /// Files dropped in a watched folder are read, then deleted. While this is
@@ -186,6 +193,8 @@ impl Default for EdgeServerConfig {
             shadow_sink_bind_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             shadow_purge_delay: DEFAULT_SHADOW_PURGE_DELAY,
             shadow_maintenance_interval: DEFAULT_SHADOW_MAINTENANCE_INTERVAL,
+            shadow_sink_max_sessions: DEFAULT_SHADOW_SINK_MAX_SESSIONS,
+            shadow_sink_idle_timeout: DEFAULT_SHADOW_SINK_IDLE_TIMEOUT,
             shadow_drop_root: None,
         }
     }
@@ -378,6 +387,14 @@ impl EdgeServer {
 
     pub(crate) fn shadow_purge_delay(&self) -> Duration {
         self.inner.config.shadow_purge_delay
+    }
+
+    pub(crate) fn shadow_sink_max_sessions(&self) -> usize {
+        self.inner.config.shadow_sink_max_sessions
+    }
+
+    pub(crate) fn shadow_sink_idle_timeout(&self) -> Duration {
+        self.inner.config.shadow_sink_idle_timeout
     }
 
     pub(crate) fn shadow_drop_root(&self) -> Option<&std::path::Path> {
