@@ -6,6 +6,7 @@ import type {
   EpcOutcome,
   Gs1AuditReport,
   LabelAuditReport,
+  NdefOutcome,
   PreviewFrameResult,
   PreviewOptions,
   WasmClient,
@@ -19,7 +20,8 @@ type CancellableChannel =
   | "auditLabel"
   | "auditGs1String"
   | "previewRfidEpc"
-  | "decodeEpc";
+  | "decodeEpc"
+  | "previewNdefUri";
 
 interface PendingEntry {
   channel?: CancellableChannel;
@@ -78,7 +80,8 @@ export function createWorkerWasmClient(
       case "auditLabel":
       case "auditGs1String":
       case "previewRfidEpc":
-      case "decodeEpc": {
+      case "decodeEpc":
+      case "previewNdefUri": {
         entry.resolve(response.result);
         return;
       }
@@ -211,6 +214,13 @@ export function createWorkerWasmClient(
 
     decodeEpc(hex: string): Promise<EpcOutcome> {
       return enqueue<EpcOutcome>((id) => ({ id, method: "decodeEpc", hex }), "decodeEpc");
+    },
+
+    previewNdefUri(digitalLink: string): Promise<NdefOutcome> {
+      return enqueue<NdefOutcome>(
+        (id) => ({ id, method: "previewNdefUri", digitalLink }),
+        "previewNdefUri",
+      );
     },
 
     dispose(): void {

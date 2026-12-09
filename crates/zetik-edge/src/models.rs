@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use zetik_spool::{PayloadFormat, PoolRole};
 
 use crate::auth::ApiKeyScope;
+use crate::error::EdgeError;
 
 /// Local administrator user record stored in `edge_admin_users`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +185,112 @@ pub struct PrinterEndpointRecord {
     pub created_at: String,
     /// UTC RFC 3339 last update timestamp.
     pub updated_at: String,
+    /// Per-printer RFID calibration (defaults when the printer has none).
+    #[serde(default)]
+    pub rfid: PrinterRfidCalibration,
+}
+
+/// Per-printer RFID calibration stored on the printer profile.
+///
+/// The calibration feeds the ZPL `^RS` (encode position, VOID length,
+/// attempts) and `^RW` (write power) commands, and caps how many tags the
+/// edge voids in a row on one serial before it stops the job. The
+/// `rfid_capable` flag tells failover which printers can take an RFID job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrinterRfidCalibration {
+    /// Whether the printer carries a working RFID encoder.
+    pub rfid_capable: bool,
+    /// Printer-side write attempts per tag (`^RS` `n`, `1..=10`).
+    pub max_attempts: u8,
+    /// VOID pattern length in dots (`^RS` `v`), printer default when `None`.
+    pub void_length_dots: Option<u32>,
+    /// Write power (`^RW`, `0..=30`), printer default when `None`.
+    pub write_power: Option<u8>,
+    /// Encode position (`^RS` `p`, `F`/`B` plus 1-4 digits), printer default when `None`.
+    pub encode_position: Option<String>,
+    /// Consecutive VOIDs on one serial before the edge stops the job (`>= 1`).
+    pub max_consecutive_voids: u32,
+}
+
+impl Default for PrinterRfidCalibration {
+    fn default() -> Self {
+        Self {
+            rfid_capable: false,
+            max_attempts: zetik_backends::DEFAULT_RFID_MAX_ATTEMPTS,
+            void_length_dots: None,
+            write_power: None,
+            encode_position: None,
+            max_consecutive_voids: crate::rfid::MAX_CONSECUTIVE_VOIDS,
+        }
+    }
+}
+
+impl PrinterRfidCalibration {
+    /// Checks every field against the range the printer accepts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] naming the first out-of-range field.
+    pub fn validate(&self) -> Result<(), EdgeError> {
+        if self.max_attempts == 0 || self.max_attempts > zetik_backends::MAX_RFID_ATTEMPTS {
+            return Err(EdgeError::BadRequest(format!(
+                "max_attempts must be within 1..={}",
+                zetik_backends::MAX_RFID_ATTEMPTS
+            )));
+        }
+        if self.void_length_dots == Some(0) {
+            return Err(EdgeError::BadRequest(
+                "void_length_dots must be positive".to_owned(),
+            ));
+        }
+        if self
+            .write_power
+            .is_some_and(|power| power > zetik_backends::MAX_RFID_WRITE_POWER)
+        {
+            return Err(EdgeError::BadRequest(format!(
+                "write_power must be within 0..={}",
+                zetik_backends::MAX_RFID_WRITE_POWER
+            )));
+        }
+        if self
+            .encode_position
+            .as_deref()
+            .is_some_and(|position| !zetik_backends::is_valid_encode_position(position))
+        {
+            return Err(EdgeError::BadRequest(
+                "encode_position must be F or B followed by 1-4 digits".to_owned(),
+            ));
+        }
+        if self.max_consecutive_voids == 0 {
+            return Err(EdgeError::BadRequest(
+                "max_consecutive_voids must be at least 1".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// One `VOID_RFID` ledger event attributed to a printer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrinterVoidLogEntry {
+    /// Ledger sequence number of the `VOID_RFID` event.
+    pub seq_no: u64,
+    /// UTC RFC 3339 time the tag was voided.
+    pub occurred_at: String,
+    /// Print job whose label carried the dead tag.
+    pub job_id: String,
+    /// SSCC serial the dead tag was meant to carry, for `sscc_96` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sscc: Option<String>,
+    /// Attempt number on this serial (`1` for the first VOID).
+    pub attempt: u64,
+    /// Failure reason (`no_read_back` or `epc_mismatch`).
+    pub reason: String,
+    /// EPC the edge tried to write, as uppercase hex.
+    pub intended_epc: String,
+    /// EPC read back from the tag, when the printer returned one.
+    pub read_back_epc: Option<String>,
 }
 
 /// Input parameters for creating a label template.

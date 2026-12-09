@@ -513,4 +513,170 @@ test.describe("Zetik Edge Screen 4 Fleet Supervision Cockpit E2E (live zetik-edg
       await teardownHarness(harness);
     }
   });
+
+  test("edits a printer RFID calibration and reads its VOID log after a dead chip", async ({
+    context,
+    page,
+  }) => {
+    const harness = await startLiveEdgeHarness();
+    try {
+      const airGap = await installAirGapGuard(context, [harness.edgeOrigin]);
+      await page.goto(harness.edgeOrigin, { waitUntil: "domcontentloaded" });
+      await page.getByLabel("Password", { exact: true }).fill("factory-secret-99");
+      await page.getByLabel("Confirm Password", { exact: true }).fill("factory-secret-99");
+      await page.getByRole("button", { name: "Create Admin & Sign In" }).click();
+      await expect(
+        page.getByText("Zetik Edge · Fleet Supervision Cockpit"),
+      ).toBeVisible();
+
+      const poolResp = await page.request.post(`${harness.edgeOrigin}/api/v1/pools`, {
+        data: {
+          id: "pool-rfid",
+          site_id: "site-eu",
+          name: "RFID Dock",
+          failover_policy: "ACTIVE_STANDBY",
+          max_in_flight: 1,
+        },
+      });
+      expect(poolResp.status()).toBe(201);
+      const printerResp = await page.request.post(
+        `${harness.edgeOrigin}/api/v1/pools/pool-rfid/printers`,
+        {
+          data: {
+            id: "prt-rfid",
+            name: "ZT411 RFID",
+            host: "127.0.0.1",
+            port: harness.printer1TcpPort,
+            protocol: "ZPL",
+            role: "PRIMARY",
+            dpi: 203,
+            head_max_um: 50_000_000_000,
+          },
+        },
+      );
+      expect(printerResp.status()).toBe(201);
+      const tplResp = await page.request.post(`${harness.edgeOrigin}/api/v1/templates`, {
+        data: {
+          id: "tpl-rfid-pallet",
+          slug: "rfid-pallet",
+          name: "RFID Pallet",
+          description: "SSCC-96 RFID pallet label",
+        },
+      });
+      expect(tplResp.status()).toBe(201);
+      const commitResp = await page.request.post(
+        `${harness.edgeOrigin}/api/v1/templates/tpl-rfid-pallet/commits`,
+        {
+          data: {
+            ir_payload: {
+              ir_version: "1.1",
+              id: "0194f1a2-7b3c-7def-8012-3456789abc81",
+              canvas: {
+                width_um: 100_000,
+                height_um: 50_000,
+                corner_radius_um: 0,
+                gap_um: 3_000,
+                media_type: "thermal_transfer",
+                orientation: 0,
+              },
+              variables: { sscc: { type: "string", max_length: 18 } },
+              layers: [],
+              rfid: {
+                scheme: "sscc_96",
+                gs1_company_prefix: "0614141",
+                serial_expr: "sscc",
+                verify_after_write: true,
+                void_pattern_on_fail: true,
+                filter_value: 2,
+              },
+            },
+            commit_message: "SSCC-96 RFID pallet",
+            activate: true,
+          },
+        },
+      );
+      expect(commitResp.status()).toBe(201);
+      const commit = (await commitResp.json()) as { id: string };
+
+      await page.reload({ waitUntil: "domcontentloaded" });
+      const card = page.getByTestId("printer-card-prt-rfid");
+      await expect(card).toBeVisible();
+      await expect(page.getByTestId("rfid-capable-prt-rfid")).toHaveText("No RFID");
+
+      // Edit the calibration: invalid input is refused client-side, valid input persists.
+      await page.getByTestId("rfid-toggle-prt-rfid").click();
+      await expect(page.getByTestId("rfid-voids-empty-prt-rfid")).toBeVisible();
+      await card.getByLabel("RFID-capable (eligible as RFID backup)").check();
+      await card.getByLabel("Max Attempts").fill("0");
+      await page.getByTestId("rfid-save-prt-rfid").click();
+      await expect(page.getByTestId("rfid-error-prt-rfid")).toContainText(
+        "Max attempts must be between 1 and 10.",
+      );
+      await card.getByLabel("Max Attempts").fill("4");
+      await card.getByLabel("VOID Length (dots)").fill("120");
+      await card.getByLabel("Write Power").fill("25");
+      await card.getByLabel("Encode Position").fill("B30");
+      await card.getByLabel("Consecutive VOID Threshold").fill("2");
+      await page.getByTestId("rfid-save-prt-rfid").click();
+      await expect(page.getByTestId("rfid-saved-prt-rfid")).toHaveText(
+        "RFID calibration saved.",
+      );
+      await expect(page.getByTestId("rfid-capable-prt-rfid")).toHaveText("RFID-capable");
+
+      // The capability flag and calibration are exposed in the pools API for backup selection.
+      const poolsResp = await page.request.get(`${harness.edgeOrigin}/api/v1/pools`);
+      expect(poolsResp.ok()).toBe(true);
+      const pools = (await poolsResp.json()) as Array<{
+        endpoints: Array<{ id: string; rfid: Record<string, unknown> }>;
+      }>;
+      const stored = pools
+        .flatMap((p) => p.endpoints)
+        .find((ep) => ep.id === "prt-rfid");
+      expect(stored?.rfid).toEqual({
+        rfid_capable: true,
+        max_attempts: 4,
+        void_length_dots: 120,
+        write_power: 25,
+        encode_position: "B30",
+        max_consecutive_voids: 2,
+      });
+
+      // Kill the first chip on the simulator, print one RFID label, and read the VOID log.
+      const faultResp = await fetch(
+        `http://127.0.0.1:${harness.printer1HttpPort}/fault`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ kind: "dead_chip", at_label: 0 }),
+        },
+      );
+      expect(faultResp.ok).toBe(true);
+      const printResp = await page.request.post(`${harness.edgeOrigin}/api/v1/print`, {
+        data: {
+          pool_id: "pool-rfid",
+          idempotency_key: "e2e-rfid-dead-chip",
+          template_commit_id: commit.id,
+          variables: {},
+          quantity: 1,
+        },
+      });
+      expect(printResp.status()).toBe(201);
+      const job = (await printResp.json()) as { job_id: string };
+
+      await page.getByTestId("rfid-voids-refresh-prt-rfid").click();
+      const voidLog = page.getByTestId("rfid-voids-prt-rfid");
+      await expect(voidLog).toBeVisible();
+      const rows = voidLog.locator("tbody tr");
+      await expect(rows).toHaveCount(1);
+      await expect(rows.first()).toContainText(job.job_id);
+      await expect(rows.first()).toContainText(/^\d{4}-\d{2}-\d{2}T/);
+      await expect(rows.first()).toContainText("no_read_back");
+      await expect(rows.first().locator("td").nth(2)).toHaveText(/^\d{18}$/);
+      await expect(rows.first().locator("td").nth(3)).toHaveText("1");
+
+      airGap.assertZeroExternalRequests();
+    } finally {
+      await teardownHarness(harness);
+    }
+  });
 });

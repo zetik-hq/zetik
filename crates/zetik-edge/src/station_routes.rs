@@ -24,6 +24,7 @@ use crate::events::EdgeEvent;
 use crate::match_verify::{MatchVerifyConfig, PostPrintExpected};
 use crate::match_verify_routes::with_match_verify_routes;
 use crate::render_pipeline::{PreviewResponse, decode_label_document, render_preview};
+use crate::rfid_reconcile::with_rfid_decision_routes;
 use crate::scale::{ScaleCommand, ScaleStatus, ScaleWeightSnapshot};
 use crate::server::{
     ApiResult, EdgeServer, PrintJobResponse, ScaleLedgerMetadata, StationDispatchParams,
@@ -214,7 +215,7 @@ pub(crate) fn with_station_routes(router: Router<EdgeServer>) -> Router<EdgeServ
         .route("/station", get(serve_station_redirect))
         .route("/station/", get(serve_station_spa))
         .route("/station/{*path}", get(serve_station_spa));
-    with_station_reprint_routes(router)
+    with_rfid_decision_routes(with_station_reprint_routes(router))
 }
 
 /// Public minimal kiosk listing for the pre-login station selector.

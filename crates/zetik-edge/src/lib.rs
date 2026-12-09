@@ -22,6 +22,7 @@ pub mod render_pipeline;
 pub mod rfid;
 mod rfid_dispatch;
 pub mod rfid_lock;
+pub mod rfid_reconcile;
 pub mod scale;
 pub mod server;
 pub mod sscc;
@@ -73,7 +74,8 @@ pub use events::{AutoPrintTriggeredEvent, EdgeEvent, OdometerEvent, PoolStateEve
 #[doc(inline)]
 pub use ledger::{
     DEFAULT_SEAL_EVERY_ENTRIES, DEFAULT_SEAL_INTERVAL_MS, LABEL_REPRINTED_EVENT_TYPE, LedgerEntry,
-    LedgerEventInput, LedgerSeal, LedgerVerificationReport, SEAL_CHECKPOINT_EVENT_TYPE,
+    LedgerEventInput, LedgerSeal, LedgerVerificationReport, RFID_RECONCILIATION_DECIDED_EVENT_TYPE,
+    RFID_RECONCILIATION_REQUIRED_EVENT_TYPE, SEAL_CHECKPOINT_EVENT_TYPE,
     SUPPORT_ASSIST_ACTION_EVENT_TYPE, SealReason, VOID_RFID_EVENT_TYPE,
 };
 #[doc(inline)]
@@ -92,9 +94,10 @@ pub use models::{
     CreateWatchedFolderRuleInput, DEFAULT_EVENTS_TOPIC_TEMPLATE, DEFAULT_MQTT_QOS,
     DEFAULT_SUBSCRIBE_TOPIC_TEMPLATE, DEFAULT_TELEMETRY_TOPIC_TEMPLATE, FieldMappingConfig,
     FixedWidthColumn, IdempotencyReservation, IssuedAdminSession, IssuedApiKey, MqttConfigRecord,
-    PrintJobRecord, PrinterEndpointRecord, PrinterPoolRecord, ReservePrintJobInput,
-    TemplateCommitRecord, TemplateRecord, UpdateWatchedFolderRuleInput, UpsertMqttConfigInput,
-    WatchedFileFormat, WatchedFolderRuleRecord,
+    PrintJobRecord, PrinterEndpointRecord, PrinterPoolRecord, PrinterRfidCalibration,
+    PrinterVoidLogEntry, ReservePrintJobInput, TemplateCommitRecord, TemplateRecord,
+    UpdateWatchedFolderRuleInput, UpsertMqttConfigInput, WatchedFileFormat,
+    WatchedFolderRuleRecord,
 };
 #[doc(inline)]
 pub use mqtt::{
@@ -115,9 +118,11 @@ pub use render_pipeline::{
     TemplateSchemaResponse, TemplateVariableSchema, decode_label_document,
 };
 #[doc(inline)]
-pub use rfid::{MAX_CONSECUTIVE_VOIDS, RfidTagRecord};
+pub use rfid::{MAX_CONSECUTIVE_VOIDS, RfidReadBackStatus, RfidTagRecord};
 #[doc(inline)]
 pub use rfid_lock::{RFID_LOCK_SECRET_LEN, RfidLockSecret};
+#[doc(inline)]
+pub use rfid_reconcile::{RfidDecision, RfidPendingDecision};
 #[doc(inline)]
 pub use scale::{
     CreateScaleInput, DEFAULT_SCALE_BAUD_RATE, DEFAULT_SCALE_DATA_BITS,

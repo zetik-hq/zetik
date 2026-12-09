@@ -96,6 +96,10 @@ function createStationsMockClient(
       if (!first) throw new Error("no pool");
       return first;
     }),
+    updatePrinterRfidCalibration: vi.fn(async () => {
+      throw new Error("unused");
+    }),
+    listPrinterVoids: vi.fn(async () => []),
     listTemplates: vi.fn(async () => templates),
     listWatchedFolders: vi.fn(async () => []),
     previewWatchedFolder: vi.fn(async () => {

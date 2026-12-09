@@ -58,9 +58,9 @@ use crate::models::{
     AdminUserRecord, ApiKeyRecord, CreatePrinterEndpointInput, CreatePrinterPoolInput,
     CreateTemplateCommitInput, CreateTemplateInput, CreateWatchedFolderRuleInput,
     FieldMappingConfig, IdempotencyReservation, IssuedApiKey, MqttConfigRecord, PrintJobRecord,
-    PrinterEndpointRecord, PrinterPoolRecord, ReservePrintJobInput, TemplateCommitRecord,
-    TemplateRecord, UpdateWatchedFolderRuleInput, UpsertMqttConfigInput, WatchedFileFormat,
-    WatchedFolderRuleRecord, is_zero_u32,
+    PrinterEndpointRecord, PrinterPoolRecord, PrinterRfidCalibration, PrinterVoidLogEntry,
+    ReservePrintJobInput, TemplateCommitRecord, TemplateRecord, UpdateWatchedFolderRuleInput,
+    UpsertMqttConfigInput, WatchedFileFormat, WatchedFolderRuleRecord, is_zero_u32,
 };
 use crate::mqtt::{MqttBridgeConfig, MqttBridgeHandle};
 use crate::pairing::{
@@ -73,6 +73,7 @@ use crate::render_pipeline::{
 use crate::rfid::{JobLabels, RfidPrintJob, RfidTagRecord};
 use crate::rfid_dispatch::{RfidDispatchContext, RfidDispatchOutcome, dispatch_rfid_job};
 use crate::rfid_lock::RfidLockSecret;
+use crate::rfid_reconcile::RfidReconciler;
 use crate::scale::manager::ScaleManager;
 use crate::scale::{
     CreateScaleInput, EdgeScaleRecord, ScaleCommand, ScaleHealthDiagnostic, ScaleWeightSnapshot,
@@ -224,6 +225,7 @@ struct EdgeServerInner {
     allowed_origins: RwLock<BTreeSet<String>>,
     cloud_tunnel_status: Arc<std::sync::Mutex<CloudTunnelStatus>>,
     station_manager: StationSessionManager,
+    rfid_reconciler: RfidReconciler,
 }
 
 impl std::fmt::Debug for EdgeServer {
@@ -310,6 +312,7 @@ impl EdgeServer {
                 allowed_origins: RwLock::new(initial_origins),
                 cloud_tunnel_status: Arc::new(std::sync::Mutex::new(CloudTunnelStatus::default())),
                 station_manager: StationSessionManager::new(),
+                rfid_reconciler: RfidReconciler::default(),
             }),
         };
         server.hydrate_existing_pools_sync()?;
@@ -323,6 +326,10 @@ impl EdgeServer {
 
     pub(crate) fn station_manager(&self) -> &StationSessionManager {
         &self.inner.station_manager
+    }
+
+    pub(crate) fn rfid_reconciler(&self) -> &RfidReconciler {
+        &self.inner.rfid_reconciler
     }
 
     pub(crate) fn authenticate_request(
@@ -452,6 +459,7 @@ impl EdgeServer {
             self.inner.config.rfid_lock_secret.as_ref(),
         )?;
         if let Some(job) = rfid_job {
+            let job = job.with_calibration(resolve_pool_rfid_calibration(self, &params.pool_id));
             return Ok((
                 vars_sha512_hex,
                 payload_hash,
@@ -578,23 +586,7 @@ impl EdgeServer {
                 post(create_pairing_key_handler),
             )
             .route("/api/v1/auth/pair", post(pair_exchange_handler))
-            .route(
-                "/api/v1/pools",
-                post(create_pool_handler).get(list_pools_handler),
-            )
-            .route("/api/v1/pools/{pool_id}", get(get_pool_handler))
-            .route(
-                "/api/v1/pools/{pool_id}/failover",
-                post(manual_failover_handler),
-            )
-            .route(
-                "/api/v1/pools/{pool_id}/printers/{printer_id}/recover",
-                post(recover_printer_handler),
-            )
-            .route(
-                "/api/v1/pools/{pool_id}/printers",
-                post(create_printer_handler),
-            )
+            .merge(Self::pool_routes())
             .route(
                 "/api/v1/templates",
                 post(create_template_handler).get(list_templates_handler),
@@ -654,6 +646,35 @@ impl EdgeServer {
                 cors_pna_middleware,
             ))
             .with_state(self.clone())
+    }
+
+    fn pool_routes() -> Router<Self> {
+        Router::new()
+            .route(
+                "/api/v1/pools",
+                post(create_pool_handler).get(list_pools_handler),
+            )
+            .route("/api/v1/pools/{pool_id}", get(get_pool_handler))
+            .route(
+                "/api/v1/pools/{pool_id}/failover",
+                post(manual_failover_handler),
+            )
+            .route(
+                "/api/v1/pools/{pool_id}/printers/{printer_id}/recover",
+                post(recover_printer_handler),
+            )
+            .route(
+                "/api/v1/pools/{pool_id}/printers",
+                post(create_printer_handler),
+            )
+            .route(
+                "/api/v1/pools/{pool_id}/printers/{printer_id}/rfid",
+                put(update_printer_rfid_handler),
+            )
+            .route(
+                "/api/v1/pools/{pool_id}/printers/{printer_id}/rfid/voids",
+                get(list_printer_voids_handler),
+            )
     }
 
     fn scale_routes() -> Router<Self> {
@@ -2199,6 +2220,40 @@ async fn create_printer_handler(
     Ok((StatusCode::CREATED, Json(record)))
 }
 
+/// Most VOID log entries returned for one printer.
+const MAX_VOID_LOG_ENTRIES: usize = 500;
+
+async fn update_printer_rfid_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Path((pool_id, printer_id)): Path<(String, String)>,
+    Json(calibration): Json<PrinterRfidCalibration>,
+) -> ApiResult<Json<PrinterEndpointRecord>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    let record =
+        server
+            .inner
+            .store
+            .update_printer_rfid_calibration(&pool_id, &printer_id, calibration)?;
+    Ok(Json(record))
+}
+
+async fn list_printer_voids_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Path((pool_id, printer_id)): Path<(String, String)>,
+) -> ApiResult<Json<Vec<PrinterVoidLogEntry>>> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Supervise)?;
+    let entries =
+        server
+            .inner
+            .store
+            .list_printer_void_log(&pool_id, &printer_id, MAX_VOID_LOG_ENTRIES)?;
+    Ok(Json(entries))
+}
+
 #[derive(Debug, Deserialize)]
 struct CreateTemplateRequest {
     #[serde(default)]
@@ -2607,6 +2662,21 @@ fn render_label_payload(
     format!("^XA^FO20,20^FD{commit}|{seq:06}|{vars_str}^FS^XZ").into_bytes()
 }
 
+/// RFID calibration of the printer that encodes the pool's jobs.
+///
+/// Picks the primary endpoint, else the first one, like [`resolve_pool_dpi`].
+fn resolve_pool_rfid_calibration(server: &EdgeServer, pool_id: &str) -> PrinterRfidCalibration {
+    let Ok(endpoints) = server.inner.store.list_printer_endpoints(Some(pool_id)) else {
+        return PrinterRfidCalibration::default();
+    };
+    endpoints
+        .iter()
+        .find(|ep| ep.role == PoolRole::Primary)
+        .or_else(|| endpoints.first())
+        .map(|ep| ep.rfid.clone())
+        .unwrap_or_default()
+}
+
 fn resolve_pool_dpi(server: &EdgeServer, pool_id: &str) -> u32 {
     let Ok(endpoints) = server.inner.store.list_printer_endpoints(Some(pool_id)) else {
         return 203;
@@ -2730,7 +2800,8 @@ async fn print_single_handler(
         server.inner.config.rfid_lock_secret.as_ref(),
     )?;
     let labels = if let Some(job) = rfid_job {
-        JobLabels::Rfid(Box::new(job))
+        let calibration = resolve_pool_rfid_calibration(&server, &req.pool_id);
+        JobLabels::Rfid(Box::new(job.with_calibration(calibration)))
     } else {
         let mut labels = Vec::with_capacity(label_count);
         for idx in 0..u64::from(req.quantity) {
@@ -2814,7 +2885,8 @@ async fn print_batch_handler(
         server.inner.config.rfid_lock_secret.as_ref(),
     )?;
     let labels = if let Some(job) = rfid_job {
-        JobLabels::Rfid(Box::new(job))
+        let calibration = resolve_pool_rfid_calibration(&server, &req.pool_id);
+        JobLabels::Rfid(Box::new(job.with_calibration(calibration)))
     } else {
         let mut labels = Vec::with_capacity(req.items.len());
         for (seq, item) in (0_u64..).zip(&req.items) {
@@ -2917,6 +2989,7 @@ async fn dispatch_job_labels(
                 job_id,
                 pool_id,
                 edge_node_id: &edge_node_id,
+                reconciler: &server.inner.rfid_reconciler,
             };
             dispatch_rfid_job(&ctx, &rfid_job).await
         }

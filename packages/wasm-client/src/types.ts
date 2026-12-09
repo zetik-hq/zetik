@@ -69,6 +69,28 @@ export type EpcOutcome =
       message: string;
     };
 
+/** NFC NDEF URI record preview built from a GS1 Digital Link. */
+export type NdefOutcome =
+  | {
+      status: "ok";
+      /** Canonical Digital Link URI carried by the record. */
+      uri: string;
+      /** Whole NDEF record (header, type, payload) as uppercase hex. */
+      ndef_hex: string;
+      /** NFC Forum URI identifier code (0x00 to 0x04). */
+      identifier_code: number;
+      /** True when the record uses the 1-byte short-record length field. */
+      short_record: boolean;
+      byte_length: number;
+      /** True when the link carries the AI 91 KMAC tag. */
+      signed: boolean;
+    }
+  | {
+      status: "invalid";
+      code: string;
+      message: string;
+    };
+
 export type IncoLanguage = "fr" | "en" | "de" | "es" | "it" | "nl";
 export type IncoEmphasis = "bold" | "underline" | "bold_underline" | "uppercase";
 
@@ -392,6 +414,8 @@ export interface WasmClient {
   previewRfidEpc(docJson: string, dataJson?: string): Promise<EpcOutcome>;
   /** Decodes an EPC bank hex string (SSCC-96, SGTIN-96 or raw). */
   decodeEpc(hex: string): Promise<EpcOutcome>;
+  /** Builds the NFC NDEF URI record of a GS1 Digital Link (KMAC tag included). */
+  previewNdefUri(digitalLink: string): Promise<NdefOutcome>;
   dispose(): void;
 }
 
@@ -421,6 +445,7 @@ export interface ZetikWasmModule {
   ): Uint8Array;
   preview_rfid_epc(doc_json: string, data_json: string): string;
   decode_epc(hex: string): string;
+  preview_ndef_uri(digital_link: string): string;
 }
 
 export type WorkerRequest =
@@ -461,6 +486,11 @@ export type WorkerRequest =
       id: number;
       method: "decodeEpc";
       hex: string;
+    }
+  | {
+      id: number;
+      method: "previewNdefUri";
+      digitalLink: string;
     };
 
 export interface TransferablePreviewPayload {
@@ -501,6 +531,12 @@ export type WorkerResponse =
       ok: true;
       method: "previewRfidEpc" | "decodeEpc";
       result: EpcOutcome;
+    }
+  | {
+      id: number;
+      ok: true;
+      method: "previewNdefUri";
+      result: NdefOutcome;
     }
   | {
       id: number;

@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { EdgeCockpitApp } from "./App.js";
@@ -203,6 +203,29 @@ function createMockClient(
       if (!first) throw new Error("missing pool");
       return first;
     }),
+    updatePrinterRfidCalibration: vi.fn(async (poolId, printerId, calibration) => {
+      const endpoint = pools
+        .find((p) => p.pool.id === poolId)
+        ?.endpoints.find((ep) => ep.id === printerId);
+      if (!endpoint) throw new Error("missing printer");
+      return { ...endpoint, rfid: calibration };
+    }),
+    listPrinterVoids: vi.fn(async (_poolId: string, printerId: string) =>
+      printerId === "prt-01"
+        ? [
+            {
+              seq_no: 42,
+              occurred_at: "2026-12-08T09:15:00Z",
+              job_id: "job-rfid-7",
+              sscc: "006141410000000029",
+              attempt: 1,
+              reason: "no_read_back",
+              intended_epc: "3114257BF400000000000001",
+              read_back_epc: null,
+            },
+          ]
+        : [],
+    ),
     listTemplates: vi.fn(async () => templates),
     listWatchedFolders: vi.fn(async () => [...rules]),
     previewWatchedFolder: vi.fn(async (req) => ({
@@ -560,5 +583,89 @@ describe("EdgeCockpitApp (Screen 4)", () => {
       "ztk_pair_eyJlZGdlX3VybCI6Imh0dHA6Ly8xMjcuMC4wLjE6NDE3NSJ9",
     );
     expect(client.createPairingKey).toHaveBeenCalledWith("odoo-connector");
+  });
+
+  it("rejects an invalid RFID calibration before calling the edge", async () => {
+    const user = userEvent.setup();
+    const { client } = createMockClient();
+    render(<EdgeCockpitApp apiClient={client} />);
+
+    await screen.findByText("Dock 1");
+    await user.click(screen.getByTestId("rfid-toggle-prt-01"));
+
+    const attempts = screen.getByLabelText("Max Attempts", { selector: "#rfid-prt-01-max-attempts" });
+    await user.clear(attempts);
+    await user.type(attempts, "11");
+    await user.click(screen.getByTestId("rfid-save-prt-01"));
+    expect(await screen.findByTestId("rfid-error-prt-01")).toHaveTextContent(
+      "Max attempts must be between 1 and 10.",
+    );
+
+    await user.clear(attempts);
+    await user.type(attempts, "4");
+    const position = screen.getByLabelText("Encode Position", {
+      selector: "#rfid-prt-01-encode-position",
+    });
+    await user.type(position, "X10");
+    await user.click(screen.getByTestId("rfid-save-prt-01"));
+    expect(await screen.findByTestId("rfid-error-prt-01")).toHaveTextContent(
+      "Encode position must be F or B",
+    );
+    expect(client.updatePrinterRfidCalibration).not.toHaveBeenCalled();
+  });
+
+  it("saves the RFID calibration and lists the printer VOID log", async () => {
+    const user = userEvent.setup();
+    const { client } = createMockClient();
+    render(<EdgeCockpitApp apiClient={client} />);
+
+    await screen.findByText("Dock 1");
+    expect(screen.getByTestId("rfid-capable-prt-01")).toHaveTextContent("No RFID");
+    await user.click(screen.getByTestId("rfid-toggle-prt-01"));
+
+    const panel = screen.getByTestId("rfid-panel-prt-01");
+    await user.click(
+      screen.getByLabelText("RFID-capable (eligible as RFID backup)", {
+        selector: "input",
+      }),
+    );
+    const field = (id: string) => panel.querySelector<HTMLInputElement>(`#rfid-prt-01-${id}`);
+    const attempts = field("max-attempts");
+    const voidLength = field("void-length");
+    const power = field("write-power");
+    const position = field("encode-position");
+    const maxVoids = field("max-voids");
+    if (!attempts || !voidLength || !power || !position || !maxVoids) {
+      throw new Error("missing calibration field");
+    }
+    await user.clear(attempts);
+    await user.type(attempts, "5");
+    await user.type(voidLength, "120");
+    await user.type(power, "25");
+    await user.type(position, "b30");
+    await user.clear(maxVoids);
+    await user.type(maxVoids, "2");
+    await user.click(screen.getByTestId("rfid-save-prt-01"));
+
+    expect(await screen.findByTestId("rfid-saved-prt-01")).toHaveTextContent(
+      "RFID calibration saved.",
+    );
+    expect(client.updatePrinterRfidCalibration).toHaveBeenCalledWith("pool-dock-1", "prt-01", {
+      rfid_capable: true,
+      max_attempts: 5,
+      void_length_dots: 120,
+      write_power: 25,
+      encode_position: "B30",
+      max_consecutive_voids: 2,
+    });
+    expect(screen.getByTestId("rfid-capable-prt-01")).toHaveTextContent("RFID-capable");
+
+    const log = await screen.findByTestId("rfid-voids-prt-01");
+    const row = within(log).getByTestId("rfid-void-row-42");
+    expect(row).toHaveTextContent("2026-12-08T09:15:00Z");
+    expect(row).toHaveTextContent("job-rfid-7");
+    expect(row).toHaveTextContent("006141410000000029");
+    expect(row).toHaveTextContent("no_read_back");
+    expect(client.listPrinterVoids).toHaveBeenCalledWith("pool-dock-1", "prt-01");
   });
 });

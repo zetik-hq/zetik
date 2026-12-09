@@ -208,9 +208,13 @@ async fn cloud_tunnel_e2e_pair_preview_print_reconnect_and_assist_isolation() {
     let store = EdgeStore::open(&EdgeStoreConfig::new(db_path), key, clock.clone()).expect("store");
 
     // 1. Start TCP 9100 virtual Zebra printer simulator.
-    let printer = VirtualPrinter::spawn(VirtualPrinterConfig::new("CLOUD-DOCK-1"))
-        .await
-        .expect("spawn virtual printer");
+    let printer = VirtualPrinter::spawn(
+        VirtualPrinterConfig::new("CLOUD-DOCK-1")
+            .with_tcp_bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .with_snmp_bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)),
+    )
+    .await
+    .expect("spawn virtual printer");
     let printer_addr = printer.tcp_addr();
 
     // 2. Start zetik-relay with persistent node credential for `warehouse-cloud-1`.

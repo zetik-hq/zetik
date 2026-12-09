@@ -22,6 +22,7 @@ use zetik_spool::{LabelUnit, PayloadFormat, RfidReadBack};
 
 use crate::cbor::CborValue;
 use crate::error::EdgeError;
+use crate::models::PrinterRfidCalibration;
 use crate::render_pipeline::{build_eval_context, compile_label_stream};
 use crate::rfid_lock::RfidLockSecret;
 use crate::sscc::SsccAllocateRequest;
@@ -56,6 +57,27 @@ pub struct RfidTagRecord {
     pub tid_hex: Option<String>,
     /// Write attempts the label consumed, `1` when the first tag verified.
     pub attempts: u32,
+    /// Set when the tag was confirmed without a read-back, from `~RV` counters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_back: Option<RfidReadBackStatus>,
+}
+
+/// Read-back state of a tag confirmed by other means than its own read-back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RfidReadBackStatus {
+    /// The printer lost the read-back but its `~RV` counters show a valid tag.
+    Missing,
+}
+
+impl RfidReadBackStatus {
+    /// Wire name used in events and ledger payloads.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+        }
+    }
 }
 
 impl RfidTagRecord {
@@ -74,6 +96,12 @@ impl RfidTagRecord {
             "attempts".to_owned(),
             CborValue::Unsigned(u64::from(self.attempts)),
         );
+        if let Some(read_back) = self.read_back {
+            map.insert(
+                "read_back".to_owned(),
+                CborValue::Text(read_back.as_str().to_owned()),
+            );
+        }
         CborValue::Map(map)
     }
 }
@@ -105,6 +133,7 @@ pub(crate) struct RfidPrintJob {
     dpi: u32,
     /// Edge secret deriving each tag's access password, set for `lock_epc` only.
     lock_secret: Option<RfidLockSecret>,
+    calibration: PrinterRfidCalibration,
 }
 
 /// Where the per-label EPCs of an RFID job come from.
@@ -220,6 +249,7 @@ impl RfidPrintJob {
             format,
             dpi,
             lock_secret,
+            calibration: PrinterRfidCalibration::default(),
         }))
     }
 
@@ -347,6 +377,12 @@ impl RfidPrintJob {
     ) -> Result<LabelUnit, EdgeError> {
         let mut encode_job = RfidEncodeJob::new(epc_hex);
         encode_job.read_back = self.config.verify_after_write;
+        encode_job.max_attempts = self.calibration.max_attempts;
+        encode_job.void_length_dots = self.calibration.void_length_dots;
+        encode_job.write_power = self.calibration.write_power;
+        encode_job
+            .encode_position
+            .clone_from(&self.calibration.encode_position);
         encode_job.access_password = self
             .lock_secret
             .as_ref()
@@ -371,6 +407,17 @@ impl RfidPrintJob {
     /// Whether the printer reads every tag back for verification.
     pub(crate) fn verifies(&self) -> bool {
         self.config.verify_after_write
+    }
+
+    /// Applies the calibration of the printer that will encode the job.
+    pub(crate) fn with_calibration(mut self, calibration: PrinterRfidCalibration) -> Self {
+        self.calibration = calibration;
+        self
+    }
+
+    /// Consecutive VOIDs on one serial after which the job stops.
+    pub(crate) const fn max_consecutive_voids(&self) -> u32 {
+        self.calibration.max_consecutive_voids
     }
 }
 
@@ -453,6 +500,19 @@ impl RfidLabelPlan {
         self.sscc.as_deref()
     }
 
+    /// EPC this label intends to encode, as uppercase hex.
+    pub(crate) fn epc_hex(&self) -> &str {
+        &self.epc_hex
+    }
+
+    /// Records a tag the `~RV` counters confirmed without a read-back.
+    pub(crate) fn record_missing(&self, attempts: u32) -> RfidTagRecord {
+        RfidTagRecord {
+            read_back: Some(RfidReadBackStatus::Missing),
+            ..self.record(None, attempts)
+        }
+    }
+
     fn record(&self, tid_hex: Option<String>, attempts: u32) -> RfidTagRecord {
         RfidTagRecord {
             sequence: self.sequence,
@@ -460,12 +520,14 @@ impl RfidLabelPlan {
             epc_hex: self.epc_hex.clone(),
             tid_hex,
             attempts,
+            read_back: None,
         }
     }
 }
 
-/// Consecutive voided tags on one serial after which the job fails.
+/// Default consecutive voided tags on one serial after which the job fails.
 ///
+/// Each printer overrides it with `PrinterRfidCalibration::max_consecutive_voids`.
 /// Automatic failover to a standby printer (#82) hooks in at this threshold.
 pub const MAX_CONSECUTIVE_VOIDS: u32 = 3;
 

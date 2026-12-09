@@ -13,6 +13,7 @@ use tracing::{Level, event};
 
 use crate::error::SpoolError;
 use crate::odometer::{HeadOdometer, WearAlertLevel, WearThresholds};
+use crate::protocol::RfidCounters;
 use crate::snmp::{SnmpStatus, query_snmp_status};
 use crate::transport::{PayloadFormat, ProbeReply, Tcp9100Connection, TransportKind};
 
@@ -617,6 +618,40 @@ impl PrinterPoolSpooler {
         printer.health = PrinterHealth::Online;
         printer.connection = None;
         Ok(())
+    }
+
+    /// Reads the cumulative `~RV` RFID counters of one pool printer.
+    ///
+    /// The query reuses the printer's TCP 9100 connection, opening it when
+    /// needed. A failed query drops the connection but leaves the printer's
+    /// health unchanged.
+    ///
+    /// # Errors
+    /// Returns [`SpoolError::InvalidConfig`] if `printer_id` is not in the pool,
+    /// or a transport, timeout or protocol error when the printer does not answer.
+    pub async fn read_rfid_counters(&self, printer_id: &str) -> Result<RfidCounters, SpoolError> {
+        let mut st = self.state.lock().await;
+        let printer = st
+            .printers
+            .iter_mut()
+            .find(|p| p.config.id == printer_id)
+            .ok_or_else(|| {
+                SpoolError::InvalidConfig(format!("unknown printer_id '{printer_id}'"))
+            })?;
+        printer.ensure_connected(self.config.tcp_timeout).await?;
+        let result = match printer.connection.as_mut() {
+            Some(conn) => {
+                conn.query_rfid_counters(self.config.tcp_timeout, self.config.probe_timeout)
+                    .await
+            }
+            None => Err(SpoolError::Protocol(
+                "missing active TCP connection".to_owned(),
+            )),
+        };
+        if result.is_err() {
+            printer.connection = None;
+        }
+        result
     }
 
     /// Manually faults `from_printer_id` and fails traffic over to a healthy peer.

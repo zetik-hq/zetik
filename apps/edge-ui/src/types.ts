@@ -91,6 +91,29 @@ export interface PrinterEndpointRecord {
   last_seen_at: string | null;
   created_at: string;
   updated_at: string;
+  rfid?: PrinterRfidCalibration;
+}
+
+/** Per-printer RFID calibration (ZPL `^RS` / `^RW` parameters and VOID policy). */
+export interface PrinterRfidCalibration {
+  rfid_capable: boolean;
+  max_attempts: number;
+  void_length_dots: number | null;
+  write_power: number | null;
+  encode_position: string | null;
+  max_consecutive_voids: number;
+}
+
+/** One `VOID_RFID` ledger event attributed to a printer. */
+export interface PrinterVoidLogEntry {
+  seq_no: number;
+  occurred_at: string;
+  job_id: string;
+  sscc?: string | null;
+  attempt: number;
+  reason: string;
+  intended_epc: string;
+  read_back_epc?: string | null;
 }
 
 export interface PrinterSnapshot {

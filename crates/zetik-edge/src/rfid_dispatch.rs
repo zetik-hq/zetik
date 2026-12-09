@@ -4,8 +4,12 @@
 //! edge can check its read-back before it spends the next serial. A tag that
 //! fails verification is voided: the edge appends one `VOID_RFID` ledger row,
 //! broadcasts an `rfid_voided` event, and re-issues the same SSCC on the next
-//! physical label. The serial cursor only advances on a verified tag, so a job
+//! physical label. The serial cursor only advances on a confirmed tag, so a job
 //! keeps a contiguous SSCC range with no gap and no duplicate.
+//!
+//! A label whose read-back is lost is reconciled from the printer's `~RV`
+//! counters (see [`crate::rfid_reconcile`]). When the counters cannot explain
+//! it, the job pauses until an operator confirms or voids the label.
 
 // Rust guideline compliant 2026-12-08
 
@@ -13,21 +17,30 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use tokio::sync::broadcast;
-use zetik_spool::{BurstReport, LabelUnit, PrinterPoolSpooler};
+use zetik_spool::{BurstReport, LabelUnit, PrinterPoolSpooler, RfidCounters};
 
 use crate::auth::generate_id;
 use crate::cbor::CborValue;
 use crate::error::EdgeError;
 use crate::events::EdgeEvent;
-use crate::ledger::{LedgerEventInput, VOID_RFID_EVENT_TYPE};
+use crate::ledger::{
+    LedgerEventInput, RFID_RECONCILIATION_DECIDED_EVENT_TYPE,
+    RFID_RECONCILIATION_REQUIRED_EVENT_TYPE, VOID_RFID_EVENT_TYPE,
+};
 use crate::rfid::{
-    MAX_CONSECUTIVE_VOIDS, RfidLabelPlan, RfidPrintJob, RfidTagOutcome, RfidTagRecord,
-    require_all_verified, verify_read_backs, verify_tag, void_reason,
+    RfidLabelPlan, RfidPrintJob, RfidTagOutcome, RfidTagRecord, require_all_verified,
+    verify_read_backs, verify_tag, void_reason,
+};
+use crate::rfid_reconcile::{
+    Reconciliation, RfidDecision, RfidOperatorDecision, RfidPendingDecision, RfidReconciler,
 };
 use crate::store::EdgeStore;
 
-/// Actor recorded on `VOID_RFID` ledger rows.
-const VOID_ACTOR_ID: &str = "system:zetik-edge";
+/// Actor recorded on edge-generated RFID ledger rows.
+const SYSTEM_ACTOR_ID: &str = "system:zetik-edge";
+
+/// Void reason recorded when the operator voids a paused label.
+const OPERATOR_VOID_REASON: &str = "operator_void";
 
 /// Where an RFID job runs and reports.
 pub(crate) struct RfidDispatchContext<'a> {
@@ -37,6 +50,7 @@ pub(crate) struct RfidDispatchContext<'a> {
     pub(crate) job_id: &'a str,
     pub(crate) pool_id: &'a str,
     pub(crate) edge_node_id: &'a str,
+    pub(crate) reconciler: &'a RfidReconciler,
 }
 
 /// Result of a completed RFID job.
@@ -44,13 +58,13 @@ pub(crate) struct RfidDispatchContext<'a> {
 pub(crate) struct RfidDispatchOutcome {
     /// Aggregate of every physical label fed, voided ones included.
     pub(crate) report: BurstReport,
-    /// Verified tags in logical label order.
+    /// Confirmed tags in logical label order.
     pub(crate) tags: Vec<RfidTagRecord>,
-    /// Labels voided by failed read-after-write.
+    /// Labels voided by failed read-after-write or by the operator.
     pub(crate) void_count: u32,
 }
 
-/// Prints an RFID job and returns its verified tags and VOID counter.
+/// Prints an RFID job and returns its confirmed tags and VOID counter.
 ///
 /// Without `verify_after_write`, the labels go out as one burst and every tag
 /// is recorded unverified-by-design. With it, labels go out one at a time.
@@ -58,7 +72,7 @@ pub(crate) struct RfidDispatchOutcome {
 /// # Errors
 ///
 /// Returns [`EdgeError::Spool`] on a printer failure, [`EdgeError::Conflict`]
-/// after [`MAX_CONSECUTIVE_VOIDS`] voided tags on one serial, or another
+/// after the printer's `max_consecutive_voids` voided tags on one serial, or another
 /// [`EdgeError`] when allocation, compilation or a ledger write fails.
 pub(crate) async fn dispatch_rfid_job(
     ctx: &RfidDispatchContext<'_>,
@@ -67,6 +81,8 @@ pub(crate) async fn dispatch_rfid_job(
     if !job.verifies() {
         let (labels, plans) = job.encode(ctx.store, ctx.edge_node_id)?;
         let report = ctx.spooler.dispatch_burst(&labels).await?;
+        // Unverified tags move the `~RV` counters without the book seeing them.
+        ctx.reconciler.forget(report.printed_by_printer.keys());
         let tags = require_all_verified(verify_read_backs(&plans, &report.rfid_read_backs, false))
             .map_err(EdgeError::Conflict)?;
         return Ok(RfidDispatchOutcome {
@@ -77,6 +93,7 @@ pub(crate) async fn dispatch_rfid_job(
     }
 
     let serials = job.allocate_serials(ctx.store, ctx.edge_node_id)?;
+    ctx.reconciler.baseline(ctx.spooler).await;
     let mut report = empty_report(ctx.pool_id);
     let mut tags = Vec::with_capacity(job.label_count());
     let mut void_count = 0_u32;
@@ -95,35 +112,28 @@ pub(crate) async fn dispatch_rfid_job(
             merge_report(&mut report, burst);
             physical_sequence += 1;
 
-            match verify_tag(&plan, read_back.as_ref(), attempt) {
-                RfidTagOutcome::Verified(record) => {
+            let printed = PrintedAttempt {
+                label: &label,
+                plan: &plan,
+                attempt,
+                printer_id,
+            };
+            let cause = match settle_attempt(ctx, &printed, read_back.as_ref()).await? {
+                Settled::Confirmed(record) => {
                     tags.push(record);
                     break;
                 }
-                RfidTagOutcome::Unverified {
-                    intended_epc_hex,
-                    read_back_epc_hex,
-                    ..
-                } => {
-                    void_count += 1;
-                    let void = VoidedAttempt {
-                        plan: &plan,
-                        attempt,
-                        intended_epc_hex,
-                        read_back_epc_hex,
-                        printer_id,
-                        void_count,
-                    };
-                    record_void(ctx, &label, void)?;
-                    if attempt >= MAX_CONSECUTIVE_VOIDS {
-                        let serial = sscc
-                            .as_deref()
-                            .map_or_else(String::new, |sscc| format!(" on SSCC {sscc}"));
-                        return Err(EdgeError::Conflict(format!(
-                            "RFID label {sequence} voided {attempt} times in a row{serial}"
-                        )));
-                    }
-                }
+                Settled::Void(cause) => cause,
+            };
+            void_count += 1;
+            record_void(ctx, &printed, cause, void_count)?;
+            if attempt >= job.max_consecutive_voids() {
+                let serial = sscc
+                    .as_deref()
+                    .map_or_else(String::new, |sscc| format!(" on SSCC {sscc}"));
+                return Err(EdgeError::Conflict(format!(
+                    "RFID label {sequence} voided {attempt} times in a row{serial}"
+                )));
             }
         }
     }
@@ -134,74 +144,274 @@ pub(crate) async fn dispatch_rfid_job(
     })
 }
 
-/// One dead attempt to seal in the ledger and broadcast.
-struct VoidedAttempt<'a> {
+/// One physical label fed for a logical label.
+struct PrintedAttempt<'a> {
+    label: &'a LabelUnit,
     plan: &'a RfidLabelPlan,
     attempt: u32,
-    intended_epc_hex: String,
-    read_back_epc_hex: Option<String>,
     printer_id: Option<String>,
-    void_count: u32,
+}
+
+/// Why a label is voided and who voided it.
+struct VoidCause {
+    reason: &'static str,
+    actor_id: String,
+    read_back_epc_hex: Option<String>,
+}
+
+impl VoidCause {
+    fn system(read_back_epc_hex: Option<String>) -> Self {
+        Self {
+            reason: void_reason(read_back_epc_hex.as_deref()),
+            actor_id: SYSTEM_ACTOR_ID.to_owned(),
+            read_back_epc_hex,
+        }
+    }
+}
+
+/// Final state of one physical label.
+enum Settled {
+    /// The serial is spent on this tag.
+    Confirmed(RfidTagRecord),
+    /// The label is voided and the serial goes on the next one.
+    Void(VoidCause),
+}
+
+/// Decides whether a printed label confirms its serial or is voided.
+///
+/// A lost read-back is reconciled from `~RV`, then from the operator.
+async fn settle_attempt(
+    ctx: &RfidDispatchContext<'_>,
+    printed: &PrintedAttempt<'_>,
+    read_back: Option<&zetik_spool::RfidReadBack>,
+) -> Result<Settled, EdgeError> {
+    let printer_id = printed.printer_id.as_deref();
+    match verify_tag(printed.plan, read_back, printed.attempt) {
+        RfidTagOutcome::Verified(record) => {
+            if let Some(printer_id) = printer_id {
+                ctx.reconciler.record_verified(printer_id);
+            }
+            Ok(Settled::Confirmed(record))
+        }
+        RfidTagOutcome::Unverified {
+            read_back_epc_hex: Some(epc),
+            ..
+        } => {
+            if let Some(printer_id) = printer_id {
+                ctx.reconciler.record_voided(printer_id);
+            }
+            Ok(Settled::Void(VoidCause::system(Some(epc))))
+        }
+        RfidTagOutcome::Unverified {
+            read_back_epc_hex: None,
+            ..
+        } => match ctx
+            .reconciler
+            .reconcile_missing(ctx.spooler, printer_id)
+            .await
+        {
+            Reconciliation::Confirmed => Ok(Settled::Confirmed(
+                printed.plan.record_missing(printed.attempt),
+            )),
+            Reconciliation::Voided => Ok(Settled::Void(VoidCause::system(None))),
+            Reconciliation::Unexplained { expected, observed } => {
+                let answer = await_operator(ctx, printed, expected, observed).await?;
+                Ok(match answer.decision {
+                    RfidDecision::Confirm => {
+                        Settled::Confirmed(printed.plan.record_missing(printed.attempt))
+                    }
+                    RfidDecision::Void => Settled::Void(VoidCause {
+                        reason: OPERATOR_VOID_REASON,
+                        actor_id: answer.actor_id,
+                        read_back_epc_hex: None,
+                    }),
+                })
+            }
+        },
+    }
+}
+
+/// Pauses the job on an unexplained lost read-back until the operator answers.
+///
+/// Seals the request and the answer in the ledger, then re-reads `~RV` so the
+/// next label compares against the printer's real counters.
+async fn await_operator(
+    ctx: &RfidDispatchContext<'_>,
+    printed: &PrintedAttempt<'_>,
+    expected: Option<RfidCounters>,
+    observed: Option<RfidCounters>,
+) -> Result<RfidOperatorDecision, EdgeError> {
+    let pending = RfidPendingDecision {
+        decision_id: generate_id("rfd")?,
+        job_id: ctx.job_id.to_owned(),
+        pool_id: ctx.pool_id.to_owned(),
+        printer_id: printed.printer_id.clone(),
+        sequence: printed.plan.sequence(),
+        sscc: printed.plan.sscc().map(str::to_owned),
+        intended_epc: printed.plan.epc_hex().to_owned(),
+        expected,
+        observed,
+    };
+    append_required_row(ctx, printed.label, &pending)?;
+    let (receiver, _guard) = ctx.reconciler.open(pending.clone());
+    let _ = ctx
+        .events
+        .send(EdgeEvent::RfidReconciliationRequired(pending.clone()));
+    let answer = receiver.await.map_err(|_| {
+        EdgeError::Conflict(format!(
+            "RFID decision `{}` was withdrawn",
+            pending.decision_id
+        ))
+    })?;
+
+    let mut payload = BTreeMap::new();
+    payload.insert(
+        "decision_id".to_owned(),
+        CborValue::Text(pending.decision_id.clone()),
+    );
+    payload.insert(
+        "decision".to_owned(),
+        CborValue::Text(answer.decision.as_str().to_owned()),
+    );
+    payload.insert("sequence".to_owned(), CborValue::Unsigned(pending.sequence));
+    if let Some(sscc) = &pending.sscc {
+        payload.insert("sscc".to_owned(), CborValue::Text(sscc.clone()));
+    }
+    ctx.store.append_ledger_event(LedgerEventInput {
+        event_id: generate_id("evt")?,
+        event_type: RFID_RECONCILIATION_DECIDED_EVENT_TYPE.to_owned(),
+        job_id: Some(ctx.job_id.to_owned()),
+        actor_id: answer.actor_id.clone(),
+        payload,
+    })?;
+
+    if let Some(printer_id) = &pending.printer_id {
+        let fresh = ctx.spooler.read_rfid_counters(printer_id).await.ok();
+        ctx.reconciler.resync(printer_id, fresh);
+    }
+    let _ = ctx.events.send(EdgeEvent::RfidReconciliationResolved {
+        decision_id: pending.decision_id,
+        job_id: pending.job_id,
+        pool_id: pending.pool_id,
+        decision: answer.decision,
+        actor_id: answer.actor_id.clone(),
+    });
+    Ok(answer)
+}
+
+/// Appends the `RFID_RECONCILIATION_REQUIRED` row for a paused label.
+fn append_required_row(
+    ctx: &RfidDispatchContext<'_>,
+    label: &LabelUnit,
+    pending: &RfidPendingDecision,
+) -> Result<(), EdgeError> {
+    let mut payload = BTreeMap::new();
+    payload.insert(
+        "decision_id".to_owned(),
+        CborValue::Text(pending.decision_id.clone()),
+    );
+    payload.insert(
+        "pool_id".to_owned(),
+        CborValue::Text(pending.pool_id.clone()),
+    );
+    payload.insert("sequence".to_owned(), CborValue::Unsigned(pending.sequence));
+    payload.insert(
+        "physical_sequence".to_owned(),
+        CborValue::Unsigned(label.sequence),
+    );
+    if let Some(sscc) = &pending.sscc {
+        payload.insert("sscc".to_owned(), CborValue::Text(sscc.clone()));
+    }
+    payload.insert(
+        "intended_epc".to_owned(),
+        CborValue::Text(pending.intended_epc.clone()),
+    );
+    if let Some(printer_id) = &pending.printer_id {
+        payload.insert("printer_id".to_owned(), CborValue::Text(printer_id.clone()));
+    }
+    if let Some(expected) = pending.expected {
+        payload.insert("expected".to_owned(), counters_to_cbor(expected));
+    }
+    if let Some(observed) = pending.observed {
+        payload.insert("observed".to_owned(), counters_to_cbor(observed));
+    }
+    ctx.store
+        .append_ledger_event(LedgerEventInput {
+            event_id: generate_id("evt")?,
+            event_type: RFID_RECONCILIATION_REQUIRED_EVENT_TYPE.to_owned(),
+            job_id: Some(ctx.job_id.to_owned()),
+            actor_id: SYSTEM_ACTOR_ID.to_owned(),
+            payload,
+        })
+        .map(drop)
+}
+
+fn counters_to_cbor(counters: RfidCounters) -> CborValue {
+    let mut map = BTreeMap::new();
+    map.insert("valid".to_owned(), CborValue::Unsigned(counters.valid));
+    map.insert("void".to_owned(), CborValue::Unsigned(counters.void));
+    CborValue::Map(map)
 }
 
 /// Appends the `VOID_RFID` row and broadcasts the `rfid_voided` event.
 fn record_void(
     ctx: &RfidDispatchContext<'_>,
-    label: &LabelUnit,
-    void: VoidedAttempt<'_>,
+    printed: &PrintedAttempt<'_>,
+    cause: VoidCause,
+    void_count: u32,
 ) -> Result<(), EdgeError> {
-    let reason = void_reason(void.read_back_epc_hex.as_deref());
+    let plan = printed.plan;
     let mut payload = BTreeMap::new();
     payload.insert(
         "pool_id".to_owned(),
         CborValue::Text(ctx.pool_id.to_owned()),
     );
-    payload.insert(
-        "sequence".to_owned(),
-        CborValue::Unsigned(void.plan.sequence()),
-    );
+    payload.insert("sequence".to_owned(), CborValue::Unsigned(plan.sequence()));
     payload.insert(
         "physical_sequence".to_owned(),
-        CborValue::Unsigned(label.sequence),
+        CborValue::Unsigned(printed.label.sequence),
     );
-    if let Some(sscc) = void.plan.sscc() {
+    if let Some(sscc) = plan.sscc() {
         payload.insert("sscc".to_owned(), CborValue::Text(sscc.to_owned()));
     }
     payload.insert(
         "attempt".to_owned(),
-        CborValue::Unsigned(u64::from(void.attempt)),
+        CborValue::Unsigned(u64::from(printed.attempt)),
     );
     payload.insert(
         "intended_epc".to_owned(),
-        CborValue::Text(void.intended_epc_hex.clone()),
+        CborValue::Text(plan.epc_hex().to_owned()),
     );
-    payload.insert("reason".to_owned(), CborValue::Text(reason.to_owned()));
-    if let Some(read_back) = &void.read_back_epc_hex {
+    payload.insert(
+        "reason".to_owned(),
+        CborValue::Text(cause.reason.to_owned()),
+    );
+    if let Some(read_back) = &cause.read_back_epc_hex {
         payload.insert(
             "read_back_epc".to_owned(),
             CborValue::Text(read_back.clone()),
         );
     }
-    if let Some(printer_id) = &void.printer_id {
+    if let Some(printer_id) = &printed.printer_id {
         payload.insert("printer_id".to_owned(), CborValue::Text(printer_id.clone()));
     }
     ctx.store.append_ledger_event(LedgerEventInput {
         event_id: generate_id("evt")?,
         event_type: VOID_RFID_EVENT_TYPE.to_owned(),
         job_id: Some(ctx.job_id.to_owned()),
-        actor_id: VOID_ACTOR_ID.to_owned(),
+        actor_id: cause.actor_id,
         payload,
     })?;
     let _ = ctx.events.send(EdgeEvent::RfidVoided {
         job_id: ctx.job_id.to_owned(),
         pool_id: ctx.pool_id.to_owned(),
-        sequence: void.plan.sequence(),
-        sscc: void.plan.sscc().map(str::to_owned),
-        attempt: void.attempt,
-        reason: reason.to_owned(),
-        intended_epc: void.intended_epc_hex,
-        read_back_epc: void.read_back_epc_hex,
-        void_count: void.void_count,
+        sequence: plan.sequence(),
+        sscc: plan.sscc().map(str::to_owned),
+        attempt: printed.attempt,
+        reason: cause.reason.to_owned(),
+        intended_epc: plan.epc_hex().to_owned(),
+        read_back_epc: cause.read_back_epc_hex,
+        void_count,
     });
     Ok(())
 }

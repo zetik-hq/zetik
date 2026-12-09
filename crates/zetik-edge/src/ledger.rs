@@ -39,6 +39,15 @@ pub const LABEL_REPRINTED_EVENT_TYPE: &str = "LABEL_REPRINTED";
 /// One row per dead attempt; the verified tag lands in the `PRINT_COMPLETED` row.
 pub const VOID_RFID_EVENT_TYPE: &str = "VOID_RFID";
 
+/// Canonical event type for a lost read-back the `~RV` counters cannot explain.
+///
+/// The job pauses until the operator answers; the answer lands in a
+/// [`RFID_RECONCILIATION_DECIDED_EVENT_TYPE`] row.
+pub const RFID_RECONCILIATION_REQUIRED_EVENT_TYPE: &str = "RFID_RECONCILIATION_REQUIRED";
+
+/// Canonical event type for the operator's confirm or void on a paused label.
+pub const RFID_RECONCILIATION_DECIDED_EVENT_TYPE: &str = "RFID_RECONCILIATION_DECIDED";
+
 /// Actor identifier recorded on daemon-generated periodic PQC seal checkpoints.
 const SYSTEM_SEAL_ACTOR: &str = "system:zetik-edge";
 
