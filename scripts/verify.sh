@@ -179,6 +179,7 @@ if step 7; then
     -p zetik-expr \
     -p zetik-render \
     -p zetik-backends \
+    -p zetik-migrate \
     -p zetik-wasm
 fi
 

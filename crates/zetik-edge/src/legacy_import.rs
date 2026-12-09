@@ -1,0 +1,171 @@
+//! Legacy label file import into an IR document and an import report.
+
+// Rust guideline compliant 2026-10-09
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use zetik_ir::DocumentId;
+use zetik_migrate::{ImportOptions, decompile, parse_zpl};
+use zetik_render::ThermalHeadProfile;
+
+use crate::error::EdgeError;
+
+/// Print density assumed when the caller gives none, in dots per inch.
+const DEFAULT_DPI: u16 = 203;
+
+/// Describes one legacy label file to import and where to write the results.
+///
+/// # Examples
+///
+/// ```
+/// use zetik_edge::LegacyImportRequest;
+///
+/// let request = LegacyImportRequest::new("carton.zpl").with_dpi(300);
+/// assert_eq!(request.dpi(), 300);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyImportRequest {
+    input: PathBuf,
+    dpi: u16,
+    ir_path: Option<PathBuf>,
+    report_path: Option<PathBuf>,
+}
+
+impl LegacyImportRequest {
+    /// Creates a request for `input` at 203 dpi with default output paths.
+    ///
+    /// The IR document goes to `<stem>.ir.json` and the report to
+    /// `<stem>.report.json`, both next to `input`.
+    #[must_use]
+    pub fn new(input: impl AsRef<Path>) -> Self {
+        Self {
+            input: input.as_ref().to_path_buf(),
+            dpi: DEFAULT_DPI,
+            ir_path: None,
+            report_path: None,
+        }
+    }
+
+    /// Sets the print density of the legacy printer, in dots per inch.
+    #[must_use]
+    pub const fn with_dpi(mut self, dpi: u16) -> Self {
+        self.dpi = dpi;
+        self
+    }
+
+    /// Sets the path the IR document is written to.
+    #[must_use]
+    pub fn with_ir_path(mut self, path: impl AsRef<Path>) -> Self {
+        self.ir_path = Some(path.as_ref().to_path_buf());
+        self
+    }
+
+    /// Sets the path the import report is written to.
+    #[must_use]
+    pub fn with_report_path(mut self, path: impl AsRef<Path>) -> Self {
+        self.report_path = Some(path.as_ref().to_path_buf());
+        self
+    }
+
+    /// Returns the print density of the request, in dots per inch.
+    #[must_use]
+    pub const fn dpi(&self) -> u16 {
+        self.dpi
+    }
+
+    /// Returns the legacy label file to read.
+    #[must_use]
+    pub fn input(&self) -> &Path {
+        &self.input
+    }
+
+    fn output_path(&self, chosen: Option<&PathBuf>, suffix: &str) -> PathBuf {
+        chosen.cloned().unwrap_or_else(|| {
+            let stem = self
+                .input
+                .file_stem()
+                .map_or_else(|| "label".into(), |stem| stem.to_string_lossy());
+            self.input.with_file_name(format!("{stem}.{suffix}.json"))
+        })
+    }
+}
+
+/// Summarizes one finished legacy label import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyImportOutcome {
+    /// Path of the written IR document.
+    pub ir_path: PathBuf,
+    /// Path of the written import report.
+    pub report_path: PathBuf,
+    /// True when at least one command was skipped.
+    pub incomplete: bool,
+    /// Number of legacy elements imported as native IR layers.
+    pub native_elements: usize,
+    /// Number of commands listed as skipped in the report.
+    pub skipped_commands: usize,
+}
+
+/// Imports one ZPL file and writes its IR document and import report.
+///
+/// Nothing is written unless the whole import succeeds.
+///
+/// # Errors
+///
+/// Returns [`EdgeError::BadRequest`] when the print density is not 203, 300 or
+/// 600 dpi, or when the stream holds no importable label. Returns
+/// [`EdgeError::Io`] when the source cannot be read or an output cannot be written.
+pub fn import_legacy_file(request: &LegacyImportRequest) -> Result<LegacyImportOutcome, EdgeError> {
+    let profile = match request.dpi {
+        203 => ThermalHeadProfile::Dpi203,
+        300 => ThermalHeadProfile::Dpi300,
+        600 => ThermalHeadProfile::Dpi600,
+        other => {
+            return Err(EdgeError::BadRequest(format!(
+                "unsupported print density {other} dpi (expected 203, 300 or 600)"
+            )));
+        }
+    };
+
+    let bytes = fs::read(&request.input)?;
+    let options = ImportOptions::new(new_document_id()?).with_profile(profile);
+    let import = decompile(&parse_zpl(&bytes), &options)
+        .map_err(|err| EdgeError::BadRequest(format!("legacy import failed: {err}")))?;
+
+    let ir_json = import
+        .document
+        .to_canonical_json()
+        .map_err(|err| EdgeError::BadRequest(format!("imported document is not valid: {err}")))?;
+    let report_json = serde_json::to_string_pretty(&import.report)
+        .map_err(|err| EdgeError::BadRequest(format!("import report is not valid: {err}")))?;
+
+    let ir_path = request.output_path(request.ir_path.as_ref(), "ir");
+    let report_path = request.output_path(request.report_path.as_ref(), "report");
+    fs::write(&ir_path, ir_json)?;
+    fs::write(&report_path, report_json)?;
+
+    Ok(LegacyImportOutcome {
+        ir_path,
+        report_path,
+        incomplete: import.report.incomplete,
+        native_elements: import.report.native_elements.len(),
+        skipped_commands: import.report.skipped_commands.len(),
+    })
+}
+
+/// Mints a `UUIDv7` document identifier from the wall clock and the system CSPRNG.
+fn new_document_id() -> Result<DocumentId, EdgeError> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|err| EdgeError::ServiceUnavailable(format!("CSPRNG failure: {err}")))?;
+
+    let unix_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis());
+    let unix_ms = u64::try_from(unix_ms).unwrap_or(u64::MAX);
+    bytes[..6].copy_from_slice(&unix_ms.to_be_bytes()[2..]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x70;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Ok(DocumentId::from_bytes(bytes))
+}

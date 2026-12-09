@@ -12,6 +12,7 @@ pub mod entitlement;
 pub mod error;
 pub mod events;
 pub mod ledger;
+pub mod legacy_import;
 pub mod match_verify;
 mod match_verify_routes;
 pub mod migrations;
@@ -79,6 +80,8 @@ pub use ledger::{
     RFID_RECONCILIATION_DECIDED_EVENT_TYPE, RFID_RECONCILIATION_REQUIRED_EVENT_TYPE,
     SEAL_CHECKPOINT_EVENT_TYPE, SUPPORT_ASSIST_ACTION_EVENT_TYPE, SealReason, VOID_RFID_EVENT_TYPE,
 };
+#[doc(inline)]
+pub use legacy_import::{LegacyImportOutcome, LegacyImportRequest, import_legacy_file};
 #[doc(inline)]
 pub use match_verify::{
     MATCH_VERIFY_FAILED_EVENT_TYPE, MATCH_VERIFY_UNLOCKED_EVENT_TYPE, MatchVerifyClearedEvent,

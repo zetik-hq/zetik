@@ -24,7 +24,8 @@ use zetik_edge::{
     DEFAULT_ASSIST_SESSION_DURATION_MS, DEFAULT_CLOUD_TUNNEL_INITIAL_BACKOFF,
     DEFAULT_CLOUD_TUNNEL_MAX_BACKOFF, DEFAULT_FALLBACK_SCAN_INTERVAL, DEFAULT_STABILITY_WINDOW,
     EdgeAssistRuntimeConfig, EdgeServer, EdgeServerConfig, EdgeStore, EdgeStoreConfig,
-    RfidLockSecret, SystemClock, WatchedFolderConfig, default_rfid_lock_key_path,
+    LegacyImportRequest, RfidLockSecret, SystemClock, WatchedFolderConfig,
+    default_rfid_lock_key_path, import_legacy_file,
 };
 use zetik_relay::{RelayConfig, RelayServer, RelayServerHandle, RelayTlsConfig};
 
@@ -51,6 +52,7 @@ enum Command {
         signing_key_path: Option<PathBuf>,
     },
     Assist(AssistCliCommand),
+    Import(LegacyImportRequest),
 }
 
 struct ServeOptions {
@@ -111,6 +113,10 @@ where
         "assist" => {
             let _ = iter.next();
             return parse_assist_args(iter);
+        }
+        "import" => {
+            let _ = iter.next();
+            return parse_import_args(iter);
         }
         "serve" => {
             let _ = iter.next();
@@ -246,6 +252,66 @@ fn require_value<I: Iterator<Item = String>>(iter: &mut I, flag: &str) -> Result
         .ok_or_else(|| format!("missing value for {flag}"))
 }
 
+fn parse_import_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, String> {
+    let mut input: Option<PathBuf> = None;
+    let mut dpi: Option<u16> = None;
+    let mut ir_path: Option<PathBuf> = None;
+    let mut report_path: Option<PathBuf> = None;
+
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--dpi" => {
+                let raw = require_value(&mut iter, &arg)?;
+                dpi = Some(
+                    raw.parse()
+                        .map_err(|_| format!("invalid value '{raw}' for --dpi"))?,
+                );
+            }
+            "--out-ir" => ir_path = Some(PathBuf::from(require_value(&mut iter, &arg)?)),
+            "--out-report" => report_path = Some(PathBuf::from(require_value(&mut iter, &arg)?)),
+            other if other.starts_with("--") => return Err(format!("unknown argument '{other}'")),
+            _ if input.is_some() => return Err("import takes a single input file".to_owned()),
+            _ => input = Some(PathBuf::from(arg)),
+        }
+    }
+
+    let input = input.ok_or_else(|| "import requires an input file".to_owned())?;
+    let mut request = LegacyImportRequest::new(input);
+    if let Some(dpi) = dpi {
+        request = request.with_dpi(dpi);
+    }
+    if let Some(path) = ir_path {
+        request = request.with_ir_path(path);
+    }
+    if let Some(path) = report_path {
+        request = request.with_report_path(path);
+    }
+    Ok(Command::Import(request))
+}
+
+fn run_import(request: &LegacyImportRequest) -> ExitCode {
+    match import_legacy_file(request) {
+        Ok(outcome) => {
+            let status = if outcome.incomplete {
+                "incomplete"
+            } else {
+                "complete"
+            };
+            println!(
+                "import {status}: {} native element(s), {} skipped command(s)",
+                outcome.native_elements, outcome.skipped_commands
+            );
+            println!("ir document: {}", outcome.ir_path.display());
+            println!("import report: {}", outcome.report_path.display());
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("import failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn parse_serve_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, String> {
     let mut opts = ServeOptions::default();
 
@@ -328,6 +394,7 @@ fn print_help() {
            zetik-edge [serve] [OPTIONS]\n\
            zetik-edge verify-ledger --db <PATH> [--signing-key <PATH>]\n\
            zetik-edge assist <start|status|kill> [ASSIST OPTIONS]\n\
+           zetik-edge import <FILE.zpl> [--dpi <203|300|600>] [--out-ir <PATH>] [--out-report <PATH>]\n\
          \n\
          SERVE OPTIONS:\n\
            --bind <IP:PORT>                    HTTP/SSE listen address (default: 127.0.0.1:4175)\n\
@@ -925,6 +992,7 @@ async fn main() -> ExitCode {
             signing_key_path,
         } => run_verify_ledger(db_path, signing_key_path),
         Command::Assist(assist_cmd) => run_assist_cli(assist_cmd).await,
+        Command::Import(request) => run_import(&request),
         Command::Serve(opts) => run_serve(*opts).await,
     }
 }

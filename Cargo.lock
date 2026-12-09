@@ -2528,6 +2528,7 @@ dependencies = [
  "zetik-expr",
  "zetik-gs1",
  "zetik-ir",
+ "zetik-migrate",
  "zetik-relay",
  "zetik-render",
  "zetik-spool",
@@ -2571,6 +2572,14 @@ dependencies = [
 [[package]]
 name = "zetik-migrate"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "zetik-expr",
+ "zetik-ir",
+ "zetik-render",
+]
 
 [[package]]
 name = "zetik-ot"

@@ -38,6 +38,7 @@ zetik-crypto = { workspace = true }
 zetik-expr = { workspace = true }
 zetik-gs1 = { workspace = true }
 zetik-ir = { workspace = true }
+zetik-migrate = { workspace = true }
 zetik-relay = { workspace = true }
 zetik-render = { workspace = true }
 zetik-spool = { workspace = true }
