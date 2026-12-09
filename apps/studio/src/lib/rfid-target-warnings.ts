@@ -18,7 +18,7 @@ export type RfidTargetWarning = "pdf_ignored" | "verify_unsupported" | "lock_uns
  * Mirrors `BackendTarget::encodes_rfid`, `supports_rfid_read_back` and
  * `supports_rfid_lock` in `zetik-backends`.
  */
-const RFID_CAPABILITIES: Readonly<
+export const RFID_CAPABILITIES: Readonly<
   Record<CompileTarget, { encodes: boolean; readBack: boolean; lock: boolean }>
 > = {
   zpl2: { encodes: true, readBack: true, lock: true },

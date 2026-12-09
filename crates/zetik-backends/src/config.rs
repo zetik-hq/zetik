@@ -48,6 +48,12 @@ pub enum BackendTarget {
 }
 
 impl BackendTarget {
+    /// Every backend target, in declaration order.
+    ///
+    /// Contract fixtures shared with Studio iterate this list, so a new target
+    /// must be added here; the exhaustive match below fails to compile until it is.
+    pub const ALL: [Self; 5] = [Self::Zpl2, Self::Tspl2, Self::Sbpl, Self::Dpl, Self::PdfA2b];
+
     /// Returns the canonical lowercase identifier for this backend target.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -83,6 +89,21 @@ impl BackendTarget {
         matches!(self, Self::Zpl2)
     }
 }
+
+/// Compile-time guard: adding a `BackendTarget` variant breaks this match, which
+/// is the reminder to extend `BackendTarget::ALL` as well.
+const _: () = {
+    const fn guard(target: BackendTarget) {
+        match target {
+            BackendTarget::Zpl2
+            | BackendTarget::Tspl2
+            | BackendTarget::Sbpl
+            | BackendTarget::Dpl
+            | BackendTarget::PdfA2b => {}
+        }
+    }
+    guard(BackendTarget::Zpl2);
+};
 
 impl FromStr for BackendTarget {
     type Err = BackendError;
