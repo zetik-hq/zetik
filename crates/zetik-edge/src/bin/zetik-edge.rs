@@ -1189,7 +1189,10 @@ mod tests {
         let Command::Serve(opts) = serve("/srv/zetik-drop").expect("parse") else {
             panic!("expected the serve command");
         };
-        assert_eq!(opts.shadow_drop_root, Some(PathBuf::from("/srv/zetik-drop")));
+        assert_eq!(
+            opts.shadow_drop_root,
+            Some(PathBuf::from("/srv/zetik-drop"))
+        );
         assert!(serve("zetik-drop").is_err(), "a relative root is refused");
     }
 }

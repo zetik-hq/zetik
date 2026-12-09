@@ -25,8 +25,7 @@ use crate::error::EdgeError;
 use crate::events::EdgeEvent;
 use crate::server::EdgeServer;
 use crate::shadow::{
-    NewShadowCapture, ShadowCampaignStatus, ShadowCaptureOutcome, ShadowReplyMode,
-    ShadowSinkRecord,
+    NewShadowCapture, ShadowCampaignStatus, ShadowCaptureOutcome, ShadowReplyMode, ShadowSinkRecord,
 };
 use crate::shadow_campaign::compare_shadow_stream;
 

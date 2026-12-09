@@ -518,10 +518,7 @@ async fn sink_refuses_sessions_beyond_its_concurrent_session_cap() {
     let end = tokio::time::timeout(Duration::from_secs(10), refused.read_to_end(&mut written))
         .await
         .expect("the sink closes a session beyond its cap");
-    assert!(
-        end.is_err() || written.is_empty(),
-        "sink wrote {written:?}"
-    );
+    assert!(end.is_err() || written.is_empty(), "sink wrote {written:?}");
 
     // The held sessions are still served.
     held[0].write_all(b"~HS").await.expect("write");
