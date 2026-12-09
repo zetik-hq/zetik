@@ -13,6 +13,12 @@ set -euo pipefail
 #
 # The default runs every step and exits non-zero on the first failure. On failure the
 # script prints the failed step and the command that resumes from it.
+#
+# Concurrent runs across git worktrees share one lock, so they queue instead of
+# running several cargo builds at once (out-of-memory kills). VERIFY_NO_LOCK=1 opts out.
+#
+# A complete green run (no --from) records the commit it checked in
+# <git-dir>/verify-pass. Read it with: cat "$(git rev-parse --git-dir)/verify-pass"
 
 STEP_COUNT=12
 STEP_SLUGS=(_ fmt clippy test doctest deny policy cross frontend e2e odoo guards corpus)
@@ -23,7 +29,7 @@ STEP_TITLES=(
   "Unit & integration tests"
   "Doc tests"
   "cargo-deny (advisories, bans, licenses, sources)"
-  "Open Core boundary, no-float & M-TYPES-SEND guards"
+  "Open Core boundary, no-float, M-TYPES-SEND & test hygiene guards"
   "Cross-compile targets (musl x86_64/aarch64 + wasm32)"
   "Frontend wasm build, lint, typecheck, tests & build (pnpm)"
   "Full-stack Air-Gap Playwright E2E suite (Studio, Web Portal, Edge UI, Zetik Station)"
@@ -78,6 +84,23 @@ FROM_STEP="$(resolve_step "$FROM_RAW")" || usage_error "unknown step: $FROM_RAW"
 CURRENT_STEP=0
 MUSL_CC_TMPDIR=""
 
+GIT_DIR_PATH="$(git rev-parse --absolute-git-dir 2>/dev/null || true)"
+PASS_FILE=""
+if [ -n "$GIT_DIR_PATH" ]; then
+  PASS_FILE="${GIT_DIR_PATH}/verify-pass"
+  # A stale record must not vouch for the tree this run is about to check.
+  rm -f "$PASS_FILE"
+fi
+
+if [ "${CI:-}" != "true" ] && [ "${VERIFY_NO_LOCK:-}" != "1" ] && [ -n "$GIT_DIR_PATH" ] && command -v flock >/dev/null 2>&1; then
+  LOCK_FILE="$(cd "$(git rev-parse --git-common-dir)" && pwd)/verify.lock"
+  exec 9>"$LOCK_FILE"
+  if ! flock -n 9; then
+    echo "==> Another verify.sh run holds ${LOCK_FILE}; waiting for it to finish (VERIFY_NO_LOCK=1 skips the wait)."
+    flock 9
+  fi
+fi
+
 on_exit() {
   local status=$?
   if [ -n "$MUSL_CC_TMPDIR" ] && [ -d "$MUSL_CC_TMPDIR" ]; then
@@ -130,6 +153,7 @@ fi
 if step 6; then
   bash scripts/check-open-core-boundary.sh
   bash scripts/check-types-send.sh
+  bash scripts/check-test-hygiene.sh
 fi
 
 configure_musl_cc() {
@@ -173,15 +197,7 @@ if step 7; then
   configure_musl_cc aarch64
   cargo check --workspace --target x86_64-unknown-linux-musl
   cargo check --workspace --target aarch64-unknown-linux-musl
-  cargo build --target wasm32-unknown-unknown \
-    -p zetik-crypto \
-    -p zetik-ir \
-    -p zetik-gs1 \
-    -p zetik-expr \
-    -p zetik-render \
-    -p zetik-backends \
-    -p zetik-migrate \
-    -p zetik-wasm
+  bash scripts/build-wasm-crates.sh
 fi
 
 if step 8; then
@@ -251,6 +267,17 @@ if step 12; then
 fi
 
 CURRENT_STEP=0
+if ((FROM_STEP == 1)) && [ -n "$PASS_FILE" ]; then
+  tree_state=clean
+  if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+    tree_state=dirty
+  fi
+  scope=full
+  if [ "$RUST_ONLY" = true ]; then
+    scope=rust-only
+  fi
+  echo "$(git rev-parse HEAD) ${scope} ${tree_state}" >"$PASS_FILE"
+fi
 if ((FROM_STEP > 1)); then
   echo "ALL CHECKS PASSED (steps ${FROM_STEP}-${STEP_COUNT}; earlier steps skipped by --from)."
 else

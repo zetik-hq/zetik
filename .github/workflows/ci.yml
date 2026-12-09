@@ -74,6 +74,8 @@ jobs:
         run: bash scripts/check-open-core-boundary.sh
       - name: Verify every crate-root public type asserts Send + Sync (M-TYPES-SEND)
         run: bash scripts/check-types-send.sh
+      - name: Verify test hygiene (tests under tests/, no fixed sleeps)
+        run: bash scripts/check-test-hygiene.sh
       - name: Lint GitHub Actions workflows (actionlint and workflow trigger guard)
         env:
           ACTIONLINT_VERSION: "1.7.12"
@@ -111,16 +113,7 @@ jobs:
           AR_aarch64_unknown_linux_musl: aarch64-linux-gnu-ar
         run: cargo check --workspace --target aarch64-unknown-linux-musl
       - name: Build wasm32-unknown-unknown (browser-compatible crates)
-        run: >
-          cargo build --target wasm32-unknown-unknown
-          -p zetik-crypto
-          -p zetik-ir
-          -p zetik-gs1
-          -p zetik-expr
-          -p zetik-render
-          -p zetik-backends
-          -p zetik-migrate
-          -p zetik-wasm
+        run: bash scripts/build-wasm-crates.sh
 
   frontend:
     name: frontend
