@@ -54,7 +54,8 @@ const POINTS_PER_INCH: i64 = 72;
 /// `PRINT`), filled bars and outlined boxes (`BAR`, `BOX`), reverse areas (`REVERSE`),
 /// scalable text (`TEXT`), Code 128 (`BARCODE`) and embedded images (`BITMAP`). Media and
 /// printer settings (`GAP`, `BLINE`, `OFFSET`, `SPEED`, `DENSITY`, `SET`, `CODEPAGE`,
-/// `COUNTRY`) never change the printed dots of the supported subset and are ignored. Every
+/// `COUNTRY`) are ignored: the importer and the reference interpreter both leave them out.
+/// `CODEPAGE` still changes what a real printer prints for bytes outside ASCII. Every
 /// other word is unsupported. The level comes from
 /// [`support_matrix`](crate::support_matrix).
 #[must_use]

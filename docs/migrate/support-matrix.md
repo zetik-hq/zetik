@@ -1,9 +1,9 @@
 # Legacy import support matrix
 
-Version 1.1.0. Generated from the `zetik-migrate` parser table; do not edit by hand.
+Version 1.1.1. Generated from the `zetik-migrate` parser table; do not edit by hand.
 
 - `native`: the command is interpreted. Its element becomes native layers when the document model can express it exactly; otherwise that one element becomes a raster layer covering only its own area (a raster fallback), listed in the import report.
-- `ignored`: the command does not change the printed dots of the supported subset and is dropped without a report entry.
+- `ignored`: the command is dropped without a report entry. The importer and the reference interpreter both leave it out, so it cannot change a verdict. On a real printer it can still change the print: see the coverage column.
 - Any command not listed is unsupported: it is skipped, listed in the import report, and the label is flagged incomplete.
 
 Variable fields (`^FN`, `^SN`, `^SF`) never fall back to raster. No other field becomes a variable in a single import.
@@ -32,7 +32,7 @@ Variable fields (`^FN`, `^SN`, `^SF`) never fall back to raster. No other field 
 | ZPL | `^SF` | native | Serialization of the ^FD data: the field becomes a counter reference. |
 | ZPL | `^FX` | ignored | Comment. |
 | ZPL | `^PQ` | ignored | Print quantity: one label is imported. |
-| ZPL | `^CI` | ignored | Character set selection: field data is read as UTF-8. |
+| ZPL | `^CI` | ignored | Character set selection: field data is always read as UTF-8. A printer set to another character set prints bytes outside ASCII differently, and the verdict does not show it. |
 | TSPL | `SIZE` | native | Label width and length, in inches, millimeters or dots. |
 | TSPL | `REFERENCE` | native | Reference point offset. |
 | TSPL | `DIRECTION` | native | Print direction 0 or 1 without mirroring; the label is imported upright. |
@@ -50,5 +50,5 @@ Variable fields (`^FN`, `^SN`, `^SF`) never fall back to raster. No other field 
 | TSPL | `SPEED` | ignored | Print speed. |
 | TSPL | `DENSITY` | ignored | Print darkness. |
 | TSPL | `SET` | ignored | Printer settings. |
-| TSPL | `CODEPAGE` | ignored | Character set selection: text is read as UTF-8. |
+| TSPL | `CODEPAGE` | ignored | Character set selection: text is always read as UTF-8. A printer set to another code page prints bytes outside ASCII differently, and the verdict does not show it. |
 | TSPL | `COUNTRY` | ignored | Keyboard country code. |

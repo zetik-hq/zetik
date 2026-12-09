@@ -365,9 +365,10 @@ first hour, observe and write down:
 - **Other status commands.** A sender that asks for something other than `~HS`
   gets no answer in either mode.
 
-If a sender faults on a `READY_STATUS` sink, set its mirror queue to
-unidirectional (disable bidirectional support or status polling in the driver
-or port settings) and try again. Record what you found with the sender's
+If a sender faults on a `READY_STATUS` sink, one thing to try is to set its
+mirror queue to unidirectional (disable bidirectional support or status polling
+in the driver or port settings). This has not been measured against any sender:
+treat it as a lead, not as a fix. Record what you found with the sender's
 product and version; it belongs in the homologation file.
 
 ## What the edge stores

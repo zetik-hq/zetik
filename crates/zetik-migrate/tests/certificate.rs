@@ -102,7 +102,7 @@ fn header_carries_versions_densities_tolerances_and_the_text_rule() {
 
     assert_eq!(certificate.scope, scope());
     assert_eq!(certificate.engine_version, env!("CARGO_PKG_VERSION"));
-    assert_eq!(certificate.support_matrix_version, "1.1.0");
+    assert_eq!(certificate.support_matrix_version, "1.1.1");
     assert_eq!(certificate.dpi, [203, 300]);
     assert_eq!(
         (
