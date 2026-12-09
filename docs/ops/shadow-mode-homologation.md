@@ -105,11 +105,18 @@ file, or a set of sample streams you already have.
 ```bash
 curl -X PUT "$EDGE/api/v1/shadow/campaigns/$CAMPAIGN_ID/watched-folder" \
   -H "Authorization: $ZETIK_AUTH" -H "Content-Type: application/json" \
-  -d '{"path": "/var/lib/zetik/legacy-drop"}'
+  -d '{"path": "/srv/zetik-drop/line-4"}'
 ```
 
-- `path` must be absolute and readable and writable by the edge service
-  account. Send `{"path": null}` to stop watching.
+- The edge deletes what it captures, so it only watches folders under one
+  directory you name when you start it: `zetik-edge serve --shadow-drop-root
+  /srv/zetik-drop`. Without that option every watched folder is refused (`400`).
+  Keep the drop root outside the edge data directory (the directory of `--db`).
+- `path` must be absolute, exist, sit under the drop root, and be readable and
+  writable by the edge service account. A folder in or around the data
+  directory is refused. Send `{"path": null}` to stop watching.
+- The edge resolves symbolic links in `path` and stores the resolved path, which
+  the response returns. A symbolic link dropped in the folder is ignored.
 - Two open campaigns cannot watch the same folder (`409`).
 - The edge scans the folder once a minute. A file becomes a capture when two
   scans in a row see it with the same size and modification time, so allow up

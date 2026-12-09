@@ -333,8 +333,9 @@ impl EdgeStore {
 
     /// Sets or clears the watched folder of an open campaign.
     ///
-    /// Files dropped in the folder become captures of the campaign. Two open
-    /// campaigns cannot watch the same folder.
+    /// The caller, [`EdgeServer::set_shadow_watched_folder`](crate::EdgeServer),
+    /// has confined the path to the drop root and made it canonical, so two open
+    /// campaigns watching one folder are found by comparing the stored paths.
     ///
     /// # Errors
     ///
@@ -342,7 +343,7 @@ impl EdgeStore {
     /// [`EdgeError::NotFound`] if the campaign does not exist, and
     /// [`EdgeError::Conflict`] if it is closed or another open campaign already
     /// watches this folder.
-    pub fn set_shadow_watched_folder(
+    pub(crate) fn set_shadow_watched_folder(
         &self,
         campaign_id: &str,
         path: Option<&str>,

@@ -71,9 +71,14 @@ struct Rig {
 impl Rig {
     /// Creates the folder an administrator drops legacy files in.
     fn drop_folder(&self) -> std::path::PathBuf {
-        let folder = self.dir.path().join("legacy-drop");
+        let folder = self.drop_root().join("legacy-drop");
         fs::create_dir_all(&folder).expect("create drop folder");
         folder
+    }
+
+    /// The only directory this edge accepts watched folders under.
+    fn drop_root(&self) -> std::path::PathBuf {
+        fs::canonicalize(self.dir.path().join("drop")).expect("drop root")
     }
 
     fn open_campaign(&self) -> ShadowCampaignRecord {
@@ -88,7 +93,7 @@ impl Rig {
 
     fn open_campaign_watching(&self, folder: &Path) -> ShadowCampaignRecord {
         let campaign = self.open_campaign();
-        self.store
+        self.server
             .set_shadow_watched_folder(&campaign.id, Some(folder.to_str().expect("UTF-8 path")))
             .expect("set watched folder")
     }
@@ -129,8 +134,10 @@ fn rig_with(enterprise: bool, configure: impl FnOnce(&mut EdgeServerConfig)) -> 
     let dir = tempdir().expect("tempdir");
     let clock = Arc::new(ManualClock::new(T0_MS));
     let key = CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &[103_u8; 64]).expect("key");
+    fs::create_dir_all(dir.path().join("data")).expect("create data directory");
+    fs::create_dir_all(dir.path().join("drop")).expect("create drop root");
     let store = EdgeStore::open(
-        &EdgeStoreConfig::new(dir.path().join("edge.db")),
+        &EdgeStoreConfig::new(dir.path().join("data").join("edge.db")),
         key,
         clock.clone(),
     )
@@ -140,6 +147,7 @@ fn rig_with(enterprise: bool, configure: impl FnOnce(&mut EdgeServerConfig)) -> 
         .expect("admin key");
     let mut config = EdgeServerConfig {
         shadow_sink_bind_ip: LOOPBACK,
+        shadow_drop_root: Some(dir.path().join("drop")),
         ..EdgeServerConfig::default()
     };
     if enterprise {
@@ -270,7 +278,7 @@ fn watched_folder_follows_the_campaign_lifecycle() {
     let campaign = rig.open_campaign_watching(&folder);
 
     let relative = rig
-        .store
+        .server
         .set_shadow_watched_folder(&campaign.id, Some("legacy-drop"));
     assert!(
         matches!(relative, Err(EdgeError::BadRequest(_))),
@@ -278,7 +286,7 @@ fn watched_folder_follows_the_campaign_lifecycle() {
     );
     let other = rig.open_campaign();
     let shared = rig
-        .store
+        .server
         .set_shadow_watched_folder(&other.id, folder.to_str());
     assert!(
         matches!(shared, Err(EdgeError::Conflict(_))),
@@ -303,9 +311,131 @@ fn watched_folder_follows_the_campaign_lifecycle() {
     assert!(folder.join("late.zpl").exists());
     assert_eq!(rig.captures(&campaign.id).len(), 1);
     let closed = rig
-        .store
+        .server
         .set_shadow_watched_folder(&campaign.id, folder.to_str());
     assert!(matches!(closed, Err(EdgeError::Conflict(_))), "{closed:?}");
+}
+
+#[test]
+fn watched_folder_is_confined_to_the_configured_drop_root() {
+    let rig = rig();
+    let campaign = rig.open_campaign();
+    let outside = rig.dir.path().join("elsewhere");
+    fs::create_dir_all(&outside).expect("create outside folder");
+    fs::write(outside.join("payroll.zpl"), BOX_LABEL).expect("write outside file");
+    let inside = rig.drop_folder();
+
+    let refused = [
+        ("a folder outside the drop root", outside.clone()),
+        ("the data directory", rig.dir.path().join("data")),
+        (
+            "a path that climbs out of the drop root",
+            rig.drop_root().join("..").join("elsewhere"),
+        ),
+        (
+            "a folder that does not exist",
+            rig.drop_root().join("missing"),
+        ),
+        ("the parent of the drop root", rig.dir.path().to_path_buf()),
+    ];
+    for (what, path) in refused {
+        let result = rig
+            .server
+            .set_shadow_watched_folder(&campaign.id, path.to_str());
+        assert!(
+            matches!(result, Err(EdgeError::BadRequest(_))),
+            "{what} must be refused: {result:?}"
+        );
+    }
+    assert_eq!(rig.scan_until_stable(), 0);
+    assert!(outside.join("payroll.zpl").exists());
+
+    // One folder has one name: a trailing separator does not make a second folder.
+    let with_separator = format!("{}/", inside.to_str().expect("UTF-8 path"));
+    let watched = rig
+        .server
+        .set_shadow_watched_folder(&campaign.id, Some(&with_separator))
+        .expect("watch the folder");
+    assert_eq!(watched.watched_folder.as_deref(), inside.to_str());
+    let other = rig.open_campaign();
+    let shared = rig
+        .server
+        .set_shadow_watched_folder(&other.id, inside.to_str());
+    assert!(
+        matches!(shared, Err(EdgeError::Conflict(_))),
+        "the same folder under another spelling is still taken: {shared:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_never_lead_the_watched_folder_scan_out_of_the_drop_root() {
+    use std::os::unix::fs::symlink;
+
+    let rig = rig();
+    let outside = rig.dir.path().join("elsewhere");
+    fs::create_dir_all(&outside).expect("create outside folder");
+    let secret = outside.join("payroll.zpl");
+    fs::write(&secret, BOX_LABEL).expect("write outside file");
+
+    // A link to a folder outside the drop root is not a folder under it.
+    let link_folder = rig.drop_root().join("linked");
+    symlink(&outside, &link_folder).expect("link folder");
+    let campaign = rig.open_campaign();
+    let linked = rig
+        .server
+        .set_shadow_watched_folder(&campaign.id, link_folder.to_str());
+    assert!(
+        matches!(linked, Err(EdgeError::BadRequest(_))),
+        "{linked:?}"
+    );
+
+    // A linked entry of a watched folder is neither read nor removed.
+    let folder = rig.drop_folder();
+    rig.server
+        .set_shadow_watched_folder(&campaign.id, folder.to_str())
+        .expect("watch the folder");
+    symlink(&secret, folder.join("carton.zpl")).expect("link file");
+    assert_eq!(rig.scan_until_stable(), 0);
+    assert_eq!(rig.scan_until_stable(), 0);
+    assert!(secret.exists(), "the link target is left alone");
+    assert!(rig.captures(&campaign.id).is_empty());
+
+    // A watched folder later replaced by a link is no longer scanned.
+    fs::remove_file(folder.join("carton.zpl")).expect("remove link");
+    fs::remove_dir(&folder).expect("remove folder");
+    symlink(&outside, &folder).expect("replace folder by a link");
+    assert_eq!(rig.scan_until_stable(), 0);
+    assert_eq!(rig.scan_until_stable(), 0);
+    assert!(secret.exists());
+    assert!(rig.captures(&campaign.id).is_empty());
+}
+
+#[tokio::test]
+async fn watched_folder_is_refused_when_no_drop_root_is_configured() {
+    let rig = rig_with(true, |config| config.shadow_drop_root = None);
+    let handle = rig
+        .server
+        .spawn(SocketAddr::new(LOOPBACK, 0))
+        .await
+        .expect("spawn");
+    let campaign = rig.open_campaign();
+    let folder = rig.drop_folder();
+
+    let path = format!("/api/v1/shadow/campaigns/{}/watched-folder", campaign.id);
+    let body = serde_json::json!({"path": folder.to_str()}).to_string();
+    let (status, response) = http(handle.local_addr(), "PUT", &path, &rig.auth, &body).await;
+    assert_eq!(status, 400, "{response}");
+    assert!(
+        response.contains("drop root"),
+        "the refusal names the missing setting: {response}"
+    );
+    let stored = rig
+        .store
+        .get_shadow_campaign(&campaign.id)
+        .expect("campaign");
+    assert_eq!(stored.watched_folder, None);
+    handle.shutdown().await;
 }
 
 #[test]

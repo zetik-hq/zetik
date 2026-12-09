@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -156,6 +157,11 @@ pub struct EdgeServerConfig {
     pub shadow_purge_delay: Duration,
     /// Interval between two shadow watched folder scans and purge checks.
     pub shadow_maintenance_interval: Duration,
+    /// Only directory shadow watched folders may sit under.
+    ///
+    /// Files dropped in a watched folder are read, then deleted. While this is
+    /// `None`, no watched folder can be set and none is scanned.
+    pub shadow_drop_root: Option<PathBuf>,
 }
 
 impl Default for EdgeServerConfig {
@@ -180,6 +186,7 @@ impl Default for EdgeServerConfig {
             shadow_sink_bind_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             shadow_purge_delay: DEFAULT_SHADOW_PURGE_DELAY,
             shadow_maintenance_interval: DEFAULT_SHADOW_MAINTENANCE_INTERVAL,
+            shadow_drop_root: None,
         }
     }
 }
@@ -371,6 +378,10 @@ impl EdgeServer {
 
     pub(crate) fn shadow_purge_delay(&self) -> Duration {
         self.inner.config.shadow_purge_delay
+    }
+
+    pub(crate) fn shadow_drop_root(&self) -> Option<&std::path::Path> {
+        self.inner.config.shadow_drop_root.as_deref()
     }
 
     pub(crate) fn shadow_seen_files(&self) -> &std::sync::Mutex<SeenFiles> {

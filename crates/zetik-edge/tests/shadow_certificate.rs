@@ -112,8 +112,10 @@ fn rig_with(enterprise: bool) -> Rig {
     let dir = tempdir().expect("tempdir");
     let clock = Arc::new(ManualClock::new(T0_MS));
     let key = CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &[104_u8; 64]).expect("key");
+    fs::create_dir_all(dir.path().join("data")).expect("create data directory");
+    fs::create_dir_all(dir.path().join("drop")).expect("create drop root");
     let store = EdgeStore::open(
-        &EdgeStoreConfig::new(dir.path().join("edge.db")),
+        &EdgeStoreConfig::new(dir.path().join("data").join("edge.db")),
         key,
         clock.clone(),
     )
@@ -123,6 +125,7 @@ fn rig_with(enterprise: bool) -> Rig {
         .expect("admin key");
     let mut config = EdgeServerConfig {
         shadow_sink_bind_ip: LOOPBACK,
+        shadow_drop_root: Some(dir.path().join("drop")),
         ..EdgeServerConfig::default()
     };
     if enterprise {
@@ -206,7 +209,11 @@ fn issuance_is_refused_below_enterprise_and_names_the_edition() {
     };
     assert!(message.contains("Enterprise"), "{message}");
     assert!(
-        !rig.dir.path().join("shadow-certificates").exists(),
+        !rig.dir
+            .path()
+            .join("data")
+            .join("shadow-certificates")
+            .exists(),
         "a refused issuance stores nothing"
     );
     assert!(matches!(
@@ -503,7 +510,7 @@ async fn full_campaign_over_http_captures_compares_closes_and_certifies() {
     assert_eq!(status, 200, "open campaign");
     let campaign_id = json(&response)["id"].as_str().expect("id").to_owned();
     let base = format!("/api/v1/shadow/campaigns/{campaign_id}");
-    let folder = rig.dir.path().join("legacy-drop");
+    let folder = rig.dir.path().join("drop").join("legacy-drop");
     fs::create_dir_all(&folder).expect("create drop folder");
     let body = serde_json::json!({"path": folder.to_str()}).to_string();
     let (status, _) = http(

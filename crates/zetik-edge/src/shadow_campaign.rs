@@ -156,6 +156,82 @@ fn is_transient_name(path: &Path) -> bool {
 }
 
 impl EdgeServer {
+    /// Sets or clears the watched folder of an open campaign.
+    ///
+    /// Files dropped in the folder become captures of the campaign and are then
+    /// deleted, so the folder must be an existing directory under the configured
+    /// [`shadow_drop_root`](crate::EdgeServerConfig::shadow_drop_root) and outside
+    /// the edge data directory. The folder is stored under its canonical path, with
+    /// symbolic links resolved. Two open campaigns cannot watch the same folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] if no drop root is configured or the path
+    /// is not an absolute path of a directory under it, [`EdgeError::NotFound`] if
+    /// the campaign does not exist, and [`EdgeError::Conflict`] if it is closed or
+    /// another open campaign already watches this folder.
+    pub fn set_shadow_watched_folder(
+        &self,
+        campaign_id: &str,
+        path: Option<&str>,
+    ) -> Result<ShadowCampaignRecord, EdgeError> {
+        let Some(requested) = path.map(str::trim).filter(|path| !path.is_empty()) else {
+            return self.store().set_shadow_watched_folder(campaign_id, None);
+        };
+        let folder = self.resolve_shadow_drop_folder(Path::new(requested))?;
+        let Some(folder) = folder.to_str() else {
+            return Err(EdgeError::BadRequest(
+                "shadow watched folder path must be valid UTF-8".to_owned(),
+            ));
+        };
+        self.store()
+            .set_shadow_watched_folder(campaign_id, Some(folder))
+    }
+
+    /// Resolves a watched folder to its canonical path and checks where it sits.
+    fn resolve_shadow_drop_folder(&self, requested: &Path) -> Result<PathBuf, EdgeError> {
+        let Some(root) = self.shadow_drop_root() else {
+            return Err(EdgeError::BadRequest(
+                "no shadow drop root is configured on this edge, so no folder can be watched"
+                    .to_owned(),
+            ));
+        };
+        if !requested.is_absolute() {
+            return Err(EdgeError::BadRequest(
+                "shadow watched folder must be an absolute path".to_owned(),
+            ));
+        }
+        let root = fs::canonicalize(root).map_err(|err| {
+            EdgeError::BadRequest(format!("the shadow drop root cannot be resolved: {err}"))
+        })?;
+        let folder = fs::canonicalize(requested).map_err(|err| {
+            EdgeError::BadRequest(format!("shadow watched folder cannot be resolved: {err}"))
+        })?;
+        if !folder.is_dir() {
+            return Err(EdgeError::BadRequest(
+                "shadow watched folder must be a directory".to_owned(),
+            ));
+        }
+        if !folder.starts_with(&root) {
+            return Err(EdgeError::BadRequest(
+                "shadow watched folder must sit under the shadow drop root".to_owned(),
+            ));
+        }
+        let data_dir = self
+            .store()
+            .shadow_capture_dir()
+            .parent()
+            .and_then(|dir| fs::canonicalize(dir).ok());
+        if let Some(data_dir) = data_dir
+            && (folder.starts_with(&data_dir) || data_dir.starts_with(&folder))
+        {
+            return Err(EdgeError::BadRequest(
+                "shadow watched folder must not hold or sit in the edge data directory".to_owned(),
+            ));
+        }
+        Ok(folder)
+    }
+
     /// Captures the files dropped in the watched folders of open campaigns.
     ///
     /// A file becomes a capture once two scans in a row see it with the same size
@@ -187,8 +263,28 @@ impl EdgeServer {
             let Some(folder) = campaign.watched_folder.as_deref() else {
                 continue;
             };
-            stored +=
-                self.scan_one_shadow_folder(campaign, Path::new(folder), &seen, &mut now_seen);
+            // The folder was resolved when it was set; it must still resolve to itself.
+            let folder = Path::new(folder);
+            match self.resolve_shadow_drop_folder(folder) {
+                Ok(resolved) if resolved == folder => {
+                    stored += self.scan_one_shadow_folder(campaign, folder, &seen, &mut now_seen);
+                }
+                Ok(_) => {
+                    event!(
+                        Level::WARN,
+                        campaign_id = %campaign.id,
+                        "shadow watched folder now resolves elsewhere and is not scanned"
+                    );
+                }
+                Err(err) => {
+                    event!(
+                        Level::WARN,
+                        campaign_id = %campaign.id,
+                        error = %err,
+                        "shadow watched folder is not scanned"
+                    );
+                }
+            }
         }
         *seen = now_seen;
         Ok(stored)
@@ -221,7 +317,8 @@ impl EdgeServer {
 
         let mut stored = 0_u64;
         for path in files {
-            let Ok(metadata) = fs::metadata(&path) else {
+            // A symbolic link is never followed: its target may sit outside the folder.
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
                 continue;
             };
             if !metadata.is_file() || metadata.len() == 0 {

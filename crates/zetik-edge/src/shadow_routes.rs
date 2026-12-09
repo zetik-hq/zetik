@@ -194,10 +194,13 @@ async fn set_watched_folder_handler(
     Json(input): Json<SetShadowWatchedFolderInput>,
 ) -> ApiResult<Json<ShadowCampaignRecord>> {
     server.authorize_shadow_request(&headers)?;
-    Ok(Json(server.store().set_shadow_watched_folder(
-        &campaign_id,
-        input.path.as_deref(),
-    )?))
+    // Resolving the folder reads the filesystem.
+    let record = tokio::task::spawn_blocking(move || {
+        server.set_shadow_watched_folder(&campaign_id, input.path.as_deref())
+    })
+    .await
+    .map_err(|err| EdgeError::Storage(format!("shadow watched folder task failed: {err}")))??;
+    Ok(Json(record))
 }
 
 async fn rerun_comparison_handler(

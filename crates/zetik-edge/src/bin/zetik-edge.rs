@@ -66,6 +66,7 @@ struct ServeOptions {
     watched_folder_scan_ms: Option<u64>,
     watched_folder_stability_ms: Option<u64>,
     shadow_purge_delay_days: Option<u64>,
+    shadow_drop_root: Option<PathBuf>,
     loopback_relay: bool,
     relay_url: Option<String>,
     relay_ca_der: Option<PathBuf>,
@@ -145,6 +146,7 @@ impl Default for ServeOptions {
             watched_folder_scan_ms: None,
             watched_folder_stability_ms: None,
             shadow_purge_delay_days: None,
+            shadow_drop_root: None,
             loopback_relay: false,
             relay_url: None,
             relay_ca_der: None,
@@ -477,6 +479,19 @@ fn parse_serve_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, 
                     .map_err(|err| format!("invalid --shadow-purge-delay-days '{raw}': {err}"))?;
                 opts.shadow_purge_delay_days = Some(days);
             }
+            "--shadow-drop-root" => {
+                let raw = iter
+                    .next()
+                    .ok_or_else(|| "missing value for --shadow-drop-root".to_owned())?;
+                let root = PathBuf::from(raw);
+                if !root.is_absolute() {
+                    return Err(format!(
+                        "invalid --shadow-drop-root '{}': the path must be absolute",
+                        root.display()
+                    ));
+                }
+                opts.shadow_drop_root = Some(root);
+            }
             "--watched-folder-stability-ms" => {
                 let raw = iter
                     .next()
@@ -529,6 +544,7 @@ fn print_help() {
            --watched-folder-scan-ms <MS>       Fallback watched folder scan interval in ms\n\
            --watched-folder-stability-ms <MS>  Minimum file stability window in ms\n\
            --shadow-purge-delay-days <DAYS>    Days raw shadow captures are kept after a campaign closes (default: 30)\n\
+           --shadow-drop-root <DIR>            Only directory shadow watched folders may sit under (default: none, watched folders refused)\n\
            --loopback-relay                    Spawn an in-process loopback zetik-relay for zetik-assist\n\
            --relay-url <URL>                   External zetik-relay WSS/HTTPS URL (e.g. wss://relay.zetik.io:443)\n\
            --relay-ca-der <PATH>               Optional DER root CA certificate for --relay-url\n\
@@ -1074,6 +1090,7 @@ async fn run_serve(opts: ServeOptions) -> ExitCode {
             .map_or(DEFAULT_SHADOW_PURGE_DELAY, |days| {
                 Duration::from_secs(days.saturating_mul(24 * 60 * 60))
             }),
+        shadow_drop_root: opts.shadow_drop_root,
         ..EdgeServerConfig::default()
     };
 
@@ -1158,5 +1175,21 @@ mod tests {
             panic!("expected the serve command");
         };
         assert_eq!(opts.rfid_lock_key_path, Some(PathBuf::from("/k")));
+    }
+
+    #[test]
+    fn serve_accepts_only_an_absolute_shadow_drop_root() {
+        let serve = |root: &str| {
+            parse_args([
+                "serve".to_owned(),
+                "--shadow-drop-root".to_owned(),
+                root.to_owned(),
+            ])
+        };
+        let Command::Serve(opts) = serve("/srv/zetik-drop").expect("parse") else {
+            panic!("expected the serve command");
+        };
+        assert_eq!(opts.shadow_drop_root, Some(PathBuf::from("/srv/zetik-drop")));
+        assert!(serve("zetik-drop").is_err(), "a relative root is refused");
     }
 }
