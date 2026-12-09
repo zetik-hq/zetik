@@ -179,7 +179,7 @@ pub fn compare(
     zetik: &LabelSide<'_>,
     tolerances: &Tolerances,
 ) -> EquivalenceVerdict {
-    let masked = masked_rects(legacy, zetik, tolerances);
+    let masked = masked_rects(legacy, zetik, *tolerances);
     let mut unpaired: BTreeMap<usize, &DrawnElement> = zetik
         .elements
         .iter()
@@ -189,7 +189,7 @@ pub fn compare(
     let mut layers = Vec::with_capacity(legacy.elements.len());
     for element in legacy.elements {
         let detail = match unpaired.remove(&element.offset) {
-            Some(other) => judge(element, other, legacy, zetik, tolerances, &masked),
+            Some(other) => judge(element, other, legacy, zetik, *tolerances, &masked),
             None => Some("the Zetik rendering has no element for this legacy command".to_owned()),
         };
         layers.push(layer_result(element, detail));
@@ -244,7 +244,7 @@ fn judge(
     zetik: &DrawnElement,
     legacy_side: &LabelSide<'_>,
     zetik_side: &LabelSide<'_>,
-    tolerances: &Tolerances,
+    tolerances: Tolerances,
     masked: &[DotRect],
 ) -> Option<String> {
     if legacy.kind != zetik.kind {
@@ -321,7 +321,7 @@ fn judge_barcode(legacy: &DrawnElement, zetik: &DrawnElement) -> Option<String> 
 fn masked_rects(
     legacy: &LabelSide<'_>,
     zetik: &LabelSide<'_>,
-    tolerances: &Tolerances,
+    tolerances: Tolerances,
 ) -> Vec<DotRect> {
     let grow = i64::from(tolerances.text_dots);
     legacy
