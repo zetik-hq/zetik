@@ -1,0 +1,2 @@
+# Driver output of the golden corpus is committed byte for byte: no line-end conversion.
+crates/zetik-migrate/tests/corpus/cases/*.prn binary

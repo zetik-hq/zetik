@@ -5,8 +5,9 @@ printers. Each case is a legacy stream. The runner imports it in strict mode, re
 imported document with Zetik, and compares the result with the reference raster of the
 stream.
 
-The complete corpus has 100 cases: 25 torture cases produced with real authoring tools and
-75 cases written by hand. No case contains customer data. Every name, address, lot and
+The complete corpus has 100 cases: 25 torture cases and 75 cases written by hand. A
+torture case is real printer driver output, or a stream written by hand in its place where
+the license of a tool forbids its use; see "License terms". No case contains customer data. Every name, address, lot and
 serial number in this directory is invented.
 
 ## Run it
@@ -58,7 +59,7 @@ The record of a torture case:
 | --- | --- | --- |
 | `language` | `zpl`, `tspl` | Language of the stream |
 | `dpi` | `203`, `300`, `600` | Resolution the stream was produced for. The stream does not declare it |
-| `torture` | `true`, `false` | `true` for one of the 25 cases produced with a real authoring tool |
+| `torture` | `true`, `false` | `true` for one of the 25 torture cases |
 | `locked` | `true`, `false` | `true` once the case has passed. From then on a failure fails the run |
 | `provenance.origin` | `hand-written`, `authoring-tool` | Where the bytes come from |
 | `provenance.tool` | text | Authoring tool. Required for `authoring-tool` |
@@ -120,6 +121,29 @@ For a torture case, also:
 - Use a fictitious label. Do not start from a customer template.
 - Commit the bytes as the tool wrote them. Do not reformat the stream.
 
+## License terms
+
+The terms of each tool were read on 2026-12-09, on the publisher's site, before any output
+was committed. This is the maintainers' reading, not legal advice. Read the terms again
+when a tool or a driver changes version: the license an installer shows is the one that
+binds.
+
+| Tool | Terms read | What they say | Conclusion |
+| --- | --- | --- | --- |
+| BarTender | [End User License Agreement by Seagull Software, LLC](https://www.bartendersoftware.com/legal/consolidated-eula), undated | No clause on the output itself. 3.2(g) forbids using the software to develop a product that competes with a Seagull product. 3.2(e) forbids publishing performance information or benchmarks about it. 2.6.8 limits a trial to evaluation before purchase and excludes competitive analysis | Not used. Cases written by hand |
+| Seagull-made Zebra and TSC drivers | The same agreement: its definition of the software includes drivers. The separate driver agreement could not be found | 3.2(g) and 3.2(e) apply | Not used |
+| NiceLabel Designer | [NiceLabel End User License Agreement](https://www.loftware.com/about-us/legal/end-user-license-agreement), revised February 2023 | 2(b)(i) forbids using a single-user license to generate printer language files for a print system that is not NiceLabel. 2(a)(x) forbids using the software for competitive analysis or to develop a competing product | Not used. Cases written by hand |
+| Loftware-made TSC driver | No license shown before the download | Unknown | Not used |
+| Zebra ZDesigner driver | [End User License Agreement (Unrestricted Software)](https://www.zebra.com/us/en/support-downloads/eula/unrestricted-eula.html), undated. That this agreement covers the driver is inferred from where Zebra publishes the driver documentation | No clause on the output, on benchmarks or on competing products. 1(A) limits software provided with Zebra hardware to internal business purposes in support of that hardware | Used. Confirm against the license the installer shows |
+| TSC's own driver | No license text found on tscprinters.com | Unknown | Used only if the license the installer shows allows it; otherwise its cases are written by hand |
+
+Zetik imports labels designed with these tools, so it is a competing product in the sense
+of the BarTender and NiceLabel clauses. Their cases are therefore written by hand from
+the printer language manuals, without looking at a stream the tools produced, and their
+records say so. The corpus summary names no authoring tool.
+
+The cases, their sources and the capture procedure are in [TORTURE.md](TORTURE.md).
+
 ## The 75 hand-written cases
 
 The hand-written cases cover the support matrix one feature at a time, then in
@@ -165,4 +189,5 @@ Plan for the remaining 56 cases:
    fallback for images.
 
 Each case is added locked, by the steps of "Add a case". The 25 torture cases are tracked
-separately: they need the licensed authoring tools and are produced by the maintainers.
+separately in [TORTURE.md](TORTURE.md): 13 need the printer drivers on a Windows machine
+and are captured by the maintainers.
