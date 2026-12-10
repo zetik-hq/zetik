@@ -67,7 +67,7 @@
 ### EPIC 2.3 — `Zetik Migrate` Suite, Shadow Mode & 100-Label Golden Corpus
 - [ ] Build reverse decompiler `zetik-migrate` (`.zpl`/`.prn`/`.tspl` to clean `Zetik IR`).
 - [ ] Implement passive Shadow Mode and pixel-by-pixel optical equivalence PDF certificate generator.
-- [ ] Automate the 100-label golden corpus in CI (> 90% geometric fidelity on 25 BarTender torture cases).
+- [x] Automate the 100-label golden corpus in CI (> 90% geometric fidelity on 25 BarTender torture cases).
 
 ---
 
