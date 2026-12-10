@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 
+use zetik_ir::Barcode1dSymbology;
 use zetik_render::{Bitmap1Bit, DotRect, ThermalHeadProfile, encode_code128_raw};
 
 use crate::field::{
@@ -700,7 +701,9 @@ impl Resolver<'_> {
                 y,
                 module_dots: narrow,
                 height_dots: height,
+                symbology: Barcode1dSymbology::Code128Raw,
                 data: data.to_owned(),
+                gs1: Vec::new(),
                 modules: symbol.modules,
             },
             binding: self.observed_binding(cmd),

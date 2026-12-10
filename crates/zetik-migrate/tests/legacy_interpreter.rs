@@ -6,6 +6,7 @@
 
 #![expect(clippy::expect_used, reason = "integration test assertions")]
 
+use zetik_ir::Barcode1dSymbology;
 use zetik_migrate::{ElementKind, MigrateError, ReferenceRender, SkipReason, interpret, parse_zpl};
 use zetik_render::{DotRect, ThermalHeadProfile};
 
@@ -378,4 +379,35 @@ fn field_typeset_adds_the_label_home() {
     let render = run("^XA^PW40^LL40^LH3,4^FT5,20^GB10,6,3^FS^XZ");
 
     assert_eq!(render.elements[0].bounds, DotRect::new(8, 18, 10, 6));
+}
+
+#[test]
+fn start_c_with_fnc1_draws_a_gs1_128_symbol() {
+    // SSCC (00) with 18 digits. Start C, FNC1, 10 digit pairs and the check character are
+    // 13 characters of 11 modules, the stop adds 13: 156 modules of 2 dots.
+    let render = run("^XA^PW400^LL120^BY2^FO50,10^BCN,80,N,N,N,N\
+                      ^FD>;>800002012345000000018^FS^XZ");
+
+    assert_eq!(kinds(&render), [ElementKind::Barcode]);
+    assert_eq!(render.elements[0].bounds, DotRect::new(50, 10, 312, 80));
+    let detail = render.elements[0].barcode.as_ref().expect("barcode facts");
+    assert_eq!(detail.symbology, Barcode1dSymbology::Gs1128);
+    assert_eq!(detail.data, "00002012345000000018");
+    // Start C is bars and spaces of 2,1,1,2,3,2 modules; FNC1 opens with a 4-module bar.
+    let ink: Vec<bool> = (0..15)
+        .map(|m| render.raster.get_dot(50 + 2 * m, 10))
+        .collect();
+    let expected = [1, 1, 0, 1, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 1].map(|bit| bit == 1);
+    assert_eq!(ink, expected);
+    assert!(!render.incomplete);
+}
+
+#[test]
+fn start_c_with_fnc1_refuses_data_that_is_not_a_gs1_element_string() {
+    // The SSCC check digit is wrong: the symbol is not drawn.
+    let render = run("^XA^PW400^LL120^BY2^FO50,10^BCN,80,N,N,N,N\
+                      ^FD>;>800002012345000000011^FS^XZ");
+
+    assert!(render.elements.is_empty());
+    assert!(render.incomplete);
 }

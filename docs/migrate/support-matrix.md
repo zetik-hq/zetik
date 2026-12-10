@@ -1,6 +1,6 @@
 # Legacy import support matrix
 
-Version 1.4.0. Generated from the `zetik-migrate` parser table; do not edit by hand.
+Version 1.5.0. Generated from the `zetik-migrate` parser table; do not edit by hand.
 
 - `native`: the command is interpreted. Its element becomes native layers when the document model can express it exactly; otherwise that one element becomes a raster layer covering only its own area (a raster fallback), listed in the import report.
 - `ignored`: the command is dropped without a report entry. The importer and the reference interpreter both leave it out, so it cannot change a verdict. On a real printer it can still change the print: see the coverage column.
@@ -24,7 +24,7 @@ Variable fields (`^FN`, `^SN`, `^SF`) never fall back to raster. No other field 
 | ZPL | `^CF` | native | Default font: scalable font 0 with equal height and width. |
 | ZPL | `^GB` | native | Black box or line with square corners. |
 | ZPL | `^BY` | native | Barcode module width and height defaults. |
-| ZPL | `^BC` | native | Upright Code 128 without interpretation line, subset modes N and A. |
+| ZPL | `^BC` | native | Upright Code 128 without interpretation line, subset modes N and A. Data that opens with Start C and FNC1 (`>;>8`) becomes a GS1-128 barcode. |
 | ZPL | `^GF` | native | Embedded graphic in ASCII hexadecimal (format A), imported as a graphic layer. |
 | ZPL | `~DG` | native | Graphic download in ASCII hexadecimal, kept for a later ^XG of the same stream. |
 | ZPL | `^XG` | native | Recall of a graphic downloaded in the same stream, without magnification. |

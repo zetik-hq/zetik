@@ -124,6 +124,26 @@ fn scalable_text_becomes_a_rich_text_layer_with_a_literal_expression() {
 }
 
 #[test]
+fn start_c_with_fnc1_becomes_a_gs1_128_layer() {
+    let out = import("^XA^PW600^LL120^BY2^FO50,10^BCN,80,N,N,N,N^FD>;>800002012345000000018^FS^XZ");
+
+    let Layer::Barcode1d(barcode) = only_layer(&out.document) else {
+        panic!("expected a barcode, got {:?}", out.document.layers);
+    };
+    assert_eq!(barcode.symbology, Barcode1dSymbology::Gs1128);
+    assert_eq!(barcode.data_expr, None);
+    let elements: Vec<(&str, &str)> = barcode
+        .gs1_elements
+        .iter()
+        .map(|element| (element.ai.as_str(), element.expr.as_str()))
+        .collect();
+    assert_eq!(elements, [("00", "\"002012345000000018\"")]);
+    // 156 modules of 2 dots plus 10 modules of quiet zone on each side: 352 dots.
+    assert_eq!((barcode.x_um, barcode.width_um), (3_750, 44_000));
+    assert_eq!(out.report.native_elements[0].kind, ElementKind::Barcode);
+}
+
+#[test]
 fn code128_becomes_a_barcode_layer_with_its_quiet_zones() {
     let out = import("^XA^PW200^LL60^BY2^FO40,10^BCN,40,N,N,N^FDAb^FS^XZ");
 

@@ -2580,6 +2580,7 @@ dependencies = [
  "thiserror",
  "zetik-backends",
  "zetik-expr",
+ "zetik-gs1",
  "zetik-ir",
  "zetik-render",
 ]

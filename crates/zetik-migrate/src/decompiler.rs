@@ -21,9 +21,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use zetik_ir::{
-    Barcode1dLayer, Barcode1dSymbology, Canvas, DitherMode, DocumentId, IrVersion, LabelDocument,
-    Layer, LineLayer, MediaType, MonochromeGraphicLayer, Orientation, RichTextLayer, ShapeBoxLayer,
-    TextAlign, VariableSpec,
+    Barcode1dLayer, Barcode1dSymbology, Canvas, DitherMode, DocumentId, Gs1Element, IrVersion,
+    LabelDocument, Layer, LineLayer, MediaType, MonochromeGraphicLayer, Orientation, RichTextLayer,
+    ShapeBoxLayer, TextAlign, VariableSpec,
 };
 use zetik_render::{Bitmap1Bit, DotRect, ResolvedAsset, ThermalHeadProfile};
 
@@ -537,7 +537,9 @@ enum Body {
     Barcode {
         frame: DotRect,
         module_dots: i64,
+        symbology: Barcode1dSymbology,
         data: String,
+        gs1: Vec<(String, String)>,
     },
     /// Stream-embedded image that covers `rect`.
     Graphic { rect: DotRect, bitmap: Bitmap1Bit },
@@ -769,9 +771,13 @@ impl Builder {
                 })
             }
             Shape::Barcode {
-                module_dots, data, ..
+                module_dots,
+                symbology,
+                data,
+                gs1,
+                ..
             } => {
-                let symbology = Barcode1dSymbology::Code128Raw;
+                let symbology = *symbology;
                 let module_nm =
                     i128::from(*module_dots) * i128::from(self.scale.profile.dot_pitch_nm());
                 if module_nm < i128::from(symbology.min_target_module_um()) * 1_000 {
@@ -790,7 +796,9 @@ impl Builder {
                 Ok(Body::Barcode {
                     frame,
                     module_dots: *module_dots,
+                    symbology,
                     data: data.clone(),
+                    gs1: gs1.clone(),
                 })
             }
             Shape::Graphic { bitmap, .. } => {
@@ -1035,9 +1043,21 @@ impl Scale {
             Body::Barcode {
                 frame,
                 module_dots,
+                symbology,
                 data,
+                gs1,
             } => {
-                let symbology = Barcode1dSymbology::Code128Raw;
+                let symbology = *symbology;
+                // A GS1-128 layer takes its data from the elements, the others from one
+                // expression.
+                let gs1_elements: Vec<Gs1Element> = gs1
+                    .iter()
+                    .map(|(ai, value)| Gs1Element {
+                        ai: ai.clone(),
+                        expr: string_literal(value),
+                    })
+                    .collect();
+                let data_expr = gs1_elements.is_empty().then(|| expr(data));
                 let (x_um, y_um, width_um, height_um) = self.rect_um(*frame)?;
                 Ok(vec![Layer::Barcode1d(Barcode1dLayer {
                     layer_id: base_id.to_owned(),
@@ -1049,8 +1069,8 @@ impl Scale {
                     target_module_um: self.um(*module_dots)?,
                     quiet_zone_modules: symbology.min_quiet_zone_modules(),
                     show_human_readable: false,
-                    data_expr: Some(expr(data)),
-                    gs1_elements: Vec::new(),
+                    data_expr,
+                    gs1_elements,
                     rotation: Orientation::Deg0,
                 })])
             }

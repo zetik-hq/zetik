@@ -12,10 +12,11 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use zetik_backends::decode_zpl_gfa;
-use zetik_ir::Orientation;
+use zetik_gs1::{EncodedGs1, audit_gs1};
+use zetik_ir::{Barcode1dSymbology, Orientation};
 use zetik_render::{
     Bitmap1Bit, DotRect, EmbeddedFontFamily, FontWeight, ThermalHeadProfile, encode_code128_raw,
-    rasterize_glyph,
+    encode_gs1_128, rasterize_glyph,
 };
 
 use crate::error::MigrateError;
@@ -51,6 +52,12 @@ const CODE128_STOP_MODULES: usize = 13;
 const CODE128_START_B: [bool; CODE128_CHAR_MODULES] = [
     true, true, false, true, false, false, true, false, false, false, false,
 ];
+/// Code 128 Start C pattern (symbol value 105), `true` = bar.
+const CODE128_START_C: [bool; CODE128_CHAR_MODULES] = [
+    true, true, false, true, false, false, true, true, true, false, false,
+];
+/// `^BC` field data prefix that selects Start C and adds FNC1: a GS1-128 symbol.
+const ZPL_GS1_128_PREFIX: &str = ">;>8";
 /// Printer default narrow-bar width in dots (`^BY` default).
 const DEFAULT_MODULE_DOTS: i64 = 2;
 /// Printer default bar height in dots (`^BY` default).
@@ -171,13 +178,18 @@ pub(crate) enum Shape {
         text: String,
         glyphs: Vec<PlacedGlyph>,
     },
-    /// Code 128 bars whose top-left corner is `(x, y)`.
+    /// Linear barcode bars whose top-left corner is `(x, y)`.
+    ///
+    /// `data` is the encoded payload. `gs1` lists the `(AI, value)` pairs of a GS1-128
+    /// symbol in encoding order and is empty for the other symbologies.
     Barcode {
         x: i64,
         y: i64,
         module_dots: i64,
         height_dots: i64,
+        symbology: Barcode1dSymbology,
         data: String,
+        gs1: Vec<(String, String)>,
         modules: Vec<bool>,
     },
     /// Stream-embedded bitmap whose top-left corner is `(x, y)`.
@@ -1138,6 +1150,33 @@ impl<'a> Resolver<'a> {
             reject(self, "field origin out of range");
             return;
         }
+        if let Some(digits) = text.strip_prefix(ZPL_GS1_128_PREFIX) {
+            if binding.is_some() {
+                reject(self, "a variable GS1-128 barcode is not supported");
+                return;
+            }
+            match gs1_128_symbol(digits) {
+                Ok(Gs1Symbol { elements, modules }) => self.elements.push(Element {
+                    kind: ElementKind::Barcode,
+                    reverse: field.reverse,
+                    offset: cmd.offset,
+                    line: cmd.line,
+                    shape: Shape::Barcode {
+                        x: field.x,
+                        y: field.y,
+                        module_dots: self.module_dots,
+                        height_dots: height,
+                        symbology: Barcode1dSymbology::Gs1128,
+                        data: digits.to_owned(),
+                        gs1: elements,
+                        modules,
+                    },
+                    binding: None,
+                }),
+                Err(detail) => reject(self, detail),
+            }
+            return;
+        }
         // `>` introduces subset and function codes in Code 128 field data.
         let plain = !text.is_empty()
             && text
@@ -1171,7 +1210,9 @@ impl<'a> Resolver<'a> {
                 y: field.y,
                 module_dots: self.module_dots,
                 height_dots: height,
+                symbology: Barcode1dSymbology::Code128Raw,
                 data: text.to_owned(),
+                gs1: Vec::new(),
                 modules: symbol.modules,
             },
             binding,
@@ -1338,6 +1379,54 @@ pub(crate) fn shape_text(
         pen_x += glyph.advance_dots;
     }
     Ok((glyphs, pen_x))
+}
+
+/// GS1-128 symbol: its `(AI, value)` pairs in stream order and its modules.
+struct Gs1Symbol {
+    elements: Vec<(String, String)>,
+    modules: Vec<bool>,
+}
+
+/// Encodes the digits that follow Start C and FNC1 as a GS1-128 symbol.
+///
+/// The stream keeps the
+/// printer in subset C, so the digits must come in pairs, and the Zetik encoder must keep
+/// both the element order and subset C: the symbol then has one character per digit pair
+/// between Start C, FNC1 and the check character.
+fn gs1_128_symbol(digits: &str) -> Result<Gs1Symbol, &'static str> {
+    if digits.is_empty()
+        || !digits.len().is_multiple_of(2)
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err("GS1-128 data after Start C and FNC1 must be pairs of digits");
+    }
+    let report = audit_gs1(digits);
+    if !report.is_valid() {
+        return Err("the data after FNC1 is not a valid GS1 element string");
+    }
+    let Ok(encoded) = EncodedGs1::from_elements(report.elements().iter().cloned()) else {
+        return Err("the data after FNC1 is not a valid GS1 element string");
+    };
+    if encoded.element_string() != digits {
+        return Err("the Zetik encoder would order the GS1 elements differently");
+    }
+    let Ok(symbol) = encode_gs1_128("legacy", &encoded) else {
+        return Err("barcode data cannot be encoded");
+    };
+    let expected = CODE128_CHAR_MODULES * (digits.len() / 2 + 3) + CODE128_STOP_MODULES;
+    if symbol.modules.len() != expected || symbol.modules[..CODE128_CHAR_MODULES] != CODE128_START_C
+    {
+        return Err("the Zetik encoder would not keep the data in subset C");
+    }
+    let elements = encoded
+        .elements()
+        .iter()
+        .map(|element| (element.ai().to_owned(), element.value().to_owned()))
+        .collect();
+    Ok(Gs1Symbol {
+        elements,
+        modules: symbol.modules,
+    })
 }
 
 /// Tells whether `modules` encodes `text` in Code 128 subset B without any subset switch.

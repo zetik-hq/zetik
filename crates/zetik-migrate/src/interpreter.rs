@@ -99,9 +99,12 @@ pub fn interpret(
     for element in &resolved.elements {
         let barcode = match &element.shape {
             Shape::Barcode {
-                module_dots, data, ..
+                module_dots,
+                symbology,
+                data,
+                ..
             } => Some(BarcodeDetail {
-                symbology: Barcode1dSymbology::Code128Raw,
+                symbology: *symbology,
                 data: data.clone(),
                 module_dots: *module_dots,
             }),
