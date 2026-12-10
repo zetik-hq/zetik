@@ -272,11 +272,11 @@ fn reverse_field_over_a_box_keeps_only_the_dots_that_stay_black() {
 
 #[test]
 fn element_without_a_native_equivalent_is_a_raster_fallback_not_a_skipped_command() {
-    // A reverse box over text, a one-dot barcode module (125 µm, below the 190 µm Code 128
+    // A reverse box over a barcode, a one-dot barcode module (125 µm, below the 190 µm Code 128
     // minimum), a barcode 5 dots from the edge (its quiet zone needs 20), a clipped box.
     for (zpl, command) in [
         (
-            "^XA^PW200^LL100^FO10,5^A0N,30,30^FDHI^FS^FO0,0^FR^GB200,100,100^FS^XZ",
+            "^XA^PW200^LL100^BY2^FO40,10^BCN,40,N,N,N^FDAb^FS^FO0,0^FR^GB200,100,100^FS^XZ",
             "^GB",
         ),
         ("^XA^PW200^LL60^BY1^FO40,10^BCN,40,N,N,N^FDAb^FS^XZ", "^BC"),
@@ -422,4 +422,48 @@ fn code128_mode_n_with_a_digit_run_becomes_a_subset_b_layer() {
     assert_eq!(reference.elements[0].bounds.width, 246);
     let zetik = render_ir(&out, ThermalHeadProfile::Dpi203).expect("renders");
     assert!(zetik.raster == reference.raster, "rasters differ");
+}
+
+/// Layers of `zpl` as `(is reverse text, layer id)`, in drawing order.
+fn text_reversal(zpl: &str) -> Vec<(bool, String)> {
+    let out = import(zpl);
+    assert!(!out.report.incomplete, "{zpl}");
+    assert_eq!(out.report.raster_fallbacks.len(), 0, "{zpl}");
+    out.document
+        .layers
+        .iter()
+        .map(|layer| match layer {
+            Layer::RichText(text) => (text.reverse, text.layer_id.clone()),
+            Layer::ShapeBox(shape) => (false, shape.layer_id.clone()),
+            Layer::Line(line) => (false, line.layer_id.clone()),
+            other => panic!("unexpected layer {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn reverse_text_over_a_box_becomes_a_reverse_text_layer() {
+    let layers =
+        text_reversal("^XA^PW200^LL100^FO0,0^GB200,60,60^FS^FO10,5^A0N,30,30^FR^FDHI^FS^XZ");
+
+    assert_eq!(layers.len(), 2);
+    assert!(!layers[0].0 && layers[1].0, "{layers:?}");
+}
+
+#[test]
+fn reverse_text_over_blank_media_stays_a_plain_text_layer() {
+    let layers = text_reversal("^XA^PW200^LL100^FO10,5^A0N,30,30^FR^FDHI^FS^XZ");
+
+    assert_eq!(layers.len(), 1);
+    assert!(!layers[0].0, "{layers:?}");
+}
+
+#[test]
+fn reverse_box_over_a_lone_text_becomes_the_box_then_the_text_in_reverse() {
+    let layers =
+        text_reversal("^XA^PW200^LL100^FO10,5^A0N,30,30^FDHI^FS^FO0,0^FR^GB200,100,100^FS^XZ");
+
+    // The box is listed first, so that the text inverts its black dots.
+    assert_eq!(layers.len(), 2);
+    assert!(!layers[0].0 && layers[1].0, "{layers:?}");
 }

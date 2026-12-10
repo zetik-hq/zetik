@@ -137,6 +137,16 @@ fn emit_layer(out: &mut String, layer: &QuantizedLayer) -> Result<(), BackendErr
             emit_line(out, line_layer);
             Ok(())
         }
+        QuantizedLayer::RichText(rich_text) if rich_text.reverse => {
+            emit_gfa_field(
+                out,
+                rich_text.bounds.x,
+                rich_text.bounds.y,
+                &rich_text.raster,
+                "^FR",
+            );
+            Ok(())
+        }
         QuantizedLayer::RichText(rich_text) => {
             emit_gfa_bitmap(
                 out,
@@ -243,6 +253,11 @@ fn emit_line(out: &mut String, line: &QuantizedLine) {
 }
 
 fn emit_gfa_bitmap(out: &mut String, x: i64, y: i64, bitmap: &Bitmap1Bit) {
+    emit_gfa_field(out, x, y, bitmap, "");
+}
+
+/// Emits a `^GFA` field, with `modifier` (such as `^FR`) between `^FO` and the graphic.
+fn emit_gfa_field(out: &mut String, x: i64, y: i64, bitmap: &Bitmap1Bit, modifier: &str) {
     let total_bytes = bitmap.as_bytes().len();
     let bytes_per_row = bitmap.row_stride_bytes();
     if total_bytes == 0 || bytes_per_row == 0 {
@@ -252,7 +267,7 @@ fn emit_gfa_bitmap(out: &mut String, x: i64, y: i64, bitmap: &Bitmap1Bit) {
     let compressed = encode_zpl_gfa(bitmap);
     let _ = writeln!(
         out,
-        "^FO{},{}^GFA,{total_bytes},{total_bytes},{bytes_per_row},{compressed}^FS",
+        "^FO{},{}{modifier}^GFA,{total_bytes},{total_bytes},{bytes_per_row},{compressed}^FS",
         x.max(0),
         y.max(0),
     );

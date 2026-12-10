@@ -165,6 +165,21 @@ impl Bitmap1Bit {
         }
     }
 
+    /// Inverts the destination dots under the heated dots of `src`, placed at `(dst_x, dst_y)`.
+    ///
+    /// Dots outside the bitmap bounds are clipped cleanly.
+    pub fn blit_inverting(&mut self, src: &Self, dst_x: i64, dst_y: i64) {
+        for sy in 0..i64::from(src.height_dots) {
+            for sx in 0..i64::from(src.width_dots) {
+                if src.get_dot(sx, sy) {
+                    let (x, y) = (dst_x.saturating_add(sx), dst_y.saturating_add(sy));
+                    let black = !self.get_dot(x, y);
+                    self.set_dot(x, y, black);
+                }
+            }
+        }
+    }
+
     /// Rasterizes a sharp or rounded rectangle (`ShapeBox`) using pure integer arithmetic.
     pub fn draw_shape_box(
         &mut self,

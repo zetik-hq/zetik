@@ -10,7 +10,7 @@ use zetik_render::{
     QuantizedLayer, QuantizedLine, QuantizedShapeBox, rasterize,
 };
 
-use crate::common::{scale_darkness, write_gs1_payload};
+use crate::common::{has_reverse_text, scale_darkness, write_gs1_payload};
 use crate::config::PrintJobConfig;
 use crate::error::BackendError;
 use crate::rfid::RfidEncodeJob;
@@ -112,7 +112,7 @@ fn emit_label_dpl(
     let mut images: Vec<QueuedDplImage> = Vec::new();
     let mut body = String::with_capacity(1024);
 
-    if config.force_full_raster {
+    if config.force_full_raster || has_reverse_text(label) {
         let full_bitmap = rasterize(label)?;
         queue_image_recall(&mut body, &mut images, coords, 0, 0, &full_bitmap);
     } else {

@@ -1,6 +1,6 @@
 # Legacy import support matrix
 
-Version 1.14.0. Generated from the `zetik-migrate` parser table; do not edit by hand.
+Version 1.15.0. Generated from the `zetik-migrate` parser table; do not edit by hand.
 
 - `native`: the command is interpreted. Its element becomes native layers when the document model can express it exactly; otherwise that one element becomes a raster layer covering only its own area (a raster fallback), listed in the import report.
 - `ignored`: the command is dropped without a report entry. The importer and the reference interpreter both leave it out, so it cannot change a verdict. On a real printer it can still change the print: see the coverage column.
@@ -21,7 +21,7 @@ Variable fields (`^FN`, `^SN`, `^SF`) never fall back to raster. No other field 
 | ZPL | `^FS` | native | Field separator. |
 | ZPL | `^FB` | native | Field block: words wrap at the block width, `\&` breaks the line, each line becomes a text. Left, center or right alignment, no hanging indent, single spaces. |
 | ZPL | `^FH` | native | Hexadecimal escapes in field data, decoded as UTF-8 bytes. |
-| ZPL | `^FR` | native | Reverse field. Native over blank media and over boxes; otherwise a raster fallback. |
+| ZPL | `^FR` | native | Reverse field. Native over blank media and over boxes, also as reverse text, and as a box over a text that touches nothing else; otherwise a raster fallback. |
 | ZPL | `^A` | native | Upright scalable font 0 with equal height and width, drawn with a substitute face. |
 | ZPL | `^CF` | native | Default font: scalable font 0 with equal height and width. |
 | ZPL | `^GB` | native | Black box or line with square corners. |
@@ -56,7 +56,7 @@ Variable fields (`^FN`, `^SN`, `^SF`) never fall back to raster. No other field 
 | TSPL | `PRINT` | native | End of the label. Only the first label of a stream is imported. |
 | TSPL | `BAR` | native | Black bar. |
 | TSPL | `BOX` | native | Box outline with square corners. |
-| TSPL | `REVERSE` | native | Reversed area. Native over blank media and over boxes; otherwise a raster fallback. |
+| TSPL | `REVERSE` | native | Reversed area. Native over blank media, over boxes and over a text that touches nothing else, which becomes reverse text; otherwise a raster fallback. |
 | TSPL | `TEXT` | native | Scalable font "0" and bitmap fonts "1" to "5" with equal multipliers, at 0, 90, 180 or 270 degrees. Every font is drawn with a substitute face, bitmap fonts at their cell height. |
 | TSPL | `BARCODE` | native | Upright Code 128 with automatic subsets (`128`), or held in subset B by a lone `!104` (`128M`). The human-readable line is written centered in a 2.5 mm band under the bars, whatever its alignment. |
 | TSPL | `BITMAP` | native | Embedded image, imported as a graphic layer. Modes 0 (OVERWRITE), 1 (OR) and 2 (XOR). In mode 0 the boxes below lose the area of the image. |

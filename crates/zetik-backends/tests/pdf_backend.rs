@@ -313,6 +313,7 @@ fn compile_pdf_a2b_emits_vector_glyphs_for_rich_text_and_paginated_tables() {
                 emphasis: AllergenEmphasis::BoldUnderline,
             }),
             rotation: Orientation::Deg0,
+            reverse: false,
         }),
         Layer::DynamicTable(DynamicTableLayer {
             layer_id: "items".to_owned(),

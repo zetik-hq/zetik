@@ -68,7 +68,7 @@ impl LegacyStream {
 /// command that gains support, major for a command that loses it. The committed document
 /// `docs/migrate/support-matrix.md` carries the same version and is checked against
 /// [`support_matrix_markdown`] by the test suite.
-pub const SUPPORT_MATRIX_VERSION: &str = "1.14.0";
+pub const SUPPORT_MATRIX_VERSION: &str = "1.15.0";
 
 /// One row of the support matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -140,7 +140,8 @@ const SUPPORT_MATRIX: &[SupportEntry] = &[
     zpl(
         "^FR",
         SupportLevel::Native,
-        "Reverse field. Native over blank media and over boxes; otherwise a raster fallback.",
+        "Reverse field. Native over blank media and over boxes, also as reverse text, and as a \
+         box over a text that touches nothing else; otherwise a raster fallback.",
     ),
     zpl(
         "^A",
@@ -281,7 +282,8 @@ const SUPPORT_MATRIX: &[SupportEntry] = &[
     tspl(
         "REVERSE",
         SupportLevel::Native,
-        "Reversed area. Native over blank media and over boxes; otherwise a raster fallback.",
+        "Reversed area. Native over blank media, over boxes and over a text that touches \
+         nothing else, which becomes reverse text; otherwise a raster fallback.",
     ),
     tspl(
         "TEXT",

@@ -149,6 +149,7 @@ fn tspl2_hybrid_emits_native_boxes_bars_diagonals_and_inverted_bitmaps() {
                 emphasis: AllergenEmphasis::Bold,
             }),
             rotation: Orientation::Deg0,
+            reverse: false,
         }),
         Layer::MonochromeGraphic(MonochromeGraphicLayer {
             layer_id: "stencil".to_owned(),
@@ -585,6 +586,7 @@ fn tspl2_representative_gs1_inco_label_compiles_under_2ms_budget() {
                 emphasis: AllergenEmphasis::Bold,
             }),
             rotation: Orientation::Deg0,
+            reverse: false,
         }),
         Layer::Barcode2d(Barcode2dLayer {
             layer_id: "dm".to_owned(),
@@ -842,4 +844,56 @@ fn raw_datamatrix_is_emitted_without_fnc1_and_with_tildes_sent_by_code() {
     assert!(tspl.contains("DMATRIX "), "{tspl}");
     assert!(tspl.contains(",x6,r0,"), "{tspl}");
     assert!(tspl.contains(",\"KP~d1267741\"\r\n"), "{tspl}");
+}
+
+fn reverse_text_document() -> LabelDocument {
+    let mut doc = empty_document(60_000, 30_000, Orientation::Deg0);
+    doc.layers = vec![
+        Layer::ShapeBox(ShapeBoxLayer {
+            layer_id: "plate".to_owned(),
+            x_um: 2_000,
+            y_um: 2_000,
+            width_um: 40_000,
+            height_um: 12_000,
+            stroke_um: 0,
+            corner_radius_um: 0,
+            filled: true,
+        }),
+        Layer::RichText(RichTextLayer {
+            layer_id: "caption".to_owned(),
+            x_um: 4_000,
+            y_um: 4_000,
+            width_um: 36_000,
+            height_um: 8_000,
+            font_family: "Inter".to_owned(),
+            font_size_um: 4_000,
+            auto_shrink_min_um: None,
+            text_expr: "\"FRAGILE\"".to_owned(),
+            align: TextAlign::Left,
+            inco_formatter: None,
+            rotation: Orientation::Deg0,
+            reverse: true,
+        }),
+    ];
+    doc
+}
+
+#[test]
+fn reverse_text_sends_the_label_as_one_full_raster() {
+    let labels = prepare_label(
+        &reverse_text_document(),
+        &EvalContext::new(),
+        ThermalHeadProfile::Dpi203,
+        &EmptyAssetResolver,
+    )
+    .expect("prepare label");
+
+    let tspl = lossy_ascii(
+        &compile(&labels, BackendTarget::Tspl2, &PrintJobConfig::default()).expect("compile"),
+    );
+
+    // 60 mm x 30 mm at 8 dots/mm: 480 dots is 60 bytes per row, 240 rows, overwrite mode.
+    assert_eq!(tspl.matches("BITMAP ").count(), 1, "{tspl}");
+    assert!(tspl.contains("BITMAP 0,0,60,240,0,"), "{tspl}");
+    assert!(!tspl.contains("\nBAR "), "{tspl}");
 }

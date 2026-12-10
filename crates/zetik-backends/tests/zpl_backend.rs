@@ -227,6 +227,7 @@ fn hybrid_zpl_emits_native_boxes_lines_and_gfa_blocks_for_text_and_graphics() {
                 emphasis: AllergenEmphasis::Bold,
             }),
             rotation: Orientation::Deg0,
+            reverse: false,
         }),
         Layer::MonochromeGraphic(MonochromeGraphicLayer {
             layer_id: "stencil".to_owned(),
@@ -537,6 +538,7 @@ fn force_full_raster_emits_single_gfa_matching_rasterize_bit_for_bit() {
                 emphasis: AllergenEmphasis::BoldUnderline,
             }),
             rotation: Orientation::Deg0,
+            reverse: false,
         }),
     ];
 
@@ -740,6 +742,7 @@ fn representative_gs1_inco_label_compiles_under_2ms_budget() {
                 emphasis: AllergenEmphasis::Bold,
             }),
             rotation: Orientation::Deg0,
+            reverse: false,
         }),
         Layer::Barcode2d(Barcode2dLayer {
             layer_id: "dm".to_owned(),
@@ -898,4 +901,56 @@ fn raw_datamatrix_is_emitted_as_bx_without_fnc1() {
         zpl.contains("^BXN,6,200,12,12,6,_^FH\\^FDKP__7741^FS"),
         "{zpl}"
     );
+}
+
+fn reverse_text_document() -> LabelDocument {
+    let mut doc = empty_document(60_000, 30_000, Orientation::Deg0);
+    doc.layers = vec![
+        Layer::ShapeBox(ShapeBoxLayer {
+            layer_id: "plate".to_owned(),
+            x_um: 2_000,
+            y_um: 2_000,
+            width_um: 40_000,
+            height_um: 12_000,
+            stroke_um: 0,
+            corner_radius_um: 0,
+            filled: true,
+        }),
+        Layer::RichText(RichTextLayer {
+            layer_id: "caption".to_owned(),
+            x_um: 4_000,
+            y_um: 4_000,
+            width_um: 36_000,
+            height_um: 8_000,
+            font_family: "Inter".to_owned(),
+            font_size_um: 4_000,
+            auto_shrink_min_um: None,
+            text_expr: "\"FRAGILE\"".to_owned(),
+            align: TextAlign::Left,
+            inco_formatter: None,
+            rotation: Orientation::Deg0,
+            reverse: true,
+        }),
+    ];
+    doc
+}
+
+#[test]
+fn reverse_text_is_emitted_as_a_field_reverse_graphic() {
+    let labels = prepare_label(
+        &reverse_text_document(),
+        &EvalContext::new(),
+        ThermalHeadProfile::Dpi203,
+        &EmptyAssetResolver,
+    )
+    .expect("prepare label");
+
+    let zpl = String::from_utf8(
+        compile(&labels, BackendTarget::Zpl2, &PrintJobConfig::default()).expect("compile"),
+    )
+    .expect("utf8");
+
+    // 4 mm at 8 dots/mm puts the text frame at dot (32, 32).
+    assert!(zpl.contains("^FO32,32^FR^GFA,"), "{zpl}");
+    assert_eq!(zpl.matches("^FR").count(), 1, "{zpl}");
 }

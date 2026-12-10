@@ -414,6 +414,9 @@ pub fn rasterize(label: &QuantizedLabel) -> Result<Bitmap1Bit, RenderError> {
             QuantizedLayer::Line(line) => {
                 bitmap.draw_line(line.start, line.end, line.stroke_dots);
             }
+            QuantizedLayer::RichText(rt) if rt.reverse => {
+                bitmap.blit_inverting(&rt.raster, rt.bounds.x, rt.bounds.y);
+            }
             QuantizedLayer::RichText(rt) => {
                 bitmap.blit(&rt.raster, rt.bounds.x, rt.bounds.y);
             }

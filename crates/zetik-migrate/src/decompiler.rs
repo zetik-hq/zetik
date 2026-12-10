@@ -1,11 +1,15 @@
 //! Decompiler: commands and print density in, IR document and import report out.
 //!
 //! Every resolved element becomes native IR layers when the IR can express it exactly.
-//! An element the IR cannot express (it is clipped by the label edge, it inverts text, its
-//! barcode module is below the normative minimum, ...) becomes one raster layer that
-//! covers only the element: a raster fallback, cut out of the reference raster and listed
-//! in the report. The IR has no inverting layer, so a reverse field is imported as the set
-//! of black rectangles it leaves on the label.
+//! An element the IR cannot express (it is clipped by the label edge, it inverts a
+//! barcode, its barcode module is below the normative minimum, ...) becomes one raster
+//! layer that covers only the element: a raster fallback, cut out of the reference raster
+//! and listed in the report.
+//!
+//! The only inverting IR layer is reverse text. A reverse box is imported as the set of
+//! black rectangles it leaves on the label. Reverse text over boxes is a reverse text
+//! layer. A reverse box over a text that touches nothing else is the box followed by the
+//! same text in reverse.
 //!
 //! Layers composite by darkening, so a raster fallback is exact as long as no native layer
 //! is black where the label is white. A reverse fallback therefore takes over the area it
@@ -279,6 +283,7 @@ pub(crate) fn decompile_observed(
         items: Vec::new(),
         skipped: resolved.skipped,
         counters: 0,
+        reversed_texts: Vec::new(),
     };
     for element in &resolved.elements {
         builder.add(element, command_name(stream, element));
@@ -564,6 +569,8 @@ enum Body {
         rotation: Orientation,
         height_dots: i64,
         text: String,
+        /// Whether the glyphs invert the dots that earlier items drew.
+        reverse: bool,
     },
     /// Barcode whose layer box `frame` includes both quiet zones.
     Barcode {
@@ -645,6 +652,8 @@ struct Builder {
     skipped: Vec<SkippedCommand>,
     /// Number of counter variables named so far.
     counters: u32,
+    /// Texts a reverse box inverts, to list right after that box.
+    reversed_texts: Vec<Item>,
 }
 
 impl Builder {
@@ -681,6 +690,7 @@ impl Builder {
             variable,
             body,
         });
+        self.items.append(&mut self.reversed_texts);
     }
 
     fn label(&self) -> DotRect {
@@ -813,14 +823,18 @@ impl Builder {
         if width < 1 || !contains(label, frame) {
             return Err("the text cell extends past the label edge");
         }
-        if element.reverse && self.touches_ink(frame) {
-            return Err("reverse text over other elements has no native equivalent");
+        // Reverse text inverts what is below it. The reverse text layer does the same,
+        // as long as everything below is made of boxes, which are drawn before it.
+        let over_ink = element.reverse && self.touches_ink(frame);
+        if over_ink && !self.touches_only_boxes(frame) {
+            return Err("reverse text over a text, a barcode or an image has no native equivalent");
         }
         Ok(Body::Text {
             frame,
             rotation: *rotation,
             height_dots: *height_dots,
             text: text.clone(),
+            reverse: over_ink,
         })
     }
 
@@ -943,15 +957,31 @@ impl Builder {
         thickness: i64,
         own: &[DotRect],
     ) -> Result<Body, &'static str> {
-        let inverts_glyphs = self.items.iter().any(|item| match &item.body {
-            Body::Rects { .. } => false,
-            _ => item
-                .cover()
-                .iter()
-                .any(|frame| own.iter().any(|strip| intersects(*strip, *frame))),
-        });
-        if inverts_glyphs {
-            return Err("a reverse box over text, a barcode or an image has no native equivalent");
+        let inverted: Vec<usize> = (0..self.items.len())
+            .filter(|&index| match &self.items[index].body {
+                Body::Rects { .. } => false,
+                _ => self.items[index]
+                    .cover()
+                    .iter()
+                    .any(|frame| own.iter().any(|strip| intersects(*strip, *frame))),
+            })
+            .collect();
+        if !inverted
+            .iter()
+            .all(|&index| self.is_lone_text_inside(index, own))
+        {
+            return Err(
+                "a reverse box over a barcode, an image or text that touches another element \
+                 has no native equivalent",
+            );
+        }
+        // The box blackens its area, then each text inverts its glyphs back to white.
+        for &index in inverted.iter().rev() {
+            let mut item = self.items.remove(index);
+            if let Body::Text { reverse, .. } = &mut item.body {
+                *reverse = true;
+            }
+            self.reversed_texts.insert(0, item);
         }
         let mut remaining = own.to_vec();
         for item in &mut self.items {
@@ -971,6 +1001,31 @@ impl Builder {
             thickness,
             ink: remaining,
             pristine,
+        })
+    }
+
+    /// Tells whether item `index` is a plain text inside one strip of `own` and clear of
+    /// every other item.
+    fn is_lone_text_inside(&self, index: usize, own: &[DotRect]) -> bool {
+        let Body::Text {
+            frame,
+            reverse: false,
+            ..
+        } = &self.items[index].body
+        else {
+            return false;
+        };
+        own.iter().any(|strip| contains(*strip, *frame))
+            && !self.items.iter().enumerate().any(|(other, item)| {
+                other != index && item.cover().iter().any(|rect| intersects(*rect, *frame))
+            })
+    }
+
+    /// Tells whether every item that reaches into `frame` is made of boxes.
+    fn touches_only_boxes(&self, frame: DotRect) -> bool {
+        self.items.iter().all(|item| {
+            matches!(item.body, Body::Rects { .. })
+                || !item.cover().iter().any(|rect| intersects(*rect, frame))
         })
     }
 
@@ -1147,6 +1202,7 @@ impl Scale {
                 rotation,
                 height_dots,
                 text,
+                reverse,
             } => {
                 let (x_um, y_um, width_um, height_um) = self.rect_um(*frame)?;
                 Ok(vec![Layer::RichText(RichTextLayer {
@@ -1162,6 +1218,7 @@ impl Scale {
                     align: TextAlign::Left,
                     inco_formatter: None,
                     rotation: *rotation,
+                    reverse: *reverse,
                 })])
             }
             Body::Barcode {

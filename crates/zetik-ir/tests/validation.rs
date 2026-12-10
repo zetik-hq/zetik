@@ -62,6 +62,7 @@ fn sample_text_layer(layer_id: &str, x_um: i64, y_um: i64, width_um: i64, height
         align: TextAlign::Left,
         inco_formatter: None,
         rotation: Orientation::Deg0,
+        reverse: false,
     })
 }
 
@@ -522,6 +523,7 @@ fn inco_text_layer(layer_id: &str, font_size_um: i64, auto_shrink_min_um: Option
             emphasis: AllergenEmphasis::Bold,
         }),
         rotation: Orientation::Deg0,
+        reverse: false,
     })
 }
 
@@ -550,6 +552,7 @@ fn eu_inco_standard_profile_blocks_below_1200_um_on_font_size_and_auto_shrink() 
         align: TextAlign::Left,
         inco_formatter: None,
         rotation: Orientation::Deg0,
+        reverse: false,
     }));
     assert!(ok_doc.validate(ValidationProfile::Standard).is_valid());
 

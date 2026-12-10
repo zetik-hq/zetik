@@ -109,6 +109,12 @@ pub struct RichTextLayer {
     /// Layer rotation in integer degrees (`0`, `90`, `180`, `270`).
     #[serde(default)]
     pub rotation: Orientation,
+    /// Reverse print: the glyphs invert the dots that earlier layers drew below them.
+    ///
+    /// Over a filled box the text reads white on black. Layer order matters: only layers
+    /// listed before this one are inverted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverse: bool,
 }
 
 /// Supported 1D linear barcode symbologies.

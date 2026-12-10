@@ -151,6 +151,7 @@ fn sbpl_hybrid_emits_native_frames_lines_and_binary_graphics() {
                 emphasis: AllergenEmphasis::Bold,
             }),
             rotation: Orientation::Deg0,
+            reverse: false,
         }),
         Layer::MonochromeGraphic(MonochromeGraphicLayer {
             layer_id: "stencil".to_owned(),

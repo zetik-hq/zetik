@@ -10,7 +10,7 @@ use zetik_render::{
     QuantizedLine, QuantizedShapeBox, ThermalHeadProfile, rasterize,
 };
 
-use crate::common::{rotated_anchor_top_left, scale_darkness, write_gs1_payload};
+use crate::common::{has_reverse_text, rotated_anchor_top_left, scale_darkness, write_gs1_payload};
 use crate::config::PrintJobConfig;
 use crate::error::BackendError;
 use crate::rfid::RfidEncodeJob;
@@ -75,7 +75,8 @@ fn emit_label_tspl(
     header.push_str("CLS\r\n");
     out.extend_from_slice(header.as_bytes());
 
-    if config.force_full_raster {
+    // BITMAP mode 2 (XOR) is not verified on hardware, so reverse text goes as a full raster.
+    if config.force_full_raster || has_reverse_text(label) {
         let full_bitmap = rasterize(label)?;
         emit_bitmap_block(out, 0, 0, &full_bitmap, TSPL_BITMAP_MODE_OVERWRITE);
     } else {

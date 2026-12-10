@@ -123,6 +123,14 @@ struct WrappedLine {
     is_paragraph_end: bool,
 }
 
+/// Sets the fill color of the glyphs: black, or white for reverse text.
+///
+/// PDF has no inverting fill here. Reverse text sits on black, so white matches.
+fn set_glyph_fill(content: &mut Content, reverse: bool) {
+    let level = if reverse { 1.0 } else { 0.0 };
+    content.set_fill_rgb(level, level, level);
+}
+
 /// Emits pure-vector glyph outlines and EU INCO underlines for a [`QuantizedRichText`] layer.
 pub(crate) fn draw_rich_text(
     content: &mut Content,
@@ -180,7 +188,7 @@ pub(crate) fn draw_rich_text(
         box_h,
         rich_text.effective_rotation,
     );
-    content.set_fill_rgb(0.0, 0.0, 0.0);
+    set_glyph_fill(content, rich_text.reverse);
 
     let underline_thickness = (font_size_pt * UNDERLINE_THICKNESS_FACTOR).max(MIN_UNDERLINE_PT);
     let underline_offset = font_size_pt * UNDERLINE_OFFSET_FACTOR;

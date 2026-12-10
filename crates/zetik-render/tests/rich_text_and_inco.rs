@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use zetik_expr::EvalContext;
 use zetik_ir::{
     AllergenEmphasis, Canvas, DocumentId, IncoFormatterConfig, IrVersion, LabelDocument, Layer,
-    MediaType, Orientation, RichTextLayer, TextAlign,
+    MediaType, Orientation, RichTextLayer, ShapeBoxLayer, TextAlign,
 };
 use zetik_render::{
     EmptyAssetResolver, OverlayKind, QuantizedLayer, RenderDiagnosticCode, RenderError,
@@ -49,6 +49,7 @@ fn base_rich_text(text_expr: &str) -> RichTextLayer {
         align: TextAlign::Left,
         inco_formatter: None,
         rotation: Orientation::Deg0,
+        reverse: false,
     }
 }
 
@@ -406,4 +407,65 @@ fn unknown_font_family_returns_blocking_error() {
     .expect_err("unknown font family must fail");
 
     assert!(matches!(err, RenderError::UnknownFontFamily { .. }));
+}
+
+#[test]
+fn reverse_text_inverts_the_dots_earlier_layers_drew() {
+    let text = RichTextLayer {
+        reverse: true,
+        ..base_rich_text("\"VOID\"")
+    };
+    let plain = doc_with_rich_text(
+        RichTextLayer {
+            reverse: false,
+            ..text.clone()
+        },
+        Orientation::Deg0,
+    );
+    let mut boxed = doc_with_rich_text(text, Orientation::Deg0);
+    // A filled box under the left half of the text frame only.
+    boxed.layers.insert(
+        0,
+        Layer::ShapeBox(ShapeBoxLayer {
+            layer_id: "plate".to_owned(),
+            x_um: 0,
+            y_um: 0,
+            width_um: 4_000,
+            height_um: 40_000,
+            stroke_um: 0,
+            corner_radius_um: 0,
+            filled: true,
+        }),
+    );
+
+    let render = |doc: &LabelDocument| {
+        let labels = prepare_label(
+            doc,
+            &EvalContext::new(),
+            ThermalHeadProfile::Dpi203,
+            &EmptyAssetResolver,
+        )
+        .expect("prepare label");
+        rasterize(&labels[0]).expect("rasterize")
+    };
+    let glyphs = render(&plain);
+    let reversed = render(&boxed);
+    let plate_right = 32_i64; // 4 mm at 8 dots/mm
+
+    let mut glyph_dots_on_plate = 0_u32;
+    for y in 0..i64::from(glyphs.height_dots()) {
+        for x in 0..i64::from(glyphs.width_dots()) {
+            let on_plate = x < plate_right;
+            // On the plate a glyph dot turns white; off the plate it turns black.
+            assert_eq!(
+                reversed.get_dot(x, y),
+                glyphs.get_dot(x, y) != on_plate,
+                "dot ({x}, {y})"
+            );
+            if on_plate && glyphs.get_dot(x, y) {
+                glyph_dots_on_plate += 1;
+            }
+        }
+    }
+    assert!(glyph_dots_on_plate > 0, "the text must overlap the plate");
 }

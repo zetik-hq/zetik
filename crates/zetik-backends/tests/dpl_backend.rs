@@ -149,6 +149,7 @@ fn dpl_hybrid_emits_native_boxes_lines_and_hex_image_blocks() {
                 emphasis: AllergenEmphasis::Bold,
             }),
             rotation: Orientation::Deg0,
+            reverse: false,
         }),
         Layer::MonochromeGraphic(MonochromeGraphicLayer {
             layer_id: "stencil".to_owned(),

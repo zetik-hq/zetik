@@ -122,6 +122,8 @@ export interface RichTextLayer {
   align?: "left" | "center" | "right" | "justify";
   inco_formatter?: IncoFormatter;
   rotation?: OrthogonalRotation;
+  /** Reverse print: the glyphs invert the dots that earlier layers drew below them. */
+  reverse?: boolean;
 }
 
 export interface Barcode1DLayer {

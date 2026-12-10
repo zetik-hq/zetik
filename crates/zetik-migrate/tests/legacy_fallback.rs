@@ -203,8 +203,10 @@ fn fallback_covers_only_its_element_and_leaves_the_others_native() {
 }
 
 #[test]
-fn reverse_field_over_text_falls_back_and_takes_the_text_with_it() {
-    let zpl = "^XA^PW200^LL100^FO10,5^A0N,30,30^FDHI^FS^FO0,0^FR^GB200,100,100^FS^XZ";
+fn reverse_field_over_overlapping_texts_falls_back_and_takes_the_texts_with_it() {
+    // Two texts that overlap: a reverse text layer could not invert both the same way.
+    let zpl = "^XA^PW200^LL100^FO10,5^A0N,30,30^FDHI^FS^FO12,7^A0N,30,30^FDHI^FS\
+               ^FO0,0^FR^GB200,100,100^FS^XZ";
     let (out, zetik) = assert_dot_exact(zpl);
 
     assert!(!out.report.incomplete);
@@ -215,13 +217,13 @@ fn reverse_field_over_text_falls_back_and_takes_the_text_with_it() {
         .iter()
         .map(|f| f.command.as_str())
         .collect();
-    assert_eq!(commands, ["^FD", "^GB"]);
+    assert_eq!(commands, ["^FD", "^FD", "^GB"]);
     assert_eq!(out.report.raster_fallbacks[0].kind, ElementKind::Text);
     assert_eq!(
-        out.report.raster_fallbacks[1].bounds,
+        out.report.raster_fallbacks[2].bounds,
         DotRect::new(0, 0, 200, 100)
     );
-    // The label is black except for the glyphs, which fit a 30-dot cell from (10, 5).
+    // The label is black except for the glyphs, which fit 30-dot cells from (10, 5).
     assert!(zetik.get_dot(0, 0) && zetik.get_dot(199, 99) && zetik.get_dot(5, 20));
     let white = 20_000 - zetik.black_dot_count();
     assert!(white > 50 && white < 30 * 40, "white dots: {white}");
@@ -229,8 +231,9 @@ fn reverse_field_over_text_falls_back_and_takes_the_text_with_it() {
 
 #[test]
 fn box_under_a_reverse_fallback_keeps_only_its_part_outside_the_fallback() {
+    // The text reaches past the right edge of the reverse box, which only inverts part of it.
     let zpl =
-        "^XA^PW100^LL40^FO0,0^GB20,40,20^FS^FO40,0^A0N,30,30^FDHI^FS^FO10,0^FR^GB60,40,40^FS^XZ";
+        "^XA^PW100^LL40^FO0,0^GB20,40,20^FS^FO55,0^A0N,30,30^FDHI^FS^FO10,0^FR^GB60,40,40^FS^XZ";
     let (out, zetik) = assert_dot_exact(zpl);
 
     let Layer::ShapeBox(shape) = &out.document.layers[0] else {
@@ -418,14 +421,14 @@ fn variable_field_without_a_native_equivalent_is_skipped_not_rasterized() {
 
 #[test]
 fn raster_fallback_never_freezes_variable_data() {
-    // The reverse box inverts the variable text: the box falls back, the text is skipped,
-    // and the fallback raster is the box without the sample glyphs.
-    let out = import("^XA^PW200^LL100^FO10,5^A0N,30,30^FN1^FDHI^FS^FO0,0^FR^GB200,100,100^FS^XZ");
+    // The reverse box inverts part of the variable text line: the box falls back, the
+    // text is skipped, and the fallback raster is the box without the sample glyphs.
+    let out = import("^XA^PW200^LL100^FO10,5^A0N,30,30^FN1^FDHI^FS^FO0,0^FR^GB100,100,100^FS^XZ");
 
     assert!(out.report.incomplete);
     assert_eq!(out.report.skipped_commands[0].name, "^FD");
     assert_eq!(out.report.raster_fallbacks.len(), 1);
     let asset = bitmap(&out, &out.report.raster_fallbacks[0].asset_ref);
-    assert_eq!(asset.black_dot_count(), 20_000);
+    assert_eq!(asset.black_dot_count(), 10_000);
     assert!(out.document.variables.is_empty());
 }
