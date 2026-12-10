@@ -1,11 +1,15 @@
 //! Decompiler: commands and print density in, IR document and import report out.
 //!
 //! Every resolved element becomes native IR layers when the IR can express it exactly.
-//! An element the IR cannot express (it is clipped by the label edge, it inverts text, its
-//! barcode module is below the normative minimum, ...) becomes one raster layer that
-//! covers only the element: a raster fallback, cut out of the reference raster and listed
-//! in the report. The IR has no inverting layer, so a reverse field is imported as the set
-//! of black rectangles it leaves on the label.
+//! An element the IR cannot express (it is clipped by the label edge, it inverts a
+//! barcode, its barcode module is below the normative minimum, ...) becomes one raster
+//! layer that covers only the element: a raster fallback, cut out of the reference raster
+//! and listed in the report.
+//!
+//! The only inverting IR layer is reverse text. A reverse box is imported as the set of
+//! black rectangles it leaves on the label. Reverse text over boxes is a reverse text
+//! layer. A reverse box over a text that touches nothing else is the box followed by the
+//! same text in reverse.
 //!
 //! Layers composite by darkening, so a raster fallback is exact as long as no native layer
 //! is black where the label is white. A reverse fallback therefore takes over the area it
@@ -21,9 +25,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use zetik_ir::{
-    Barcode1dLayer, Barcode1dSymbology, Canvas, DitherMode, DocumentId, IrVersion, LabelDocument,
-    Layer, LineLayer, MediaType, MonochromeGraphicLayer, Orientation, RichTextLayer, ShapeBoxLayer,
-    TextAlign, VariableSpec,
+    Barcode1dLayer, Barcode1dSymbology, Barcode2dLayer, Barcode2dSymbology, Canvas, DitherMode,
+    DocumentId, Gs1Element, IrVersion, LabelDocument, Layer, LineLayer, MediaType,
+    MonochromeGraphicLayer, Orientation, RichTextLayer, ShapeBoxLayer, TextAlign, VariableSpec,
 };
 use zetik_render::{Bitmap1Bit, DotRect, ResolvedAsset, ThermalHeadProfile};
 
@@ -279,6 +283,7 @@ pub(crate) fn decompile_observed(
         items: Vec::new(),
         skipped: resolved.skipped,
         counters: 0,
+        reversed_texts: Vec::new(),
     };
     for element in &resolved.elements {
         builder.add(element, command_name(stream, element));
@@ -429,7 +434,7 @@ impl Output {
                 });
                 self.report.native_elements.push(native);
             }
-            Body::Rects { .. } | Body::Text { .. } | Body::Barcode { .. } => {
+            Body::Rects { .. } | Body::Text { .. } | Body::Barcode { .. } | Body::Matrix { .. } => {
                 if let Some(variable) = &item.variable {
                     self.variables
                         .insert(variable.name.clone(), variable.spec());
@@ -450,6 +455,36 @@ impl Output {
 
 /// Prefix of the asset references the import creates.
 const ASSET_PREFIX: &str = "legacy/";
+/// Most dots the ink of a text may start left of its field origin and stay native.
+const MAX_LEFT_OVERHANG_DOTS: i64 = 1;
+
+/// Turns `rect`, relative to a text position, clockwise by `rotation` around `anchor`.
+fn turned(rect: DotRect, anchor: (i64, i64), rotation: Orientation) -> DotRect {
+    let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+    let (x, y, width, height) = match rotation {
+        Orientation::Deg0 => (rect.x, rect.y, rect.width, rect.height),
+        Orientation::Deg90 => (-bottom, rect.x, rect.height, rect.width),
+        Orientation::Deg180 => (-right, -bottom, rect.width, rect.height),
+        Orientation::Deg270 => (rect.y, -right, rect.height, rect.width),
+    };
+    DotRect::new(anchor.0 + x, anchor.1 + y, width, height)
+}
+
+/// Returns `rect` relative to `anchor` as it was before the turn [`turned`] applies.
+fn upright(rect: DotRect, anchor: (i64, i64), rotation: Orientation) -> DotRect {
+    let rect = DotRect::new(
+        rect.x - anchor.0,
+        rect.y - anchor.1,
+        rect.width,
+        rect.height,
+    );
+    let back = match rotation {
+        Orientation::Deg90 => Orientation::Deg270,
+        Orientation::Deg270 => Orientation::Deg90,
+        same => same,
+    };
+    turned(rect, (0, 0), back)
+}
 
 /// Adds `variable` to the report, or adds the layers to its existing entry.
 fn declare(
@@ -512,6 +547,7 @@ const fn kind_prefix(kind: ElementKind) -> &'static str {
         ElementKind::Box => "box",
         ElementKind::ReverseArea => "reverse",
         ElementKind::Barcode => "barcode",
+        ElementKind::Matrix => "matrix",
         ElementKind::Graphic => "graphic",
     }
 }
@@ -530,14 +566,29 @@ enum Body {
     /// Text laid out in the layer box `frame`.
     Text {
         frame: DotRect,
+        rotation: Orientation,
         height_dots: i64,
         text: String,
+        /// Whether the glyphs invert the dots that earlier items drew.
+        reverse: bool,
     },
     /// Barcode whose layer box `frame` includes both quiet zones.
     Barcode {
         frame: DotRect,
         module_dots: i64,
+        symbology: Barcode1dSymbology,
         data: String,
+        gs1: Vec<(String, String)>,
+        /// Whether the layer writes the human-readable line under the bars.
+        readable: bool,
+    },
+    /// Matrix barcode whose layer box `frame` includes the quiet zone on all four sides.
+    Matrix {
+        frame: DotRect,
+        module_dots: i64,
+        symbology: Barcode2dSymbology,
+        data: String,
+        gs1: Vec<(String, String)>,
     },
     /// Stream-embedded image that covers `rect`.
     Graphic { rect: DotRect, bitmap: Bitmap1Bit },
@@ -586,7 +637,9 @@ impl Item {
     fn cover(&self) -> Vec<DotRect> {
         match &self.body {
             Body::Rects { ink, .. } => ink.clone(),
-            Body::Text { frame, .. } | Body::Barcode { frame, .. } => vec![*frame],
+            Body::Text { frame, .. } | Body::Barcode { frame, .. } | Body::Matrix { frame, .. } => {
+                vec![*frame]
+            }
             Body::Graphic { rect, .. } => vec![*rect],
             Body::Fallback { region, .. } => vec![*region],
         }
@@ -599,16 +652,24 @@ struct Builder {
     skipped: Vec<SkippedCommand>,
     /// Number of counter variables named so far.
     counters: u32,
+    /// Texts a reverse box inverts, to list right after that box.
+    reversed_texts: Vec<Item>,
 }
 
 impl Builder {
     fn add(&mut self, element: &Element, command: String) {
         let region = clip(element.bounds(), self.label());
+        if matches!(element.shape, Shape::Graphic { opaque: true, .. }) {
+            self.give_way(region, "an image drawn over it replaces its dots");
+        }
         let (body, variable) = match (self.body(element), &element.binding) {
             (Ok(body), binding) => (body, binding.clone().map(|b| self.variable(element, b))),
             (Err(detail), None) if region.width > 0 && region.height > 0 => {
                 if element.reverse {
-                    self.give_way(region);
+                    self.give_way(
+                        region,
+                        "a reverse field drawn over it has no native equivalent",
+                    );
                 }
                 let reason = detail.to_owned();
                 (Body::Fallback { region, reason }, None)
@@ -629,6 +690,7 @@ impl Builder {
             variable,
             body,
         });
+        self.items.append(&mut self.reversed_texts);
     }
 
     fn label(&self) -> DotRect {
@@ -663,7 +725,7 @@ impl Builder {
         let sample = match &element.shape {
             Shape::Text { text, .. } => text.clone(),
             Shape::Barcode { data, .. } => data.clone(),
-            Shape::Rect { .. } | Shape::Graphic { .. } => String::new(),
+            Shape::Rect { .. } | Shape::Graphic { .. } | Shape::Matrix { .. } => String::new(),
         };
         Variable {
             name,
@@ -672,12 +734,12 @@ impl Builder {
         }
     }
 
-    /// Hands `region` over to a reverse raster fallback.
+    /// Hands `region` over to a reverse raster fallback or to an opaque image.
     ///
-    /// The fallback holds the final dots of the region, white ones included. Boxes lose
-    /// the region; any other element that reaches into it falls back too, so that no
-    /// native layer blackens a dot the reverse field turned white.
-    fn give_way(&mut self, region: DotRect) {
+    /// The newcomer holds the final dots of the region, white ones included. Boxes lose
+    /// the region; any other element that reaches into it falls back, with `detail` as the
+    /// reason, so that no native layer blackens a dot the newcomer turned white.
+    fn give_way(&mut self, region: DotRect, detail: &'static str) {
         let mut kept = Vec::with_capacity(self.items.len());
         for mut item in std::mem::take(&mut self.items) {
             if !item.cover().iter().any(|rect| intersects(*rect, region)) {
@@ -690,8 +752,10 @@ impl Builder {
                     *pristine = false;
                 }
                 Body::Fallback { .. } => {}
-                Body::Text { .. } | Body::Barcode { .. } | Body::Graphic { .. } => {
-                    let detail = "a reverse field drawn over it has no native equivalent";
+                Body::Text { .. }
+                | Body::Barcode { .. }
+                | Body::Matrix { .. }
+                | Body::Graphic { .. } => {
                     if item.variable.is_some() {
                         self.skip(&item.command, item.offset, item.line, detail);
                         continue;
@@ -707,6 +771,71 @@ impl Builder {
             kept.push(item);
         }
         self.items = kept;
+    }
+
+    /// Builds the native text body of `element`, whose shape is a text.
+    fn text_body(&self, element: &Element) -> Result<Body, &'static str> {
+        let Shape::Text {
+            rotation,
+            x: anchor_x,
+            y: anchor_y,
+            height_dots,
+            advance_dots,
+            text,
+            ..
+        } = &element.shape
+        else {
+            return Err("the element is not a text");
+        };
+        let label = self.label();
+        if text.starts_with(char::is_whitespace) {
+            return Err("text starting with a space has no exact native placement");
+        }
+        if *rotation != Orientation::Deg0 && element.binding.is_some() {
+            return Err("rotated variable text is not supported");
+        }
+        // The cell is built upright, as if the text position were the origin, then
+        // turned with the text.
+        let ink = upright(element.bounds(), (*anchor_x, *anchor_y), *rotation);
+
+        // A first glyph may hang left of the origin by its side bearing. The native
+        // layer clips that column, which the text tolerance of the comparator allows.
+        if ink.x < -MAX_LEFT_OVERHANG_DOTS || ink.y < 0 {
+            return Err("the text draws left of or above its field origin");
+        }
+        let font_um = dots_to_um(*height_dots, self.scale.profile)
+            .map_err(|_| "the font size is out of range")?;
+        let cell_height = text_ascender_dots(font_um, self.scale.profile)
+            + text_descender_dots(font_um, self.scale.profile);
+        // A variable takes the rest of the line: its value can be longer than the
+        // data the legacy stream carries for it.
+        let width = if element.binding.is_some() {
+            label.width - anchor_x
+        } else {
+            (*advance_dots).max(ink.x + ink.width).max(1)
+        };
+        let height = cell_height.max(ink.y + ink.height).max(1);
+        let frame = turned(
+            DotRect::new(0, 0, width, height),
+            (*anchor_x, *anchor_y),
+            *rotation,
+        );
+        if width < 1 || !contains(label, frame) {
+            return Err("the text cell extends past the label edge");
+        }
+        // Reverse text inverts what is below it. The reverse text layer does the same,
+        // as long as everything below is made of boxes, which are drawn before it.
+        let over_ink = element.reverse && self.touches_ink(frame);
+        if over_ink && !self.touches_only_boxes(frame) {
+            return Err("reverse text over a text, a barcode or an image has no native equivalent");
+        }
+        Ok(Body::Text {
+            frame,
+            rotation: *rotation,
+            height_dots: *height_dots,
+            text: text.clone(),
+            reverse: over_ink,
+        })
     }
 
     /// Builds the native body of `element`, or tells why the IR cannot express it.
@@ -728,50 +857,16 @@ impl Builder {
                 }
                 self.reverse_rects(*rect, *thickness, &own)
             }
-            Shape::Text {
-                x,
-                y,
-                height_dots,
-                advance_dots,
-                text,
+            Shape::Text { .. } => self.text_body(element),
+            Shape::Barcode {
+                module_dots,
+                symbology,
+                data,
+                gs1,
+                hri,
                 ..
             } => {
-                if text.starts_with(char::is_whitespace) {
-                    return Err("text starting with a space has no exact native placement");
-                }
-                let ink = element.bounds();
-                if ink.x < *x || ink.y < *y {
-                    return Err("the text draws left of or above its field origin");
-                }
-                let font_um = dots_to_um(*height_dots, self.scale.profile)
-                    .map_err(|_| "the font size is out of range")?;
-                let cell_height = text_ascender_dots(font_um, self.scale.profile)
-                    + text_descender_dots(font_um, self.scale.profile);
-                // A variable takes the rest of the line: its value can be longer than the
-                // data the legacy stream carries for it.
-                let width = if element.binding.is_some() {
-                    label.width - x
-                } else {
-                    (*advance_dots).max(ink.x + ink.width - x).max(1)
-                };
-                let height = cell_height.max(ink.y + ink.height - y).max(1);
-                let frame = DotRect::new(*x, *y, width, height);
-                if width < 1 || !contains(label, frame) {
-                    return Err("the text cell extends past the label edge");
-                }
-                if element.reverse && self.touches_ink(frame) {
-                    return Err("reverse text over other elements has no native equivalent");
-                }
-                Ok(Body::Text {
-                    frame,
-                    height_dots: *height_dots,
-                    text: text.clone(),
-                })
-            }
-            Shape::Barcode {
-                module_dots, data, ..
-            } => {
-                let symbology = Barcode1dSymbology::Code128Raw;
+                let symbology = *symbology;
                 let module_nm =
                     i128::from(*module_dots) * i128::from(self.scale.profile.dot_pitch_nm());
                 if module_nm < i128::from(symbology.min_target_module_um()) * 1_000 {
@@ -790,23 +885,69 @@ impl Builder {
                 Ok(Body::Barcode {
                     frame,
                     module_dots: *module_dots,
+                    symbology,
                     data: data.clone(),
+                    gs1: gs1.clone(),
+                    readable: hri.is_some(),
                 })
             }
-            Shape::Graphic { bitmap, .. } => {
-                let rect = element.bounds();
-                if !contains(label, rect) {
-                    return Err("the graphic extends past the label edge");
-                }
-                if element.reverse && self.touches_ink(rect) {
-                    return Err("a reverse graphic over other elements has no native equivalent");
-                }
-                Ok(Body::Graphic {
-                    rect,
-                    bitmap: bitmap.clone(),
-                })
-            }
+            Shape::Matrix {
+                module_dots,
+                symbology,
+                data,
+                gs1,
+                ..
+            } => self.matrix_body(element, *module_dots, *symbology, (data, gs1)),
+            Shape::Graphic { bitmap, .. } => self.graphic_body(element, bitmap),
         }
+    }
+
+    fn matrix_body(
+        &self,
+        element: &Element,
+        module_dots: i64,
+        symbology: Barcode2dSymbology,
+        (data, gs1): (&str, &[(String, String)]),
+    ) -> Result<Body, &'static str> {
+        let module_nm = i128::from(module_dots) * i128::from(self.scale.profile.dot_pitch_nm());
+        if module_nm < i128::from(symbology.min_target_module_um()) * 1_000 {
+            return Err("the barcode module is below the normative minimum width");
+        }
+        let symbol = element.bounds();
+        let quiet = i64::from(symbology.min_quiet_zone_modules()) * module_dots;
+        let frame = DotRect::new(
+            symbol.x - quiet,
+            symbol.y - quiet,
+            symbol.width + 2 * quiet,
+            symbol.height + 2 * quiet,
+        );
+        if !contains(self.label(), frame) {
+            return Err("the barcode quiet zones do not fit on the label");
+        }
+        if element.reverse && self.touches_ink(frame) {
+            return Err("a reverse barcode over other elements has no native equivalent");
+        }
+        Ok(Body::Matrix {
+            frame,
+            module_dots,
+            symbology,
+            data: data.to_owned(),
+            gs1: gs1.to_vec(),
+        })
+    }
+
+    fn graphic_body(&self, element: &Element, bitmap: &Bitmap1Bit) -> Result<Body, &'static str> {
+        let rect = element.bounds();
+        if !contains(self.label(), rect) {
+            return Err("the graphic extends past the label edge");
+        }
+        if element.reverse && self.touches_ink(rect) {
+            return Err("a reverse graphic over other elements has no native equivalent");
+        }
+        Ok(Body::Graphic {
+            rect,
+            bitmap: bitmap.clone(),
+        })
     }
 
     /// Applies a reverse box: earlier boxes lose the overlap, the box keeps the rest.
@@ -816,15 +957,31 @@ impl Builder {
         thickness: i64,
         own: &[DotRect],
     ) -> Result<Body, &'static str> {
-        let inverts_glyphs = self.items.iter().any(|item| match &item.body {
-            Body::Rects { .. } => false,
-            _ => item
-                .cover()
-                .iter()
-                .any(|frame| own.iter().any(|strip| intersects(*strip, *frame))),
-        });
-        if inverts_glyphs {
-            return Err("a reverse box over text, a barcode or an image has no native equivalent");
+        let inverted: Vec<usize> = (0..self.items.len())
+            .filter(|&index| match &self.items[index].body {
+                Body::Rects { .. } => false,
+                _ => self.items[index]
+                    .cover()
+                    .iter()
+                    .any(|frame| own.iter().any(|strip| intersects(*strip, *frame))),
+            })
+            .collect();
+        if !inverted
+            .iter()
+            .all(|&index| self.is_lone_text_inside(index, own))
+        {
+            return Err(
+                "a reverse box over a barcode, an image or text that touches another element \
+                 has no native equivalent",
+            );
+        }
+        // The box blackens its area, then each text inverts its glyphs back to white.
+        for &index in inverted.iter().rev() {
+            let mut item = self.items.remove(index);
+            if let Body::Text { reverse, .. } = &mut item.body {
+                *reverse = true;
+            }
+            self.reversed_texts.insert(0, item);
         }
         let mut remaining = own.to_vec();
         for item in &mut self.items {
@@ -844,6 +1001,31 @@ impl Builder {
             thickness,
             ink: remaining,
             pristine,
+        })
+    }
+
+    /// Tells whether item `index` is a plain text inside one strip of `own` and clear of
+    /// every other item.
+    fn is_lone_text_inside(&self, index: usize, own: &[DotRect]) -> bool {
+        let Body::Text {
+            frame,
+            reverse: false,
+            ..
+        } = &self.items[index].body
+        else {
+            return false;
+        };
+        own.iter().any(|strip| contains(*strip, *frame))
+            && !self.items.iter().enumerate().any(|(other, item)| {
+                other != index && item.cover().iter().any(|rect| intersects(*rect, *frame))
+            })
+    }
+
+    /// Tells whether every item that reaches into `frame` is made of boxes.
+    fn touches_only_boxes(&self, frame: DotRect) -> bool {
+        self.items.iter().all(|item| {
+            matches!(item.body, Body::Rects { .. })
+                || !item.cover().iter().any(|rect| intersects(*rect, frame))
         })
     }
 
@@ -867,6 +1049,7 @@ fn command_name(stream: &LegacyStream, element: &Element) -> String {
     let name = match (&element.shape, &element.binding) {
         (Shape::Rect { .. }, _) => "^GB",
         (Shape::Barcode { .. }, _) => "^BC",
+        (Shape::Matrix { .. }, _) => "^BX",
         (Shape::Graphic { command, .. }, _) => command,
         (Shape::Text { .. }, Some(Binding::Counter(counter))) if counter.mask.is_none() => "^SN",
         (Shape::Text { text, .. }, Some(Binding::FieldNumber(_))) if text.is_empty() => "^FN",
@@ -982,18 +1165,21 @@ impl Scale {
         };
         match &item.body {
             Body::Graphic { rect, .. } | Body::Fallback { region: rect, .. } => {
-                let (x_um, y_um, width_um, height_um) = self.rect_um(*rect)?;
-                Ok(vec![Layer::MonochromeGraphic(MonochromeGraphicLayer {
-                    layer_id: base_id.to_owned(),
-                    x_um,
-                    y_um,
-                    width_um,
-                    height_um,
-                    asset_ref: format!("{ASSET_PREFIX}{base_id}"),
-                    dither_mode: DitherMode::Threshold,
-                    rotation: Orientation::Deg0,
-                })])
+                Ok(vec![self.graphic_layer(base_id, *rect)?])
             }
+            Body::Matrix {
+                frame,
+                module_dots,
+                symbology,
+                data,
+                gs1,
+            } => Ok(vec![self.matrix_layer(
+                base_id,
+                *frame,
+                *module_dots,
+                *symbology,
+                (data, gs1),
+            )?]),
             Body::Rects {
                 rect,
                 thickness,
@@ -1013,8 +1199,10 @@ impl Scale {
             }
             Body::Text {
                 frame,
+                rotation,
                 height_dots,
                 text,
+                reverse,
             } => {
                 let (x_um, y_um, width_um, height_um) = self.rect_um(*frame)?;
                 Ok(vec![Layer::RichText(RichTextLayer {
@@ -1029,15 +1217,29 @@ impl Scale {
                     text_expr: expr(text),
                     align: TextAlign::Left,
                     inco_formatter: None,
-                    rotation: Orientation::Deg0,
+                    rotation: *rotation,
+                    reverse: *reverse,
                 })])
             }
             Body::Barcode {
                 frame,
                 module_dots,
+                symbology,
                 data,
+                gs1,
+                readable,
             } => {
-                let symbology = Barcode1dSymbology::Code128Raw;
+                let symbology = *symbology;
+                // A GS1-128 layer takes its data from the elements, the others from one
+                // expression.
+                let gs1_elements: Vec<Gs1Element> = gs1
+                    .iter()
+                    .map(|(ai, value)| Gs1Element {
+                        ai: ai.clone(),
+                        expr: string_literal(value),
+                    })
+                    .collect();
+                let data_expr = gs1_elements.is_empty().then(|| expr(data));
                 let (x_um, y_um, width_um, height_um) = self.rect_um(*frame)?;
                 Ok(vec![Layer::Barcode1d(Barcode1dLayer {
                     layer_id: base_id.to_owned(),
@@ -1048,13 +1250,62 @@ impl Scale {
                     symbology,
                     target_module_um: self.um(*module_dots)?,
                     quiet_zone_modules: symbology.min_quiet_zone_modules(),
-                    show_human_readable: false,
-                    data_expr: Some(expr(data)),
-                    gs1_elements: Vec::new(),
+                    show_human_readable: *readable,
+                    data_expr,
+                    gs1_elements,
                     rotation: Orientation::Deg0,
                 })])
             }
         }
+    }
+
+    /// Builds the graphic layer that shows the asset of `layer_id` over `rect`.
+    fn graphic_layer(&self, layer_id: &str, rect: DotRect) -> Result<Layer, MigrateError> {
+        let (x_um, y_um, width_um, height_um) = self.rect_um(rect)?;
+        Ok(Layer::MonochromeGraphic(MonochromeGraphicLayer {
+            layer_id: layer_id.to_owned(),
+            x_um,
+            y_um,
+            width_um,
+            height_um,
+            asset_ref: format!("{ASSET_PREFIX}{layer_id}"),
+            dither_mode: DitherMode::Threshold,
+            rotation: Orientation::Deg0,
+        }))
+    }
+
+    /// Builds the layer of a matrix barcode that fills `frame` with its quiet zone.
+    ///
+    /// A symbol with GS1 elements takes its data from them, the others from `data`.
+    fn matrix_layer(
+        &self,
+        layer_id: &str,
+        frame: DotRect,
+        module_dots: i64,
+        symbology: Barcode2dSymbology,
+        (data, gs1): (&str, &[(String, String)]),
+    ) -> Result<Layer, MigrateError> {
+        let (x_um, y_um, width_um, height_um) = self.rect_um(frame)?;
+        Ok(Layer::Barcode2d(Barcode2dLayer {
+            layer_id: layer_id.to_owned(),
+            x_um,
+            y_um,
+            width_um,
+            height_um,
+            symbology,
+            target_module_um: self.um(module_dots)?,
+            quiet_zone_modules: symbology.min_quiet_zone_modules(),
+            digital_link_domain: None,
+            data_expr: gs1.is_empty().then(|| string_literal(data)),
+            gs1_elements: gs1
+                .iter()
+                .map(|(ai, value)| Gs1Element {
+                    ai: ai.clone(),
+                    expr: string_literal(value),
+                })
+                .collect(),
+            rotation: Orientation::Deg0,
+        }))
     }
 
     /// Builds the layer of an untouched `^GB` shape: a line, a filled box or an outline.

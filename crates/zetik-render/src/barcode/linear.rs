@@ -480,15 +480,20 @@ fn encode_code128_items(items: &[C128Input], prepend_fnc1: bool) -> Vec<u8> {
         subset = tr.next_subset;
     }
 
-    // Compute ISO/IEC 15417 Mod-103 checksum: start + sum(i * val[i] for i >= 1).
-    let mut checksum: usize = usize::from(codewords[0]);
+    codewords.push(code128_check_character(&codewords));
+
+    codewords
+}
+
+/// Computes the ISO/IEC 15417 modulo 103 check character of `codewords`.
+///
+/// `codewords` starts with the start character: start + sum(i * val[i] for i >= 1).
+fn code128_check_character(codewords: &[u8]) -> u8 {
+    let mut checksum = codewords.first().map_or(0, |&start| usize::from(start));
     for (idx, &val) in codewords.iter().enumerate().skip(1) {
         checksum = (checksum + idx * usize::from(val)) % 103;
     }
-    let check_byte = u8::try_from(checksum).unwrap_or(0);
-    codewords.push(check_byte);
-
-    codewords
+    u8::try_from(checksum).unwrap_or(0)
 }
 
 fn code128_codewords_to_modules(codewords: &[u8]) -> Vec<bool> {
@@ -511,6 +516,45 @@ fn code128_codewords_to_modules(codewords: &[u8]) -> Vec<bool> {
         is_bar = !is_bar;
     }
     modules
+}
+
+/// Encodes a Code 128 barcode held in Subset B, one symbol per data byte.
+///
+/// Legacy label streams often keep the printer in Subset B. Their symbols are wider than
+/// the ones [`encode_code128_raw`] draws wherever the data holds a run of digits.
+///
+/// # Errors
+/// Returns [`RenderError::BarcodeEncoding`] if `data` is empty or holds a byte outside
+/// printable ASCII (`0x20..=0x7E`).
+pub fn encode_code128_b(layer_id: &str, data: &str) -> Result<LinearBarcodeSymbol, RenderError> {
+    if data.is_empty() {
+        return Err(RenderError::BarcodeEncoding {
+            layer_id: layer_id.to_owned(),
+            symbology: "code128_b",
+            reason: "Code 128 payload must not be empty".to_owned(),
+        });
+    }
+    let mut codewords = Vec::with_capacity(data.len() + 2);
+    codewords.push(CODE128_START_B);
+    for byte in data.bytes() {
+        let Some(code) = encode_in_subset_b(byte).filter(|_| byte != 0x7F) else {
+            return Err(RenderError::BarcodeEncoding {
+                layer_id: layer_id.to_owned(),
+                symbology: "code128_b",
+                reason: "Code 128 Subset B payload must contain only printable ASCII characters"
+                    .to_owned(),
+            });
+        };
+        codewords.push(code);
+    }
+    codewords.push(code128_check_character(&codewords));
+    let modules = code128_codewords_to_modules(&codewords);
+
+    Ok(LinearBarcodeSymbol {
+        modules,
+        payload: data.to_owned(),
+        hri: data.to_owned(),
+    })
 }
 
 /// Encodes a raw Code 128 barcode using optimal dynamic Subset A/B/C compaction.

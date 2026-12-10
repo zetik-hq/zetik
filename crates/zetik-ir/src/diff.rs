@@ -1013,6 +1013,15 @@ fn diff_rich_text_layer(
         &new.rotation,
         |v| v.degrees().to_string(),
     );
+    diff_field_eq(
+        entries,
+        s,
+        base_path,
+        "reverse",
+        &old.reverse,
+        &new.reverse,
+        ToString::to_string,
+    );
 }
 
 fn diff_gs1_elements(

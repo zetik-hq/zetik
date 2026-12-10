@@ -236,10 +236,14 @@ fn drawn_element(native: &NativeElement, page: &QuantizedLabel) -> DrawnElement 
                     data: symbol.payload.clone(),
                     module_dots: symbol.module_dots,
                 });
-                symbol.symbol_bounds
+                // The human-readable band has the width of the bars and sits under them.
+                symbol.hri_bounds.map_or(symbol.symbol_bounds, |band| {
+                    let bars = symbol.symbol_bounds;
+                    DotRect::new(bars.x, bars.y, bars.width, band.y + band.height - bars.y)
+                })
             }
             QuantizedLayer::DynamicTable(table) => table.bounds,
-            QuantizedLayer::Barcode2d(symbol) => symbol.bounds,
+            QuantizedLayer::Barcode2d(symbol) => symbol.symbol_bounds,
             QuantizedLayer::MonochromeGraphic(graphic) => graphic.bounds,
             // A layer kind this crate does not know yet may draw anywhere on the label.
             _ => DotRect::new(

@@ -31,6 +31,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod bmp;
 mod certificate;
 mod comparator;
 mod decompiler;

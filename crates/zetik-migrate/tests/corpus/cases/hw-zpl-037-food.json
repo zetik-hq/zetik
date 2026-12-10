@@ -1,0 +1,10 @@
+{
+  "language": "zpl",
+  "dpi": 203,
+  "torture": false,
+  "locked": true,
+  "provenance": {
+    "origin": "hand-written",
+    "note": "Food label: name, wrapped ingredients, dates and lot. All data invented."
+  }
+}

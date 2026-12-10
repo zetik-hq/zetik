@@ -93,9 +93,8 @@ and the reason names the command and its line.
 ## When the run fails
 
 - A locked case fails.
-- Fewer than 23 of the 25 torture cases pass, once the threshold is enforced. It is not
-  enforced yet: `TORTURE_THRESHOLD_ENFORCED` in the harness is `false` until the support
-  matrix reaches 23 of 25, and the summary reports the shortfall without failing the run.
+- Fewer than 23 of the 25 torture cases pass. `TORTURE_THRESHOLD_ENFORCED` in the harness
+  switches this rule; it has been `true` since the support matrix reached 23 of 25.
 - The corpus cannot be loaded: missing or invalid record, missing stream.
 
 A failing case that is not locked does not fail the run. It is listed in the summary with
@@ -105,7 +104,7 @@ its reason, and the per-layer rate shows how close it is.
 
 1. Put the stream in `cases/` under a new name. Use the prefix `hw-` for a hand-written
    case and `torture-` for a torture case, then the language, a number and a short slug:
-   `hw-zpl-014-pallet`, `torture-tspl-002-hw-carton`.
+   `hw-zpl-046-dock-door`, `torture-tspl-002-hw-carton`.
 2. Write `<name>.json` next to it with `"locked": false`.
 3. Run the corpus. If the case uses a command outside the support matrix, add the command
    to the engine first: the command scope is driven by the corpus.
@@ -156,41 +155,78 @@ invented data, and their provenance is `hand-written`. 45 are ZPL II and 30 are 
 | Group | Content | ZPL | TSPL |
 | --- | --- | --- | --- |
 | Shapes | Frames, rules, filled blocks, thick and thin strokes | 6 | 4 |
-| Text | Font sizes, default font, long lines, text near the label edge | 9 | 6 |
-| Barcodes | Code 128 at several module widths and heights, with digits, letters and mixed data | 9 | 6 |
+| Text | Font sizes, default font, long lines, text near the label edge, field blocks, hexadecimal escapes, TSPL bitmap fonts | 9 | 6 |
+| Barcodes | Code 128 at several module widths and heights, with digits, letters and mixed data; GS1 Data Matrix, EAN-13, QR Code | 9 | 6 |
 | Reverse areas | Reverse boxes over filled areas and over text | 4 | 2 |
 | Layout | Label home or reference point, label sizes, 300 and 600 dpi | 5 | 4 |
-| Complete labels | Shipping, shelf, bin, pallet, food and pharmacy labels that mix every group | 8 | 6 |
+| Complete labels | Shipping, shelf, bin, pallet, food, pharmacy, returns, asset and work order labels that mix every group | 8 | 6 |
 | Embedded images | Logos carried by the stream (`^GF`, `~DG`, `BITMAP`, `PUTBMP`), kept as raster layers | 4 | 2 |
 | Total | | 45 | 30 |
 
-First batch, committed with the runner: 12 ZPL cases (`hw-zpl-001` to `hw-zpl-012`) and
-6 TSPL cases (`hw-tspl-001` to `hw-tspl-006`), all locked.
+All 75 cases are committed and locked.
 
 | Group | Cases |
 | --- | --- |
-| Shapes | `hw-zpl-001-frame`, `hw-zpl-002-rules`, `hw-zpl-003-filled-blocks`, `hw-tspl-001-frame-and-rules`, `hw-tspl-002-filled-blocks` |
-| Text | `hw-zpl-004-text-sizes`, `hw-zpl-005-default-font`, `hw-tspl-003-text-sizes` |
-| Barcodes | `hw-zpl-006-code128`, `hw-zpl-007-code128-modules`, `hw-tspl-004-code128` |
-| Reverse areas | `hw-zpl-008-reverse-banner`, `hw-tspl-005-reverse-banner` |
-| Layout | `hw-zpl-009-label-home`, `hw-zpl-011-shelf-tag-300dpi` |
-| Complete labels | `hw-zpl-010-shipping`, `hw-zpl-012-warehouse-bin`, `hw-tspl-006-carton` |
+| Shapes | `hw-zpl-001-frame`, `hw-zpl-002-rules`, `hw-zpl-003-filled-blocks`, `hw-zpl-014-stroke-widths`, `hw-zpl-015-nested-frames`, `hw-zpl-016-grid`, `hw-tspl-001-frame-and-rules`, `hw-tspl-002-filled-blocks`, `hw-tspl-007-stroke-widths`, `hw-tspl-008-grid` |
+| Text | `hw-zpl-004-text-sizes`, `hw-zpl-005-default-font`, `hw-zpl-017-long-line`, `hw-zpl-018-text-near-edge`, `hw-zpl-019-baseline-fields`, `hw-zpl-020-field-block`, `hw-zpl-021-hex-escapes`, `hw-zpl-022-headline-sizes`, `hw-zpl-023-small-print`, `hw-tspl-003-text-sizes`, `hw-tspl-009-long-line`, `hw-tspl-010-text-near-edge`, `hw-tspl-011-bitmap-fonts`, `hw-tspl-012-scaled-bitmap-font`, `hw-tspl-013-small-print` |
+| Barcodes | `hw-zpl-006-code128`, `hw-zpl-007-code128-modules`, `hw-zpl-013-code128-digits`, `hw-zpl-024-code128-heights`, `hw-zpl-025-code128-letters`, `hw-zpl-026-code128-mixed`, `hw-zpl-027-code128-baseline`, `hw-zpl-028-gs1-datamatrix`, `hw-zpl-029-code128-wide-module`, `hw-tspl-004-code128`, `hw-tspl-014-code128-modules`, `hw-tspl-015-code128-heights`, `hw-tspl-016-code128-readable`, `hw-tspl-017-ean13`, `hw-tspl-018-qr-and-datamatrix` |
+| Reverse areas | `hw-zpl-008-reverse-banner`, `hw-zpl-030-reverse-text`, `hw-zpl-031-label-reverse`, `hw-zpl-032-reverse-checker`, `hw-tspl-005-reverse-banner`, `hw-tspl-019-reverse-text` |
+| Layout | `hw-zpl-009-label-home`, `hw-zpl-011-shelf-tag-300dpi`, `hw-zpl-033-small-label`, `hw-zpl-034-tag-600dpi`, `hw-zpl-035-label-home-300dpi`, `hw-tspl-020-reference-point`, `hw-tspl-021-small-label`, `hw-tspl-022-bay-300dpi`, `hw-tspl-023-tag-600dpi` |
+| Complete labels | `hw-zpl-010-shipping`, `hw-zpl-012-warehouse-bin`, `hw-zpl-036-pallet`, `hw-zpl-037-food`, `hw-zpl-038-pharmacy`, `hw-zpl-039-returns`, `hw-zpl-040-asset-tag`, `hw-zpl-041-work-order`, `hw-tspl-006-carton`, `hw-tspl-024-shipping`, `hw-tspl-025-shelf-tag`, `hw-tspl-026-pallet`, `hw-tspl-027-food`, `hw-tspl-028-pharmacy` |
+| Embedded images | `hw-zpl-042-graphic-field`, `hw-zpl-043-two-graphic-fields`, `hw-zpl-044-stored-graphic`, `hw-zpl-045-logo-header`, `hw-tspl-029-bitmap`, `hw-tspl-030-stored-bmp` |
 
-One more case is committed unlocked because it does not pass yet:
-`hw-zpl-013-code128-digits` (Barcodes). The engine skips a Code 128 in mode N whose data
-holds a run of digits, because the Zetik encoder would compact the run with subset C. Lock
-the case when the engine imports it.
+The cases stay inside the support matrix. Three limits of the matrix shape them:
 
-Plan for the remaining 56 cases:
+- A ZPL `^BX` symbol carries GS1 data that starts with FNC1, with an explicit escape
+  character. The GTINs are invented, in a restricted-circulation range.
+- A ZPL `^BC` symbol has no interpretation line. TSPL covers the human-readable line.
+- A ZPL `^A0` font has equal height and width.
 
-1. The other 32 ZPL cases, group by group in the order of the table. A group that needs a
-   command outside the support matrix (other barcode symbologies, `^GF`, `~DG`) waits for
-   that command to enter the matrix.
-2. The other 24 TSPL cases in the same order, starting with the groups the TSPL support
-   matrix already covers.
-3. The embedded-image group last, in both languages, because it depends on raster
-   fallback for images.
-
-Each case is added locked, by the steps of "Add a case". The 25 torture cases are tracked
+A new hand-written case takes the next free number of its language. Each case is added locked, by the steps of "Add a case". The 25 torture cases are tracked
 separately in [TORTURE.md](TORTURE.md): 8 are printer driver output, captured on Linux
 through CUPS, and 17 are written by hand.
+
+## Tolerance calibration
+
+The comparator starts from the tolerances of the equivalence specification: 1 dot for
+shapes, reverse areas and graphics, 2 dots for each edge of a text bounding box. Barcodes
+have no tolerance: symbology, data, module width and position must be identical.
+
+The calibration run judges the whole corpus with other pairs around these values:
+
+```sh
+cargo test -p zetik-migrate --test golden_corpus -- --ignored --nocapture tolerance_calibration
+```
+
+Result on the 100 cases (509 judged layers), support matrix 1.16.0:
+
+| Shapes | Text | Passing cases | Passing layers |
+| --- | --- | --- | --- |
+| 0 | 0 | 41 / 100 | 269 / 509 |
+| 1 | 0 | 41 / 100 | 269 / 509 |
+| 0 | 2 | 98 / 100 | 509 / 509 |
+| 1 | 1 | 98 / 100 | 509 / 509 |
+| 1 | 2 | 98 / 100 | 509 / 509 |
+| 2 | 2 | 98 / 100 | 509 / 509 |
+| 2 | 3 | 98 / 100 | 509 / 509 |
+| 3 | 4 | 98 / 100 | 509 / 509 |
+
+What the figures say:
+
+- Shapes already match dot for dot. The 1 dot tolerance is unused margin on this corpus.
+- Text needs 1 dot. With 0, 240 text layers fail: the legacy interpreter and the Zetik
+  renderer round a text box to different dots. With 1, all of them pass, so the 2 dot
+  tolerance keeps one dot of margin.
+- No tolerance changes the two cases that fail. `torture-zpl-015-hw-jewelry-600dpi` and
+  `torture-tspl-005-hw-cable-600dpi` carry a Code 128 at 600 dpi with a module under the
+  0.190 mm floor of the IR. Their barcode becomes a raster fallback, which a torture case
+  refuses at any tolerance.
+- A looser pair than (1, 2) lets nothing more through, so there is no reason to raise it.
+
+The tolerances stay at 1 and 2. The run compares the legacy interpreter of the engine
+with the Zetik renderer. It does not measure a printed label: the distance between the
+interpreter and a real printer is checked on hardware, outside this corpus.
+
+Run the calibration again when the text shaping, a renderer rounding rule or the
+tolerances change, and update the table. Changing a tolerance invalidates every
+certificate issued with the previous value.

@@ -212,7 +212,7 @@ fn cli_import_rejects_an_unknown_print_density() {
 
 const TSPL_BAR: &str = "SIZE 50 mm,30 mm\r\nCLS\r\nBAR 5,4,10,6\r\nPRINT 1\r\n";
 const TSPL_BAR_AND_UNKNOWN: &str =
-    "SIZE 50 mm,30 mm\r\nCLS\r\nBAR 5,4,10,6\r\nQRCODE 10,10,M,4,A,0,\"demo\"\r\nPRINT 1\r\n";
+    "SIZE 50 mm,30 mm\r\nCLS\r\nBAR 5,4,10,6\r\nPDF417 10,10,200,60,0,\"demo\"\r\nPRINT 1\r\n";
 
 #[test]
 fn tspl_file_is_imported_into_an_ir_document_and_a_report() {
@@ -230,7 +230,7 @@ fn tspl_file_is_imported_into_an_ir_document_and_a_report() {
     assert_eq!(ir["canvas"]["height_um"], 30_000);
     assert_eq!(ir["layers"].as_array().map(Vec::len), Some(1));
     let report = read_json(&outcome.report_path);
-    assert_eq!(report["skipped_commands"][0]["name"], "QRCODE");
+    assert_eq!(report["skipped_commands"][0]["name"], "PDF417");
     assert_eq!(report["skipped_commands"][0]["reason"], "unknown_command");
     assert_eq!(report["skipped_commands"][0]["line"], 4);
 }
@@ -254,7 +254,7 @@ fn prn_file_is_read_as_the_language_its_content_shows() {
     );
     assert_eq!(
         read_json(&from_tspl.report_path)["skipped_commands"][0]["name"],
-        "QRCODE"
+        "PDF417"
     );
 }
 
@@ -322,10 +322,10 @@ fn strict_tspl_import_fails_on_an_unknown_command_and_writes_nothing() {
     fs::write(&input, TSPL_BAR_AND_UNKNOWN).expect("write input");
 
     let err = import_legacy_file(&LegacyImportRequest::new(&input).with_strict(true))
-        .expect_err("strict mode refuses QRCODE");
+        .expect_err("strict mode refuses PDF417");
 
     assert!(matches!(err, EdgeError::BadRequest(_)), "{err}");
-    assert!(err.to_string().contains("unknown command QRCODE"), "{err}");
+    assert!(err.to_string().contains("unknown command PDF417"), "{err}");
     assert!(!dir.path().join("carton.ir.json").exists());
     assert!(!dir.path().join("carton.report.json").exists());
 }

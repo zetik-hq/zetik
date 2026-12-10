@@ -15,8 +15,8 @@ use std::path::Path;
 use serde::Deserialize;
 use zetik_ir::DocumentId;
 use zetik_migrate::{
-    ElementKind, Equivalence, ImportOptions, LegacyLanguage, LegacyStream, detect_language, import,
-    parse_legacy,
+    ElementKind, Equivalence, ImportOptions, LegacyLanguage, LegacyStream, Tolerances,
+    detect_language, import, parse_legacy,
 };
 use zetik_render::ThermalHeadProfile;
 
@@ -28,10 +28,10 @@ pub const TORTURE_CASES: usize = 25;
 pub const TORTURE_THRESHOLD: usize = 23;
 /// Whether a shortfall under [`TORTURE_THRESHOLD`] fails the run.
 ///
-/// `false` until the support matrix reaches the threshold (issue #100): the 25 torture
-/// cases are committed first, and the run reports the shortfall without failing. Set it
-/// to `true` in the change that reaches 23 of 25, so a later regression fails the run.
-pub const TORTURE_THRESHOLD_ENFORCED: bool = false;
+/// `true` since the support matrix reached 23 of 25 (issue #100), so a regression under
+/// the threshold fails the run. With `false` the run reports the shortfall in its
+/// summary without failing.
+pub const TORTURE_THRESHOLD_ENFORCED: bool = true;
 
 /// Torture cases under the threshold: how many pass, out of how many.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,10 +255,18 @@ pub fn load_cases(dir: &Path) -> Result<Vec<Case>, String> {
     Ok(cases)
 }
 
-/// Judges every case and collects the outcomes.
+/// Judges every case with the tolerances of the specification and collects the outcomes.
 pub fn run(cases: &[Case]) -> CorpusReport {
+    run_with(cases, Tolerances::default())
+}
+
+/// Judges every case with `tolerances` and collects the outcomes.
+///
+/// The corpus run uses [`run`]. This entry point serves the tolerance calibration, which
+/// measures what other tolerances would let through.
+pub fn run_with(cases: &[Case], tolerances: Tolerances) -> CorpusReport {
     CorpusReport {
-        outcomes: cases.iter().map(judge).collect(),
+        outcomes: cases.iter().map(|case| judge(case, tolerances)).collect(),
     }
 }
 
@@ -268,7 +276,7 @@ pub fn run(cases: &[Case]) -> CorpusReport {
 /// a command outside the support matrix, and a skipped command leaves the verdict incomplete.
 /// A torture case also fails when the report lists a raster fallback for an element that
 /// was not already an image in the stream, whatever the verdict.
-fn judge(case: &Case) -> CaseOutcome {
+fn judge(case: &Case, tolerances: Tolerances) -> CaseOutcome {
     let mut outcome = CaseOutcome {
         name: case.name.clone(),
         torture: case.record.torture,
@@ -290,6 +298,7 @@ fn judge(case: &Case) -> CaseOutcome {
     };
     let options = ImportOptions::new(DOCUMENT_ID)
         .with_profile(profile)
+        .with_tolerances(tolerances)
         .with_strict(true);
     let report = match import(&stream, &options) {
         Ok(import) => import.report,

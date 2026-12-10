@@ -85,7 +85,7 @@
       "height_um": 26000,
       "symbology": "ean13",
       "target_module_um": 340,
-      "quiet_zone_modules": 11,
+      "quiet_zone_modules": 12,
       "show_human_readable": true,
       "rotation": 0,
       "data_expr": "ean13_code"

@@ -2,7 +2,7 @@
   "language": "tspl",
   "dpi": 203,
   "torture": true,
-  "locked": false,
+  "locked": true,
   "provenance": {
     "origin": "hand-written",
     "note": "Stands in for TSC driver output: no license text was found for the TSC Linux driver, so the driver was not used. Written from the TSPL manual. Small label, a price in a large scalable font and an EAN-13 whose check digit the printer computes. All data invented."

@@ -14,9 +14,13 @@ pub(crate) use layout::{
     quantize_barcode_1d, quantize_barcode_2d, rasterize_barcode_1d, rasterize_barcode_2d,
 };
 #[doc(inline)]
-pub use linear::{encode_code128_raw, encode_ean13, encode_gs1_128, encode_itf14};
+pub use linear::{
+    encode_code128_b, encode_code128_raw, encode_ean13, encode_gs1_128, encode_itf14,
+};
 #[doc(inline)]
-pub use matrix::{encode_gs1_datamatrix, encode_gs1_digital_link_qr, encode_qr_raw};
+pub use matrix::{
+    encode_datamatrix_raw, encode_gs1_datamatrix, encode_gs1_digital_link_qr, encode_qr_raw,
+};
 
 /// Encoded 1D linear barcode module pattern excluding Quiet Zones.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

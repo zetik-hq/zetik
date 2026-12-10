@@ -6,11 +6,12 @@
 #![expect(clippy::expect_used, reason = "integration test assertions")]
 
 use zetik_ir::{
-    Barcode1dSymbology, DocumentId, LabelDocument, Layer, MediaType, Orientation, TextAlign,
-    ValidationProfile,
+    Barcode1dSymbology, Barcode2dSymbology, DocumentId, LabelDocument, Layer, MediaType,
+    Orientation, TextAlign, ValidationProfile,
 };
 use zetik_migrate::{
-    ElementKind, Import, ImportOptions, MigrateError, SkipReason, decompile, parse_zpl,
+    ElementKind, Import, ImportOptions, MigrateError, SkipReason, decompile, interpret, parse_zpl,
+    render_ir,
 };
 use zetik_render::ThermalHeadProfile;
 
@@ -124,6 +125,64 @@ fn scalable_text_becomes_a_rich_text_layer_with_a_literal_expression() {
 }
 
 #[test]
+fn text_whose_first_glyph_hangs_one_dot_left_of_the_origin_stays_native() {
+    let zpl = "^XA^PW300^LL80^FO40,10^A0N,34,34^FDjar^FS^XZ";
+    let stream = parse_zpl(zpl.as_bytes());
+    let reference = interpret(&stream, ThermalHeadProfile::Dpi203).expect("interprets");
+    assert!(
+        reference.elements[0].bounds.x < 40,
+        "the fixture must overhang"
+    );
+
+    let out = import(zpl);
+
+    assert!(matches!(only_layer(&out.document), Layer::RichText(_)));
+    assert_eq!(out.report.raster_fallbacks.len(), 0);
+    let zetik = render_ir(&out, ThermalHeadProfile::Dpi203).expect("renders");
+    // The native layer clips the overhanging column; the left edge moves by that one dot.
+    assert_eq!(reference.elements[0].bounds.x, 39);
+    assert_eq!(zetik.elements[0].bounds.x, 40);
+}
+
+#[test]
+fn field_block_becomes_one_rich_text_layer_per_line() {
+    let out = import("^XA^PW400^LL200^FO20,10^A0N,40,40^FB60,3,6,L,0^FDHH HH^FS^XZ");
+
+    let lines: Vec<(i64, i64)> = out
+        .document
+        .layers
+        .iter()
+        .map(|layer| match layer {
+            Layer::RichText(text) => (text.x_um, text.y_um),
+            other => panic!("expected text, got {other:?}"),
+        })
+        .collect();
+    // 20 dots is 2.5 mm; the second line sits 46 dots (5.75 mm) below the first.
+    assert_eq!(lines, [(2_500, 1_250), (2_500, 7_000)]);
+    assert_eq!(out.report.raster_fallbacks.len(), 0);
+}
+
+#[test]
+fn start_c_with_fnc1_becomes_a_gs1_128_layer() {
+    let out = import("^XA^PW600^LL120^BY2^FO50,10^BCN,80,N,N,N,N^FD>;>800002012345000000018^FS^XZ");
+
+    let Layer::Barcode1d(barcode) = only_layer(&out.document) else {
+        panic!("expected a barcode, got {:?}", out.document.layers);
+    };
+    assert_eq!(barcode.symbology, Barcode1dSymbology::Gs1128);
+    assert_eq!(barcode.data_expr, None);
+    let elements: Vec<(&str, &str)> = barcode
+        .gs1_elements
+        .iter()
+        .map(|element| (element.ai.as_str(), element.expr.as_str()))
+        .collect();
+    assert_eq!(elements, [("00", "\"002012345000000018\"")]);
+    // 156 modules of 2 dots plus 10 modules of quiet zone on each side: 352 dots.
+    assert_eq!((barcode.x_um, barcode.width_um), (3_750, 44_000));
+    assert_eq!(out.report.native_elements[0].kind, ElementKind::Barcode);
+}
+
+#[test]
 fn code128_becomes_a_barcode_layer_with_its_quiet_zones() {
     let out = import("^XA^PW200^LL60^BY2^FO40,10^BCN,40,N,N,N^FDAb^FS^XZ");
 
@@ -213,11 +272,11 @@ fn reverse_field_over_a_box_keeps_only_the_dots_that_stay_black() {
 
 #[test]
 fn element_without_a_native_equivalent_is_a_raster_fallback_not_a_skipped_command() {
-    // A reverse box over text, a one-dot barcode module (125 µm, below the 190 µm Code 128
+    // A reverse box over a barcode, a one-dot barcode module (125 µm, below the 190 µm Code 128
     // minimum), a barcode 5 dots from the edge (its quiet zone needs 20), a clipped box.
     for (zpl, command) in [
         (
-            "^XA^PW200^LL100^FO10,5^A0N,30,30^FDHI^FS^FO0,0^FR^GB200,100,100^FS^XZ",
+            "^XA^PW200^LL100^BY2^FO40,10^BCN,40,N,N,N^FDAb^FS^FO0,0^FR^GB200,100,100^FS^XZ",
             "^GB",
         ),
         ("^XA^PW200^LL60^BY1^FO40,10^BCN,40,N,N,N^FDAb^FS^XZ", "^BC"),
@@ -308,4 +367,103 @@ fn stream_without_size_or_elements_is_rejected() {
     let result = decompile(&parse_zpl(b"^XA^XZ"), &ImportOptions::new(DOC_ID));
 
     assert_eq!(result.err(), Some(MigrateError::EmptyLabel));
+}
+
+#[test]
+fn bx_with_fnc1_becomes_a_gs1_datamatrix_layer() {
+    let zpl = "^XA^PW400^LL300^FO40,40^BXN,8,200,,,,_,1^FD_101020123450000181727031410KP7741^FS^XZ";
+    let out = import(zpl);
+
+    let Layer::Barcode2d(barcode) = only_layer(&out.document) else {
+        panic!("expected a matrix barcode, got {:?}", out.document.layers);
+    };
+    assert_eq!(barcode.symbology, Barcode2dSymbology::Gs1DataMatrix);
+    let elements: Vec<(&str, &str)> = barcode
+        .gs1_elements
+        .iter()
+        .map(|element| (element.ai.as_str(), element.expr.as_str()))
+        .collect();
+    assert_eq!(
+        elements,
+        [
+            ("01", "\"02012345000018\""),
+            ("17", "\"270314\""),
+            ("10", "\"KP7741\"")
+        ]
+    );
+    assert_eq!(barcode.target_module_um, 1_000);
+    assert_eq!(barcode.quiet_zone_modules, 1);
+    // 18 modules of 8 dots plus one module of quiet zone on each side: 160 dots.
+    assert_eq!((barcode.x_um, barcode.y_um), (4_000, 4_000));
+    assert_eq!((barcode.width_um, barcode.height_um), (20_000, 20_000));
+    assert_eq!(out.report.native_elements[0].kind, ElementKind::Matrix);
+
+    let profile = ThermalHeadProfile::Dpi203;
+    let legacy = interpret(&parse_zpl(zpl.as_bytes()), profile).expect("interprets");
+    let zetik = render_ir(&out, profile).expect("renders");
+    assert_eq!(legacy.raster, zetik.raster);
+}
+
+#[test]
+fn code128_mode_n_with_a_digit_run_becomes_a_subset_b_layer() {
+    let zpl = "^XA^PW600^LL120^BY2^FO50,10^BCN,80,N,N,N,N^FDSN000501^FS^XZ";
+    let out = import(zpl);
+
+    let Layer::Barcode1d(barcode) = only_layer(&out.document) else {
+        panic!("expected a barcode, got {:?}", out.document.layers);
+    };
+    assert_eq!(barcode.symbology, Barcode1dSymbology::Code128B);
+    assert_eq!(barcode.data_expr.as_deref(), Some("\"SN000501\""));
+    assert_eq!(out.report.raster_fallbacks.len(), 0);
+
+    // Start B + 8 data + check = 110 modules, stop = 13: 123 modules of 2 dots.
+    let reference =
+        interpret(&parse_zpl(zpl.as_bytes()), ThermalHeadProfile::Dpi203).expect("interprets");
+    assert_eq!(reference.elements[0].bounds.width, 246);
+    let zetik = render_ir(&out, ThermalHeadProfile::Dpi203).expect("renders");
+    assert!(zetik.raster == reference.raster, "rasters differ");
+}
+
+/// Layers of `zpl` as `(is reverse text, layer id)`, in drawing order.
+fn text_reversal(zpl: &str) -> Vec<(bool, String)> {
+    let out = import(zpl);
+    assert!(!out.report.incomplete, "{zpl}");
+    assert_eq!(out.report.raster_fallbacks.len(), 0, "{zpl}");
+    out.document
+        .layers
+        .iter()
+        .map(|layer| match layer {
+            Layer::RichText(text) => (text.reverse, text.layer_id.clone()),
+            Layer::ShapeBox(shape) => (false, shape.layer_id.clone()),
+            Layer::Line(line) => (false, line.layer_id.clone()),
+            other => panic!("unexpected layer {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn reverse_text_over_a_box_becomes_a_reverse_text_layer() {
+    let layers =
+        text_reversal("^XA^PW200^LL100^FO0,0^GB200,60,60^FS^FO10,5^A0N,30,30^FR^FDHI^FS^XZ");
+
+    assert_eq!(layers.len(), 2);
+    assert!(!layers[0].0 && layers[1].0, "{layers:?}");
+}
+
+#[test]
+fn reverse_text_over_blank_media_stays_a_plain_text_layer() {
+    let layers = text_reversal("^XA^PW200^LL100^FO10,5^A0N,30,30^FR^FDHI^FS^XZ");
+
+    assert_eq!(layers.len(), 1);
+    assert!(!layers[0].0, "{layers:?}");
+}
+
+#[test]
+fn reverse_box_over_a_lone_text_becomes_the_box_then_the_text_in_reverse() {
+    let layers =
+        text_reversal("^XA^PW200^LL100^FO10,5^A0N,30,30^FDHI^FS^FO0,0^FR^GB200,100,100^FS^XZ");
+
+    // The box is listed first, so that the text inverts its black dots.
+    assert_eq!(layers.len(), 2);
+    assert!(!layers[0].0 && layers[1].0, "{layers:?}");
 }

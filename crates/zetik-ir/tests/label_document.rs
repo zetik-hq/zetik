@@ -340,6 +340,7 @@ fn sample_text_and_barcode_layers() -> Vec<Layer> {
                 emphasis: AllergenEmphasis::BoldUnderline,
             }),
             rotation: Orientation::Deg0,
+            reverse: false,
         }),
         Layer::Barcode1d(Barcode1dLayer {
             layer_id: "gs1_128_lot".to_owned(),

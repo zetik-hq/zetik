@@ -32,8 +32,8 @@ fn published_document_matches_the_parser_table() {
 fn published_document_carries_the_matrix_version_and_every_command() {
     let document = support_matrix_markdown();
 
-    assert_eq!(SUPPORT_MATRIX_VERSION, "1.1.1");
-    assert!(document.contains("Version 1.1.1."));
+    assert_eq!(SUPPORT_MATRIX_VERSION, "1.16.0");
+    assert!(document.contains("Version 1.16.0."));
     assert!(document.contains("| ZPL | `^GF` | native |"));
     assert!(document.contains("| ZPL | `^PQ` | ignored |"));
     assert!(document.contains("| TSPL | `BITMAP` | native |"));
@@ -67,9 +67,9 @@ fn parser_tags_every_command_as_the_matrix_says() {
         parse_zpl(b"^GE4,4,1").commands[0].support,
         SupportLevel::Unsupported
     );
-    assert_eq!(tspl_support_level("QRCODE"), SupportLevel::Unsupported);
+    assert_eq!(tspl_support_level("PDF417"), SupportLevel::Unsupported);
     assert_eq!(
-        parse_tspl(b"QRCODE 10,10,M,4,A,0,\"demo\"\n").commands[0].support,
+        parse_tspl(b"PDF417 10,10,M,4,A,0,\"demo\"\n").commands[0].support,
         SupportLevel::Unsupported
     );
 }
@@ -96,8 +96,8 @@ fn matrix_lists_each_command_once_per_language() {
 
     assert_eq!(names.len(), total);
     let tspl = names.iter().filter(|(language, _)| *language == "TSPL");
-    assert_eq!(tspl.count(), 19);
-    assert_eq!(total, 42);
+    assert_eq!(tspl.count(), 24);
+    assert_eq!(total, 63);
 }
 
 #[test]
@@ -106,5 +106,5 @@ fn import_report_names_the_matrix_version() {
     let out = decompile(&parse_zpl(b"^XA^PW40^LL30^FO5,4^GB10,6,3^FS^XZ"), &options)
         .expect("stream decompiles");
 
-    assert_eq!(out.report.support_matrix_version, "1.1.1");
+    assert_eq!(out.report.support_matrix_version, "1.16.0");
 }

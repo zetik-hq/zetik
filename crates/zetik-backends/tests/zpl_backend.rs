@@ -227,6 +227,7 @@ fn hybrid_zpl_emits_native_boxes_lines_and_gfa_blocks_for_text_and_graphics() {
                 emphasis: AllergenEmphasis::Bold,
             }),
             rotation: Orientation::Deg0,
+            reverse: false,
         }),
         Layer::MonochromeGraphic(MonochromeGraphicLayer {
             layer_id: "stencil".to_owned(),
@@ -320,7 +321,7 @@ fn hybrid_zpl_emits_native_1d_and_2d_barcodes_with_fnc1_and_rotations() {
             height_um: 18_000,
             symbology: Barcode1dSymbology::Ean13,
             target_module_um: 330,
-            quiet_zone_modules: 11,
+            quiet_zone_modules: 12,
             show_human_readable: true,
             data_expr: Some("\"3760123456784\"".to_owned()),
             gs1_elements: Vec::new(),
@@ -537,6 +538,7 @@ fn force_full_raster_emits_single_gfa_matching_rasterize_bit_for_bit() {
                 emphasis: AllergenEmphasis::BoldUnderline,
             }),
             rotation: Orientation::Deg0,
+            reverse: false,
         }),
     ];
 
@@ -740,6 +742,7 @@ fn representative_gs1_inco_label_compiles_under_2ms_budget() {
                 emphasis: AllergenEmphasis::Bold,
             }),
             rotation: Orientation::Deg0,
+            reverse: false,
         }),
         Layer::Barcode2d(Barcode2dLayer {
             layer_id: "dm".to_owned(),
@@ -824,4 +827,130 @@ fn representative_gs1_inco_label_compiles_under_2ms_budget() {
         elapsed_us < 50_000,
         "debug-mode compile + rasterize took {elapsed_us} us"
     );
+}
+
+fn code128_b_document() -> LabelDocument {
+    let mut doc = empty_document(100_000, 40_000, Orientation::Deg0);
+    doc.layers = vec![Layer::Barcode1d(Barcode1dLayer {
+        layer_id: "serial".to_owned(),
+        x_um: 4_000,
+        y_um: 4_000,
+        width_um: 92_000,
+        height_um: 18_000,
+        symbology: Barcode1dSymbology::Code128B,
+        target_module_um: 250,
+        quiet_zone_modules: 10,
+        show_human_readable: false,
+        data_expr: Some("\"SN000501\"".to_owned()),
+        gs1_elements: Vec::new(),
+        rotation: Orientation::Deg0,
+    })];
+    doc
+}
+
+#[test]
+fn code128_b_is_emitted_in_bc_mode_n_so_the_printer_stays_in_subset_b() {
+    let labels = prepare_label(
+        &code128_b_document(),
+        &EvalContext::new(),
+        ThermalHeadProfile::Dpi203,
+        &EmptyAssetResolver,
+    )
+    .expect("prepare label");
+
+    let zpl = String::from_utf8(
+        compile(&labels, BackendTarget::Zpl2, &PrintJobConfig::default()).expect("compile"),
+    )
+    .expect("utf8");
+
+    assert!(zpl.contains(",N,N,N,N^FH\\^FDSN000501^FS"), "{zpl}");
+}
+
+#[test]
+fn raw_datamatrix_is_emitted_as_bx_without_fnc1() {
+    let mut doc = empty_document(100_000, 40_000, Orientation::Deg0);
+    doc.layers = vec![Layer::Barcode2d(Barcode2dLayer {
+        layer_id: "lot".to_owned(),
+        x_um: 4_000,
+        y_um: 4_000,
+        width_um: 20_000,
+        height_um: 20_000,
+        symbology: Barcode2dSymbology::DataMatrixRaw,
+        target_module_um: 750,
+        quiet_zone_modules: 1,
+        digital_link_domain: None,
+        data_expr: Some("\"KP_7741\"".to_owned()),
+        gs1_elements: Vec::new(),
+        rotation: Orientation::Deg0,
+    })];
+    let labels = prepare_label(
+        &doc,
+        &EvalContext::new(),
+        ThermalHeadProfile::Dpi203,
+        &EmptyAssetResolver,
+    )
+    .expect("prepare label");
+
+    let zpl = String::from_utf8(
+        compile(&labels, BackendTarget::Zpl2, &PrintJobConfig::default()).expect("compile"),
+    )
+    .expect("utf8");
+
+    // `_` is the ^BX escape character: a literal one is doubled, and no `_1` (FNC1) leads.
+    assert!(
+        zpl.contains("^BXN,6,200,12,12,6,_^FH\\^FDKP__7741^FS"),
+        "{zpl}"
+    );
+}
+
+fn reverse_text_document() -> LabelDocument {
+    let mut doc = empty_document(60_000, 30_000, Orientation::Deg0);
+    doc.layers = vec![
+        Layer::ShapeBox(ShapeBoxLayer {
+            layer_id: "plate".to_owned(),
+            x_um: 2_000,
+            y_um: 2_000,
+            width_um: 40_000,
+            height_um: 12_000,
+            stroke_um: 0,
+            corner_radius_um: 0,
+            filled: true,
+        }),
+        Layer::RichText(RichTextLayer {
+            layer_id: "caption".to_owned(),
+            x_um: 4_000,
+            y_um: 4_000,
+            width_um: 36_000,
+            height_um: 8_000,
+            font_family: "Inter".to_owned(),
+            font_size_um: 4_000,
+            auto_shrink_min_um: None,
+            text_expr: "\"FRAGILE\"".to_owned(),
+            align: TextAlign::Left,
+            inco_formatter: None,
+            rotation: Orientation::Deg0,
+            reverse: true,
+        }),
+    ];
+    doc
+}
+
+#[test]
+fn reverse_text_is_emitted_as_a_field_reverse_graphic() {
+    let labels = prepare_label(
+        &reverse_text_document(),
+        &EvalContext::new(),
+        ThermalHeadProfile::Dpi203,
+        &EmptyAssetResolver,
+    )
+    .expect("prepare label");
+
+    let zpl = String::from_utf8(
+        compile(&labels, BackendTarget::Zpl2, &PrintJobConfig::default()).expect("compile"),
+    )
+    .expect("utf8");
+
+    // 4 mm at 8 dots/mm puts the text frame at dot (32, 32).
+    assert!(zpl.contains("^FO32,32^FR^GFA,"), "{zpl}");
+    assert_eq!(zpl.matches("^FR").count(), 1, "{zpl}");
 }

@@ -151,6 +151,7 @@ fn sbpl_hybrid_emits_native_frames_lines_and_binary_graphics() {
                 emphasis: AllergenEmphasis::Bold,
             }),
             rotation: Orientation::Deg0,
+            reverse: false,
         }),
         Layer::MonochromeGraphic(MonochromeGraphicLayer {
             layer_id: "stencil".to_owned(),
@@ -234,7 +235,7 @@ fn sbpl_emits_all_seven_barcode_symbologies() {
             height_um: 18_000,
             symbology: Barcode1dSymbology::Ean13,
             target_module_um: 375,
-            quiet_zone_modules: 11,
+            quiet_zone_modules: 12,
             show_human_readable: true,
             data_expr: Some("\"3760123456784\"".to_owned()),
             gs1_elements: Vec::new(),
@@ -644,4 +645,43 @@ fn sbpl_gs1_128_encodes_alphanumeric_lot_with_start_b_and_rotated_anchors() {
             "expected rotated SBPL 2D anchor for {rotation:?}"
         );
     }
+}
+
+fn raw_datamatrix_document(data_expr: &str) -> LabelDocument {
+    let mut doc = empty_document(100_000, 40_000, Orientation::Deg0);
+    doc.layers = vec![Layer::Barcode2d(Barcode2dLayer {
+        layer_id: "lot".to_owned(),
+        x_um: 4_000,
+        y_um: 4_000,
+        width_um: 20_000,
+        height_um: 20_000,
+        symbology: Barcode2dSymbology::DataMatrixRaw,
+        target_module_um: 750,
+        quiet_zone_modules: 1,
+        digital_link_domain: None,
+        data_expr: Some(data_expr.to_owned()),
+        gs1_elements: Vec::new(),
+        rotation: Orientation::Deg0,
+    })];
+    doc
+}
+
+#[test]
+fn raw_datamatrix_data_holding_a_tilde_is_refused() {
+    // `~1` is FNC1 in this command: a raw payload starting with it would print a GS1 symbol.
+    let compile_raw = |data_expr: &str| {
+        let labels = prepare_label(
+            &raw_datamatrix_document(data_expr),
+            &EvalContext::new(),
+            ThermalHeadProfile::Dpi203,
+            &EmptyAssetResolver,
+        )
+        .expect("prepare label");
+        compile(&labels, BackendTarget::Sbpl, &PrintJobConfig::default())
+    };
+
+    let plain = compile_raw("\"KP7741\"").expect("compile");
+    assert!(plain.windows(6).any(|bytes| bytes == b"KP7741"));
+    let error = compile_raw("\"~1KP7741\"").expect_err("a literal `~` has no verified form");
+    assert!(error.to_string().contains("lot"), "{error}");
 }

@@ -1,0 +1,10 @@
+{
+  "language": "tspl",
+  "dpi": 203,
+  "torture": false,
+  "locked": true,
+  "provenance": {
+    "origin": "hand-written",
+    "note": "Pallet label: counts, a Code 128 and a reverse banner. All data invented."
+  }
+}

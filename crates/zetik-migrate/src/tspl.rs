@@ -12,13 +12,21 @@
 
 // Rust guideline compliant 2026-10-09
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use zetik_render::{Bitmap1Bit, DotRect, ThermalHeadProfile, encode_code128_raw};
+use zetik_gs1::compute_mod10_check_digit;
+use zetik_ir::{Barcode1dSymbology, Barcode2dSymbology, Orientation};
+use zetik_render::{
+    Bitmap1Bit, DotRect, ThermalHeadProfile, encode_code128_b, encode_code128_raw,
+    encode_datamatrix_raw, encode_ean13, encode_qr_raw,
+};
 
+use crate::bmp::decode_bmp;
 use crate::field::{
     Binding, Element, ElementKind, MAX_DOTS, MAX_MODULE_DOTS, MAX_RASTER_AREA_DOTS, Resolved,
-    Shape, SkipReason, SkippedCommand, in_range, rect_kind, shape_text,
+    Shape, SkipReason, SkippedCommand, hri_line, in_range, module_count, rect_kind, shape_text,
+    turn_glyphs,
 };
 use crate::language::LegacyLanguage;
 use crate::parser::{LegacyCommand, LegacyStream, SupportLevel, matrix_level};
@@ -27,6 +35,32 @@ use crate::parser::{LegacyCommand, LegacyStream, SupportLevel, matrix_level};
 const BITMAP: &str = "BITMAP";
 /// TSPL command that stores a file, raw bytes included, in printer memory.
 const DOWNLOAD: &str = "DOWNLOAD";
+const PUTBMP: &str = "PUTBMP";
+const CODEPAGE: &str = "CODEPAGE";
+/// Largest file a `DOWNLOAD` may store: a 1-bit BMP of the whole raster budget fits.
+const MAX_STORED_FILE_BYTES: usize = 8 * 1024 * 1024;
+/// Start B code of a `"128M"` barcode: the data picks the Code 128 subsets itself.
+const CODE128M_START_B: &str = "!104";
+
+/// Returns the 13 digits of an `"EAN13"` barcode whose content is `data`.
+///
+/// The printer computes the check digit of a 12-digit content. A 13-digit content
+/// carries its own, which the encoder verifies.
+///
+/// # Errors
+///
+/// Returns the skip detail when `data` is not 12 or 13 ASCII digits.
+fn ean13_digits(data: &str) -> Result<Cow<'_, str>, &'static str> {
+    const SHAPE: &str = "an \"EAN13\" barcode takes 12 or 13 digits";
+    match data.len() {
+        12 => {
+            let check = compute_mod10_check_digit(data).map_err(|_| SHAPE)?;
+            Ok(Cow::Owned(format!("{data}{check}")))
+        }
+        13 if data.bytes().all(|b| b.is_ascii_digit()) => Ok(Cow::Borrowed(data)),
+        _ => Err(SHAPE),
+    }
+}
 /// Commas before the raw bytes of a `BITMAP` command (`x,y,width,height,mode,`).
 const BITMAP_HEADER_COMMAS: usize = 5;
 /// Digits the raw bytes of a `BITMAP` command are kept as in its parameters.
@@ -53,9 +87,9 @@ const POINTS_PER_INCH: i64 = 72;
 /// The native set covers label size and framing (`SIZE`, `REFERENCE`, `DIRECTION`, `CLS`,
 /// `PRINT`), filled bars and outlined boxes (`BAR`, `BOX`), reverse areas (`REVERSE`),
 /// scalable text (`TEXT`), Code 128 (`BARCODE`) and embedded images (`BITMAP`). Media and
-/// printer settings (`GAP`, `BLINE`, `OFFSET`, `SPEED`, `DENSITY`, `SET`, `CODEPAGE`,
-/// `COUNTRY`) are ignored: the importer and the reference interpreter both leave them out.
-/// `CODEPAGE` still changes what a real printer prints for bytes outside ASCII. Every
+/// printer settings (`GAP`, `BLINE`, `OFFSET`, `SPEED`, `DENSITY`, `SET`, `COUNTRY`) are
+/// ignored: the importer and the reference interpreter both leave them out. `CODEPAGE`
+/// decides how [`parse_tspl`] reads the bytes outside ASCII of the commands after it. Every
 /// other word is unsupported. The level comes from
 /// [`support_matrix`](crate::support_matrix).
 #[must_use]
@@ -63,14 +97,56 @@ pub fn tspl_support_level(name: &str) -> SupportLevel {
     matrix_level(LegacyLanguage::Tspl, name)
 }
 
+/// Character set of the bytes outside ASCII, as the last `CODEPAGE` command selected it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodePage {
+    Utf8,
+    Windows1252,
+    /// A code page the import has no table for.
+    Other,
+}
+
+/// Characters of the Windows-1252 bytes 0x80 to 0x9F; U+FFFD where the byte has none.
+const WINDOWS_1252_HIGH: [char; 32] = [
+    '\u{20ac}', '\u{fffd}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}',
+    '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{fffd}', '\u{17d}', '\u{fffd}',
+    '\u{fffd}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{fffd}', '\u{17e}', '\u{178}',
+];
+
+impl CodePage {
+    /// Reads the parameter of a `CODEPAGE` command.
+    fn named(params: &str) -> Self {
+        match params.trim().to_ascii_uppercase().as_str() {
+            "UTF-8" => Self::Utf8,
+            "1252" => Self::Windows1252,
+            _ => Self::Other,
+        }
+    }
+
+    fn decode(self, bytes: &[u8]) -> String {
+        let character = |byte: u8| match (self, byte) {
+            (_, 0..0x80) | (Self::Windows1252, 0xA0..) => char::from(byte),
+            (Self::Windows1252, _) => WINDOWS_1252_HIGH[usize::from(byte - 0x80)],
+            _ => char::REPLACEMENT_CHARACTER,
+        };
+        match self {
+            Self::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
+            Self::Windows1252 | Self::Other => bytes.iter().copied().map(character).collect(),
+        }
+    }
+}
+
 /// Parses legacy TSPL bytes into positioned commands.
 ///
 /// Each non-blank line is one command: the leading word is its upper-case name and the
-/// rest of the line its parameters, trimmed. Bytes that are not valid UTF-8 are replaced
-/// with U+FFFD. The raw bytes of a `BITMAP` command are read using the size its header
+/// rest of the line its parameters, trimmed. Parameters are read as UTF-8 until a
+/// `CODEPAGE` command selects Windows-1252 (`1252`) or UTF-8 again; under any other code
+/// page a byte outside ASCII is not guessed. A byte without a character becomes U+FFFD.
+/// The raw bytes of a `BITMAP` command are read using the size its header
 /// declares, so they are never read as commands; its parameters hold them as upper-case
-/// hexadecimal digits after the header. The raw bytes of a `DOWNLOAD` command are skipped
-/// the same way and dropped: the command is unsupported and its file is never drawn.
+/// hexadecimal digits after the header. The raw bytes of a `DOWNLOAD` command are kept the
+/// same way, using the size its header declares.
 ///
 /// # Examples
 ///
@@ -88,6 +164,7 @@ pub fn parse_tspl(bytes: &[u8]) -> LegacyStream {
     let mut commands = Vec::new();
     let mut line = 1_u32;
     let mut idx = 0_usize;
+    let mut code_page = CodePage::Utf8;
 
     while idx < bytes.len() {
         match bytes[idx] {
@@ -113,11 +190,14 @@ pub fn parse_tspl(bytes: &[u8]) -> LegacyStream {
                 (end, end, end)
             }
         };
-        let mut params = String::from_utf8_lossy(&bytes[name_end..params_end])
+        let mut params = code_page
+            .decode(&bytes[name_end..params_end])
             .trim()
             .to_owned();
-        // A stored file is never drawn by the import, so its bytes are not kept.
-        if name == BITMAP && params_end < data_end {
+        if name == CODEPAGE {
+            code_page = CodePage::named(&params);
+        }
+        if (name == BITMAP || name == DOWNLOAD) && params_end < data_end {
             // Parameters are text: the raw bytes follow the header as hexadecimal digits.
             params.push(',');
             for byte in &bytes[params_end + 1..data_end] {
@@ -272,6 +352,13 @@ impl Arg {
             Self::Bare(_) => None,
         }
     }
+
+    fn bare(&self) -> Option<&str> {
+        match self {
+            Self::Bare(text) => Some(text),
+            Self::Quoted(_) => None,
+        }
+    }
 }
 
 /// Splits a `TEXT` or `BARCODE` command into its structure and its field data.
@@ -387,6 +474,12 @@ fn length_dots(text: &str, profile: ThermalHeadProfile) -> Option<i64> {
     i64::try_from(dots).ok().filter(|dots| *dots > 0)
 }
 
+/// Cell heights in dots of the fixed bitmap fonts, by font name (TSPL manual, `TEXT`).
+const BITMAP_FONT_CELL_DOTS: [(&str, i64); 5] =
+    [("1", 12), ("2", 20), ("3", 24), ("4", 32), ("5", 48)];
+/// Largest multiplier `TEXT` accepts for a bitmap font.
+const MAX_FONT_MULTIPLIER: i64 = 10;
+
 /// Converts a font size in typographic points to the nearest dot count.
 fn points_to_dots(points: i64, profile: ThermalHeadProfile) -> i64 {
     let dpi = i64::from(profile.dpi());
@@ -402,6 +495,8 @@ struct Resolver<'a> {
     reference: (i64, i64),
     /// Glyph dots this label may still hold.
     raster_budget_dots: i64,
+    /// Files the stream stored in the printer, by upper-case name.
+    files: BTreeMap<String, Vec<u8>>,
     elements: Vec<Element>,
     skipped: Vec<SkippedCommand>,
 }
@@ -426,6 +521,7 @@ pub(crate) fn resolve_tspl(
         height_dots: None,
         reference: (0, 0),
         raster_budget_dots: MAX_RASTER_AREA_DOTS,
+        files: BTreeMap::new(),
         elements: Vec::new(),
         skipped: Vec::new(),
     };
@@ -495,6 +591,10 @@ impl Resolver<'_> {
             "TEXT" => self.apply_text(cmd, &args),
             "BARCODE" => self.apply_barcode(cmd, &args),
             BITMAP => self.apply_bitmap(cmd, &args),
+            DOWNLOAD => self.apply_download(&args),
+            PUTBMP => self.apply_putbmp(cmd, &args),
+            "QRCODE" => self.apply_qrcode(cmd, &args),
+            "DMATRIX" => self.apply_dmatrix(cmd, &args),
             _ => Ok(()),
         };
         if let Err(detail) = outcome {
@@ -617,10 +717,26 @@ impl Resolver<'_> {
         if alignment.is_some_and(|arg| !matches!(arg.int(), Some(0 | 1))) {
             return Err("only left-aligned text is supported");
         }
-        if font != "0" || rotation != 0 || x_size != y_size {
-            return Err("only upright scalable font \"0\" with equal sizes is supported");
+        if x_size != y_size {
+            return Err("a font stretched in one direction is not supported");
         }
-        let height = points_to_dots(y_size, self.profile);
+        let rotation = match rotation {
+            0 => Orientation::Deg0,
+            90 => Orientation::Deg90,
+            180 => Orientation::Deg180,
+            270 => Orientation::Deg270,
+            _ => return Err("invalid text rotation"),
+        };
+        // Font "0" is scalable and sized in points. Fonts "1" to "5" are fixed bitmap
+        // faces sized in dots: the substitute face is drawn at their cell height.
+        let height = match font {
+            "0" => points_to_dots(y_size, self.profile),
+            _ => match BITMAP_FONT_CELL_DOTS.iter().find(|(name, _)| *name == font) {
+                Some((_, cell)) if (1..=MAX_FONT_MULTIPLIER).contains(&y_size) => cell * y_size,
+                Some(_) => return Err("font multiplier out of range"),
+                None => return Err("only fonts \"0\" to \"5\" are supported"),
+            },
+        };
         if y_size < 1 || !(1..=MAX_DOTS).contains(&height) {
             return Err("font size out of range");
         }
@@ -630,12 +746,14 @@ impl Resolver<'_> {
         }
         let (glyphs, advance_dots) =
             shape_text(text, height, self.profile, &mut self.raster_budget_dots)?;
+        let glyphs = turn_glyphs(glyphs, rotation);
         self.elements.push(Element {
             kind: ElementKind::Text,
             reverse: false,
             offset: cmd.offset,
             line: cmd.line,
             shape: Shape::Text {
+                rotation,
                 x,
                 y,
                 height_dots: height,
@@ -671,12 +789,24 @@ impl Resolver<'_> {
         if alignment.is_some_and(|arg| !matches!(arg.int(), Some(0 | 1))) {
             return Err("only left-aligned barcodes are supported");
         }
-        // Type "128" packs subsets A, B and C automatically, like the Zetik encoder.
-        if symbology != "128" {
-            return Err("only Code 128 with automatic subsets (\"128\") is supported");
-        }
-        if readable != 0 {
-            return Err("the human-readable line is not supported");
+        // Type "128" packs subsets A, B and C automatically, like the Zetik encoder. Type
+        // "128M" takes them from `!` codes in the data: only a lone Start B is read.
+        // "EAN13" takes 12 digits and computes the check digit, or 13 digits with it.
+        let (symbology, data) = match symbology {
+            "128" => (Barcode1dSymbology::Code128Raw, Cow::Borrowed(data)),
+            "128M" => match data.strip_prefix(CODE128M_START_B) {
+                Some(rest) if !rest.contains('!') => {
+                    (Barcode1dSymbology::Code128B, Cow::Borrowed(rest))
+                }
+                _ => return Err("only a \"128M\" symbol held in subset B (`!104`) is supported"),
+            },
+            "EAN13" => (Barcode1dSymbology::Ean13, ean13_digits(data)?),
+            _ => return Err("only Code 128 (\"128\", \"128M\") and \"EAN13\" are supported"),
+        };
+        let data = data.as_ref();
+        // Readable 1, 2 and 3 align the line left, center and right; Zetik centers it.
+        if !(0..=3).contains(&readable) {
+            return Err("unknown human-readable line setting");
         }
         if rotation != 0 {
             return Err("rotated barcodes are not supported");
@@ -688,22 +818,169 @@ impl Resolver<'_> {
         if data.is_empty() || !data.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
             return Err("barcode data must be printable ASCII");
         }
-        let symbol =
-            encode_code128_raw("legacy", data).map_err(|_| "barcode data cannot be encoded")?;
+        let symbol = match symbology {
+            Barcode1dSymbology::Code128B => encode_code128_b("legacy", data),
+            Barcode1dSymbology::Ean13 => encode_ean13("legacy", data),
+            _ => encode_code128_raw("legacy", data),
+        }
+        .map_err(|_| "barcode data cannot be encoded")?;
+        let bars = (module_count(&symbol.modules) * narrow, height);
+        let hri = if readable == 0 {
+            None
+        } else {
+            let budget = &mut self.raster_budget_dots;
+            Some(hri_line(data, narrow, bars, self.profile, budget)?)
+        };
         self.elements.push(Element {
             kind: ElementKind::Barcode,
             reverse: false,
             offset: cmd.offset,
             line: cmd.line,
             shape: Shape::Barcode {
+                hri,
                 x,
                 y,
                 module_dots: narrow,
                 height_dots: height,
+                symbology,
                 data: data.to_owned(),
+                gs1: Vec::new(),
                 modules: symbol.modules,
             },
             binding: self.observed_binding(cmd),
+        });
+        Ok(())
+    }
+
+    /// `QRCODE x,y,ecc,cell,mode,rotation,model,mask,"content"`, as a raw QR Code.
+    ///
+    /// The Zetik encoder draws QR Code model 2 at error correction M and picks the data
+    /// mode and the mask itself, so the command must ask for level M, automatic mode and
+    /// model M2. The mask setting is not read: it changes which modules are dark, never
+    /// the size of the symbol or the data a scanner reads.
+    fn apply_qrcode(&mut self, cmd: &LegacyCommand, args: &[Arg]) -> Result<(), &'static str> {
+        const SHAPE: &str = "expected x,y,ecc,cell,mode,rotation,model,mask,\"content\"";
+        let [
+            x,
+            y,
+            ecc,
+            cell,
+            mode,
+            rotation,
+            model,
+            _mask @ ..,
+            Arg::Quoted(data),
+        ] = args
+        else {
+            return Err(SHAPE);
+        };
+        if args.len() > 9 {
+            return Err(SHAPE);
+        }
+        let (Some(x), Some(y), Some(cell), Some(rotation)) =
+            (x.int(), y.int(), cell.int(), rotation.int())
+        else {
+            return Err(SHAPE);
+        };
+        if ecc.bare() != Some("M") {
+            return Err("only error correction level M is supported");
+        }
+        if mode.bare() != Some("A") {
+            return Err("only automatic encoding mode (A) is supported");
+        }
+        // Without a model the printer draws QR Code model 1, which no encoder here draws.
+        if model.bare() != Some("M2") {
+            return Err("only QR Code model 2 (M2) is supported");
+        }
+        if rotation != 0 {
+            return Err("rotated barcodes are not supported");
+        }
+        if !(1..=MAX_MODULE_DOTS).contains(&cell) {
+            return Err("barcode dimensions out of range");
+        }
+        let (x, y) = self.origin(x, y)?;
+        // Outside ASCII the printer stores code page bytes and the Zetik encoder UTF-8.
+        if data.is_empty() || !data.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+            return Err("barcode data must be printable ASCII");
+        }
+        let symbol = encode_qr_raw("legacy", data).map_err(|_| "barcode data cannot be encoded")?;
+        self.elements.push(Element {
+            kind: ElementKind::Matrix,
+            reverse: false,
+            offset: cmd.offset,
+            line: cmd.line,
+            shape: Shape::Matrix {
+                x,
+                y,
+                module_dots: cell,
+                cols: i64::from(symbol.cols),
+                symbology: Barcode2dSymbology::QrRaw,
+                data: data.clone(),
+                gs1: Vec::new(),
+                modules: symbol.modules,
+            },
+            binding: None,
+        });
+        Ok(())
+    }
+
+    /// `DMATRIX x,y,width,height,x<module>[,r0],"content"`, as a raw Data Matrix.
+    ///
+    /// The Zetik encoder draws the smallest square ECC 200 symbol, as the printer does
+    /// when the command fixes neither rows nor columns. The command must give the module
+    /// size: without it the printer fits the symbol to the expected area. That area is
+    /// not read otherwise, since the symbol starts at its top left corner.
+    fn apply_dmatrix(&mut self, cmd: &LegacyCommand, args: &[Arg]) -> Result<(), &'static str> {
+        const SHAPE: &str = "expected x,y,width,height,x<module>,\"content\"";
+        let [x, y, width, height, options @ .., Arg::Quoted(data)] = args else {
+            return Err(SHAPE);
+        };
+        let (Some(x), Some(y), Some(_), Some(_)) = (x.int(), y.int(), width.int(), height.int())
+        else {
+            return Err(SHAPE);
+        };
+        let mut module = None;
+        for option in options {
+            match option.bare() {
+                Some("r0") => {}
+                Some(size) if size.starts_with('x') && module.is_none() => {
+                    module = Some(size[1..].parse::<i64>().map_err(|_| SHAPE)?);
+                }
+                Some(turn) if turn.starts_with('r') => {
+                    return Err("rotated barcodes are not supported");
+                }
+                _ => return Err("only the module size (x) option is supported"),
+            }
+        }
+        let Some(module) = module else {
+            return Err("a symbol sized by its expected area is not supported");
+        };
+        if !(1..=MAX_MODULE_DOTS).contains(&module) {
+            return Err("barcode dimensions out of range");
+        }
+        let (x, y) = self.origin(x, y)?;
+        // `~` opens a control sequence (FNC1, a character by its code) inside the data.
+        if data.is_empty() || !data.bytes().all(|b| (0x20..=0x7D).contains(&b)) {
+            return Err("barcode data must be printable ASCII without `~`");
+        }
+        let symbol =
+            encode_datamatrix_raw("legacy", data).map_err(|_| "barcode data cannot be encoded")?;
+        self.elements.push(Element {
+            kind: ElementKind::Matrix,
+            reverse: false,
+            offset: cmd.offset,
+            line: cmd.line,
+            shape: Shape::Matrix {
+                x,
+                y,
+                module_dots: module,
+                cols: i64::from(symbol.cols),
+                symbology: Barcode2dSymbology::DataMatrixRaw,
+                data: data.clone(),
+                gs1: Vec::new(),
+                modules: symbol.modules,
+            },
+            binding: None,
         });
         Ok(())
     }
@@ -733,23 +1010,10 @@ impl Resolver<'_> {
         if stride.checked_mul(rows).and_then(|len| len.checked_mul(2)) != Some(data.len()) {
             return Err("the bitmap data does not have the declared size");
         }
-        let reverse = match mode {
-            BITMAP_MODE_OR => false,
-            BITMAP_MODE_XOR => true,
-            BITMAP_MODE_OVERWRITE => {
-                let rect = DotRect::new(x, y, width, height);
-                let covered = self.elements.iter().any(|element| {
-                    let other = element.bounds();
-                    other.x < rect.right()
-                        && rect.x < other.right()
-                        && other.y < rect.bottom()
-                        && rect.y < other.bottom()
-                });
-                if covered {
-                    return Err("overwrite mode over other elements is not supported");
-                }
-                false
-            }
+        let (reverse, opaque) = match mode {
+            BITMAP_MODE_OVERWRITE => (false, true),
+            BITMAP_MODE_OR => (false, false),
+            BITMAP_MODE_XOR => (true, false),
             _ => return Err("unknown bitmap mode"),
         };
         let bitmap = decode_bitmap(data, width, stride).ok_or(SHAPE)?;
@@ -763,11 +1027,75 @@ impl Resolver<'_> {
                 y,
                 bitmap,
                 command: BITMAP.to_owned(),
+                opaque,
             },
             binding: None,
         });
         Ok(())
     }
+
+    /// Stores the file of a `DOWNLOAD [memory,]"name",size,data` command.
+    fn apply_download(&mut self, args: &[Arg]) -> Result<(), &'static str> {
+        let ([Arg::Quoted(name), size, Arg::Bare(data)]
+        | [Arg::Bare(_), Arg::Quoted(name), size, Arg::Bare(data)]) = args
+        else {
+            return Err("only a file sent with its size is supported");
+        };
+        if data.len() > 2 * MAX_STORED_FILE_BYTES {
+            return Err("the file is larger than a stored image can be");
+        }
+        let file = decode_hex(data).ok_or("malformed file data")?;
+        if size.int().and_then(|size| usize::try_from(size).ok()) != Some(file.len()) {
+            return Err("the file data does not have the declared size");
+        }
+        self.files.insert(name.to_ascii_uppercase(), file);
+        Ok(())
+    }
+
+    /// Draws the stored BMP file a `PUTBMP x,y,"name"` command places.
+    fn apply_putbmp(&mut self, cmd: &LegacyCommand, args: &[Arg]) -> Result<(), &'static str> {
+        let [x, y, Arg::Quoted(name)] = args else {
+            return Err("expected x,y,\"file name\"");
+        };
+        let (x, y) = x.int().zip(y.int()).ok_or("invalid position")?;
+        let (x, y) = self.origin(x, y)?;
+        let file = self
+            .files
+            .get(&name.to_ascii_uppercase())
+            .ok_or("the file was not stored by this stream")?;
+        let bitmap = decode_bmp(file, &mut self.raster_budget_dots)?;
+        self.elements.push(Element {
+            kind: ElementKind::Graphic,
+            reverse: false,
+            offset: cmd.offset,
+            line: cmd.line,
+            shape: Shape::Graphic {
+                x,
+                y,
+                bitmap,
+                command: PUTBMP.to_owned(),
+                opaque: false,
+            },
+            binding: None,
+        });
+        Ok(())
+    }
+}
+
+/// Reads back the bytes the parser wrote as hexadecimal digits.
+fn decode_hex(digits: &str) -> Option<Vec<u8>> {
+    let (pairs, rest) = digits.as_bytes().as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    pairs
+        .iter()
+        .map(|&[high, low]| {
+            let high = char::from(high).to_digit(16)?;
+            let low = char::from(low).to_digit(16)?;
+            u8::try_from(high << 4 | low).ok()
+        })
+        .collect()
 }
 
 /// Builds the image of a `BITMAP` command from its hexadecimal data.

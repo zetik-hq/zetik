@@ -5,8 +5,8 @@
 use datamatrix::DataMatrix;
 use zetik_gs1::{DigitalLinkUri, Gs1Builder};
 use zetik_render::{
-    MatrixBarcodeSymbol, RenderError, encode_gs1_datamatrix, encode_gs1_digital_link_qr,
-    encode_qr_raw,
+    MatrixBarcodeSymbol, RenderError, encode_datamatrix_raw, encode_gs1_datamatrix,
+    encode_gs1_digital_link_qr, encode_qr_raw,
 };
 
 fn module_at(sym: &MatrixBarcodeSymbol, x: u32, y: u32) -> bool {
@@ -121,4 +121,31 @@ fn gs1_datamatrix_round_trips_through_ecc200_decoder() {
     let sym = encode_gs1_datamatrix("dm", &encoded).expect("encodes");
     let decoded = DataMatrix::decode(&sym.modules, sym.cols as usize).expect("decodes");
     assert_eq!(decoded, encoded.element_string().as_bytes());
+}
+
+#[test]
+fn raw_datamatrix_is_the_smallest_square_symbol_and_reads_back_without_fnc1() {
+    // Two letters, a hyphen and four digit pairs make 7 codewords: 14 x 14 holds 8.
+    let sym = encode_datamatrix_raw("dm", "KP7741-2703").expect("encodes");
+    assert_eq!((sym.cols, sym.rows), (14, 14));
+    assert_eq!(sym.payload, "KP7741-2703");
+    let decoded = DataMatrix::decode(&sym.modules, sym.cols as usize).expect("decodes");
+    assert_eq!(decoded, b"KP7741-2703");
+
+    // 19 codewords overflow the 8 x 32 rectangle's 10 and stay square: 22 x 22 holds 30.
+    let sym = encode_datamatrix_raw("dm", "ABCDEFGHIJKLMNOPQRS").expect("encodes");
+    assert_eq!(sym.cols, sym.rows);
+
+    for refused in ["", "caf\u{e9}"] {
+        assert!(
+            matches!(
+                encode_datamatrix_raw("dm", refused),
+                Err(RenderError::BarcodeEncoding {
+                    symbology: "datamatrix_raw",
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
+    }
 }

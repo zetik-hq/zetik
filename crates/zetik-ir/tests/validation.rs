@@ -62,6 +62,7 @@ fn sample_text_layer(layer_id: &str, x_um: i64, y_um: i64, width_um: i64, height
         align: TextAlign::Left,
         inco_formatter: None,
         rotation: Orientation::Deg0,
+        reverse: false,
     })
 }
 
@@ -382,8 +383,9 @@ fn barcode_1d_enforces_normative_module_and_quiet_zone_floors() {
     let cases = [
         (Barcode1dSymbology::Gs1128, 250_i64, 10_u32),
         (Barcode1dSymbology::Itf14, 495_i64, 10_u32),
-        (Barcode1dSymbology::Ean13, 264_i64, 11_u32),
+        (Barcode1dSymbology::Ean13, 249_i64, 12_u32),
         (Barcode1dSymbology::Code128Raw, 190_i64, 10_u32),
+        (Barcode1dSymbology::Code128B, 190_i64, 10_u32),
     ];
 
     for (symbology, min_module, min_quiet) in cases {
@@ -448,6 +450,7 @@ fn barcode_2d_enforces_normative_module_and_quiet_zone_floors() {
         (Barcode2dSymbology::Gs1DataMatrix, 255_i64, 1_u32),
         (Barcode2dSymbology::Gs1DigitalLinkQr, 375_i64, 4_u32),
         (Barcode2dSymbology::QrRaw, 250_i64, 4_u32),
+        (Barcode2dSymbology::DataMatrixRaw, 250_i64, 1_u32),
     ];
 
     for (symbology, min_module, min_quiet) in cases {
@@ -520,6 +523,7 @@ fn inco_text_layer(layer_id: &str, font_size_um: i64, auto_shrink_min_um: Option
             emphasis: AllergenEmphasis::Bold,
         }),
         rotation: Orientation::Deg0,
+        reverse: false,
     })
 }
 
@@ -548,6 +552,7 @@ fn eu_inco_standard_profile_blocks_below_1200_um_on_font_size_and_auto_shrink() 
         align: TextAlign::Left,
         inco_formatter: None,
         rotation: Orientation::Deg0,
+        reverse: false,
     }));
     assert!(ok_doc.validate(ValidationProfile::Standard).is_valid());
 

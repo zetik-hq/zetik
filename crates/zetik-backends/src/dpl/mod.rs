@@ -10,7 +10,7 @@ use zetik_render::{
     QuantizedLayer, QuantizedLine, QuantizedShapeBox, rasterize,
 };
 
-use crate::common::{scale_darkness, write_gs1_payload};
+use crate::common::{has_reverse_text, scale_darkness, write_gs1_payload};
 use crate::config::PrintJobConfig;
 use crate::error::BackendError;
 use crate::rfid::RfidEncodeJob;
@@ -112,7 +112,7 @@ fn emit_label_dpl(
     let mut images: Vec<QueuedDplImage> = Vec::new();
     let mut body = String::with_capacity(1024);
 
-    if config.force_full_raster {
+    if config.force_full_raster || has_reverse_text(label) {
         let full_bitmap = rasterize(label)?;
         queue_image_recall(&mut body, &mut images, coords, 0, 0, &full_bitmap);
     } else {
@@ -223,6 +223,17 @@ fn emit_layer(
             Ok(())
         }
         QuantizedLayer::Barcode2d(barcode) => {
+            // `~` opens a control sequence in the symbol data (`~1` is FNC1) and this
+            // backend has no verified way to send a literal one.
+            if barcode.symbology == Barcode2dSymbology::DataMatrixRaw
+                && barcode.payload.contains('~')
+            {
+                return Err(BackendError::UnsupportedLayer {
+                    backend: "dpl",
+                    layer_id: barcode.layer_id.clone(),
+                    reason: "raw Data Matrix data holding `~` cannot be sent literally".to_owned(),
+                });
+            }
             emit_barcode_2d(body, coords, barcode);
             Ok(())
         }
@@ -391,9 +402,10 @@ fn emit_barcode_1d(body: &mut String, coords: DplCoords, barcode: &QuantizedBarc
     let narrow = barcode.module_dots.clamp(1, 35);
     let wide = match barcode.symbology {
         Barcode1dSymbology::Itf14 => narrow.saturating_mul(5).saturating_add(1) / 2,
-        Barcode1dSymbology::Gs1128 | Barcode1dSymbology::Code128Raw | Barcode1dSymbology::Ean13 => {
-            narrow.saturating_mul(2)
-        }
+        Barcode1dSymbology::Gs1128
+        | Barcode1dSymbology::Code128Raw
+        | Barcode1dSymbology::Code128B
+        | Barcode1dSymbology::Ean13 => narrow.saturating_mul(2),
     }
     .clamp(1, 35);
 
@@ -402,8 +414,18 @@ fn emit_barcode_1d(body: &mut String, coords: DplCoords, barcode: &QuantizedBarc
     let (row, col) = coords.rotated_barcode_anchor(barcode.symbol_bounds, barcode.rotation);
 
     let code_id = match (barcode.symbology, barcode.show_human_readable) {
-        (Barcode1dSymbology::Gs1128 | Barcode1dSymbology::Code128Raw, true) => 'E',
-        (Barcode1dSymbology::Gs1128 | Barcode1dSymbology::Code128Raw, false) => 'e',
+        (
+            Barcode1dSymbology::Gs1128
+            | Barcode1dSymbology::Code128Raw
+            | Barcode1dSymbology::Code128B,
+            true,
+        ) => 'E',
+        (
+            Barcode1dSymbology::Gs1128
+            | Barcode1dSymbology::Code128Raw
+            | Barcode1dSymbology::Code128B,
+            false,
+        ) => 'e',
         (Barcode1dSymbology::Ean13, true) => 'F',
         (Barcode1dSymbology::Ean13, false) => 'f',
         (Barcode1dSymbology::Itf14, true) => 'C',
@@ -426,7 +448,7 @@ fn emit_barcode_1d(body: &mut String, coords: DplCoords, barcode: &QuantizedBarc
                 |dst, chunk| write_dpl_sanitized(dst, chunk, true),
             );
         }
-        Barcode1dSymbology::Code128Raw => {
+        Barcode1dSymbology::Code128Raw | Barcode1dSymbology::Code128B => {
             write_dpl_sanitized(body, &barcode.payload, true);
         }
         Barcode1dSymbology::Ean13 | Barcode1dSymbology::Itf14 => {
@@ -456,6 +478,16 @@ fn emit_barcode_2d(body: &mut String, coords: DplCoords, barcode: &QuantizedBarc
                 "~1",
                 |dst, chunk| write_dpl_sanitized(dst, chunk, false),
             );
+            body.push('\r');
+        }
+        Barcode2dSymbology::DataMatrixRaw => {
+            let _ = write!(
+                body,
+                "{rot}W1c{mul}{mul}000{row:04}{col:04}200{:03}{:03}",
+                barcode.cols.min(999),
+                barcode.rows.min(999),
+            );
+            write_dpl_sanitized(body, &barcode.payload, false);
             body.push('\r');
         }
         Barcode2dSymbology::Gs1DigitalLinkQr | Barcode2dSymbology::QrRaw => {

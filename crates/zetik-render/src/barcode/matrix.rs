@@ -1,4 +1,5 @@
-//! Pure-Rust 2D matrix barcode encoders (GS1 `DataMatrix` ECC 200, GS1 Digital Link QR, QR Raw).
+//! Pure-Rust 2D matrix barcode encoders (GS1 and raw `DataMatrix` ECC 200, GS1 Digital Link
+//! QR, QR Raw).
 
 // Rust guideline compliant 2026-10-09
 
@@ -38,6 +39,39 @@ pub fn encode_gs1_datamatrix(
         }
     })?;
 
+    datamatrix_symbol(&dm, payload)
+}
+
+/// Encodes non-empty ASCII text into a square `DataMatrix` ECC 200 symbol without `FNC1`.
+///
+/// The encoder picks the smallest square symbol that holds `data`.
+///
+/// # Errors
+/// Returns [`RenderError::BarcodeEncoding`] if `data` is empty, holds a character outside
+/// ASCII, or exceeds ECC 200 symbol capacity.
+pub fn encode_datamatrix_raw(
+    layer_id: &str,
+    data: &str,
+) -> Result<MatrixBarcodeSymbol, RenderError> {
+    let refuse = |reason: String| RenderError::BarcodeEncoding {
+        layer_id: layer_id.to_owned(),
+        symbology: "datamatrix_raw",
+        reason,
+    };
+    if data.is_empty() {
+        return Err(refuse("DataMatrix payload must not be empty".to_owned()));
+    }
+    // The symbol stores Latin-1 bytes: UTF-8 outside ASCII would read back as other text.
+    if !data.is_ascii() {
+        return Err(refuse("DataMatrix payload must be ASCII".to_owned()));
+    }
+    let dm = DataMatrix::encode(data.as_bytes(), SymbolList::default().enforce_square())
+        .map_err(|err| refuse(format!("DataMatrix ECC 200 encoding failed: {err:?}")))?;
+    datamatrix_symbol(&dm, data)
+}
+
+/// Copies the dark modules of an encoded `DataMatrix` into a [`MatrixBarcodeSymbol`].
+fn datamatrix_symbol(dm: &DataMatrix, payload: &str) -> Result<MatrixBarcodeSymbol, RenderError> {
     let bitmap = dm.bitmap();
     let cols_usize = bitmap.width();
     let rows_usize = bitmap.height();

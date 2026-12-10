@@ -12,9 +12,11 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use zetik_backends::decode_zpl_gfa;
+use zetik_gs1::{EncodedGs1, audit_gs1};
+use zetik_ir::{Barcode1dSymbology, Barcode2dSymbology, Orientation};
 use zetik_render::{
-    Bitmap1Bit, DotRect, EmbeddedFontFamily, FontWeight, ThermalHeadProfile, encode_code128_raw,
-    rasterize_glyph,
+    Bitmap1Bit, DotRect, EmbeddedFontFamily, FontWeight, ThermalHeadProfile, encode_code128_b,
+    encode_code128_raw, encode_gs1_128, encode_gs1_datamatrix, rasterize_glyph,
 };
 
 use crate::error::MigrateError;
@@ -50,6 +52,20 @@ const CODE128_STOP_MODULES: usize = 13;
 const CODE128_START_B: [bool; CODE128_CHAR_MODULES] = [
     true, true, false, true, false, false, true, false, false, false, false,
 ];
+/// Code 128 Start C pattern (symbol value 105), `true` = bar.
+const CODE128_START_C: [bool; CODE128_CHAR_MODULES] = [
+    true, true, false, true, false, false, true, true, true, false, false,
+];
+/// `^FH` default character that introduces a hexadecimal byte.
+const DEFAULT_HEX_INDICATOR: char = '_';
+/// `^FB` field data sequence that breaks the line.
+const BLOCK_LINE_BREAK: &str = "\\&";
+/// Largest `^BX` module size, in dots.
+const MAX_MATRIX_MODULE_DOTS: i64 = 100;
+/// Most lines a `^FB` field block may declare (the printer limit).
+const MAX_BLOCK_LINES: i64 = 9_999;
+/// `^BC` field data prefix that selects Start C and adds FNC1: a GS1-128 symbol.
+const ZPL_GS1_128_PREFIX: &str = ">;>8";
 /// Printer default narrow-bar width in dots (`^BY` default).
 const DEFAULT_MODULE_DOTS: i64 = 2;
 /// Printer default bar height in dots (`^BY` default).
@@ -73,6 +89,8 @@ pub enum ElementKind {
     ReverseArea,
     /// Linear barcode.
     Barcode,
+    /// Two-dimensional matrix barcode.
+    Matrix,
     /// Bitmap image carried by the stream itself, such as `^GF` data.
     Graphic,
 }
@@ -156,13 +174,100 @@ pub(crate) struct PlacedGlyph {
     pub(crate) bitmap: Bitmap1Bit,
 }
 
+/// Human-readable line written under the bars of a linear barcode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HriLine {
+    /// Blank dots between the bars and the band of the line.
+    pub(crate) gap_dots: i64,
+    /// Height of the band the line is written in.
+    pub(crate) height_dots: i64,
+    /// Distance from the left edge of the bars to the pen origin of the line.
+    pub(crate) dx: i64,
+    /// Glyphs of the line, placed relative to the top-left corner of the band.
+    pub(crate) glyphs: Vec<PlacedGlyph>,
+}
+
+/// Nominal height of the human-readable band in micrometers, as the Zetik renderer.
+const HRI_BAND_UM: i64 = 2_500;
+/// Smallest height of the human-readable band in dots, as the Zetik renderer.
+const MIN_HRI_BAND_DOTS: i64 = 8;
+
+/// Lays out the human-readable line of a linear barcode the way Zetik prints it.
+///
+/// The band is 2.5 mm high and sits one module under the bars; the line is centered
+/// in it. Zetik gives the band at most a third of the symbol height, so shorter bars
+/// are refused. The line is drawn with the substitute face.
+///
+/// # Errors
+///
+/// Returns the skip detail: the bars are too short, or the line cannot be drawn.
+pub(crate) fn hri_line(
+    text: &str,
+    module_dots: i64,
+    bars: (i64, i64),
+    profile: ThermalHeadProfile,
+    budget_dots: &mut i64,
+) -> Result<HriLine, &'static str> {
+    let (bars_width, bars_height) = bars;
+    let gap_dots = module_dots.max(1);
+    let height_dots = profile
+        .um_to_dots_round(HRI_BAND_UM)
+        .map_err(|_| UNDRAWABLE_TEXT_DETAIL)?
+        .max(MIN_HRI_BAND_DOTS);
+    if height_dots > (bars_height + gap_dots + height_dots) / 3 {
+        return Err("the bars are too short for the human-readable line");
+    }
+    // Three quarters of the band leave room for descenders.
+    let mut font = (height_dots * 3 / 4).max(1);
+    let (mut glyphs, mut advance) = shape_text(text, font, profile, budget_dots)?;
+    if advance > bars_width {
+        font = (font * bars_width / advance).max(1);
+        (glyphs, advance) = shape_text(text, font, profile, budget_dots)?;
+    }
+    Ok(HriLine {
+        gap_dots,
+        height_dots,
+        dx: ((bars_width - advance) / 2).max(0),
+        glyphs,
+    })
+}
+
+/// Turns upright `glyphs` clockwise by `rotation` around the origin of their text.
+pub(crate) fn turn_glyphs(glyphs: Vec<PlacedGlyph>, rotation: Orientation) -> Vec<PlacedGlyph> {
+    if rotation == Orientation::Deg0 {
+        return glyphs;
+    }
+    glyphs
+        .into_iter()
+        .map(|glyph| {
+            let width = i64::from(glyph.bitmap.width_dots());
+            let height = i64::from(glyph.bitmap.height_dots());
+            let (dx, dy) = match rotation {
+                Orientation::Deg0 => (glyph.dx, glyph.dy),
+                Orientation::Deg90 => (-(glyph.dy + height), glyph.dx),
+                Orientation::Deg180 => (-(glyph.dx + width), -(glyph.dy + height)),
+                Orientation::Deg270 => (glyph.dy, -(glyph.dx + width)),
+            };
+            PlacedGlyph {
+                dx,
+                dy,
+                bitmap: glyph.bitmap.rotated(rotation),
+            }
+        })
+        .collect()
+}
+
 /// Geometry of a resolved element in dot coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Shape {
     /// `^GB` box: outer rectangle and border thickness.
     Rect { rect: DotRect, thickness: i64 },
     /// Single-line text whose character cell starts at `(x, y)`.
+    ///
+    /// `rotation` turns the text clockwise around `(x, y)`; the glyphs are stored
+    /// already turned, at their final place relative to that point.
     Text {
+        rotation: Orientation,
         x: i64,
         y: i64,
         height_dots: i64,
@@ -170,24 +275,48 @@ pub(crate) enum Shape {
         text: String,
         glyphs: Vec<PlacedGlyph>,
     },
-    /// Code 128 bars whose top-left corner is `(x, y)`.
+    /// Linear barcode bars whose top-left corner is `(x, y)`.
+    ///
+    /// `data` is the encoded payload. `gs1` lists the `(AI, value)` pairs of a GS1-128
+    /// symbol in encoding order and is empty for the other symbologies. `hri` is the
+    /// human-readable line under the bars, when the command asks for one.
     Barcode {
+        hri: Option<HriLine>,
         x: i64,
         y: i64,
         module_dots: i64,
         height_dots: i64,
+        symbology: Barcode1dSymbology,
         data: String,
+        gs1: Vec<(String, String)>,
+        modules: Vec<bool>,
+    },
+    /// Matrix barcode whose top-left module is at `(x, y)`.
+    ///
+    /// `modules` lists the square modules row by row, `cols` per row. `gs1` lists the
+    /// `(AI, value)` pairs of the symbol in encoding order. A symbol without GS1 structure
+    /// carries its text in `data` and leaves `gs1` empty.
+    Matrix {
+        x: i64,
+        y: i64,
+        module_dots: i64,
+        cols: i64,
+        symbology: Barcode2dSymbology,
+        data: String,
+        gs1: Vec<(String, String)>,
         modules: Vec<bool>,
     },
     /// Stream-embedded bitmap whose top-left corner is `(x, y)`.
     ///
     /// `command` names the legacy command that carries the image, so another language can
-    /// reuse the shape for its own bitmap commands.
+    /// reuse the shape for its own bitmap commands. An `opaque` image replaces every dot
+    /// of its rectangle; otherwise only its black dots are drawn.
     Graphic {
         x: i64,
         y: i64,
         bitmap: Bitmap1Bit,
         command: String,
+        opaque: bool,
     },
 }
 
@@ -222,8 +351,30 @@ impl Element {
                 module_dots,
                 height_dots,
                 modules,
+                hri,
                 ..
-            } => DotRect::new(*x, *y, module_count(modules) * module_dots, *height_dots),
+            } => {
+                let band = hri
+                    .as_ref()
+                    .map_or(0, |line| line.gap_dots + line.height_dots);
+                DotRect::new(
+                    *x,
+                    *y,
+                    module_count(modules) * module_dots,
+                    *height_dots + band,
+                )
+            }
+            Shape::Matrix {
+                x,
+                y,
+                module_dots,
+                cols,
+                modules,
+                ..
+            } => {
+                let rows = module_count(modules) / (*cols).max(1);
+                DotRect::new(*x, *y, cols * module_dots, rows * module_dots)
+            }
             Shape::Text { x, y, glyphs, .. } => {
                 let mut ink: Option<(i64, i64, i64, i64)> = None;
                 for glyph in glyphs {
@@ -355,7 +506,7 @@ pub(crate) fn text_descender_dots(font_size_um: i64, profile: ThermalHeadProfile
     font_units_to_dots(TEXT_DESCENDER_UNITS, font_size_um, profile).max(0)
 }
 
-fn module_count(modules: &[bool]) -> i64 {
+pub(crate) fn module_count(modules: &[bool]) -> i64 {
     i64::try_from(modules.len()).unwrap_or(i64::MAX)
 }
 
@@ -385,6 +536,30 @@ enum Content<'a> {
         cmd: &'a LegacyCommand,
         bitmap: Bitmap1Bit,
     },
+    /// `^BX` Data Matrix. `spec` holds the module size in dots and the character that
+    /// introduces FNC1 in the data.
+    Matrix {
+        cmd: &'a LegacyCommand,
+        spec: (i64, char),
+    },
+}
+
+/// Horizontal placement of the lines of a `^FB` field block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// `^FB` field block: text wraps at `width` dots on at most `max_lines` lines.
+#[derive(Debug, Clone, Copy)]
+struct Block {
+    width: i64,
+    max_lines: usize,
+    /// Dots added to the font height between two lines.
+    spacing: i64,
+    align: BlockAlign,
 }
 
 /// Serialization command of the open field.
@@ -394,13 +569,30 @@ struct Serial<'a> {
     counter: LegacyCounter,
 }
 
+impl<'a> Content<'a> {
+    /// The command that declared the content.
+    fn command(&self) -> &'a LegacyCommand {
+        match self {
+            Content::Rect { cmd, .. }
+            | Content::Barcode { cmd, .. }
+            | Content::Graphic { cmd, .. }
+            | Content::Matrix { cmd, .. } => cmd,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct OpenField<'a> {
     x: i64,
     y: i64,
+    /// `^FT`: `y` is the baseline of a text and the bottom edge of anything else.
+    typeset: bool,
     reverse: bool,
     poisoned: bool,
     font_height: Option<i64>,
+    block: Option<Block>,
+    /// `^FH`: character that introduces a two-digit hexadecimal byte in the field data.
+    hex: Option<char>,
     content: Option<Content<'a>>,
     data: Option<&'a LegacyCommand>,
     number: Option<(u32, &'a LegacyCommand)>,
@@ -414,6 +606,10 @@ struct Resolver<'a> {
     width_dots: Option<i64>,
     height_dots: Option<i64>,
     home: (i64, i64),
+    /// `^POI` command when the label prints turned half a turn.
+    inverted: Option<&'a LegacyCommand>,
+    /// `^LRY`: every field is reversed.
+    label_reverse: bool,
     default_font_height: Option<i64>,
     module_dots: i64,
     bar_height_dots: i64,
@@ -455,6 +651,8 @@ pub(crate) fn resolve_observed(
         width_dots: None,
         height_dots: None,
         home: (0, 0),
+        inverted: None,
+        label_reverse: false,
         default_font_height: None,
         module_dots: DEFAULT_MODULE_DOTS,
         bar_height_dots: DEFAULT_BAR_HEIGHT_DOTS,
@@ -466,9 +664,11 @@ pub(crate) fn resolve_observed(
         skipped: Vec::new(),
     };
     let mut ended = false;
-    for cmd in &stream.commands {
+    // Elements and skipped commands when the current format started.
+    let mut format_start = (0, 0);
+    for (index, cmd) in stream.commands.iter().enumerate() {
         if ended {
-            if cmd.support != SupportLevel::Ignored {
+            if cmd.support != SupportLevel::Ignored && !in_setup_format(&stream.commands, index) {
                 resolver.skip(
                     cmd,
                     SkipReason::OutsideFormat,
@@ -490,7 +690,10 @@ pub(crate) fn resolve_observed(
             SupportLevel::Native => {
                 if cmd.name == "^XZ" {
                     resolver.close_field();
-                    ended = true;
+                    // A format without any field prints no label: it only sets state.
+                    let now = (resolver.elements.len(), resolver.skipped.len());
+                    ended = now != format_start || !in_setup_format(&stream.commands, index);
+                    format_start = now;
                 } else {
                     resolver.apply(cmd);
                 }
@@ -498,6 +701,7 @@ pub(crate) fn resolve_observed(
         }
     }
     resolver.close_field();
+    resolver.invert_label();
     resolver.skipped.sort_by_key(|s| s.offset);
     Resolved {
         width_dots: resolver.width_dots,
@@ -532,9 +736,12 @@ impl<'a> Resolver<'a> {
         self.field.get_or_insert(OpenField {
             x: home.0,
             y: home.1,
-            reverse: false,
+            typeset: false,
+            reverse: self.label_reverse,
             poisoned,
             font_height: None,
+            block: None,
+            hex: None,
             content: None,
             data: None,
             number: None,
@@ -565,12 +772,13 @@ impl<'a> Resolver<'a> {
                 Some(home) => self.home = home,
                 None => self.skip(cmd, SkipReason::UnsupportedParameters, "invalid label home"),
             },
-            "^FO" => {
+            "^FO" | "^FT" => {
                 self.close_field();
                 self.orphan_poison = false;
                 let home = self.home;
                 let at = origin(&parts);
                 let field = self.field();
+                field.typeset = cmd.name == "^FT";
                 if let Some((x, y)) = at {
                     field.x = home.0 + x;
                     field.y = home.1 + y;
@@ -589,19 +797,105 @@ impl<'a> Resolver<'a> {
                 self.field();
                 self.close_field();
             }
+            "^FB" => self.apply_field_block(cmd, &parts),
+            "^FH" => self.apply_field_hex(cmd),
             "^CF" => self.apply_default_font(cmd, &parts),
             "^A" => self.apply_font(cmd, &parts),
             "^GB" => self.apply_box(cmd, &parts),
             "^BY" => self.apply_barcode_defaults(cmd, &parts),
             "^BC" => self.apply_code128(cmd, &parts),
+            "^BX" => self.apply_datamatrix(cmd, &parts),
             "^FN" => self.apply_field_number(cmd),
             "^SN" => self.apply_serial_number(cmd, &parts),
             "^SF" => self.apply_serial_format(cmd, &parts),
             "^GF" => self.apply_graphic_field(cmd),
             "~DG" => self.apply_download_graphic(cmd),
             "^XG" => self.apply_recall_graphic(cmd, &parts),
+            "^ID" => {
+                let name = graphic_name(parts.first().copied().unwrap_or_default());
+                self.graphics.remove(&name);
+            }
+            "^PO" => match setup_flag(&parts, 'I') {
+                Some(inverted) => self.inverted = inverted.then_some(cmd),
+                None => self.skip(
+                    cmd,
+                    SkipReason::UnsupportedParameters,
+                    "invalid print orientation",
+                ),
+            },
+            "^LR" => match setup_flag(&parts, 'Y') {
+                Some(reverse) => self.label_reverse = reverse,
+                None => self.skip(
+                    cmd,
+                    SkipReason::UnsupportedParameters,
+                    "invalid label reverse setting",
+                ),
+            },
+            "^PM" if setup_flag(&parts, 'Y') != Some(false) => self.skip(
+                cmd,
+                SkipReason::UnsupportedParameters,
+                "mirrored labels are not supported",
+            ),
+            "^JM" if setup_flag(&parts, 'B') != Some(false) => self.skip(
+                cmd,
+                SkipReason::UnsupportedParameters,
+                "only the resolution of the print head is supported",
+            ),
+            "^LS" if !matches!(int_at(&parts, 0), Ok(None | Some(0))) => self.skip(
+                cmd,
+                SkipReason::UnsupportedParameters,
+                "a label shift is not supported",
+            ),
             _ => {}
         }
+    }
+
+    /// Turns the resolved label half a turn when `^POI` is set.
+    ///
+    /// The turn is made around the center of the label, declared or inferred. Boxes and
+    /// graphics are turned. A text or a barcode is left out and `^PO` is reported, because
+    /// glyphs and bars would have to be laid out again.
+    fn invert_label(&mut self) {
+        let Some(orientation) = self.inverted else {
+            return;
+        };
+        let mut right = 0_i64;
+        let mut bottom = 0_i64;
+        for element in &self.elements {
+            let bounds = element.bounds();
+            right = right.max(bounds.x + bounds.width);
+            bottom = bottom.max(bounds.y + bounds.height);
+        }
+        let width = self.width_dots.unwrap_or(right);
+        let height = self.height_dots.unwrap_or(bottom);
+        let total = self.elements.len();
+        let mut kept = Vec::with_capacity(total);
+        for mut element in std::mem::take(&mut self.elements) {
+            let bounds = element.bounds();
+            let turned_x = width - bounds.x - bounds.width;
+            let turned_y = height - bounds.y - bounds.height;
+            match &mut element.shape {
+                Shape::Rect { rect, .. } => {
+                    rect.x = turned_x;
+                    rect.y = turned_y;
+                }
+                Shape::Graphic { x, y, bitmap, .. } => {
+                    *x = turned_x;
+                    *y = turned_y;
+                    *bitmap = bitmap.rotated(Orientation::Deg180);
+                }
+                Shape::Text { .. } | Shape::Barcode { .. } | Shape::Matrix { .. } => continue,
+            }
+            kept.push(element);
+        }
+        if kept.len() < total {
+            self.skip(
+                orientation,
+                SkipReason::UnsupportedParameters,
+                "text and barcodes on an inverted label are not supported",
+            );
+        }
+        self.elements = kept;
     }
 
     fn apply_default_font(&mut self, cmd: &LegacyCommand, parts: &[&str]) {
@@ -640,6 +934,52 @@ impl<'a> Resolver<'a> {
                     "only upright scalable font 0 with equal height and width is supported",
                 );
             }
+        }
+    }
+
+    fn apply_field_hex(&mut self, cmd: &LegacyCommand) {
+        let mut chars = cmd.params.chars();
+        match (chars.next().unwrap_or(DEFAULT_HEX_INDICATOR), chars.next()) {
+            (indicator, None) if indicator.is_ascii_graphic() => {
+                self.field().hex = Some(indicator);
+            }
+            _ => {
+                self.field();
+                self.reject(cmd, "invalid hexadecimal indicator");
+            }
+        }
+    }
+
+    fn apply_field_block(&mut self, cmd: &LegacyCommand, parts: &[&str]) {
+        let width = int_at(parts, 0);
+        let max_lines = int_at(parts, 1);
+        let spacing = int_at(parts, 2);
+        let align = match parts.get(3).copied().unwrap_or_default() {
+            "" | "L" | "l" => Some(BlockAlign::Left),
+            "C" | "c" => Some(BlockAlign::Center),
+            "R" | "r" => Some(BlockAlign::Right),
+            _ => None,
+        };
+        let indent = int_at(parts, 4);
+        self.field();
+        match (width, max_lines, spacing, align, indent) {
+            (Ok(Some(width)), Ok(lines), Ok(spacing), Some(align), Ok(None | Some(0)))
+                if (1..=MAX_DOTS).contains(&width)
+                    && (1..=MAX_BLOCK_LINES).contains(&lines.unwrap_or(1))
+                    && (-MAX_DOTS..=MAX_DOTS).contains(&spacing.unwrap_or(0)) =>
+            {
+                self.field().block = Some(Block {
+                    width,
+                    max_lines: usize::try_from(lines.unwrap_or(1)).unwrap_or(1),
+                    spacing: spacing.unwrap_or(0),
+                    align,
+                });
+            }
+            _ => self.reject(
+                cmd,
+                "only a field block with a width, left, center or right alignment and no \
+                 hanging indent is supported",
+            ),
         }
     }
 
@@ -741,6 +1081,52 @@ impl<'a> Resolver<'a> {
             }
         };
         self.field().content = Some(Content::Barcode { cmd, height, mode });
+    }
+
+    /// `^BX orientation,module,quality,columns,rows,format,escape,aspect`: Data Matrix.
+    ///
+    /// Only an upright ECC 200 symbol whose size the printer picks is accepted, with an
+    /// explicit escape character: the default one changed across firmware versions.
+    fn apply_datamatrix(&mut self, cmd: &'a LegacyCommand, parts: &[&str]) {
+        self.field();
+        let part = |idx: usize| parts.get(idx).copied().unwrap_or_default();
+        if !matches!(part(0), "" | "N" | "n") {
+            self.reject(cmd, "rotated barcodes are not supported");
+            return;
+        }
+        let module_dots = match int_at(parts, 1) {
+            Ok(Some(dots)) if (1..=MAX_MATRIX_MODULE_DOTS).contains(&dots) => dots,
+            _ => {
+                self.reject(cmd, "the module size must be given, from 1 to 100 dots");
+                return;
+            }
+        };
+        if part(2) != "200" {
+            self.reject(cmd, "only quality level 200 (ECC 200) is supported");
+            return;
+        }
+        if !matches!(part(3), "" | "0") || !matches!(part(4), "" | "0") {
+            self.reject(cmd, "a fixed symbol size is not supported");
+            return;
+        }
+        if !matches!(part(5), "" | "6") {
+            self.reject(cmd, "only format 6 is supported");
+            return;
+        }
+        let mut chars = part(6).chars();
+        let (Some(escape), None) = (chars.next().filter(char::is_ascii_graphic), chars.next())
+        else {
+            self.reject(cmd, "an explicit escape character is required");
+            return;
+        };
+        if !matches!(part(7), "" | "1") {
+            self.reject(cmd, "only square symbols are supported");
+            return;
+        }
+        self.field().content = Some(Content::Matrix {
+            cmd,
+            spec: (module_dots, escape),
+        });
     }
 
     /// `^FN<n>`: the field takes its data per print. A quoted prompt after the number is
@@ -859,18 +1245,29 @@ impl<'a> Resolver<'a> {
         self.field().content = Some(Content::Graphic { cmd, bitmap });
     }
 
+    /// Distance from the top of the open field's content to the row `^FT` names.
+    fn typeset_rise(&self, field: &OpenField<'_>) -> i64 {
+        match &field.content {
+            Some(Content::Rect { height, .. } | Content::Barcode { height, .. }) => *height,
+            Some(Content::Graphic { bitmap, .. }) => i64::from(bitmap.height_dots()),
+            // The symbol height depends on the data: `push_matrix` refuses the field.
+            Some(Content::Matrix { .. }) => 0,
+            None => field
+                .font_height
+                .or(self.default_font_height)
+                .and_then(|height| dots_to_um(height, self.profile).ok())
+                .map_or(0, |size| text_ascender_dots(size, self.profile)),
+        }
+    }
+
     fn close_field(&mut self) {
-        let Some(field) = self.field.take() else {
+        let Some(mut field) = self.field.take() else {
             return;
         };
-        let content_cmd = match &field.content {
-            Some(
-                Content::Rect { cmd, .. }
-                | Content::Barcode { cmd, .. }
-                | Content::Graphic { cmd, .. },
-            ) => Some(*cmd),
-            None => None,
-        };
+        if field.typeset {
+            field.y -= self.typeset_rise(&field);
+        }
+        let content_cmd = field.content.as_ref().map(Content::command);
         let serial_cmd = field.serial.as_ref().map(|serial| serial.cmd);
         if field.poisoned {
             for cmd in content_cmd.into_iter().chain(field.data).chain(serial_cmd) {
@@ -913,6 +1310,23 @@ impl<'a> Resolver<'a> {
                 (_, None, Some((n, cmd))) => (Some((cmd, "")), Some(Binding::FieldNumber(n))),
                 (_, None, None) => (None, None),
             };
+        let decoded;
+        let data = match (field.hex, data) {
+            (Some(indicator), Some((cmd, text))) => {
+                let Some(text) = decode_hex_escapes(text, indicator) else {
+                    self.skip(
+                        cmd,
+                        SkipReason::UnsupportedParameters,
+                        "a hexadecimal escape is not two hexadecimal digits or the data is not \
+                         UTF-8",
+                    );
+                    return;
+                };
+                decoded = text;
+                Some((cmd, decoded.as_str()))
+            }
+            (_, data) => data,
+        };
         if let (Some(serial), false) = (&field.serial, matches!(binding, Some(Binding::Counter(_))))
         {
             self.skip(
@@ -935,8 +1349,11 @@ impl<'a> Resolver<'a> {
             (Some(Content::Barcode { cmd, height, mode }), Some((data, text))) => {
                 self.push_barcode(&field, cmd, data, text, binding, (*height, *mode));
             }
+            (Some(Content::Matrix { cmd, spec }), Some((data, text))) => {
+                self.push_matrix(&field, cmd, data, text, binding.as_ref(), *spec);
+            }
             (None, Some((data, text))) => self.push_text(&field, data, text, binding),
-            (Some(Content::Barcode { .. }) | None, None) => {}
+            (Some(Content::Barcode { .. } | Content::Matrix { .. }) | None, None) => {}
         }
     }
 
@@ -959,6 +1376,7 @@ impl<'a> Resolver<'a> {
                 y: field.y,
                 bitmap: bitmap.clone(),
                 command: cmd.name.clone(),
+                opaque: false,
             },
             binding: None,
         });
@@ -1022,6 +1440,34 @@ impl<'a> Resolver<'a> {
             reject(self, "field origin out of range");
             return;
         }
+        if let Some(digits) = text.strip_prefix(ZPL_GS1_128_PREFIX) {
+            if binding.is_some() {
+                reject(self, "a variable GS1-128 barcode is not supported");
+                return;
+            }
+            match gs1_128_symbol(digits) {
+                Ok(Gs1Symbol { elements, modules }) => self.elements.push(Element {
+                    kind: ElementKind::Barcode,
+                    reverse: field.reverse,
+                    offset: cmd.offset,
+                    line: cmd.line,
+                    shape: Shape::Barcode {
+                        hri: None,
+                        x: field.x,
+                        y: field.y,
+                        module_dots: self.module_dots,
+                        height_dots: height,
+                        symbology: Barcode1dSymbology::Gs1128,
+                        data: digits.to_owned(),
+                        gs1: elements,
+                        modules,
+                    },
+                    binding: None,
+                }),
+                Err(detail) => reject(self, detail),
+            }
+            return;
+        }
         // `>` introduces subset and function codes in Code 128 field data.
         let plain = !text.is_empty()
             && text
@@ -1034,16 +1480,20 @@ impl<'a> Resolver<'a> {
             );
             return;
         }
-        let Ok(symbol) = encode_code128_raw("legacy", text) else {
+        let Ok(mut symbol) = encode_code128_raw("legacy", text) else {
             reject(self, "barcode data cannot be encoded");
             return;
         };
+        let mut symbology = Barcode1dSymbology::Code128Raw;
+        // Mode N keeps subset B. Where the raw encoder would pack digits into subset C,
+        // the layer asks for subset B by name.
         if mode == SubsetMode::PlainB && !is_plain_subset_b(text, &symbol.modules) {
-            reject(
-                self,
-                "mode N keeps subset B, which the Zetik encoder would compact differently",
-            );
-            return;
+            let Ok(plain) = encode_code128_b("legacy", text) else {
+                reject(self, "barcode data cannot be encoded");
+                return;
+            };
+            symbol = plain;
+            symbology = Barcode1dSymbology::Code128B;
         }
         self.elements.push(Element {
             kind: ElementKind::Barcode,
@@ -1051,15 +1501,66 @@ impl<'a> Resolver<'a> {
             offset: cmd.offset,
             line: cmd.line,
             shape: Shape::Barcode {
+                hri: None,
                 x: field.x,
                 y: field.y,
                 module_dots: self.module_dots,
                 height_dots: height,
+                symbology,
                 data: text.to_owned(),
+                gs1: Vec::new(),
                 modules: symbol.modules,
             },
             binding,
         });
+    }
+
+    /// Draws a `^BX` field whose data starts with FNC1: a GS1 Data Matrix symbol.
+    fn push_matrix(
+        &mut self,
+        field: &OpenField<'_>,
+        cmd: &LegacyCommand,
+        data: &LegacyCommand,
+        text: &str,
+        binding: Option<&Binding>,
+        (module_dots, escape): (i64, char),
+    ) {
+        let refusal = if binding.is_some() {
+            Err("a variable Data Matrix symbol is not supported")
+        } else if field.typeset {
+            Err("a Data Matrix symbol placed with ^FT is not supported")
+        } else if !in_range(field.x, field.y) {
+            Err("field origin out of range")
+        } else {
+            gs1_datamatrix_symbol(text, escape)
+        };
+        match refusal {
+            Ok((gs1, cols, modules)) => self.elements.push(Element {
+                kind: ElementKind::Matrix,
+                reverse: field.reverse,
+                offset: cmd.offset,
+                line: cmd.line,
+                shape: Shape::Matrix {
+                    x: field.x,
+                    y: field.y,
+                    module_dots,
+                    cols,
+                    symbology: Barcode2dSymbology::Gs1DataMatrix,
+                    data: String::new(),
+                    gs1,
+                    modules,
+                },
+                binding: None,
+            }),
+            Err(detail) => {
+                self.skip(cmd, SkipReason::UnsupportedParameters, detail);
+                self.skip(
+                    data,
+                    SkipReason::DependsOnSkipped,
+                    "its barcode was skipped",
+                );
+            }
+        }
     }
 
     fn push_text(
@@ -1067,7 +1568,7 @@ impl<'a> Resolver<'a> {
         field: &OpenField<'_>,
         data: &LegacyCommand,
         text: &str,
-        binding: Option<Binding>,
+        mut binding: Option<Binding>,
     ) {
         if text.is_empty() && binding.is_none() {
             return;
@@ -1088,29 +1589,58 @@ impl<'a> Resolver<'a> {
             );
             return;
         }
-        let shaped = shape_text(text, height, self.profile, &mut self.raster_budget_dots);
-        let (glyphs, advance_dots) = match shaped {
-            Ok(shaped) => shaped,
-            Err(detail) => {
-                self.skip(data, SkipReason::UnsupportedParameters, detail);
-                return;
-            }
-        };
-        self.elements.push(Element {
-            kind: ElementKind::Text,
-            reverse: field.reverse,
-            offset: data.offset,
-            line: data.line,
-            shape: Shape::Text {
-                x: field.x,
-                y: field.y,
-                height_dots: height,
-                advance_dots,
+        // A field block becomes one single-line text per line; a plain field is one line.
+        let lines = match field.block {
+            None => Ok(vec![BlockLine {
+                dx: 0,
+                dy: 0,
                 text: text.to_owned(),
-                glyphs,
-            },
-            binding,
+            }]),
+            Some(_) if binding.is_some() => Err("a variable field block is not supported"),
+            Some(block) if field.typeset && block.max_lines > 1 => {
+                Err("a field block of several lines placed by ^FT is not supported")
+            }
+            Some(block) => block_lines(text, block, height, self.profile, self.raster_budget_dots),
+        };
+        let mut shapes = Vec::new();
+        let outcome = lines.and_then(|lines| {
+            for line in lines {
+                let (glyphs, advance_dots) = shape_text(
+                    &line.text,
+                    height,
+                    self.profile,
+                    &mut self.raster_budget_dots,
+                )?;
+                shapes.push(Shape::Text {
+                    rotation: Orientation::Deg0,
+                    x: field.x + line.dx,
+                    y: field.y + line.dy,
+                    height_dots: height,
+                    advance_dots,
+                    text: line.text,
+                    glyphs,
+                });
+            }
+            Ok(())
         });
+        if let Err(detail) = outcome {
+            self.skip(data, SkipReason::UnsupportedParameters, detail);
+            return;
+        }
+        // Elements are paired across renderings by offset, so each line of a block needs
+        // its own: the line index is added. A line holds at least one byte of the field
+        // data, so the offset stays below the one of the next command.
+        for (index, shape) in shapes.into_iter().enumerate() {
+            self.elements.push(Element {
+                kind: ElementKind::Text,
+                reverse: field.reverse,
+                offset: data.offset + index,
+                line: data.line,
+                shape,
+                // Only a plain field is bound, and it is one line.
+                binding: binding.take(),
+            });
+        }
     }
 }
 
@@ -1224,6 +1754,198 @@ pub(crate) fn shape_text(
     Ok((glyphs, pen_x))
 }
 
+/// One line of a field block, placed relative to the field origin.
+struct BlockLine {
+    dx: i64,
+    dy: i64,
+    text: String,
+}
+
+/// Lays out `text` in a `^FB` field block.
+///
+/// `\&` breaks the line. Words are separated by one space and wrap when the next word
+/// does not fit the block width. Lines are stacked by the font height plus the block
+/// line spacing. An empty line takes its place in the stack and is not returned.
+///
+/// # Errors
+///
+/// Returns the skip detail: the text has leading, trailing or repeated spaces, a word is
+/// wider than the block, the text needs more lines than the block has, or a character
+/// cannot be drawn.
+fn block_lines(
+    text: &str,
+    block: Block,
+    height_dots: i64,
+    profile: ThermalHeadProfile,
+    budget_dots: i64,
+) -> Result<Vec<BlockLine>, &'static str> {
+    // Words are measured against a copy of the budget: only the final lines are charged.
+    let measure = |word: &str| {
+        let mut scratch = budget_dots;
+        shape_text(word, height_dots, profile, &mut scratch).map(|(_, advance)| advance)
+    };
+    let space = measure(" ")?;
+    let mut lines: Vec<(String, i64)> = Vec::new();
+    for paragraph in text.split(BLOCK_LINE_BREAK) {
+        let mut line = String::new();
+        let mut width = 0_i64;
+        if !paragraph.is_empty() {
+            for word in paragraph.split(' ') {
+                if word.is_empty() {
+                    return Err(
+                        "leading, trailing or repeated spaces in a field block are not supported",
+                    );
+                }
+                let advance = measure(word)?;
+                if advance > block.width {
+                    return Err("a word is wider than its field block");
+                }
+                if line.is_empty() {
+                    width = advance;
+                } else if width + space + advance <= block.width {
+                    line.push(' ');
+                    width += space + advance;
+                } else {
+                    lines.push((std::mem::take(&mut line), width));
+                    width = advance;
+                }
+                line.push_str(word);
+            }
+        }
+        lines.push((line, width));
+    }
+    if lines.len() > block.max_lines {
+        return Err("the text needs more lines than its field block has");
+    }
+    let pitch = height_dots + block.spacing;
+    let mut placed = Vec::new();
+    let mut dy = 0_i64;
+    for (text, width) in lines {
+        let free = block.width - width;
+        let dx = match block.align {
+            BlockAlign::Left => 0,
+            BlockAlign::Center => free / 2,
+            BlockAlign::Right => free,
+        };
+        if !text.is_empty() {
+            placed.push(BlockLine { dx, dy, text });
+        }
+        dy += pitch;
+    }
+    Ok(placed)
+}
+
+/// Replaces each `^FH` escape (`indicator` and two hexadecimal digits) by its byte.
+///
+/// Returns `None` when an indicator is not followed by two hexadecimal digits or when the
+/// decoded bytes are not UTF-8.
+fn decode_hex_escapes(text: &str, indicator: char) -> Option<String> {
+    let indicator = u8::try_from(indicator).ok()?;
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&byte) = bytes.get(i) {
+        if byte == indicator {
+            let digits = text.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(digits, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(byte);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// GS1-128 symbol: its `(AI, value)` pairs in stream order and its modules.
+struct Gs1Symbol {
+    elements: Vec<(String, String)>,
+    modules: Vec<bool>,
+}
+
+/// Encodes the digits that follow Start C and FNC1 as a GS1-128 symbol.
+///
+/// The stream keeps the
+/// printer in subset C, so the digits must come in pairs, and the Zetik encoder must keep
+/// both the element order and subset C: the symbol then has one character per digit pair
+/// between Start C, FNC1 and the check character.
+fn gs1_128_symbol(digits: &str) -> Result<Gs1Symbol, &'static str> {
+    if digits.is_empty()
+        || !digits.len().is_multiple_of(2)
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err("GS1-128 data after Start C and FNC1 must be pairs of digits");
+    }
+    let report = audit_gs1(digits);
+    if !report.is_valid() {
+        return Err("the data after FNC1 is not a valid GS1 element string");
+    }
+    let Ok(encoded) = EncodedGs1::from_elements(report.elements().iter().cloned()) else {
+        return Err("the data after FNC1 is not a valid GS1 element string");
+    };
+    if encoded.element_string() != digits {
+        return Err("the Zetik encoder would order the GS1 elements differently");
+    }
+    let Ok(symbol) = encode_gs1_128("legacy", &encoded) else {
+        return Err("barcode data cannot be encoded");
+    };
+    let expected = CODE128_CHAR_MODULES * (digits.len() / 2 + 3) + CODE128_STOP_MODULES;
+    if symbol.modules.len() != expected || symbol.modules[..CODE128_CHAR_MODULES] != CODE128_START_C
+    {
+        return Err("the Zetik encoder would not keep the data in subset C");
+    }
+    let elements = encoded
+        .elements()
+        .iter()
+        .map(|element| (element.ai().to_owned(), element.value().to_owned()))
+        .collect();
+    Ok(Gs1Symbol {
+        elements,
+        modules: symbol.modules,
+    })
+}
+
+/// `(AI, value)` pairs, column count and row-major modules of a matrix symbol.
+type MatrixSymbol = (Vec<(String, String)>, i64, Vec<bool>);
+
+/// Encodes `^BX` field data that starts with FNC1 as a square GS1 Data Matrix symbol.
+///
+/// `escape` followed by `1` stands for FNC1. Only a leading FNC1 is accepted, so the data
+/// holds no variable-length element before its last one.
+fn gs1_datamatrix_symbol(text: &str, escape: char) -> Result<MatrixSymbol, &'static str> {
+    let Some(elements) = text
+        .strip_prefix(escape)
+        .and_then(|rest| rest.strip_prefix('1'))
+    else {
+        return Err("only Data Matrix data that starts with FNC1 (GS1) is supported");
+    };
+    if elements.contains(escape) {
+        return Err("escape sequences after the leading FNC1 are not supported");
+    }
+    let report = audit_gs1(elements);
+    if !report.is_valid() {
+        return Err("the data after FNC1 is not a valid GS1 element string");
+    }
+    let Ok(encoded) = EncodedGs1::from_elements(report.elements().iter().cloned()) else {
+        return Err("the data after FNC1 is not a valid GS1 element string");
+    };
+    if encoded.element_string() != elements {
+        return Err("the Zetik encoder would order the GS1 elements differently");
+    }
+    let Ok(symbol) = encode_gs1_datamatrix("legacy", &encoded) else {
+        return Err("barcode data cannot be encoded");
+    };
+    if symbol.cols != symbol.rows {
+        return Err("the Zetik encoder would not draw a square symbol");
+    }
+    let pairs = encoded
+        .elements()
+        .iter()
+        .map(|element| (element.ai().to_owned(), element.value().to_owned()))
+        .collect();
+    Ok((pairs, i64::from(symbol.cols), symbol.modules))
+}
+
 /// Tells whether `modules` encodes `text` in Code 128 subset B without any subset switch.
 ///
 /// The check uses only the encoder's output: the symbol must have exactly one character
@@ -1245,6 +1967,44 @@ fn is_plain_subset_b(text: &str, modules: &[bool]) -> bool {
             .get(CODE128_CHAR_MODULES..2 * CODE128_CHAR_MODULES)
             == modules.get(at..at + CODE128_CHAR_MODULES)
     })
+}
+
+/// Commands a format may hold without printing a label: they set or clear printer state.
+const ZPL_SETUP_COMMANDS: [&str; 15] = [
+    "^XA", "^XZ", "^FS", "^ID", "^PW", "^LL", "^LH", "^CF", "^BY", "~DG", "^PO", "^LR", "^PM",
+    "^JM", "^LS",
+];
+
+/// True when the format around `commands[index]` holds only setup commands.
+///
+/// The format runs from the command after the previous `^XZ` to the next `^XZ`, or to the
+/// end of the stream.
+fn in_setup_format(commands: &[LegacyCommand], index: usize) -> bool {
+    let start = commands[..index]
+        .iter()
+        .rposition(|cmd| cmd.name == "^XZ")
+        .map_or(0, |end| end + 1);
+    let end = commands[index..]
+        .iter()
+        .position(|cmd| cmd.name == "^XZ")
+        .map_or(commands.len(), |end| index + end + 1);
+    commands[start..end].iter().all(|cmd| {
+        cmd.support == SupportLevel::Ignored || ZPL_SETUP_COMMANDS.contains(&cmd.name.as_str())
+    })
+}
+
+/// Reads a one-letter setting: `Some(true)` for `on`, `Some(false)` for any other letter
+/// or no parameter, `None` when the parameter is not one letter.
+fn setup_flag(parts: &[&str], on: char) -> Option<bool> {
+    let raw = parts.first().copied().unwrap_or_default();
+    let mut chars = raw.chars();
+    match (chars.next(), chars.next()) {
+        (None, _) => Some(false),
+        (Some(letter), None) if letter.is_ascii_alphabetic() => {
+            Some(letter.eq_ignore_ascii_case(&on))
+        }
+        _ => None,
+    }
 }
 
 /// Reads the integer at `idx`: `Ok(None)` when absent or empty, `Err` when malformed.

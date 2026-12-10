@@ -62,3 +62,13 @@ pub(crate) fn rotated_anchor_top_left(bounds: DotRect, rotation: Orientation) ->
     };
     (x.max(0), y.max(0))
 }
+
+/// Reports whether any text layer of `label` prints in reverse.
+///
+/// Backends whose language has no inverting graphic send such a label as one full raster.
+pub(crate) fn has_reverse_text(label: &zetik_render::QuantizedLabel) -> bool {
+    label
+        .layers
+        .iter()
+        .any(|layer| matches!(layer, zetik_render::QuantizedLayer::RichText(text) if text.reverse))
+}

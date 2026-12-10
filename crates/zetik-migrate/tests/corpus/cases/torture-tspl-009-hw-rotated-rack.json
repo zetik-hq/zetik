@@ -2,7 +2,7 @@
   "language": "tspl",
   "dpi": 203,
   "torture": true,
-  "locked": false,
+  "locked": true,
   "provenance": {
     "origin": "hand-written",
     "note": "Stands in for design-tool output: the BarTender EULA (3.2(g)) and the NiceLabel EULA (2(a)(x), 2(b)(i)) forbid producing this case with the tools. Written from the TSPL manual. Rotated text, print direction 1 and two boxes that share an edge. All data invented."

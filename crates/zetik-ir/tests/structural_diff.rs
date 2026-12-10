@@ -72,6 +72,7 @@ fn rich_text_layer(id: &str, x_um: i64, text: &str) -> Layer {
             emphasis: AllergenEmphasis::Bold,
         }),
         rotation: Orientation::Deg0,
+        reverse: false,
     })
 }
 

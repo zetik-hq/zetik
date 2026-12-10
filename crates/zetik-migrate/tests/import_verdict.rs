@@ -30,9 +30,9 @@ const BARCODE_OTHER_DIGIT: &str = "^XA^PW600^LL60^BY2^FO60,10^BCN,40,N,N,N^FDAb1
 /// `^XX` sits at byte 33 and `^YY` after it; neither is in the support matrix.
 const TWO_UNKNOWN: &str = "^XA^PW400^LL240^FO5,4^GB10,6,3^FS^XX1^YY2^XZ";
 const TSPL_BAR: &str = "SIZE 50 mm,30 mm\nCLS\nBAR 5,4,10,6\nPRINT 1\n";
-/// `QRCODE` is outside the TSPL support matrix.
+/// `PDF417` is outside the TSPL support matrix.
 const TSPL_BAR_AND_UNKNOWN: &str =
-    "SIZE 50 mm,30 mm\nCLS\nBAR 5,4,10,6\nQRCODE 10,10,M,4,A,0,\"demo\"\nPRINT 1\n";
+    "SIZE 50 mm,30 mm\nCLS\nBAR 5,4,10,6\nPDF417 10,10,M,4,A,0,\"demo\"\nPRINT 1\n";
 
 fn run(zpl: &str) -> Import {
     import(&parse_zpl(zpl.as_bytes()), &ImportOptions::new(DOC_ID)).expect("stream imports")
@@ -256,9 +256,9 @@ fn tspl_bitmap_is_imported_as_an_embedded_image_with_an_equivalent_verdict() {
 fn strict_mode_fails_on_an_unknown_tspl_command() {
     let stream = parse_tspl(TSPL_BAR_AND_UNKNOWN.as_bytes());
     let strict = ImportOptions::new(DOC_ID).with_strict(true);
-    // "SIZE 50 mm,30 mm\n" + "CLS\n" + "BAR 5,4,10,6\n" = 34 bytes before `QRCODE`.
+    // "SIZE 50 mm,30 mm\n" + "CLS\n" + "BAR 5,4,10,6\n" = 34 bytes before `PDF417`.
     let expected = MigrateError::UnknownCommand {
-        name: "QRCODE".to_owned(),
+        name: "PDF417".to_owned(),
         offset: 34,
         line: 4,
     };

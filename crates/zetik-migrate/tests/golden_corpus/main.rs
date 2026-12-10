@@ -20,7 +20,11 @@ mod harness;
 
 use std::path::{Path, PathBuf};
 
-use harness::{Case, CaseRecord, CorpusReport, Origin, TortureShortfall, load_cases, run};
+use harness::{
+    Case, CaseRecord, CorpusReport, Origin, TORTURE_CASES, TortureShortfall, load_cases, run,
+    run_with,
+};
+use zetik_migrate::Tolerances;
 
 /// A frame, a text and a Code 128: imports completely and is equivalent.
 const GOOD_ZPL: &str = "^XA^PW600^LL200\
@@ -448,7 +452,18 @@ fn write_summary(path: &Path, summary: &str) {
 #[ignore = "run by the golden-corpus CI job and scripts/verify.sh"]
 fn golden_corpus_holds() {
     let cases = load_cases(&corpus_dir().join("cases")).expect("corpus loads");
-    assert!(!cases.is_empty(), "the corpus has no case");
+    // A removed case must fail the run: under TORTURE_CASES torture cases the threshold
+    // would stop applying.
+    assert!(
+        cases.len() >= CORPUS_CASES,
+        "the corpus holds {} cases; it must keep at least {CORPUS_CASES}",
+        cases.len()
+    );
+    let torture = cases.iter().filter(|case| case.record.torture).count();
+    assert!(
+        torture >= TORTURE_CASES,
+        "the corpus holds {torture} torture cases; it must keep at least {TORTURE_CASES}"
+    );
     let report = run(&cases);
     let summary = report.summary();
     println!("{summary}");
@@ -461,4 +476,65 @@ fn golden_corpus_holds() {
         "golden corpus failed:\n{}",
         failures.join("\n")
     );
+}
+
+/// Fewest cases the committed corpus holds.
+const CORPUS_CASES: usize = 100;
+
+/// Tolerance pairs of the calibration, as (shapes, text) in dots, from strictest to loosest.
+///
+/// The pair of the specification is (1, 2). The others bracket it on both sides.
+const CALIBRATION_GRID: [(u32, u32); 8] = [
+    (0, 0),
+    (0, 2),
+    (1, 0),
+    (1, 1),
+    (1, 2),
+    (2, 2),
+    (2, 3),
+    (3, 4),
+];
+
+/// Measures what each tolerance pair of [`CALIBRATION_GRID`] lets through on the corpus.
+///
+/// Prints one row per pair: passing cases, then passing and judged layers. The figures feed
+/// the calibration section of `tests/corpus/README.md`. The run only fails when a looser
+/// pair passes fewer cases than a stricter one, which no tolerance rule allows.
+#[test]
+#[ignore = "calibration run, started by hand when the tolerances are reviewed"]
+fn tolerance_calibration() {
+    let cases = load_cases(&corpus_dir().join("cases")).expect("corpus loads");
+    println!("| Shapes | Text | Passing cases | Passing layers |");
+    println!("| --- | --- | --- | --- |");
+    let mut passing_by_pair = Vec::new();
+    for (shape_dots, text_dots) in CALIBRATION_GRID {
+        let report = run_with(
+            &cases,
+            Tolerances {
+                shape_dots,
+                text_dots,
+            },
+        );
+        let (layers_passed, layers_judged) = report.layer_rate();
+        println!(
+            "| {shape_dots} | {text_dots} | {} / {} | {layers_passed} / {layers_judged} |",
+            report.passing(),
+            report.total()
+        );
+        passing_by_pair.push(((shape_dots, text_dots), report.passing()));
+    }
+    for (stricter, looser) in passing_by_pair
+        .iter()
+        .flat_map(|a| passing_by_pair.iter().map(move |b| (a, b)))
+        .filter(|(a, b)| a.0.0 <= b.0.0 && a.0.1 <= b.0.1)
+    {
+        assert!(
+            stricter.1 <= looser.1,
+            "tolerances {:?} pass {} cases but the looser {:?} pass {}",
+            stricter.0,
+            stricter.1,
+            looser.0,
+            looser.1
+        );
+    }
 }

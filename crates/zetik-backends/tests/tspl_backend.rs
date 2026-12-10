@@ -149,6 +149,7 @@ fn tspl2_hybrid_emits_native_boxes_bars_diagonals_and_inverted_bitmaps() {
                 emphasis: AllergenEmphasis::Bold,
             }),
             rotation: Orientation::Deg0,
+            reverse: false,
         }),
         Layer::MonochromeGraphic(MonochromeGraphicLayer {
             layer_id: "stencil".to_owned(),
@@ -240,7 +241,7 @@ fn tspl2_emits_all_seven_barcode_symbologies() {
             height_um: 18_000,
             symbology: Barcode1dSymbology::Ean13,
             target_module_um: 375,
-            quiet_zone_modules: 11,
+            quiet_zone_modules: 12,
             show_human_readable: true,
             data_expr: Some("\"3760123456784\"".to_owned()),
             gs1_elements: Vec::new(),
@@ -585,6 +586,7 @@ fn tspl2_representative_gs1_inco_label_compiles_under_2ms_budget() {
                 emphasis: AllergenEmphasis::Bold,
             }),
             rotation: Orientation::Deg0,
+            reverse: false,
         }),
         Layer::Barcode2d(Barcode2dLayer {
             layer_id: "dm".to_owned(),
@@ -765,4 +767,149 @@ fn tspl2_dmatrix_and_1d_barcodes_emit_exact_rotation_params_and_rotated_anchors(
             "DMATRIX must not emit invalid a{{rot}} parameter: {text}"
         );
     }
+}
+
+fn code128_b_document(data_expr: &str) -> LabelDocument {
+    let mut doc = empty_document(100_000, 40_000, Orientation::Deg0);
+    doc.layers = vec![Layer::Barcode1d(Barcode1dLayer {
+        layer_id: "serial".to_owned(),
+        x_um: 4_000,
+        y_um: 4_000,
+        width_um: 92_000,
+        height_um: 18_000,
+        symbology: Barcode1dSymbology::Code128B,
+        target_module_um: 250,
+        quiet_zone_modules: 10,
+        show_human_readable: false,
+        data_expr: Some(data_expr.to_owned()),
+        gs1_elements: Vec::new(),
+        rotation: Orientation::Deg0,
+    })];
+    doc
+}
+
+#[test]
+fn code128_b_is_emitted_as_128m_with_an_explicit_start_b() {
+    let labels = prepare_label(
+        &code128_b_document("\"SN000501\""),
+        &EvalContext::new(),
+        ThermalHeadProfile::Dpi203,
+        &EmptyAssetResolver,
+    )
+    .expect("prepare label");
+
+    let tspl = String::from_utf8(
+        compile(&labels, BackendTarget::Tspl2, &PrintJobConfig::default()).expect("compile"),
+    )
+    .expect("utf8");
+
+    assert!(tspl.contains(",\"128M\","), "{tspl}");
+    assert!(tspl.contains(",\"!104SN000501\"\r\n"), "{tspl}");
+}
+
+#[test]
+fn code128_b_data_holding_a_128m_code_marker_is_refused() {
+    // In a "128M" symbol `!105` would switch the printer to subset C.
+    let labels = prepare_label(
+        &code128_b_document("\"AB!10512\""),
+        &EvalContext::new(),
+        ThermalHeadProfile::Dpi203,
+        &EmptyAssetResolver,
+    )
+    .expect("prepare label");
+
+    let error = compile(&labels, BackendTarget::Tspl2, &PrintJobConfig::default())
+        .expect_err("a literal `!` has no verified 128M form");
+    assert!(error.to_string().contains("serial"), "{error}");
+}
+
+fn raw_datamatrix_document(data_expr: &str) -> LabelDocument {
+    let mut doc = empty_document(100_000, 40_000, Orientation::Deg0);
+    doc.layers = vec![Layer::Barcode2d(Barcode2dLayer {
+        layer_id: "lot".to_owned(),
+        x_um: 4_000,
+        y_um: 4_000,
+        width_um: 20_000,
+        height_um: 20_000,
+        symbology: Barcode2dSymbology::DataMatrixRaw,
+        target_module_um: 750,
+        quiet_zone_modules: 1,
+        digital_link_domain: None,
+        data_expr: Some(data_expr.to_owned()),
+        gs1_elements: Vec::new(),
+        rotation: Orientation::Deg0,
+    })];
+    doc
+}
+
+#[test]
+fn raw_datamatrix_is_emitted_without_fnc1_and_with_tildes_sent_by_code() {
+    let labels = prepare_label(
+        &raw_datamatrix_document("\"KP~7741\""),
+        &EvalContext::new(),
+        ThermalHeadProfile::Dpi203,
+        &EmptyAssetResolver,
+    )
+    .expect("prepare label");
+
+    let tspl = String::from_utf8(
+        compile(&labels, BackendTarget::Tspl2, &PrintJobConfig::default()).expect("compile"),
+    )
+    .expect("utf8");
+
+    assert!(tspl.contains("DMATRIX "), "{tspl}");
+    assert!(tspl.contains(",x6,r0,"), "{tspl}");
+    assert!(tspl.contains(",\"KP~d1267741\"\r\n"), "{tspl}");
+}
+
+fn reverse_text_document() -> LabelDocument {
+    let mut doc = empty_document(60_000, 30_000, Orientation::Deg0);
+    doc.layers = vec![
+        Layer::ShapeBox(ShapeBoxLayer {
+            layer_id: "plate".to_owned(),
+            x_um: 2_000,
+            y_um: 2_000,
+            width_um: 40_000,
+            height_um: 12_000,
+            stroke_um: 0,
+            corner_radius_um: 0,
+            filled: true,
+        }),
+        Layer::RichText(RichTextLayer {
+            layer_id: "caption".to_owned(),
+            x_um: 4_000,
+            y_um: 4_000,
+            width_um: 36_000,
+            height_um: 8_000,
+            font_family: "Inter".to_owned(),
+            font_size_um: 4_000,
+            auto_shrink_min_um: None,
+            text_expr: "\"FRAGILE\"".to_owned(),
+            align: TextAlign::Left,
+            inco_formatter: None,
+            rotation: Orientation::Deg0,
+            reverse: true,
+        }),
+    ];
+    doc
+}
+
+#[test]
+fn reverse_text_sends_the_label_as_one_full_raster() {
+    let labels = prepare_label(
+        &reverse_text_document(),
+        &EvalContext::new(),
+        ThermalHeadProfile::Dpi203,
+        &EmptyAssetResolver,
+    )
+    .expect("prepare label");
+
+    let tspl = lossy_ascii(
+        &compile(&labels, BackendTarget::Tspl2, &PrintJobConfig::default()).expect("compile"),
+    );
+
+    // 60 mm x 30 mm at 8 dots/mm: 480 dots is 60 bytes per row, 240 rows, overwrite mode.
+    assert_eq!(tspl.matches("BITMAP ").count(), 1, "{tspl}");
+    assert!(tspl.contains("BITMAP 0,0,60,240,0,"), "{tspl}");
+    assert!(!tspl.contains("\nBAR "), "{tspl}");
 }

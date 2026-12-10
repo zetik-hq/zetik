@@ -9,8 +9,12 @@ use zetik_ir::{
     Gs1Element as IrGs1Element, Orientation, TextAlign,
 };
 
-use crate::barcode::linear::{encode_code128_raw, encode_ean13, encode_gs1_128, encode_itf14};
-use crate::barcode::matrix::{encode_gs1_datamatrix, encode_gs1_digital_link_qr, encode_qr_raw};
+use crate::barcode::linear::{
+    encode_code128_b, encode_code128_raw, encode_ean13, encode_gs1_128, encode_itf14,
+};
+use crate::barcode::matrix::{
+    encode_datamatrix_raw, encode_gs1_datamatrix, encode_gs1_digital_link_qr, encode_qr_raw,
+};
 use crate::barcode::{LinearBarcodeSymbol, MatrixBarcodeSymbol, ModuleSnapResult};
 use crate::bitmap::Bitmap1Bit;
 use crate::error::RenderError;
@@ -117,6 +121,15 @@ fn encode_barcode_1d_layer(
                 ctx,
             )?;
             Ok((encode_code128_raw(&layer.layer_id, &raw)?, None))
+        }
+        Barcode1dSymbology::Code128B => {
+            let raw = eval_required_data_expr(
+                &layer.layer_id,
+                symbology_name,
+                layer.data_expr.as_deref(),
+                ctx,
+            )?;
+            Ok((encode_code128_b(&layer.layer_id, &raw)?, None))
         }
         Barcode1dSymbology::Itf14 => {
             let raw = eval_required_data_expr(
@@ -320,6 +333,15 @@ fn encode_barcode_2d_layer(
                 ctx,
             )?;
             Ok((encode_qr_raw(&layer.layer_id, &raw)?, None, None))
+        }
+        Barcode2dSymbology::DataMatrixRaw => {
+            let raw = eval_required_data_expr(
+                &layer.layer_id,
+                symbology_name,
+                layer.data_expr.as_deref(),
+                ctx,
+            )?;
+            Ok((encode_datamatrix_raw(&layer.layer_id, &raw)?, None, None))
         }
     }
 }

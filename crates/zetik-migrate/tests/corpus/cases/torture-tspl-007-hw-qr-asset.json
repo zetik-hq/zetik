@@ -2,7 +2,7 @@
   "language": "tspl",
   "dpi": 300,
   "torture": true,
-  "locked": false,
+  "locked": true,
   "provenance": {
     "origin": "hand-written",
     "note": "Stands in for design-tool output: the BarTender EULA (3.2(g)) and the NiceLabel EULA (2(a)(x), 2(b)(i)) forbid producing this case with the tools. Written from the TSPL manual. QR code with an explicit model and mask. All data invented."

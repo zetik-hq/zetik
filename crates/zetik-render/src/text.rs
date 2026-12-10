@@ -131,6 +131,7 @@ pub(crate) fn quantize_rich_text(
         effective_rotation,
         spans,
         raster,
+        reverse: layer.reverse,
     };
 
     Ok((quantized, diagnostic))

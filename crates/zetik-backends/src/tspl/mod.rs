@@ -10,7 +10,7 @@ use zetik_render::{
     QuantizedLine, QuantizedShapeBox, ThermalHeadProfile, rasterize,
 };
 
-use crate::common::{rotated_anchor_top_left, scale_darkness, write_gs1_payload};
+use crate::common::{has_reverse_text, rotated_anchor_top_left, scale_darkness, write_gs1_payload};
 use crate::config::PrintJobConfig;
 use crate::error::BackendError;
 use crate::rfid::RfidEncodeJob;
@@ -75,7 +75,8 @@ fn emit_label_tspl(
     header.push_str("CLS\r\n");
     out.extend_from_slice(header.as_bytes());
 
-    if config.force_full_raster {
+    // BITMAP mode 2 (XOR) is not verified on hardware, so reverse text goes as a full raster.
+    if config.force_full_raster || has_reverse_text(label) {
         let full_bitmap = rasterize(label)?;
         emit_bitmap_block(out, 0, 0, &full_bitmap, TSPL_BITMAP_MODE_OVERWRITE);
     } else {
@@ -157,6 +158,16 @@ fn emit_layer(out: &mut Vec<u8>, layer: &QuantizedLayer) -> Result<(), BackendEr
             Ok(())
         }
         QuantizedLayer::Barcode1d(barcode) => {
+            // In a "128M" symbol `!` opens a subset or function code (`!105` is Start C)
+            // and this backend has no verified way to send a literal one.
+            if barcode.symbology == Barcode1dSymbology::Code128B && barcode.payload.contains('!') {
+                return Err(BackendError::UnsupportedLayer {
+                    backend: "tspl2",
+                    layer_id: barcode.layer_id.clone(),
+                    reason: "subset B Code 128 data holding `!` cannot be sent literally"
+                        .to_owned(),
+                });
+            }
             emit_barcode_1d(out, barcode);
             Ok(())
         }
@@ -268,6 +279,8 @@ fn emit_barcode_1d(out: &mut Vec<u8>, barcode: &QuantizedBarcode1d) {
     let (code_type, wide) = match barcode.symbology {
         Barcode1dSymbology::Gs1128 => ("EAN128", narrow.saturating_mul(2)),
         Barcode1dSymbology::Code128Raw => ("128", narrow.saturating_mul(2)),
+        // "128M" takes the subsets from the data: `!104` is Start B.
+        Barcode1dSymbology::Code128B => ("128M", narrow.saturating_mul(2)),
         Barcode1dSymbology::Ean13 => ("EAN13", narrow.saturating_mul(2)),
         Barcode1dSymbology::Itf14 => ("25", narrow.saturating_mul(5).saturating_add(1) / 2),
     };
@@ -286,6 +299,9 @@ fn emit_barcode_1d(out: &mut Vec<u8>, barcode: &QuantizedBarcode1d) {
             write_tspl_escaped,
         );
     } else {
+        if barcode.symbology == Barcode1dSymbology::Code128B {
+            cmd.push_str("!104");
+        }
         write_tspl_escaped(&mut cmd, &barcode.payload);
     }
     cmd.push_str("\"\r\n");
@@ -314,6 +330,24 @@ fn emit_barcode_2d(out: &mut Vec<u8>, barcode: &QuantizedBarcode2d) {
                 "~1",
                 write_tspl_escaped,
             );
+            cmd.push_str("\"\r\n");
+        }
+        Barcode2dSymbology::DataMatrixRaw => {
+            let _ = write!(
+                cmd,
+                "DMATRIX {x},{y},{w},{h},x{module},r{rot},row{},col{},\"",
+                barcode.rows, barcode.cols
+            );
+            // `~` opens a DMATRIX control sequence: a literal one is sent by its code.
+            for chunk in barcode.payload.split_inclusive('~') {
+                match chunk.strip_suffix('~') {
+                    Some(head) => {
+                        write_tspl_escaped(&mut cmd, head);
+                        cmd.push_str("~d126");
+                    }
+                    None => write_tspl_escaped(&mut cmd, chunk),
+                }
+            }
             cmd.push_str("\"\r\n");
         }
         Barcode2dSymbology::Gs1DigitalLinkQr | Barcode2dSymbology::QrRaw => {

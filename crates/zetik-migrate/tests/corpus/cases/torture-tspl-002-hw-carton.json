@@ -2,7 +2,7 @@
   "language": "tspl",
   "dpi": 203,
   "torture": true,
-  "locked": false,
+  "locked": true,
   "provenance": {
     "origin": "hand-written",
     "note": "Stands in for TSC driver output: no license text was found for the TSC Linux driver, so the driver was not used. Written from the TSPL manual. Frame 8 dots thick, rules of the same weight and a Code 128 with a manual start code. All data invented."

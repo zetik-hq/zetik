@@ -10,7 +10,7 @@ use zetik_render::{
     QuantizedLine, QuantizedShapeBox, rasterize,
 };
 
-use crate::common::{rotated_anchor_top_left, scale_darkness, write_gs1_payload};
+use crate::common::{has_reverse_text, rotated_anchor_top_left, scale_darkness, write_gs1_payload};
 use crate::config::PrintJobConfig;
 use crate::error::BackendError;
 use crate::rfid::RfidEncodeJob;
@@ -81,7 +81,7 @@ fn emit_label_sbpl(
     }
     out.extend_from_slice(header.as_bytes());
 
-    if config.force_full_raster {
+    if config.force_full_raster || has_reverse_text(label) {
         let full_bitmap = rasterize(label)?;
         emit_binary_graphic(out, 0, 0, &full_bitmap)?;
     } else {
@@ -133,6 +133,17 @@ fn emit_layer(out: &mut Vec<u8>, layer: &QuantizedLayer) -> Result<(), BackendEr
             Ok(())
         }
         QuantizedLayer::Barcode2d(barcode) => {
+            // `~` opens a control sequence in the symbol data (`~1` is FNC1) and this
+            // backend has no verified way to send a literal one.
+            if barcode.symbology == Barcode2dSymbology::DataMatrixRaw
+                && barcode.payload.contains('~')
+            {
+                return Err(BackendError::UnsupportedLayer {
+                    backend: "sbpl",
+                    layer_id: barcode.layer_id.clone(),
+                    reason: "raw Data Matrix data holding `~` cannot be sent literally".to_owned(),
+                });
+            }
             emit_barcode_2d(out, barcode);
             Ok(())
         }
@@ -317,7 +328,7 @@ fn emit_barcode_1d(out: &mut Vec<u8>, barcode: &QuantizedBarcode1d) {
                 |dst, chunk| write_sbpl_sanitized(dst, chunk, true),
             );
         }
-        Barcode1dSymbology::Code128Raw => {
+        Barcode1dSymbology::Code128Raw | Barcode1dSymbology::Code128B => {
             // >G selects Start B for general alphanumeric Code 128 payloads.
             let _ = write!(cmd, "\x1BBG{narrow:02}{height:03}>G");
             write_sbpl_sanitized(&mut cmd, &barcode.payload, true);
@@ -369,6 +380,15 @@ fn emit_barcode_2d(out: &mut Vec<u8>, barcode: &QuantizedBarcode2d) {
                 "~1",
                 |dst, chunk| write_sbpl_sanitized(dst, chunk, false),
             );
+        }
+        Barcode2dSymbology::DataMatrixRaw => {
+            let _ = write!(
+                cmd,
+                "\x1BBX0120{cell:02}{cell:02}{:03}{:03}000\x1BDC",
+                barcode.cols.min(999),
+                barcode.rows.min(999),
+            );
+            write_sbpl_sanitized(&mut cmd, &barcode.payload, false);
         }
         Barcode2dSymbology::Gs1DigitalLinkQr | Barcode2dSymbology::QrRaw => {
             let mut clean = String::with_capacity(barcode.payload.len());

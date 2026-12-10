@@ -68,7 +68,7 @@ impl LegacyStream {
 /// command that gains support, major for a command that loses it. The committed document
 /// `docs/migrate/support-matrix.md` carries the same version and is checked against
 /// [`support_matrix_markdown`] by the test suite.
-pub const SUPPORT_MATRIX_VERSION: &str = "1.1.1";
+pub const SUPPORT_MATRIX_VERSION: &str = "1.16.0";
 
 /// One row of the support matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -118,12 +118,30 @@ const SUPPORT_MATRIX: &[SupportEntry] = &[
     zpl("^LL", SupportLevel::Native, "Label length in dots."),
     zpl("^LH", SupportLevel::Native, "Label home offset."),
     zpl("^FO", SupportLevel::Native, "Field origin."),
+    zpl(
+        "^FT",
+        SupportLevel::Native,
+        "Field typeset: the position names the baseline of a text and the bottom edge of a \
+         box, a barcode or a graphic.",
+    ),
     zpl("^FD", SupportLevel::Native, "Field data."),
     zpl("^FS", SupportLevel::Native, "Field separator."),
     zpl(
+        "^FB",
+        SupportLevel::Native,
+        "Field block: words wrap at the block width, `\\&` breaks the line, each line becomes \
+         a text. Left, center or right alignment, no hanging indent, single spaces.",
+    ),
+    zpl(
+        "^FH",
+        SupportLevel::Native,
+        "Hexadecimal escapes in field data, decoded as UTF-8 bytes.",
+    ),
+    zpl(
         "^FR",
         SupportLevel::Native,
-        "Reverse field. Native over blank media and over boxes; otherwise a raster fallback.",
+        "Reverse field. Native over blank media and over boxes, also as reverse text, and as a \
+         box over a text that touches nothing else; otherwise a raster fallback.",
     ),
     zpl(
         "^A",
@@ -148,7 +166,15 @@ const SUPPORT_MATRIX: &[SupportEntry] = &[
     zpl(
         "^BC",
         SupportLevel::Native,
-        "Upright Code 128 without interpretation line, subset modes N and A.",
+        "Upright Code 128 without interpretation line, subset modes N and A. Mode N \
+         keeps subset B over runs of digits. Data that opens with Start C and FNC1 (`>;>8`) \
+         becomes a GS1-128 barcode.",
+    ),
+    zpl(
+        "^BX",
+        SupportLevel::Native,
+        "Upright square ECC 200 Data Matrix with an explicit escape character. Data that opens \
+         with FNC1 becomes a GS1 Data Matrix barcode.",
     ),
     zpl(
         "^GF",
@@ -193,6 +219,43 @@ const SUPPORT_MATRIX: &[SupportEntry] = &[
          another character set prints bytes outside ASCII differently, and the verdict \
          does not show it.",
     ),
+    zpl(
+        "^PO",
+        SupportLevel::Native,
+        "Print orientation. `I` turns the whole label half a turn; text and barcodes on \
+         such a label are not imported.",
+    ),
+    zpl(
+        "^LR",
+        SupportLevel::Native,
+        "Label reverse print: every later field is reversed, as with `^FR`.",
+    ),
+    zpl(
+        "^ID",
+        SupportLevel::Native,
+        "Deletes a graphic stored by `~DG`.",
+    ),
+    zpl(
+        "^PM",
+        SupportLevel::Native,
+        "Mirror image. Only `N` (off) is supported.",
+    ),
+    zpl(
+        "^JM",
+        SupportLevel::Native,
+        "Dots per millimeter. Only `A` (the resolution of the print head) is supported.",
+    ),
+    zpl(
+        "^LS",
+        SupportLevel::Native,
+        "Label shift. Only a shift of 0 is supported.",
+    ),
+    zpl("^MM", SupportLevel::Ignored, "Print mode after the label."),
+    zpl("^MN", SupportLevel::Ignored, "Media tracking."),
+    zpl("^MT", SupportLevel::Ignored, "Media type."),
+    zpl("^MD", SupportLevel::Ignored, "Print darkness."),
+    zpl("^PR", SupportLevel::Ignored, "Print speed."),
+    zpl("^JU", SupportLevel::Ignored, "Configuration update."),
     tspl(
         "SIZE",
         SupportLevel::Native,
@@ -219,23 +282,52 @@ const SUPPORT_MATRIX: &[SupportEntry] = &[
     tspl(
         "REVERSE",
         SupportLevel::Native,
-        "Reversed area. Native over blank media and over boxes; otherwise a raster fallback.",
+        "Reversed area. Native over blank media, over boxes and over a text that touches \
+         nothing else, which becomes reverse text; otherwise a raster fallback.",
     ),
     tspl(
         "TEXT",
         SupportLevel::Native,
-        "Upright scalable text with equal height and width, drawn with a substitute face.",
+        "Scalable font \"0\" and bitmap fonts \"1\" to \"5\" with equal multipliers, at 0, 90, \
+         180 or 270 degrees. Every font is drawn with a substitute face, bitmap fonts at \
+         their cell height.",
     ),
     tspl(
         "BARCODE",
         SupportLevel::Native,
-        "Upright Code 128 without human-readable line.",
+        "Upright Code 128 with automatic subsets (`128`), or held in subset B by a lone \
+         `!104` (`128M`), and upright EAN-13 (`EAN13`) of 12 digits, whose check digit is \
+         computed, or 13. The human-readable line is written \
+         centered in a 2.5 mm band under the bars, whatever its alignment.",
     ),
     tspl(
         "BITMAP",
         SupportLevel::Native,
-        "Embedded image, imported as a graphic layer. Modes 1 (OR) and 2 (XOR); mode 0 \
-         (OVERWRITE) only where nothing was drawn before.",
+        "Embedded image, imported as a graphic layer. Modes 0 (OVERWRITE), 1 (OR) and 2 \
+         (XOR). In mode 0 the boxes below lose the area of the image.",
+    ),
+    tspl(
+        "DOWNLOAD",
+        SupportLevel::Native,
+        "Stores a file sent with its size. Only BMP files placed by PUTBMP are used.",
+    ),
+    tspl(
+        "PUTBMP",
+        SupportLevel::Native,
+        "Draws the black dots of a stored uncompressed 1-bit BMP file, as a graphic layer. \
+         The optional color depth and contrast are not supported.",
+    ),
+    tspl(
+        "QRCODE",
+        SupportLevel::Native,
+        "QR Code model 2 (M2) at error correction M in automatic mode, upright, with \
+         printable ASCII data, as a raw QR Code layer. The Zetik encoder picks the mask.",
+    ),
+    tspl(
+        "DMATRIX",
+        SupportLevel::Native,
+        "Upright square Data Matrix ECC 200 with a given module size (`x`) and printable \
+         ASCII data without `~` sequences, as a raw Data Matrix layer.",
     ),
     tspl("GAP", SupportLevel::Ignored, "Gap between labels."),
     tspl("BLINE", SupportLevel::Ignored, "Black mark between labels."),
@@ -245,11 +337,16 @@ const SUPPORT_MATRIX: &[SupportEntry] = &[
     tspl("SET", SupportLevel::Ignored, "Printer settings."),
     tspl(
         "CODEPAGE",
-        SupportLevel::Ignored,
-        "Character set selection: text is always read as UTF-8. A printer set to another \
-         code page prints bytes outside ASCII differently, and the verdict does not show it.",
+        SupportLevel::Native,
+        "Character set of the commands after it: UTF-8 or 1252 (Windows-1252). Under any \
+         other code page, text with a byte outside ASCII is not imported.",
     ),
     tspl("COUNTRY", SupportLevel::Ignored, "Keyboard country code."),
+    tspl(
+        "SHIFT",
+        SupportLevel::Ignored,
+        "Vertical print position adjustment.",
+    ),
 ];
 
 /// Returns the support matrix: every command the import pipeline knows.

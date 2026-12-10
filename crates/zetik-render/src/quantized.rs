@@ -108,6 +108,8 @@ pub struct QuantizedRichText {
     pub spans: Vec<StyledTextSpan>,
     /// Pre-rasterized 1-bit monochrome bitmap in final post-orientation dot coordinates.
     pub raster: Bitmap1Bit,
+    /// Whether the glyph dots invert the dots below them instead of blackening them.
+    pub reverse: bool,
 }
 
 /// Quantized column header and width definition for a [`QuantizedDynamicTable`].

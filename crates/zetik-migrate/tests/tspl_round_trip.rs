@@ -9,7 +9,7 @@
 #![expect(clippy::expect_used, reason = "integration test assertions")]
 
 use zetik_expr::EvalContext;
-use zetik_ir::{Barcode1dSymbology, DocumentId, ValidationProfile};
+use zetik_ir::{Barcode1dSymbology, Barcode2dSymbology, DocumentId, Layer, ValidationProfile};
 use zetik_migrate::{
     ElementKind, Import, ImportOptions, MigrateError, ReferenceRender, SkipReason, decompile,
     interpret, parse_tspl,
@@ -339,19 +339,234 @@ fn bitmap_modes_or_and_xor_combine_with_the_dots_below() {
 }
 
 #[test]
-fn bitmap_in_overwrite_mode_over_another_element_is_reported_not_drawn() {
-    let (reference, import) = import(
-        &bar_then_bitmap(4, 0, &[0x0F, 0x0F]),
-        ThermalHeadProfile::Dpi203,
-    );
-    assert!(reference.incomplete && import.report.incomplete);
-    assert_eq!(reference.raster.black_dot_count(), 16);
-    assert_eq!(import.report.embedded_images.len(), 0);
-    let skipped = &import.report.skipped_commands[0];
+fn bitmap_in_overwrite_mode_replaces_the_dots_of_the_bar_below() {
+    // The bitmap covers the right half of the bar and two dots past it. A zero bit is
+    // black: 0xF0 leaves the four left dots of each row white.
+    let source = bar_then_bitmap(8, 0, &[0xF0, 0xF0]);
+    let zetik = assert_dot_exact(&source, ThermalHeadProfile::Dpi203);
+    // Left half of the bar, then the four right dots of each bitmap row.
+    assert_eq!(zetik.black_dot_count(), 8 + 8);
+    assert!(zetik.get_dot(7, 4) && !zetik.get_dot(8, 4) && !zetik.get_dot(11, 5));
+    assert!(zetik.get_dot(12, 4) && zetik.get_dot(15, 5) && !zetik.get_dot(16, 4));
+
+    let (_, import) = import(&source, ThermalHeadProfile::Dpi203);
+    assert_eq!(import.report.embedded_images.len(), 1);
+    assert_eq!(import.report.raster_fallbacks.len(), 0);
+}
+
+/// A bottom-up 1-bit BMP file, 8 dots wide, whose palette entry `black` is black.
+///
+/// `rows` are given top first, one byte each, most significant bit on the left.
+fn bmp_8_wide(rows: &[u8], black: u8) -> Vec<u8> {
+    let height = u32::try_from(rows.len()).expect("few rows");
+    let data_len = height * 4;
+    let mut file = b"BM".to_vec();
+    file.extend_from_slice(&(62 + data_len).to_le_bytes());
+    file.extend_from_slice(&[0; 4]);
+    file.extend_from_slice(&62_u32.to_le_bytes());
+    file.extend_from_slice(&40_u32.to_le_bytes());
+    file.extend_from_slice(&8_i32.to_le_bytes());
+    file.extend_from_slice(&i32::try_from(height).expect("few rows").to_le_bytes());
+    file.extend_from_slice(&1_u16.to_le_bytes());
+    file.extend_from_slice(&1_u16.to_le_bytes());
+    file.extend_from_slice(&[0; 24]);
+    let (dark, light) = ([0, 0, 0, 0], [0xFF, 0xFF, 0xFF, 0]);
+    let palette = if black == 0 {
+        [dark, light]
+    } else {
+        [light, dark]
+    };
+    file.extend_from_slice(&palette.concat());
+    for row in rows.iter().rev() {
+        file.extend_from_slice(&[*row, 0, 0, 0]);
+    }
+    file
+}
+
+fn download_then_putbmp(file: &[u8]) -> Vec<u8> {
+    let mut source = format!("DOWNLOAD \"LOGO.BMP\",{},", file.len()).into_bytes();
+    source.extend_from_slice(file);
+    source.extend_from_slice(b"\nSIZE 40 dot,30 dot\nCLS\nPUTBMP 4,3,\"LOGO.BMP\"\nPRINT 1\n");
+    source
+}
+
+#[test]
+fn downloaded_bmp_file_is_drawn_where_putbmp_places_it() {
+    // Palette entry 1 is black: a set bit is a black dot. Top row 0xF0, bottom row 0x01.
+    let source = download_then_putbmp(&bmp_8_wide(&[0xF0, 0x01], 1));
+    let zetik = assert_dot_exact(&source, ThermalHeadProfile::Dpi203);
+    assert_eq!(zetik.black_dot_count(), 4 + 1);
+    assert!(zetik.get_dot(4, 3) && zetik.get_dot(7, 3) && !zetik.get_dot(8, 3));
+    assert!(zetik.get_dot(11, 4) && !zetik.get_dot(10, 4));
+
+    let (_, import) = import(&source, ThermalHeadProfile::Dpi203);
+    assert_eq!(import.report.embedded_images.len(), 1);
+    assert_eq!(import.report.embedded_images[0].command, "PUTBMP");
     assert_eq!(
-        (skipped.name.as_str(), skipped.line, skipped.reason),
-        ("BITMAP", 4, SkipReason::UnsupportedParameters)
+        import.report.embedded_images[0].bounds,
+        DotRect::new(4, 3, 8, 2)
     );
+}
+
+#[test]
+fn bmp_palette_decides_which_bit_value_is_black() {
+    // Palette entry 0 is black: a clear bit is a black dot.
+    let source = download_then_putbmp(&bmp_8_wide(&[0xF0, 0xFF], 0));
+    let zetik = assert_dot_exact(&source, ThermalHeadProfile::Dpi203);
+    assert_eq!(zetik.black_dot_count(), 4);
+    assert!(!zetik.get_dot(4, 3) && zetik.get_dot(8, 3) && zetik.get_dot(11, 3));
+}
+
+/// A 1-bit BMP file of `width` by `height` white dots.
+fn blank_bmp(width: i32, height: i32) -> Vec<u8> {
+    let stride = usize::try_from((width + 31) / 32 * 4).expect("positive width");
+    let rows = usize::try_from(height).expect("positive height");
+    let mut file = b"BM".to_vec();
+    file.extend_from_slice(&[0; 8]);
+    file.extend_from_slice(&62_u32.to_le_bytes());
+    file.extend_from_slice(&40_u32.to_le_bytes());
+    file.extend_from_slice(&width.to_le_bytes());
+    file.extend_from_slice(&height.to_le_bytes());
+    file.extend_from_slice(&1_u16.to_le_bytes());
+    file.extend_from_slice(&1_u16.to_le_bytes());
+    file.extend_from_slice(&[0; 24]);
+    // Entry 0 is white and entry 1 black: the clear bits below are white dots.
+    file.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0]);
+    file.resize(62 + stride * rows, 0);
+    file
+}
+
+fn skipped_count(source: &[u8], name: &str) -> usize {
+    let stream = parse_tspl(source);
+    let skipped = interpret(&stream, ThermalHeadProfile::Dpi203).map(|r| r.skipped);
+    skipped
+        .unwrap_or_default()
+        .iter()
+        .filter(|s| s.name == name && s.reason == SkipReason::UnsupportedParameters)
+        .count()
+}
+
+#[test]
+fn bmp_one_dot_wider_than_a_label_can_be_is_reported() {
+    // 32 000 dots is the widest label; the file one dot wider is not decoded.
+    assert_eq!(
+        skipped_count(&download_then_putbmp(&blank_bmp(32_000, 1)), "PUTBMP"),
+        0
+    );
+    assert_eq!(
+        skipped_count(&download_then_putbmp(&blank_bmp(32_001, 1)), "PUTBMP"),
+        1
+    );
+}
+
+#[test]
+fn putbmp_placements_share_the_raster_budget_of_the_import() {
+    // One placement holds 16 000 000 dots: four fill the 64 000 000 dot budget, and the
+    // fifth is one placement over.
+    let file = blank_bmp(4_000, 4_000);
+    let mut source = format!("DOWNLOAD \"LOGO.BMP\",{},", file.len()).into_bytes();
+    source.extend_from_slice(&file);
+    source.extend_from_slice(b"\nSIZE 4000 dot,4000 dot\nCLS\n");
+    for _ in 0..5 {
+        source.extend_from_slice(b"PUTBMP 0,0,\"LOGO.BMP\"\n");
+    }
+    source.extend_from_slice(b"PRINT 1\n");
+    assert_eq!(skipped_count(&source, "PUTBMP"), 1);
+}
+
+#[test]
+fn download_one_byte_over_the_stored_file_cap_is_reported() {
+    const CAP: usize = 8 * 1024 * 1024;
+    assert_eq!(
+        skipped_count(&download_then_putbmp(&vec![0; CAP]), "DOWNLOAD"),
+        0
+    );
+    assert_eq!(
+        skipped_count(&download_then_putbmp(&vec![0; CAP + 1]), "DOWNLOAD"),
+        1
+    );
+}
+
+#[test]
+fn putbmp_of_a_missing_or_unreadable_file_is_reported() {
+    let mut truncated = bmp_8_wide(&[0xF0, 0x01], 1);
+    truncated.truncate(64);
+    let mut compressed = bmp_8_wide(&[0xF0, 0x01], 1);
+    compressed[30] = 1;
+    for source in [
+        b"SIZE 40 dot,30 dot\nCLS\nBAR 0,0,2,2\nPUTBMP 4,3,\"NONE.BMP\"\nPRINT 1\n".to_vec(),
+        download_then_putbmp(&truncated),
+        download_then_putbmp(&compressed),
+        download_then_putbmp(b"not a bitmap"),
+    ] {
+        let stream = parse_tspl(&source);
+        let skipped = interpret(&stream, ThermalHeadProfile::Dpi203).map(|r| r.skipped);
+        let skipped = skipped.unwrap_or_default();
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.name == "PUTBMP" && s.reason == SkipReason::UnsupportedParameters),
+            "{skipped:?}"
+        );
+    }
+}
+
+/// A 50 mm x 30 mm label with one `QRCODE` whose settings are `settings`.
+fn qrcode_label(settings: &str) -> Vec<u8> {
+    format!(
+        "SIZE 50 mm,30 mm\nCLS\nQRCODE 40,48,{settings},\"https://example.com/a/AT-000318\"\nPRINT 1\n"
+    )
+    .into_bytes()
+}
+
+#[test]
+fn qrcode_round_trips_dot_exact_as_a_raw_qr_code_layer() {
+    let tspl = qrcode_label("M,6,A,0,M2,S7");
+    let raster = assert_dot_exact(&tspl, ThermalHeadProfile::Dpi300);
+
+    // 32 bytes at error correction M need version 3: 29 modules of 6 dots a side.
+    assert_eq!(
+        ink_bounds(&raster, whole(&raster)),
+        DotRect::new(40, 48, 174, 174)
+    );
+    // Finder pattern: a 7-module dark ring around a light ring around a dark center.
+    assert!(raster.get_dot(40, 48) && raster.get_dot(81, 48));
+    assert!(!raster.get_dot(46, 54) && raster.get_dot(52, 60));
+
+    let (reference, import) = import(&tspl, ThermalHeadProfile::Dpi300);
+    assert_eq!(reference.elements[0].kind, ElementKind::Matrix);
+    assert_eq!(import.report.raster_fallbacks.len(), 0);
+    let [Layer::Barcode2d(layer)] = import.document.layers.as_slice() else {
+        panic!("expected one matrix layer: {:?}", import.document.layers);
+    };
+    assert_eq!(layer.symbology, Barcode2dSymbology::QrRaw);
+    assert_eq!(
+        layer.data_expr.as_deref(),
+        Some("\"https://example.com/a/AT-000318\"")
+    );
+}
+
+#[test]
+fn qrcode_settings_the_zetik_encoder_cannot_reproduce_are_reported() {
+    // Error correction H, manual mode, a quarter turn, and QR Code model 1 (also the
+    // model when the command names none).
+    for settings in [
+        "H,6,A,0,M2,S7",
+        "M,6,M,0,M2,S7",
+        "M,6,A,90,M2,S7",
+        "M,6,A,0,M1,S7",
+        "M,6,A,0",
+    ] {
+        let stream = parse_tspl(&qrcode_label(settings));
+        let reference = interpret(&stream, ThermalHeadProfile::Dpi300).expect("interprets");
+        assert_eq!(reference.elements.len(), 0, "{settings}");
+        assert_eq!(reference.skipped[0].name, "QRCODE", "{settings}");
+        assert_eq!(
+            reference.skipped[0].reason,
+            SkipReason::UnsupportedParameters,
+            "{settings}"
+        );
+    }
 }
 
 #[test]
@@ -375,7 +590,7 @@ fn unknown_commands_are_skipped_and_reported() {
     assert_eq!(
         skipped,
         vec![
-            ("QRCODE", 4, SkipReason::UnknownCommand),
+            ("PDF417", 4, SkipReason::UnknownCommand),
             ("TEXT", 6, SkipReason::UnsupportedParameters),
             ("BAR", 8, SkipReason::OutsideFormat),
         ]
@@ -460,7 +675,7 @@ fn unsupported_parameters_are_reported_per_command() {
           CLS\n\
           BAR 5,4,10,6\n\
           BOX 0,0,20,20,2,5\n\
-          TEXT 1,1,\"0\",90,10,10,\"turned\"\n\
+          TEXT 1,1,\"0\",45,10,10,\"turned\"\n\
           TEXT 1,1,\"0\",0,10,10,\"open\n\
           BARCODE 1,1,\"39\",20,0,0,2,4,\"X\"\n\
           BARCODE 1,1,\"128\",20,1,0,2,4,\"X\"\n\
@@ -512,4 +727,273 @@ fn stream_that_draws_nothing_and_declares_no_size_is_an_error() {
         interpret(&stream, ThermalHeadProfile::Dpi203),
         Err(MigrateError::EmptyLabel)
     );
+}
+
+#[test]
+fn barcode_human_readable_line_becomes_the_native_interpretation_band() {
+    let tspl = b"SIZE 600 dot,140 dot\r\nCLS\r\n\
+        BARCODE 60,10,\"128\",80,2,0,2,4,\"Ab12\"\r\nPRINT 1\r\n";
+    let (reference, zetik) = both_rasters(tspl, ThermalHeadProfile::Dpi203);
+
+    // 80 dots of bars, a gap of one module (2 dots), then the nominal 2.5 mm band (20 dots).
+    assert_eq!(reference.elements[0].bounds, DotRect::new(60, 10, 158, 102));
+    let layer = match import(tspl, ThermalHeadProfile::Dpi203)
+        .1
+        .document
+        .layers
+        .as_slice()
+    {
+        [zetik_ir::Layer::Barcode1d(layer)] => layer.clone(),
+        other => panic!("expected one barcode layer, got {other:?}"),
+    };
+    assert!(layer.show_human_readable);
+
+    // Both sides keep the bars at their height, leave the gap blank and write under it.
+    for raster in [&reference.raster, &zetik] {
+        assert!(raster.get_dot(60, 10) && raster.get_dot(60, 89));
+        assert!(!(60..218).any(|x| raster.get_dot(x, 90) || raster.get_dot(x, 91)));
+        let line = ink_bounds(raster, DotRect::new(0, 92, 600, 48));
+        assert!(line.y >= 92 && line.y + line.height <= 112, "{line:?}");
+        assert!(line.x >= 60 && line.x + line.width <= 218, "{line:?}");
+    }
+}
+
+#[test]
+fn barcode_too_short_for_its_human_readable_line_is_reported() {
+    // The native band takes at most a third of the symbol height: 20 dots need 40 above.
+    let (reference, _) = import(
+        b"SIZE 600 dot,140 dot\r\nCLS\r\nBAR 0,0,4,4\r\n\
+          BARCODE 60,10,\"128\",30,2,0,2,4,\"Ab12\"\r\nPRINT 1\r\n",
+        ThermalHeadProfile::Dpi203,
+    );
+    assert_eq!(reference.elements.len(), 1);
+    assert_eq!(reference.skipped[0].name, "BARCODE");
+    assert_eq!(
+        reference.skipped[0].reason,
+        SkipReason::UnsupportedParameters
+    );
+}
+
+#[test]
+fn bitmap_fonts_are_drawn_at_their_cell_height_times_the_multiplier() {
+    // Font "3" has a 24-dot cell at every density; multiplier 2 doubles it.
+    let tspl = b"SIZE 600 dot,200 dot\r\nCLS\r\nTEXT 10,10,\"3\",0,2,2,\"AB\"\r\nPRINT 1\r\n";
+    for profile in ALL_PROFILES {
+        let (reference, zetik) = both_rasters(tspl, profile);
+        let ink = reference.elements[0].bounds;
+        assert!(
+            ink.height * 2 > 48 && ink.height <= 48,
+            "{profile:?}: {ink:?}"
+        );
+        assert_within_two_dots(ink_bounds(&zetik, whole(&zetik)), ink);
+    }
+}
+
+#[test]
+fn bitmap_font_with_unequal_multipliers_is_reported() {
+    let (reference, _) = import(
+        b"SIZE 600 dot,200 dot\r\nCLS\r\nBAR 0,0,4,4\r\nTEXT 10,10,\"3\",0,1,2,\"AB\"\r\nPRINT 1\r\n",
+        ThermalHeadProfile::Dpi203,
+    );
+    assert_eq!(reference.skipped[0].name, "TEXT");
+    assert_eq!(
+        reference.skipped[0].reason,
+        SkipReason::UnsupportedParameters
+    );
+}
+
+#[test]
+fn rotated_text_turns_clockwise_around_its_position() {
+    let upright =
+        b"SIZE 600 dot,600 dot\r\nCLS\r\nTEXT 300,300,\"0\",0,12,12,\"R-07\"\r\nPRINT 1\r\n";
+    let flat = import(upright, ThermalHeadProfile::Dpi203).0.elements[0].bounds;
+    let (dx, dy) = (flat.x - 300, flat.y - 300);
+
+    // A point (px, py) of the upright text lands at these places after each turn.
+    for (rotation, expected) in [
+        (
+            90,
+            DotRect::new(300 - dy - flat.height, 300 + dx, flat.height, flat.width),
+        ),
+        (
+            180,
+            DotRect::new(
+                300 - dx - flat.width,
+                300 - dy - flat.height,
+                flat.width,
+                flat.height,
+            ),
+        ),
+        (
+            270,
+            DotRect::new(300 + dy, 300 - dx - flat.width, flat.height, flat.width),
+        ),
+    ] {
+        let tspl = format!(
+            "SIZE 600 dot,600 dot\r\nCLS\r\nTEXT 300,300,\"0\",{rotation},12,12,\"R-07\"\r\nPRINT 1\r\n"
+        );
+        let (reference, zetik) = both_rasters(tspl.as_bytes(), ThermalHeadProfile::Dpi203);
+        assert_eq!(
+            reference.elements[0].bounds, expected,
+            "rotation {rotation}"
+        );
+        assert_within_two_dots(ink_bounds(&reference.raster, whole(&zetik)), expected);
+        assert_within_two_dots(ink_bounds(&zetik, whole(&zetik)), expected);
+    }
+}
+
+#[test]
+fn code128m_held_in_subset_b_round_trips_as_a_subset_b_layer() {
+    let tspl =
+        b"SIZE 75 mm,7.5 mm\nCLS\nBARCODE 60,10,\"128M\",40,0,0,2,4,\"!104BX2291024\"\nPRINT 1\n";
+    let raster = assert_dot_exact(tspl, ThermalHeadProfile::Dpi203);
+
+    // Start B, nine data characters and the check at 11 modules, stop at 13: 134 modules
+    // of 2 dots. Automatic subsets would pack the digits and draw a narrower symbol.
+    assert_eq!(
+        ink_bounds(&raster, whole(&raster)),
+        DotRect::new(60, 10, 268, 40)
+    );
+
+    let (reference, import) = import(tspl, ThermalHeadProfile::Dpi203);
+    let barcode = reference.elements[0]
+        .barcode
+        .as_ref()
+        .expect("barcode facts");
+    assert_eq!(barcode.symbology, Barcode1dSymbology::Code128B);
+    assert_eq!(barcode.data, "BX2291024");
+    let [Layer::Barcode1d(layer)] = import.document.layers.as_slice() else {
+        panic!("expected one barcode layer: {:?}", import.document.layers);
+    };
+    assert_eq!(layer.symbology, Barcode1dSymbology::Code128B);
+    assert_eq!(layer.data_expr.as_deref(), Some("\"BX2291024\""));
+}
+
+#[test]
+fn code128m_with_other_subset_codes_is_reported() {
+    for data in ["!105123456", "!104AB!09912", "AB12"] {
+        let tspl = format!(
+            "SIZE 75 mm,7.5 mm\nCLS\nBARCODE 60,10,\"128M\",40,0,0,2,4,\"{data}\"\nPRINT 1\n"
+        );
+        let reference = interpret(&parse_tspl(tspl.as_bytes()), ThermalHeadProfile::Dpi203)
+            .expect("interprets");
+        assert_eq!(reference.elements.len(), 0, "{data}");
+        assert_eq!(reference.skipped[0].name, "BARCODE", "{data}");
+    }
+}
+
+/// A 60 mm x 20 mm label with one 2-dot `EAN13` barcode holding `data`.
+fn ean13_label(readable: u8, data: &str) -> Vec<u8> {
+    format!(
+        "SIZE 60 mm,20 mm\nCLS\nBARCODE 100,10,\"EAN13\",110,{readable},0,2,2,\"{data}\"\nPRINT 1\n"
+    )
+    .into_bytes()
+}
+
+#[test]
+fn ean13_of_twelve_digits_round_trips_with_its_computed_check_digit() {
+    let tspl = ean13_label(0, "211234500001");
+    let raster = assert_dot_exact(&tspl, ThermalHeadProfile::Dpi203);
+
+    // An EAN-13 symbol is 95 modules wide: 190 dots at 2 dots a module.
+    assert_eq!(
+        ink_bounds(&raster, whole(&raster)),
+        DotRect::new(100, 10, 190, 110)
+    );
+
+    let (reference, import) = import(&tspl, ThermalHeadProfile::Dpi203);
+    let barcode = reference.elements[0]
+        .barcode
+        .as_ref()
+        .expect("barcode facts");
+    assert_eq!(barcode.symbology, Barcode1dSymbology::Ean13);
+    // Odd positions weigh 1 and even positions 3: the sum is 35, so the check is 5.
+    assert_eq!(barcode.data, "2112345000015");
+    let [Layer::Barcode1d(layer)] = import.document.layers.as_slice() else {
+        panic!("expected one barcode layer: {:?}", import.document.layers);
+    };
+    assert_eq!(layer.symbology, Barcode1dSymbology::Ean13);
+    assert_eq!(layer.data_expr.as_deref(), Some("\"2112345000015\""));
+    assert_eq!(layer.quiet_zone_modules, 12);
+}
+
+#[test]
+fn ean13_of_thirteen_digits_writes_them_under_the_bars() {
+    // Thirteen digits carry their own check digit.
+    let tspl = ean13_label(2, "2112345000015");
+    let (reference, zetik) = both_rasters(&tspl, ThermalHeadProfile::Dpi203);
+
+    // 110 dots of bars, a gap of one module (2 dots), then the 2.5 mm band (20 dots).
+    assert_eq!(
+        reference.elements[0].bounds,
+        DotRect::new(100, 10, 190, 132)
+    );
+    for raster in [&reference.raster, &zetik] {
+        assert!(raster.get_dot(100, 10) && raster.get_dot(100, 119));
+        let line = ink_bounds(raster, DotRect::new(0, 120, 480, 40));
+        assert!(line.y >= 122 && line.y + line.height <= 142, "{line:?}");
+        assert!(line.x >= 100 && line.x + line.width <= 290, "{line:?}");
+    }
+}
+
+#[test]
+fn ean13_with_bad_content_is_reported() {
+    // A wrong check digit, a letter, and lengths other than 12 or 13.
+    for data in [
+        "2112345000010",
+        "21123450000A",
+        "21123450000",
+        "21123450000155",
+    ] {
+        let tspl = ean13_label(0, data);
+        let reference =
+            interpret(&parse_tspl(&tspl), ThermalHeadProfile::Dpi203).expect("interprets");
+        assert_eq!(reference.elements.len(), 0, "{data}");
+        assert_eq!(reference.skipped[0].name, "BARCODE", "{data}");
+    }
+}
+
+/// A 50 mm x 30 mm label with one `DMATRIX` whose options and content are `tail`.
+fn dmatrix_label(tail: &str) -> Vec<u8> {
+    format!("SIZE 50 mm,30 mm\nCLS\nDMATRIX 24,40,220,220,{tail}\nPRINT 1\n").into_bytes()
+}
+
+#[test]
+fn dmatrix_round_trips_dot_exact_as_a_raw_data_matrix_layer() {
+    let tspl = dmatrix_label("x6,\"KP7741-2703\"");
+    let raster = assert_dot_exact(&tspl, ThermalHeadProfile::Dpi203);
+
+    // 7 codewords take the 14 x 14 symbol: 84 dots a side at 6 dots a module.
+    assert_eq!(
+        ink_bounds(&raster, whole(&raster)),
+        DotRect::new(24, 40, 84, 84)
+    );
+    // The finder is a solid left column and bottom row; the top row alternates.
+    assert!(raster.get_dot(24, 40) && raster.get_dot(24, 123) && raster.get_dot(107, 123));
+    assert!(!raster.get_dot(30, 40) && raster.get_dot(36, 40));
+
+    let (reference, import) = import(&tspl, ThermalHeadProfile::Dpi203);
+    assert_eq!(reference.elements[0].kind, ElementKind::Matrix);
+    assert_eq!(import.report.raster_fallbacks.len(), 0);
+    let [Layer::Barcode2d(layer)] = import.document.layers.as_slice() else {
+        panic!("expected one matrix layer: {:?}", import.document.layers);
+    };
+    assert_eq!(layer.symbology, Barcode2dSymbology::DataMatrixRaw);
+    assert_eq!(layer.data_expr.as_deref(), Some("\"KP7741-2703\""));
+}
+
+#[test]
+fn dmatrix_settings_the_zetik_encoder_cannot_reproduce_are_reported() {
+    // No module size, a quarter turn, a fixed symbol size, and a control sequence.
+    for tail in [
+        "\"KP7741-2703\"",
+        "x6,r90,\"KP7741-2703\"",
+        "x6,row16,col16,\"KP7741-2703\"",
+        "x6,\"~1010950600013435\"",
+    ] {
+        let stream = parse_tspl(&dmatrix_label(tail));
+        let reference = interpret(&stream, ThermalHeadProfile::Dpi203).expect("interprets");
+        assert_eq!(reference.elements.len(), 0, "{tail}");
+        assert_eq!(reference.skipped[0].name, "DMATRIX", "{tail}");
+    }
 }

@@ -109,6 +109,12 @@ pub struct RichTextLayer {
     /// Layer rotation in integer degrees (`0`, `90`, `180`, `270`).
     #[serde(default)]
     pub rotation: Orientation,
+    /// Reverse print: the glyphs invert the dots that earlier layers drew below them.
+    ///
+    /// Over a filled box the text reads white on black. Layer order matters: only layers
+    /// listed before this one are inverted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverse: bool,
 }
 
 /// Supported 1D linear barcode symbologies.
@@ -126,6 +132,12 @@ pub enum Barcode1dSymbology {
     /// Unstructured raw Code 128 barcode (`code128_raw`).
     #[serde(rename = "code128_raw")]
     Code128Raw,
+    /// Code 128 barcode held in subset B from start to end (`code128_b`).
+    ///
+    /// One symbol character per data character: digit runs are not packed into subset C.
+    /// The data is limited to printable ASCII.
+    #[serde(rename = "code128_b")]
+    Code128B,
 }
 
 impl Barcode1dSymbology {
@@ -137,6 +149,7 @@ impl Barcode1dSymbology {
             Self::Itf14 => "itf14",
             Self::Ean13 => "ean13",
             Self::Code128Raw => "code128_raw",
+            Self::Code128B => "code128_b",
         }
     }
 
@@ -148,10 +161,12 @@ impl Barcode1dSymbology {
             Self::Gs1128 => 250,
             // GS1 General Specifications minimum X-dimension for ITF-14 general distribution (0.495 mm).
             Self::Itf14 => 495,
-            // GS1 General Specifications 80% magnification floor for EAN-13 (0.264 mm).
-            Self::Ean13 => 264,
+            // GS1 General Specifications 75% magnification floor for EAN-13 (0.249 mm). GS1
+            // allows it under 80% (0.264 mm) for on-demand thermal and laser printing only,
+            // which is the only printing Zetik drives.
+            Self::Ean13 => 249,
             // ISO/IEC 15417 industrial thermal minimum X-dimension for raw Code 128 (0.190 mm).
-            Self::Code128Raw => 190,
+            Self::Code128Raw | Self::Code128B => 190,
         }
     }
 
@@ -160,9 +175,11 @@ impl Barcode1dSymbology {
     pub const fn min_quiet_zone_modules(self) -> u32 {
         match self {
             // ISO/IEC 15417 and ISO/IEC 16390 require at least 10X quiet zones on each side.
-            Self::Gs1128 | Self::Itf14 | Self::Code128Raw => 10,
-            // ISO/IEC 15420 requires 11X left and 7X right; 11X guarantees both sides comply.
-            Self::Ean13 => 11,
+            Self::Gs1128 | Self::Itf14 | Self::Code128Raw | Self::Code128B => 10,
+            // ISO/IEC 15420 requires 11X left and 7X right. GS1 keeps the 80% magnification
+            // quiet zone (11 x 0.264 mm = 2.904 mm) for a symbol printed under 80%: 12X
+            // reaches it from the 0.249 mm module floor.
+            Self::Ean13 => 12,
         }
     }
 }
@@ -179,6 +196,9 @@ pub enum Barcode2dSymbology {
     /// Unstructured raw QR Code (`qr_raw`).
     #[serde(rename = "qr_raw")]
     QrRaw,
+    /// Unstructured raw `DataMatrix` ECC 200 symbol, without `FNC1` (`datamatrix_raw`).
+    #[serde(rename = "datamatrix_raw")]
+    DataMatrixRaw,
 }
 
 impl Barcode2dSymbology {
@@ -189,6 +209,7 @@ impl Barcode2dSymbology {
             Self::Gs1DataMatrix => "gs1_datamatrix",
             Self::Gs1DigitalLinkQr => "gs1_digital_link_qr",
             Self::QrRaw => "qr_raw",
+            Self::DataMatrixRaw => "datamatrix_raw",
         }
     }
 
@@ -201,7 +222,8 @@ impl Barcode2dSymbology {
             // GS1 General Specifications minimum X-dimension for GS1 QR / Digital Link (0.375 mm).
             Self::Gs1DigitalLinkQr => 375,
             // ISO/IEC 18004 industrial thermal minimum module size for raw QR Code (0.250 mm).
-            Self::QrRaw => 250,
+            // ISO/IEC 16022 sets no absolute minimum: raw Data Matrix shares that floor.
+            Self::QrRaw | Self::DataMatrixRaw => 250,
         }
     }
 
@@ -210,7 +232,7 @@ impl Barcode2dSymbology {
     pub const fn min_quiet_zone_modules(self) -> u32 {
         match self {
             // ISO/IEC 16022 requires at least 1X quiet zone around all four sides.
-            Self::Gs1DataMatrix => 1,
+            Self::Gs1DataMatrix | Self::DataMatrixRaw => 1,
             // ISO/IEC 18004 requires at least 4X quiet zone around all four sides.
             Self::Gs1DigitalLinkQr | Self::QrRaw => 4,
         }
@@ -284,7 +306,7 @@ pub struct Barcode2dLayer {
     /// Optional GS1 Digital Link resolver domain (for example `"https://id.gs1.org"` or `"id.gs1.org"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digital_link_domain: Option<String>,
-    /// Optional raw data expression for `qr_raw` or direct URI payloads.
+    /// Optional raw data expression for `qr_raw`, `datamatrix_raw` or direct URI payloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_expr: Option<String>,
     /// Ordered GS1 Application Identifier elements for GS1 `DataMatrix` or Digital Link QR.
@@ -435,10 +457,10 @@ pub struct DynamicTableLayer {
 pub enum Layer {
     /// Rich text with optional auto-shrink and EU INCO allergen formatting.
     RichText(RichTextLayer),
-    /// 1D linear barcode (`gs1_128`, `itf14`, `ean13`, `code128_raw`).
+    /// 1D linear barcode (`gs1_128`, `itf14`, `ean13`, `code128_raw`, `code128_b`).
     #[serde(rename = "barcode_1d")]
     Barcode1d(Barcode1dLayer),
-    /// 2D matrix barcode (`gs1_datamatrix`, `gs1_digital_link_qr`, `qr_raw`).
+    /// 2D matrix barcode (`gs1_datamatrix`, `gs1_digital_link_qr`, `qr_raw`, `datamatrix_raw`).
     #[serde(rename = "barcode_2d")]
     Barcode2d(Barcode2dLayer),
     /// Rectangular frame or filled box.

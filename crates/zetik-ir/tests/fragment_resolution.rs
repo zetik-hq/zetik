@@ -222,6 +222,7 @@ fn rich_text(layer_id: &str, x_um: i64, y_um: i64, text_expr: &str) -> Layer {
         align: TextAlign::Left,
         inco_formatter: None,
         rotation: Orientation::Deg0,
+        reverse: false,
     })
 }
 

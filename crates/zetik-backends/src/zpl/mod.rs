@@ -137,6 +137,16 @@ fn emit_layer(out: &mut String, layer: &QuantizedLayer) -> Result<(), BackendErr
             emit_line(out, line_layer);
             Ok(())
         }
+        QuantizedLayer::RichText(rich_text) if rich_text.reverse => {
+            emit_gfa_field(
+                out,
+                rich_text.bounds.x,
+                rich_text.bounds.y,
+                &rich_text.raster,
+                "^FR",
+            );
+            Ok(())
+        }
         QuantizedLayer::RichText(rich_text) => {
             emit_gfa_bitmap(
                 out,
@@ -243,6 +253,11 @@ fn emit_line(out: &mut String, line: &QuantizedLine) {
 }
 
 fn emit_gfa_bitmap(out: &mut String, x: i64, y: i64, bitmap: &Bitmap1Bit) {
+    emit_gfa_field(out, x, y, bitmap, "");
+}
+
+/// Emits a `^GFA` field, with `modifier` (such as `^FR`) between `^FO` and the graphic.
+fn emit_gfa_field(out: &mut String, x: i64, y: i64, bitmap: &Bitmap1Bit, modifier: &str) {
     let total_bytes = bitmap.as_bytes().len();
     let bytes_per_row = bitmap.row_stride_bytes();
     if total_bytes == 0 || bytes_per_row == 0 {
@@ -252,7 +267,7 @@ fn emit_gfa_bitmap(out: &mut String, x: i64, y: i64, bitmap: &Bitmap1Bit) {
     let compressed = encode_zpl_gfa(bitmap);
     let _ = writeln!(
         out,
-        "^FO{},{}^GFA,{total_bytes},{total_bytes},{bytes_per_row},{compressed}^FS",
+        "^FO{},{}{modifier}^GFA,{total_bytes},{total_bytes},{bytes_per_row},{compressed}^FS",
         x.max(0),
         y.max(0),
     );
@@ -272,9 +287,10 @@ fn emit_barcode_1d(out: &mut String, barcode: &QuantizedBarcode1d) {
     let module_w = barcode.module_dots.clamp(1, ZPL_MAX_BARCODE_MAGNIFICATION);
     let ratio = match barcode.symbology {
         Barcode1dSymbology::Itf14 => "2.5",
-        Barcode1dSymbology::Gs1128 | Barcode1dSymbology::Code128Raw | Barcode1dSymbology::Ean13 => {
-            "2"
-        }
+        Barcode1dSymbology::Gs1128
+        | Barcode1dSymbology::Code128Raw
+        | Barcode1dSymbology::Code128B
+        | Barcode1dSymbology::Ean13 => "2",
     };
 
     let x = barcode.symbol_bounds.x.max(0);
@@ -294,6 +310,15 @@ fn emit_barcode_1d(out: &mut String, barcode: &QuantizedBarcode1d) {
             let _ = write!(
                 out,
                 "^FO{x},{y}^BC{orient},{bar_height},{hri},N,N,A^FH\\^FD"
+            );
+            write_zpl_escaped(out, &barcode.payload, true, false);
+            out.push_str("^FS\n");
+        }
+        Barcode1dSymbology::Code128B => {
+            // Mode N keeps the printer in subset B: no automatic switch to subset C.
+            let _ = write!(
+                out,
+                "^FO{x},{y}^BC{orient},{bar_height},{hri},N,N,N^FH\\^FD"
             );
             write_zpl_escaped(out, &barcode.payload, true, false);
             out.push_str("^FS\n");
@@ -325,6 +350,15 @@ fn emit_barcode_2d(out: &mut String, barcode: &QuantizedBarcode2d) {
                 barcode.cols, barcode.rows
             );
             write_gs1_datamatrix_payload(out, barcode);
+            out.push_str("^FS\n");
+        }
+        Barcode2dSymbology::DataMatrixRaw => {
+            let _ = write!(
+                out,
+                "^FO{x},{y}^BX{orient},{module_dots},200,{},{},6,_^FH\\^FD",
+                barcode.cols, barcode.rows
+            );
+            write_zpl_escaped(out, &barcode.payload, false, true);
             out.push_str("^FS\n");
         }
         Barcode2dSymbology::Gs1DigitalLinkQr | Barcode2dSymbology::QrRaw => {
