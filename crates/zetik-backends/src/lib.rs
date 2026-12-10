@@ -10,6 +10,7 @@ mod config;
 mod dpl;
 mod error;
 mod pdf;
+pub mod pdfa;
 mod rfid;
 mod sbpl;
 mod tspl;

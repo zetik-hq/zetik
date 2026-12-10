@@ -3269,6 +3269,17 @@ dependencies = [
 [[package]]
 name = "zetik-compliance"
 version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "pdf-writer",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "zetik-backends",
+ "zetik-crypto",
+ "zetik-ir",
+ "zetik-render",
+]
 
 [[package]]
 name = "zetik-crypto"

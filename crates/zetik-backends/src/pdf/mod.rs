@@ -3,9 +3,9 @@
 // Rust guideline compliant 2026-10-09
 
 mod draw;
-mod glyphs;
-mod icc;
-mod xmp;
+pub(crate) mod glyphs;
+pub(crate) mod icc;
+pub(crate) mod xmp;
 
 use std::collections::BTreeSet;
 
@@ -20,9 +20,7 @@ use crate::error::BackendError;
 use crate::pdf::draw::PendingImageMask;
 use crate::pdf::icc::build_srgb_icc_profile;
 use crate::pdf::xmp::build_pdfa2b_xmp;
-
-/// Standard PDF binary header comment bytes (all `>= 0x80`) mandated by ISO 19005-2.
-const PDF_BINARY_MARKER: [u8; 4] = [0xE2, 0xE3, 0xCF, 0xD3];
+use crate::pdfa::PDF_BINARY_MARKER;
 
 /// Exact number of PDF typographic points per international inch (`72 pt = 25.4 mm`).
 const PDF_POINTS_PER_INCH: f64 = 72.0;

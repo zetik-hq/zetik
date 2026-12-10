@@ -9,5 +9,16 @@ publish = false
 repository.workspace = true
 authors.workspace = true
 
+[dependencies]
+miniz_oxide = { workspace = true, features = ["with-alloc"] }
+pdf-writer = { workspace = true }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+thiserror = { workspace = true, features = ["std"] }
+zetik-backends = { workspace = true }
+zetik-crypto = { workspace = true }
+zetik-ir = { workspace = true }
+zetik-render = { workspace = true }
+
 [lints]
 workspace = true
