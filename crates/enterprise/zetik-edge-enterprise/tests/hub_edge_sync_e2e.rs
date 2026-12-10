@@ -40,7 +40,7 @@ use zetik_hub::{
 use zetik_spool::{PayloadFormat, PoolRole, VirtualPrinter, VirtualPrinterConfig};
 
 const DEFAULT_PG17_URL: &str = "postgres://zetik:zetik@127.0.0.1:55432/zetik";
-const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+const WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct TempDirGuard {
     path: PathBuf,

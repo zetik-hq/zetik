@@ -33,6 +33,22 @@ jobs:
     name: rust-test
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: zetik
+          POSTGRES_PASSWORD: zetik
+          POSTGRES_DB: zetik
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U zetik -d zetik"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ZETIK_HUB_TEST_DATABASE_URL: postgres://zetik:zetik@127.0.0.1:5432/zetik
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
@@ -144,7 +160,7 @@ jobs:
         run: pnpm typecheck
       - name: Run Vitest behavioral tests
         run: pnpm test
-      - name: Build static Studio, Web Portal, and Edge UI bundles
+      - name: Build static Studio, Web Portal, Edge UI, and Hub UI bundles
         run: pnpm build
       - name: Verify air-gap bundle hygiene
         run: bash scripts/check-airgap-bundles.sh
@@ -153,6 +169,22 @@ jobs:
     name: e2e
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: zetik
+          POSTGRES_PASSWORD: zetik
+          POSTGRES_DB: zetik
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U zetik -d zetik"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ZETIK_HUB_TEST_DATABASE_URL: postgres://zetik:zetik@127.0.0.1:5432/zetik
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable

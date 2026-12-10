@@ -320,24 +320,15 @@ impl HaNode {
         let leadership_tx = prewired.leadership_tx;
         let leadership_rx = prewired.leadership_rx;
         let gate = prewired.gate;
-        let mut metrics_rx = raft.metrics();
-
-        let watcher_join = tokio::spawn(async move {
-            loop {
-                let metrics = metrics_rx.borrow_watched().clone();
-                let event = leadership_event_from_metrics(local_id, &metrics);
-                let _ = leadership_tx.send(event);
-                if metrics_rx.changed().await.is_err() {
-                    break;
-                }
-            }
-        });
+        let lease_window = Duration::from_millis(config.timers.election_timeout_max_ms);
+        let watcher_join = spawn_leadership_watcher(local_id, &raft, leadership_tx, lease_window);
 
         let inner = HaNodeInner {
             node_id: config.node_id,
             role: config.role,
             raft_addr,
             advertised_http_url: config.advertised_http_url,
+            lease_window,
             raft,
             store,
             inspector,
@@ -356,10 +347,41 @@ impl HaNode {
     }
 }
 
+fn spawn_leadership_watcher(
+    local_id: u64,
+    raft: &HaRaft,
+    leadership_tx: watch::Sender<LeadershipEvent>,
+    lease_window: Duration,
+) -> JoinHandle<()> {
+    let mut metrics_rx = raft.metrics();
+    tokio::spawn(async move {
+        loop {
+            let metrics = metrics_rx.borrow_watched().clone();
+            let (event, lease_deadline) =
+                leadership_event_from_metrics(local_id, &metrics, lease_window);
+            let _ = leadership_tx.send(event);
+
+            if let Some(deadline) = lease_deadline {
+                tokio::select! {
+                    changed = metrics_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                    }
+                    () = tokio::time::sleep_until(deadline) => {}
+                }
+            } else if metrics_rx.changed().await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
 fn leadership_event_from_metrics(
     local_id: u64,
     metrics: &openraft::RaftMetrics<HaTypeConfig>,
-) -> LeadershipEvent {
+    lease_window: Duration,
+) -> (LeadershipEvent, Option<tokio::time::Instant>) {
     let leader_id = metrics.current_leader;
     let leader_http_url = leader_id.and_then(|id| {
         metrics
@@ -369,11 +391,28 @@ fn leadership_event_from_metrics(
             .and_then(|node| node.http_url.clone())
     });
 
-    let state = if metrics.state == ServerState::Leader
-        && leader_id == Some(local_id)
-        && metrics.last_quorum_acked.is_some()
-    {
-        LeadershipState::Leader
+    let mut lease_deadline = None;
+    let state = if metrics.state == ServerState::Leader && leader_id == Some(local_id) {
+        if let Some(acked_at) = metrics.last_quorum_acked {
+            let elapsed = openraft::Instant::elapsed(&*acked_at);
+            if let Some(remaining) = lease_window.checked_sub(elapsed)
+                && !remaining.is_zero()
+            {
+                lease_deadline = Some(tokio::time::Instant::now() + remaining);
+                LeadershipState::Leader
+            } else {
+                LeadershipState::Unavailable {
+                    reason: format!(
+                        "leader quorum lease expired in term {}",
+                        metrics.current_term
+                    ),
+                }
+            }
+        } else {
+            LeadershipState::Unavailable {
+                reason: format!("awaiting quorum lease in term {}", metrics.current_term),
+            }
+        }
     } else if leader_id.is_some() && leader_id != Some(local_id) {
         LeadershipState::Follower {
             leader_hint: leader_http_url.clone(),
@@ -387,12 +426,15 @@ fn leadership_event_from_metrics(
         }
     };
 
-    LeadershipEvent {
-        term: metrics.current_term,
-        state,
-        leader_id,
-        leader_http_url,
-    }
+    (
+        LeadershipEvent {
+            term: metrics.current_term,
+            state,
+            leader_id,
+            leader_http_url,
+        },
+        lease_deadline,
+    )
 }
 
 struct NodeLifecycle {
@@ -405,6 +447,7 @@ struct HaNodeInner {
     role: NodeRole,
     raft_addr: SocketAddr,
     advertised_http_url: Option<String>,
+    lease_window: Duration,
     raft: HaRaft,
     store: Option<EdgeStore>,
     inspector: StateMachineInspector,
@@ -488,7 +531,8 @@ impl HaNodeHandle {
     #[must_use]
     pub fn status(&self) -> HaClusterStatus {
         let metrics = self.inner.raft.metrics().borrow_watched().clone();
-        let event = leadership_event_from_metrics(self.inner.node_id, &metrics);
+        let (event, _) =
+            leadership_event_from_metrics(self.inner.node_id, &metrics, self.inner.lease_window);
         let sm_applied = *self.inner.inspector.applied_index_receiver().borrow();
         let last_applied_index = metrics
             .last_applied

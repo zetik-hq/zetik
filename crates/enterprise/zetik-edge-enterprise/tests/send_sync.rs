@@ -8,8 +8,9 @@ use zetik_edge::{EdgeCapability, EntitlementProvider};
 use zetik_edge_enterprise::{
     CnsaEnvelopeCodec, CursorStore, EdgeCredentials, EdgeEnterpriseError,
     EdgeStoreSyncInstallAdapter, EnrollOptions, EnterpriseEntitlementProvider,
-    EnterpriseMutationHook, EnterpriseSerialPoolPolicy, HubSyncConfig, HubSyncHandle,
-    HubSyncSession, OperatorAlert, SyncCursorState, SyncSessionState, SyncStatusSnapshot,
+    EnterpriseMutationHook, EnterpriseSerialPoolPolicy, HaEnterpriseConfig, HaEnterpriseHandle,
+    HaEnterpriseMutationHook, HaEnterpriseNode, HubSyncConfig, HubSyncHandle, HubSyncSession,
+    OperatorAlert, SyncCursorState, SyncSessionState, SyncStatusSnapshot,
 };
 
 fn assert_send_sync<T: Send + Sync>() {}
@@ -25,6 +26,10 @@ fn public_types_are_send_and_sync() {
     assert_send_sync::<EnterpriseEntitlementProvider>();
     assert_send_sync::<EnterpriseMutationHook>();
     assert_send_sync::<EnterpriseSerialPoolPolicy>();
+    assert_send_sync::<HaEnterpriseConfig>();
+    assert_send_sync::<HaEnterpriseHandle>();
+    assert_send_sync::<HaEnterpriseMutationHook>();
+    assert_send_sync::<HaEnterpriseNode>();
     assert_send_sync::<HubSyncConfig>();
     assert_send_sync::<HubSyncHandle>();
     assert_send_sync::<HubSyncSession>();

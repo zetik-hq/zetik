@@ -1,4 +1,4 @@
-//! Commercial `zetik-edge-enterprise` daemon with one-command enrollment and PQC Hub sync.
+//! Commercial `zetik-edge-enterprise` daemon with enrollment, PQC Hub sync, and Edge HA Cluster.
 
 // Rust guideline compliant 2026-10-09
 
@@ -11,14 +11,46 @@ use zetik_crypto::{CompositeSigningKey, SuiteId};
 use zetik_edge::{EdgeServer, EdgeServerConfig, EdgeStore, EdgeStoreConfig, SystemClock};
 use zetik_edge_enterprise::{
     EnrollOptions, EnterpriseEntitlementProvider, EnterpriseMutationHook,
-    EnterpriseSerialPoolPolicy, HubSyncConfig, HubSyncSession, enroll_edge_node,
+    EnterpriseSerialPoolPolicy, HaEnterpriseConfig, HaEnterpriseNode, HubSyncConfig,
+    HubSyncSession, enroll_edge_node,
 };
+use zetik_edge_ha::{HaNodeConfig, LanLeaderProxy, LanLeaderProxyConfig, NodeRole, PeerInfo};
 
 /// Default loopback HTTP/SSE bind address for `zetik-edge-enterprise`.
 const DEFAULT_BIND_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4175);
 
+/// Default loopback Raft RPC bind address for Edge HA Cluster mode.
+const DEFAULT_RAFT_BIND_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4190);
+
+/// Default logical Edge HA Cluster name.
+const DEFAULT_HA_CLUSTER_NAME: &str = "zetik-ha-cluster";
+
 /// Default SQLite WAL database filename.
 const DEFAULT_DB_PATH: &str = "zetik-edge-enterprise.db";
+
+struct HaCliOptions {
+    role: NodeRole,
+    cluster_name: String,
+    node_id: u64,
+    raft_bind_addr: SocketAddr,
+    advertised_http_url: Option<String>,
+    peers: Vec<PeerInfo>,
+    bootstrap: bool,
+    proxy_bind_addr: Option<SocketAddr>,
+}
+
+struct ServeCliOptions {
+    bind_addr: SocketAddr,
+    db_path: PathBuf,
+    root_dir: PathBuf,
+    credentials_path: PathBuf,
+    cursor_path: PathBuf,
+    hub_grpc_addr: Option<SocketAddr>,
+    hub_server_name: String,
+    cnsa_mode: bool,
+    hub_kem_ek_hex: Option<String>,
+    ha: Option<HaCliOptions>,
+}
 
 enum CliCommand {
     Help,
@@ -30,17 +62,7 @@ enum CliCommand {
         hostname: String,
         display_name: String,
     },
-    Serve {
-        bind_addr: SocketAddr,
-        db_path: PathBuf,
-        root_dir: PathBuf,
-        credentials_path: PathBuf,
-        cursor_path: PathBuf,
-        hub_grpc_addr: SocketAddr,
-        hub_server_name: String,
-        cnsa_mode: bool,
-        hub_kem_ek_hex: Option<String>,
-    },
+    Serve(Box<ServeCliOptions>),
 }
 
 fn parse_args<I>(args: I) -> Result<CliCommand, String>
@@ -108,6 +130,34 @@ where
     })
 }
 
+fn parse_peer_spec(raw: &str) -> Result<PeerInfo, String> {
+    let parts: Vec<&str> = raw.split('=').collect();
+    if parts.len() < 2 || parts.len() > 3 {
+        return Err(format!(
+            "invalid --ha-peer `{raw}` (expected `<id>=<raft_addr>[=<http_url>|witness]`)"
+        ));
+    }
+    let node_id = parts[0]
+        .parse::<u64>()
+        .map_err(|err| format!("invalid peer node id `{}`: {err}", parts[0]))?;
+    let raft_addr = parts[1].to_owned();
+    let (role, http_url) = match parts.get(2).copied() {
+        Some("witness") => (NodeRole::Witness, None),
+        Some(url) if !url.is_empty() => (NodeRole::Edge, Some(url.to_owned())),
+        _ => (NodeRole::Edge, None),
+    };
+    Ok(PeerInfo {
+        node_id,
+        raft_addr,
+        http_url,
+        role,
+    })
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "CLI flag parser covers standalone and HA cluster serve options"
+)]
 fn parse_serve_args<I>(mut iter: I) -> Result<CliCommand, String>
 where
     I: Iterator<Item = String>,
@@ -121,6 +171,15 @@ where
     let mut hub_server_name = "localhost".to_owned();
     let mut cnsa_mode = false;
     let mut hub_kem_ek_hex: Option<String> = None;
+
+    let mut ha_role: Option<NodeRole> = None;
+    let mut ha_cluster = DEFAULT_HA_CLUSTER_NAME.to_owned();
+    let mut ha_node_id: Option<u64> = None;
+    let mut ha_raft_bind = DEFAULT_RAFT_BIND_ADDR;
+    let mut ha_advertised_url: Option<String> = None;
+    let mut ha_peers: Vec<PeerInfo> = Vec::new();
+    let mut ha_bootstrap = false;
+    let mut ha_proxy_bind: Option<SocketAddr> = None;
 
     while let Some(flag) = iter.next() {
         match flag.as_str() {
@@ -159,21 +218,95 @@ where
             "--hub-kem-ek-hex" => {
                 hub_kem_ek_hex = Some(iter.next().ok_or("--hub-kem-ek-hex requires a value")?);
             }
+            "--ha-role" => {
+                let raw = iter
+                    .next()
+                    .ok_or("--ha-role requires `edge` or `witness`")?;
+                ha_role = Some(match raw.as_str() {
+                    "edge" => NodeRole::Edge,
+                    "witness" => NodeRole::Witness,
+                    other => {
+                        return Err(format!(
+                            "invalid --ha-role `{other}` (expected `edge` or `witness`)"
+                        ));
+                    }
+                });
+            }
+            "--ha-cluster" => {
+                ha_cluster = iter.next().ok_or("--ha-cluster requires a value")?;
+            }
+            "--ha-node-id" => {
+                let raw = iter.next().ok_or("--ha-node-id requires a value")?;
+                ha_node_id = Some(
+                    raw.parse()
+                        .map_err(|err| format!("invalid --ha-node-id `{raw}`: {err}"))?,
+                );
+            }
+            "--ha-raft-bind" => {
+                let raw = iter.next().ok_or("--ha-raft-bind requires a value")?;
+                ha_raft_bind = raw
+                    .parse()
+                    .map_err(|err| format!("invalid --ha-raft-bind `{raw}`: {err}"))?;
+            }
+            "--ha-advertised-url" => {
+                ha_advertised_url =
+                    Some(iter.next().ok_or("--ha-advertised-url requires a value")?);
+            }
+            "--ha-peer" => {
+                let raw = iter.next().ok_or("--ha-peer requires a value")?;
+                ha_peers.push(parse_peer_spec(&raw)?);
+            }
+            "--ha-bootstrap" => {
+                ha_bootstrap = true;
+            }
+            "--ha-proxy-bind" => {
+                let raw = iter.next().ok_or("--ha-proxy-bind requires a value")?;
+                ha_proxy_bind = Some(
+                    raw.parse()
+                        .map_err(|err| format!("invalid --ha-proxy-bind `{raw}`: {err}"))?,
+                );
+            }
             other => return Err(format!("unknown serve flag `{other}`")),
         }
     }
 
-    Ok(CliCommand::Serve {
+    let ha = if let Some(role) = ha_role {
+        let node_id = ha_node_id.ok_or("--ha-node-id is required when --ha-role is set")?;
+        if role == NodeRole::Witness && hub_grpc_addr.is_some() {
+            return Err("--hub-grpc cannot be used with --ha-role witness".to_owned());
+        }
+        if role == NodeRole::Witness && ha_proxy_bind.is_some() {
+            return Err("--ha-proxy-bind cannot be used with --ha-role witness".to_owned());
+        }
+        Some(HaCliOptions {
+            role,
+            cluster_name: ha_cluster,
+            node_id,
+            raft_bind_addr: ha_raft_bind,
+            advertised_http_url: ha_advertised_url,
+            peers: ha_peers,
+            bootstrap: ha_bootstrap,
+            proxy_bind_addr: ha_proxy_bind,
+        })
+    } else {
+        if hub_grpc_addr.is_none() {
+            return Err("--hub-grpc is required in standalone serve mode".to_owned());
+        }
+        None
+    };
+
+    Ok(CliCommand::Serve(Box::new(ServeCliOptions {
         bind_addr,
         db_path,
         root_dir,
         credentials_path,
         cursor_path,
-        hub_grpc_addr: hub_grpc_addr.ok_or("--hub-grpc is required")?,
+        hub_grpc_addr,
         hub_server_name,
         cnsa_mode,
         hub_kem_ek_hex,
-    })
+        ha,
+    })))
 }
 
 fn load_or_generate_signing_key(db_path: &Path) -> Result<CompositeSigningKey, String> {
@@ -209,8 +342,28 @@ fn decode_hex_bytes(hex: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn build_hub_sync_config(
+    hub_grpc_addr: SocketAddr,
+    hub_server_name: String,
+    root_dir: &Path,
+    credentials_path: &Path,
+    cursor_path: &Path,
+    cnsa_mode: bool,
+    hub_kem_ek_hex: Option<String>,
+) -> Result<HubSyncConfig, String> {
+    let mut sync_cfg = HubSyncConfig::new(hub_grpc_addr, root_dir, credentials_path, cursor_path);
+    sync_cfg.hub_server_name = hub_server_name;
+    sync_cfg.cnsa_mode = cnsa_mode;
+    if let Some(hex) = hub_kem_ek_hex {
+        sync_cfg.hub_kem_ek_bytes = Some(decode_hex_bytes(&hex)?);
+    }
+    Ok(sync_cfg)
+}
+
 fn print_usage() {
-    println!("zetik-edge-enterprise — Commercial Edge runtime with PQC mTLS Hub sync");
+    println!(
+        "zetik-edge-enterprise — Commercial Edge runtime with PQC mTLS Hub sync and HA Cluster"
+    );
     println!();
     println!("USAGE:");
     println!(
@@ -219,12 +372,127 @@ fn print_usage() {
     println!(
         "  zetik-edge-enterprise serve --hub-grpc <addr> --credentials <path> [--db <path>] [--bind 127.0.0.1:4175] [--root <dir>] [--cursor-file <path>] [--cnsa-mode --hub-kem-ek-hex <hex>]"
     );
+    println!(
+        "  zetik-edge-enterprise serve --ha-role edge|witness --ha-node-id <id> [--ha-cluster <name>] [--ha-raft-bind 127.0.0.1:4190] [--ha-peer <id>=<raft_addr>[=<http_url>|witness]] [--ha-bootstrap] [--ha-proxy-bind <addr>] [--hub-grpc <addr> --credentials <path>]"
+    );
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "HA serve lifecycle wires node startup, bootstrap, optional LAN proxy, and graceful shutdown"
+)]
+async fn run_ha_serve(opts: ServeCliOptions, ha_opts: HaCliOptions) -> ExitCode {
+    let mut ha_cfg = match ha_opts.role {
+        NodeRole::Edge => HaNodeConfig::edge(ha_opts.cluster_name, ha_opts.node_id),
+        NodeRole::Witness => HaNodeConfig::witness(ha_opts.cluster_name, ha_opts.node_id),
+    };
+    ha_cfg.raft_bind_addr = ha_opts.raft_bind_addr;
+    ha_cfg.advertised_http_url = ha_opts.advertised_http_url;
+
+    let (enterprise_cfg, store_cfg, signing_key) = match ha_opts.role {
+        NodeRole::Witness => (HaEnterpriseConfig::witness(ha_cfg), None, None),
+        NodeRole::Edge => {
+            let key = match load_or_generate_signing_key(&opts.db_path) {
+                Ok(k) => k,
+                Err(err) => {
+                    eprintln!("error loading signing key: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let hub_sync = match opts.hub_grpc_addr {
+                Some(addr) => match build_hub_sync_config(
+                    addr,
+                    opts.hub_server_name,
+                    &opts.root_dir,
+                    &opts.credentials_path,
+                    &opts.cursor_path,
+                    opts.cnsa_mode,
+                    opts.hub_kem_ek_hex,
+                ) {
+                    Ok(cfg) => Some(cfg),
+                    Err(err) => {
+                        eprintln!("invalid Hub sync configuration: {err}");
+                        return ExitCode::from(2);
+                    }
+                },
+                None => None,
+            };
+            let mut cfg = HaEnterpriseConfig::edge(ha_cfg, hub_sync);
+            cfg.http_bind_addr = Some(opts.bind_addr);
+            (cfg, Some(EdgeStoreConfig::new(&opts.db_path)), Some(key))
+        }
+    };
+
+    let handle = match HaEnterpriseNode::start(
+        enterprise_cfg,
+        store_cfg,
+        signing_key,
+        Arc::new(SystemClock),
+    )
+    .await
+    {
+        Ok(h) => h,
+        Err(err) => {
+            eprintln!("error starting Edge HA node: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if ha_opts.bootstrap {
+        let mut peers = ha_opts.peers;
+        let self_info = handle.ha().peer_info();
+        if !peers.iter().any(|p| p.node_id == self_info.node_id) {
+            peers.push(self_info);
+        }
+        if let Err(err) = handle.ha().initialize_cluster(&peers).await {
+            eprintln!("error bootstrapping Edge HA cluster: {err}");
+            handle.shutdown().await;
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let proxy_handle = if let Some(proxy_bind) = ha_opts.proxy_bind_addr {
+        let proxy_cfg = LanLeaderProxyConfig {
+            bind_addr: proxy_bind,
+            ..LanLeaderProxyConfig::default()
+        };
+        match LanLeaderProxy::start(proxy_cfg, vec![handle.ha().subscribe_leadership()]).await {
+            Ok(p) => {
+                println!("HA LAN leader proxy listening on {}", p.local_addr());
+                Some(p)
+            }
+            Err(err) => {
+                eprintln!("error binding HA LAN leader proxy: {err}");
+                handle.shutdown().await;
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+
+    println!(
+        "zetik-edge-enterprise HA voter {} ({:?}) listening on Raft {}{}",
+        handle.ha().node_id(),
+        ha_opts.role,
+        handle.ha().raft_addr(),
+        handle
+            .edge_server_addr()
+            .map_or_else(String::new, |addr| format!(" / HTTP {addr}"))
+    );
+
+    let _ = tokio::signal::ctrl_c().await;
+    if let Some(proxy) = proxy_handle {
+        proxy.shutdown().await;
+    }
+    handle.shutdown().await;
+    ExitCode::SUCCESS
 }
 
 #[tokio::main]
 #[expect(
     clippy::too_many_lines,
-    reason = "CLI entrypoint dispatches enroll and serve subcommands cleanly"
+    reason = "CLI entrypoint dispatches enroll, standalone serve, and HA cluster serve cleanly"
 )]
 async fn main() -> ExitCode {
     let cmd = match parse_args(std::env::args().skip(1)) {
@@ -273,17 +541,26 @@ async fn main() -> ExitCode {
                 }
             }
         }
-        CliCommand::Serve {
-            bind_addr,
-            db_path,
-            root_dir,
-            credentials_path,
-            cursor_path,
-            hub_grpc_addr,
-            hub_server_name,
-            cnsa_mode,
-            hub_kem_ek_hex,
-        } => {
+        CliCommand::Serve(mut serve_opts) => {
+            if let Some(ha_opts) = serve_opts.ha.take() {
+                return run_ha_serve(*serve_opts, ha_opts).await;
+            }
+            let ServeCliOptions {
+                bind_addr,
+                db_path,
+                root_dir,
+                credentials_path,
+                cursor_path,
+                hub_grpc_addr,
+                hub_server_name,
+                cnsa_mode,
+                hub_kem_ek_hex,
+                ha: _,
+            } = *serve_opts;
+            let Some(hub_grpc_addr) = hub_grpc_addr else {
+                eprintln!("error: --hub-grpc is required in standalone serve mode");
+                return ExitCode::from(2);
+            };
             let signing_key = match load_or_generate_signing_key(&db_path) {
                 Ok(k) => k,
                 Err(err) => {
@@ -306,19 +583,21 @@ async fn main() -> ExitCode {
                 }
             };
 
-            let mut sync_cfg =
-                HubSyncConfig::new(hub_grpc_addr, &root_dir, &credentials_path, &cursor_path);
-            sync_cfg.hub_server_name = hub_server_name;
-            sync_cfg.cnsa_mode = cnsa_mode;
-            if let Some(hex) = hub_kem_ek_hex {
-                match decode_hex_bytes(&hex) {
-                    Ok(bytes) => sync_cfg.hub_kem_ek_bytes = Some(bytes),
-                    Err(err) => {
-                        eprintln!("invalid --hub-kem-ek-hex: {err}");
-                        return ExitCode::from(2);
-                    }
+            let sync_cfg = match build_hub_sync_config(
+                hub_grpc_addr,
+                hub_server_name,
+                &root_dir,
+                &credentials_path,
+                &cursor_path,
+                cnsa_mode,
+                hub_kem_ek_hex,
+            ) {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    eprintln!("invalid Hub sync configuration: {err}");
+                    return ExitCode::from(2);
                 }
-            }
+            };
 
             let sync_handle =
                 match HubSyncSession::start(sync_cfg, store.clone(), pool_policy, mutation_hook) {

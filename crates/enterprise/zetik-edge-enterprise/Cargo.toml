@@ -31,6 +31,7 @@ tower = { workspace = true, features = ["util"] }
 tracing = { workspace = true, features = ["std"] }
 zetik-crypto = { workspace = true }
 zetik-edge = { workspace = true }
+zetik-edge-ha = { workspace = true }
 zetik-hub = { workspace = true }
 
 [dev-dependencies]

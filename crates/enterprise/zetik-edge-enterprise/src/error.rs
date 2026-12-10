@@ -28,6 +28,9 @@ pub enum EdgeEnterpriseError {
     /// Underlying `zetik-edge` store or runtime error.
     #[error("edge runtime error: {0}")]
     Edge(#[from] zetik_edge::EdgeError),
+    /// Underlying `zetik-edge-ha` Raft cluster error.
+    #[error("edge HA cluster error: {0}")]
+    Ha(#[from] zetik_edge_ha::HaError),
     /// Filesystem or network I/O failure.
     #[error("io error: {0}")]
     Io(String),

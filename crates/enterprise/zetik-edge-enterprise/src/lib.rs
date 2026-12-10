@@ -7,6 +7,7 @@ mod credentials;
 mod cursor_store;
 mod entitlement;
 mod error;
+mod ha_runtime;
 mod hub_sync;
 mod lease_manager;
 
@@ -23,6 +24,10 @@ pub use cursor_store::{CursorStore, MAX_CURSOR_FILE_BYTES, SyncCursorState};
 pub use entitlement::EnterpriseEntitlementProvider;
 #[doc(inline)]
 pub use error::EdgeEnterpriseError;
+#[doc(inline)]
+pub use ha_runtime::{
+    HaEnterpriseConfig, HaEnterpriseHandle, HaEnterpriseMutationHook, HaEnterpriseNode,
+};
 #[doc(inline)]
 pub use hub_sync::{
     DEFAULT_SYNC_HEARTBEAT_INTERVAL, DEFAULT_SYNC_RECONNECT_INITIAL, DEFAULT_SYNC_RECONNECT_MAX,

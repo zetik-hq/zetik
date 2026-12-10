@@ -29,7 +29,7 @@ STEP_TITLES=(
   "Rust formatting"
   "Open Core boundary, no-float, M-TYPES-SEND & test hygiene guards"
   "Clippy (zero warnings)"
-  "Unit & integration tests"
+  "Unit, integration & EPIC 3.1 Hub/HA/SSO tests (PG17)"
   "Doc tests"
   "cargo-deny (advisories, bans, licenses, sources)"
   "Cross-compile targets (musl x86_64/aarch64 + wasm32)"
@@ -165,7 +165,44 @@ if step 3; then
   cargo clippy --workspace --all-targets --all-features -- -D warnings
 fi
 
+check_pg17_reachable() {
+  local pg_url="${ZETIK_HUB_TEST_DATABASE_URL:-postgres://zetik:zetik@127.0.0.1:55432/zetik}"
+  local host_port="${pg_url#*@}"
+  host_port="${host_port%%/*}"
+  local pg_host="${host_port%%:*}"
+  local pg_port="${host_port#*:}"
+  if [ "$pg_port" = "$host_port" ] || [ -z "$pg_port" ]; then
+    pg_port=5432
+  fi
+
+  if (exec 3<>"/dev/tcp/${pg_host}/${pg_port}") 2>/dev/null; then
+    exec 3>&-
+    return 0
+  fi
+
+  if [ "${CI:-}" != "true" ] && [ "$pg_host" = "127.0.0.1" ] && [ "$pg_port" = "55432" ] && command -v docker >/dev/null 2>&1; then
+    if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx 'zetik-pg17-test'; then
+      echo "    Starting stopped local PostgreSQL 17 test container (zetik-pg17-test)..."
+      docker start zetik-pg17-test >/dev/null
+      local attempt
+      for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        if (exec 3<>"/dev/tcp/${pg_host}/${pg_port}") 2>/dev/null; then
+          exec 3>&-
+          return 0
+        fi
+        sleep 1
+      done
+    fi
+  fi
+
+  echo "ERROR: PostgreSQL 17 is not reachable at ${pg_host}:${pg_port} (from ZETIK_HUB_TEST_DATABASE_URL)." >&2
+  echo "Start the local test container with:" >&2
+  echo "  docker run -d --name zetik-pg17-test -e POSTGRES_USER=zetik -e POSTGRES_PASSWORD=zetik -e POSTGRES_DB=zetik -p 127.0.0.1:55432:5432 postgres:17-alpine" >&2
+  exit 1
+}
+
 if step 4; then
+  check_pg17_reachable
   cargo test --workspace --all-features
 fi
 
@@ -243,6 +280,7 @@ if step 9; then
   elif [ "${CI:-}" != "true" ] && [ -f .git ] && [ ! -d node_modules ]; then
     echo "    Skipped (secondary git worktree without node_modules; run from main checkout or install deps to check E2E)"
   else
+    check_pg17_reachable
     pnpm build:edge-bins
     pnpm build:hub-bin
     pnpm exec playwright test

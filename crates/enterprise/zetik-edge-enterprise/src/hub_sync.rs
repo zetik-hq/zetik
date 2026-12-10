@@ -3,9 +3,11 @@
 // Rust guideline compliant 2026-10-09
 
 use std::fmt::{Debug, Formatter};
+use std::future::Future;
 use std::io::Cursor;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -284,6 +286,10 @@ impl HubSyncHandle {
 
     /// Gracefully stops the sync session and waits for its background task to exit.
     pub async fn stop(self) {
+        self.stop_ref().await;
+    }
+
+    pub(crate) async fn stop_ref(&self) {
         let tx = self.shutdown_tx.lock().ok().and_then(|mut g| g.take());
         if let Some(sender) = tx {
             let _ = sender.send(());
@@ -292,6 +298,29 @@ impl HubSyncHandle {
         if let Some(join) = handle {
             let _ = join.await;
         }
+    }
+}
+
+/// Crate-internal ledger sealer allowing HA mode to replicate PQC seals through Raft.
+pub(crate) trait LedgerSealer: Send + Sync {
+    fn seal_ledger(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<(), EdgeEnterpriseError>> + Send + '_>>;
+}
+
+struct StandaloneLedgerSealer {
+    store: EdgeStore,
+}
+
+impl LedgerSealer for StandaloneLedgerSealer {
+    fn seal_ledger(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<(), EdgeEnterpriseError>> + Send + '_>> {
+        let store = self.store.clone();
+        Box::pin(async move {
+            let _ = store.seal_ledger(SealReason::Manual)?;
+            Ok(())
+        })
     }
 }
 
@@ -323,6 +352,27 @@ impl HubSyncSession {
         config: HubSyncConfig,
         store: EdgeStore,
         install_port: Arc<dyn SyncInstallPort>,
+        pool_policy: EnterpriseSerialPoolPolicy,
+        mutation_hook: EnterpriseMutationHook,
+    ) -> Result<HubSyncHandle, EdgeEnterpriseError> {
+        let ledger_sealer: Arc<dyn LedgerSealer> = Arc::new(StandaloneLedgerSealer {
+            store: store.clone(),
+        });
+        Self::start_with_ports(
+            config,
+            store,
+            install_port,
+            ledger_sealer,
+            pool_policy,
+            mutation_hook,
+        )
+    }
+
+    pub(crate) fn start_with_ports(
+        config: HubSyncConfig,
+        store: EdgeStore,
+        install_port: Arc<dyn SyncInstallPort>,
+        ledger_sealer: Arc<dyn LedgerSealer>,
         pool_policy: EnterpriseSerialPoolPolicy,
         mutation_hook: EnterpriseMutationHook,
     ) -> Result<HubSyncHandle, EdgeEnterpriseError> {
@@ -374,6 +424,7 @@ impl HubSyncSession {
                 cnsa_codec,
                 store,
                 install_port,
+                ledger_sealer,
                 pool_policy,
                 hook_clone,
                 status_tx,
@@ -406,6 +457,7 @@ async fn run_sync_supervisor(
     cnsa_codec: Option<CnsaEnvelopeCodec>,
     store: EdgeStore,
     install_port: Arc<dyn SyncInstallPort>,
+    ledger_sealer: Arc<dyn LedgerSealer>,
     pool_policy: EnterpriseSerialPoolPolicy,
     mutation_hook: EnterpriseMutationHook,
     status_tx: watch::Sender<SyncStatusSnapshot>,
@@ -464,6 +516,7 @@ async fn run_sync_supervisor(
             cnsa_codec.as_ref(),
             &store,
             &install_port,
+            &ledger_sealer,
             &pool_policy,
             &mutation_hook,
             &status_tx,
@@ -569,6 +622,7 @@ async fn run_single_connection(
     cnsa_codec: Option<&CnsaEnvelopeCodec>,
     store: &EdgeStore,
     install_port: &Arc<dyn SyncInstallPort>,
+    ledger_sealer: &Arc<dyn LedgerSealer>,
     pool_policy: &EnterpriseSerialPoolPolicy,
     mutation_hook: &EnterpriseMutationHook,
     status_tx: &watch::Sender<SyncStatusSnapshot>,
@@ -746,6 +800,7 @@ async fn run_single_connection(
         if let Err(err) = dispatch_client_command(
             cmd,
             store,
+            ledger_sealer.as_ref(),
             &creds.edge_node_id,
             cursor_state,
             cnsa_codec,
@@ -761,6 +816,7 @@ async fn run_single_connection(
     // Immediately trigger upstream ledger catch-up for entries created while offline.
     if let Err(err) = upload_pending_ledger_segments(
         store,
+        ledger_sealer.as_ref(),
         &creds.edge_node_id,
         cursor_state.ledger_acked_seq_no,
         cnsa_codec,
@@ -878,6 +934,9 @@ async fn run_single_connection(
                                 &creds.not_after,
                                 *renewals_completed,
                             );
+                            // Wake uploader in case additional entries arrived while the
+                            // previous Ledger Segment was in flight or exceeded batch size.
+                            ledger_wake.notify_one();
                         }
                     }
                     ServerSyncPayload::RenewedCertificate(renewed) => {
@@ -897,9 +956,15 @@ async fn run_single_connection(
                             return ConnectionOutcome::ReconnectImmediate;
                         }
                     }
+                    ServerSyncPayload::SyncError(err) => {
+                        tracing::warn!(
+                            code = %err.code,
+                            message = %err.message,
+                            "Hub returned SyncError on gRPC sync stream"
+                        );
+                    }
                     ServerSyncPayload::HeartbeatAck(_)
-                    | ServerSyncPayload::ServerHello(_)
-                    | ServerSyncPayload::SyncError(_) => {}
+                    | ServerSyncPayload::ServerHello(_) => {}
                 }
             }
             cmd = cmd_rx.recv() => {
@@ -910,6 +975,7 @@ async fn run_single_connection(
                         if let Err(err) = dispatch_client_command(
                             other,
                             store,
+                            ledger_sealer.as_ref(),
                             &creds.edge_node_id,
                             cursor_state,
                             cnsa_codec,
@@ -927,6 +993,7 @@ async fn run_single_connection(
             () = ledger_wake.notified() => {
                 if let Err(err) = upload_pending_ledger_segments(
                     store,
+                    ledger_sealer.as_ref(),
                     &creds.edge_node_id,
                     cursor_state.ledger_acked_seq_no,
                     cnsa_codec,
@@ -969,9 +1036,14 @@ async fn run_single_connection(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "client command dispatcher forwards session collaborators directly"
+)]
 async fn dispatch_client_command(
     cmd: SyncCommand,
     store: &EdgeStore,
+    ledger_sealer: &dyn LedgerSealer,
     edge_node_id: &str,
     cursor_state: &SyncCursorState,
     cnsa_codec: Option<&CnsaEnvelopeCodec>,
@@ -1020,6 +1092,7 @@ async fn dispatch_client_command(
         SyncCommand::TriggerLedgerSync => {
             upload_pending_ledger_segments(
                 store,
+                ledger_sealer,
                 edge_node_id,
                 cursor_state.ledger_acked_seq_no,
                 cnsa_codec,
@@ -1065,6 +1138,7 @@ async fn send_cursor_ack(
 
 async fn upload_pending_ledger_segments(
     store: &EdgeStore,
+    ledger_sealer: &dyn LedgerSealer,
     edge_node_id: &str,
     ledger_acked_seq_no: u64,
     cnsa_codec: Option<&CnsaEnvelopeCodec>,
@@ -1077,12 +1151,19 @@ async fn upload_pending_ledger_segments(
         return Ok(());
     }
 
-    // Ensure every uploaded Ledger Segment carries at least one Ed25519 + ML-DSA-65 composite seal.
-    if !entries.iter().any(|e| e.seal.is_some()) {
-        let _ = store.seal_ledger(SealReason::Manual)?;
-        entries = store.read_ledger_entries(from_seq, LEDGER_UPLOAD_BATCH_SIZE)?;
-        if entries.is_empty() {
-            return Ok(());
+    // Hub requires every uploaded Ledger Segment to end on an Ed25519 + ML-DSA-65 composite seal.
+    // If an earlier entry in the batch is already sealed, upload up to that sealed boundary first;
+    // otherwise trigger a replicated (HA) or local (standalone) seal and re-read up to the seal.
+    if entries.last().is_none_or(|e| e.seal.is_none()) {
+        if let Some(last_sealed_pos) = entries.iter().rposition(|e| e.seal.is_some()) {
+            entries.truncate(last_sealed_pos.saturating_add(1));
+        } else {
+            ledger_sealer.seal_ledger().await?;
+            entries = store.read_ledger_entries(from_seq, LEDGER_UPLOAD_BATCH_SIZE + 1)?;
+            let Some(last_sealed_pos) = entries.iter().rposition(|e| e.seal.is_some()) else {
+                return Ok(());
+            };
+            entries.truncate(last_sealed_pos.saturating_add(1));
         }
     }
 
