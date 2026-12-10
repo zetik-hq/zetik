@@ -597,3 +597,51 @@ pub struct CreateFragmentCommitRequest {
     /// Whether to activate this commit on the parent fragment.
     pub activate: bool,
 }
+
+/// Scoped RBAC role assignment returned by `GET /api/v1/auth/me`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthMeAssignment {
+    /// Assigned canonical RBAC role.
+    pub role: Role,
+    /// Hierarchy level of the assignment.
+    pub scope_type: ScopeType,
+    /// Target identifier (`*` for `GLOBAL`, or tenant/site/line ID).
+    pub scope_id: String,
+}
+
+/// Authenticated principal summary returned by `GET /api/v1/auth/me`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthMeResponse {
+    /// Authenticated user identifier.
+    pub user_id: String,
+    /// Authenticated login username.
+    pub username: String,
+    /// Whether this session belongs to the local break-glass administrator.
+    pub is_break_glass: bool,
+    /// Effective RBAC role assignments for this principal.
+    pub assignments: Vec<AuthMeAssignment>,
+}
+
+/// Public non-secret SSO provider summary exposed on the login screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicSsoProviderSummary {
+    /// Unique SSO provider identifier.
+    pub id: String,
+    /// Owning tenant identifier.
+    pub tenant_id: String,
+    /// URL-safe provider slug.
+    pub slug: String,
+    /// Human-readable provider display name.
+    pub display_name: String,
+    /// Protocol connector type (`OIDC`, `SAML2`, or `LDAP`).
+    pub provider_type: String,
+}
+
+/// Public authentication discovery payload returned by `GET /api/v1/auth/providers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicAuthDiscoveryResponse {
+    /// Whether the local break-glass administrator has already been bootstrapped.
+    pub break_glass_bootstrapped: bool,
+    /// Enabled Enterprise SSO providers available for interactive sign-in.
+    pub providers: Vec<PublicSsoProviderSummary>,
+}

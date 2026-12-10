@@ -3420,6 +3420,7 @@ dependencies = [
  "prost",
  "rcgen",
  "roxmltree",
+ "rust-embed",
  "rustls",
  "rustls-pki-types",
  "rustls-pure",

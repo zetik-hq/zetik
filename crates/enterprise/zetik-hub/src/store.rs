@@ -278,6 +278,56 @@ impl HubStore {
         })
     }
 
+    /// Returns whether the local break-glass administrator has been bootstrapped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HubError::Database`] if the PostgreSQL query fails.
+    pub async fn is_break_glass_bootstrapped(&self) -> Result<bool, HubError> {
+        let client = self.get_client().await?;
+        let count: i64 = client
+            .query_one(
+                "SELECT COUNT(*) FROM hub_users WHERE is_break_glass = TRUE",
+                &[],
+            )
+            .await
+            .map_err(|err| HubError::Database(format!("check break-glass count: {err}")))?
+            .get(0);
+        Ok(count > 0)
+    }
+
+    /// Lists enabled SSO providers with non-secret metadata for the login screen.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HubError::Database`] if the PostgreSQL query fails.
+    pub async fn list_enabled_sso_providers_public(
+        &self,
+    ) -> Result<Vec<crate::models::PublicSsoProviderSummary>, HubError> {
+        let client = self.get_client().await?;
+        let rows = client
+            .query(
+                "SELECT id, tenant_id, slug, display_name, provider_type
+                 FROM sso_providers
+                 WHERE enabled = TRUE
+                 ORDER BY display_name ASC, id ASC",
+                &[],
+            )
+            .await
+            .map_err(|err| HubError::Database(format!("list public sso providers: {err}")))?;
+
+        Ok(rows
+            .into_iter()
+            .map(|row| crate::models::PublicSsoProviderSummary {
+                id: row.get(0),
+                tenant_id: row.get(1),
+                slug: row.get(2),
+                display_name: row.get(3),
+                provider_type: row.get(4),
+            })
+            .collect())
+    }
+
     /// Authenticates the local break-glass administrator and records the attempt in the audit ledger.
     ///
     /// # Errors

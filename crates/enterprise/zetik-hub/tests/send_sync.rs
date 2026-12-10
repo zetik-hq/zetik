@@ -2,10 +2,10 @@
 
 use zetik_crypto::SymmetricKey;
 use zetik_hub::{
-    AddByoCaRequest, AllocateSerialLeaseRequest, AuditLedgerEntry, AuthSessionToken,
-    AuthenticatedPrincipal, BreakGlassBootstrapRequest, BreakGlassLoginRequest,
-    BreakGlassRotateRequest, ByoCaAnchorRecord, ClientHelloMsg, ClientSyncPayload,
-    CloseLeaseDisposition, CloseSerialLeaseRequest, CreateEdgeNodeRequest,
+    AddByoCaRequest, AllocateSerialLeaseRequest, AuditLedgerEntry, AuthMeAssignment,
+    AuthMeResponse, AuthSessionToken, AuthenticatedPrincipal, BreakGlassBootstrapRequest,
+    BreakGlassLoginRequest, BreakGlassRotateRequest, ByoCaAnchorRecord, ClientHelloMsg,
+    ClientSyncPayload, CloseLeaseDisposition, CloseSerialLeaseRequest, CreateEdgeNodeRequest,
     CreateFragmentCommitRequest, CreateFragmentRequest, CreateLineRequest,
     CreatePrinterPoolRequest, CreateRbacAssignmentRequest, CreateSerialPoolRequest,
     CreateSiteRequest, CreateTemplateCommitRequest, CreateTemplateRequest, CreateTenantRequest,
@@ -21,21 +21,30 @@ use zetik_hub::{
     LedgerSegmentAckMsg, LedgerSegmentPayload, LifecycleState, LineRecord,
     MigrateStandalonePoolMsg, MigrateStandalonePoolRequest, MigrateStandalonePoolResponse,
     MigrationAckMsg, MintEnrollmentTokenRequest, ObjectLockMode, OutboxArtifactKind,
-    OutboxDispatchReport, OutboxStatus, PgTlsMode, PrinterPoolRecord, PureRustTlsSummary,
-    PushRangeLeaseMsg, PushTemplateBundleMsg, PutObjectResult, RbacAction, RbacAssignmentRecord,
-    RenewCertificateMsg, RenewCertificateRequest, RenewCertificateResponse, RenewedCertificateMsg,
-    RequestRangeLeaseMsg, RevokeEdgeNodeRequest, RevokedNodeRecord, Role, S3ArchiveOutboxRecord,
-    S3WormClient, S3WormConfig, S3WormFakeHandle, Saml2ProviderConfig, SamlAcsRequest,
-    SamlAuthnInitRequest, SamlAuthnInitResponse, ScopeTarget, ScopeType, SerialLeaseRecord,
-    SerialLeaseStatus, SerialPoolMigrationRecord, SerialPoolRecord, SerialScheme, ServerHelloMsg,
-    ServerSyncPayload, SiteRecord, SyncClientMessage, SyncErrorMsg, SyncServerMessage,
-    TemplateCommitRecord, TemplateRecord, TenantRecord, TransitionTemplateCommitRequest,
-    UpdateEdgeNodeRequest, UpdateLineRequest, UpdatePrinterPoolRequest, UpdateSiteRequest,
-    UpdateTenantRequest, UploadLedgerSegmentMsg, UserRecord, WireFrame, WormDeploymentProfile,
-    is_authorized, verify_pure_rust_tls_provider,
+    OutboxDispatchReport, OutboxStatus, PgTlsMode, PrinterPoolRecord, PublicAuthDiscoveryResponse,
+    PublicSsoProviderSummary, PureRustTlsSummary, PushRangeLeaseMsg, PushTemplateBundleMsg,
+    PutObjectResult, RbacAction, RbacAssignmentRecord, RenewCertificateMsg,
+    RenewCertificateRequest, RenewCertificateResponse, RenewedCertificateMsg, RequestRangeLeaseMsg,
+    RevokeEdgeNodeRequest, RevokedNodeRecord, Role, S3ArchiveOutboxRecord, S3WormClient,
+    S3WormConfig, S3WormFakeHandle, Saml2ProviderConfig, SamlAcsRequest, SamlAuthnInitRequest,
+    SamlAuthnInitResponse, ScopeTarget, ScopeType, SerialLeaseRecord, SerialLeaseStatus,
+    SerialPoolMigrationRecord, SerialPoolRecord, SerialScheme, ServerHelloMsg, ServerSyncPayload,
+    SiteRecord, SyncClientMessage, SyncErrorMsg, SyncServerMessage, TemplateCommitRecord,
+    TemplateRecord, TenantRecord, TransitionTemplateCommitRequest, UpdateEdgeNodeRequest,
+    UpdateLineRequest, UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest,
+    UploadLedgerSegmentMsg, UserRecord, WireFrame, WormDeploymentProfile, is_authorized,
+    verify_pure_rust_tls_provider,
 };
 
 fn assert_send_sync<T: Send + Sync>() {}
+
+#[test]
+fn auth_discovery_types_are_send_and_sync() {
+    assert_send_sync::<AuthMeAssignment>();
+    assert_send_sync::<AuthMeResponse>();
+    assert_send_sync::<PublicAuthDiscoveryResponse>();
+    assert_send_sync::<PublicSsoProviderSummary>();
+}
 
 #[test]
 #[expect(
