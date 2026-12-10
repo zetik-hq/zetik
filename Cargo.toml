@@ -16,6 +16,7 @@ members = [
     "relay/zetik-relay",
     # Enterprise crates (Commercial — physically isolated)
     "crates/enterprise/zetik-hub",
+    "crates/enterprise/zetik-edge-ha",
     "crates/enterprise/zetik-compliance",
     "crates/enterprise/zetik-ot",
     "crates/enterprise/zetik-erp",
@@ -61,6 +62,7 @@ ml-dsa = { version = "0.1.2", default-features = false }
 ml-kem = { version = "0.3.4", default-features = false }
 miniz_oxide = { version = "0.9.1", default-features = false }
 notify = { version = "8.0.0", default-features = false }
+openraft = { version = "0.10.2", default-features = false }
 pdf-writer = { version = "0.15.0", default-features = false }
 png = { version = "0.18.1", default-features = false }
 qrcodegen = { version = "1.8.0", default-features = false }
@@ -98,6 +100,8 @@ zeroize = { version = "1.9.2", default-features = false }
 zetik-assist = { path = "crates/zetik-assist", version = "0.1.0" }
 zetik-backends = { path = "crates/zetik-backends", version = "0.1.0" }
 zetik-crypto = { path = "crates/zetik-crypto", version = "0.1.0" }
+zetik-edge = { path = "crates/zetik-edge", version = "0.1.0" }
+zetik-edge-ha = { path = "crates/enterprise/zetik-edge-ha", version = "0.1.0" }
 zetik-expr = { path = "crates/zetik-expr", version = "0.1.0" }
 zetik-gs1 = { path = "crates/zetik-gs1", version = "0.1.0" }
 zetik-ir = { path = "crates/zetik-ir", version = "0.1.0" }
