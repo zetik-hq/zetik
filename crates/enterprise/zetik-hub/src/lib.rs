@@ -8,6 +8,8 @@ mod migrations;
 mod models;
 mod rbac;
 mod server;
+mod sso;
+mod sso_oidc;
 mod store;
 mod store_org;
 mod tls;
@@ -36,6 +38,14 @@ pub use models::{
 pub use rbac::{RbacAction, Role, ScopeTarget, ScopeType, is_authorized, scope_covers};
 #[doc(inline)]
 pub use server::{HubServer, HubServerHandle};
+#[doc(inline)]
+pub use sso::{
+    CreateIdpGroupMappingRequest, CreateSsoProviderRequest, IdpGroupMappingRecord,
+    OidcProviderConfig, SsoAuthenticatedIdentity, SsoLoginResponse, SsoProviderRecord,
+    SsoProviderType, UpdateSsoProviderRequest,
+};
+#[doc(inline)]
+pub use sso_oidc::{OidcAuthorizeRequest, OidcAuthorizeResponse, OidcCallbackRequest};
 #[doc(inline)]
 pub use store::{AuthenticatedPrincipal, HubStore, MIN_BREAK_GLASS_PASSWORD_LEN};
 #[doc(inline)]

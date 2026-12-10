@@ -56,7 +56,7 @@ pub struct AuthenticatedPrincipal {
 pub struct HubStore {
     pub(crate) pool: Pool,
     applied_migrations: Vec<u32>,
-    session_ttl_secs: u64,
+    pub(crate) session_ttl_secs: u64,
 }
 
 impl Debug for HubStore {
@@ -1037,7 +1037,7 @@ pub(crate) async fn append_audit_in_tx(
     Ok(db_seq_no)
 }
 
-async fn issue_session_in_tx(
+pub(crate) async fn issue_session_in_tx(
     tx: &Transaction<'_>,
     user_id: &str,
     is_break_glass: bool,

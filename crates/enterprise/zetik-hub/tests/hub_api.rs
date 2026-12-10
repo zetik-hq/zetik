@@ -274,7 +274,11 @@ async fn hub_bootstrap_migrations_healthz_and_append_only_ledger() {
     assert_eq!(status, 200);
     let health: HealthResponse = serde_json::from_value(body).expect("parse healthz");
     assert_eq!(health.status, "ok");
-    assert_eq!(health.migrations, vec![1, 2]);
+    let expected_versions: Vec<u32> = zetik_hub::HUB_MIGRATIONS
+        .iter()
+        .map(|m| m.version)
+        .collect();
+    assert_eq!(health.migrations, expected_versions);
 
     let _tok = bootstrap_and_login(
         hub.addr(),
