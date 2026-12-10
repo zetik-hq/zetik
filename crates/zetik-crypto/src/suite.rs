@@ -121,6 +121,10 @@ pub enum Domain {
     AssistHandshake,
     /// Post-quantum tele-maintenance inner encrypted stream frame authentication.
     AssistStream,
+    /// Sealing of signed `PDF/A-2b` compliance diff and approval reports.
+    ComplianceReport,
+    /// Signatures over release Software Bills of Materials (`SBOM`).
+    SbomRelease,
 }
 
 impl Domain {
@@ -136,6 +140,8 @@ impl Domain {
             Self::LabelTag => b"zetik.v1.mac.label-tag",
             Self::AssistHandshake => b"zetik.v1.assist.handshake",
             Self::AssistStream => b"zetik.v1.assist.stream",
+            Self::ComplianceReport => b"zetik.v1.sig.compliance-report",
+            Self::SbomRelease => b"zetik.v1.sig.sbom-release",
         }
     }
 }

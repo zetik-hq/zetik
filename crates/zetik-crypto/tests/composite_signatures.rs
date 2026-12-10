@@ -102,6 +102,40 @@ fn ed25519_ml_dsa_87_sign_verify_and_negative_tamper() {
 }
 
 #[test]
+fn compliance_report_and_sbom_signatures_do_not_replay_across_domains() {
+    let sk = CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &[0x5C_u8; 64])
+        .expect("keygen");
+    let vk = sk.verifying_key();
+    let message = b"compliance-report-sha512";
+
+    for (signed, others) in [
+        (
+            Domain::ComplianceReport,
+            [Domain::SbomRelease, Domain::TemplateApproval, Domain::AuditSeal],
+        ),
+        (
+            Domain::SbomRelease,
+            [Domain::ComplianceReport, Domain::License, Domain::ColdRelease],
+        ),
+        (
+            Domain::TemplateApproval,
+            [Domain::ComplianceReport, Domain::SbomRelease, Domain::License],
+        ),
+    ] {
+        let sig = sk.sign(signed, message).expect("sign");
+        vk.verify(signed, message, &sig)
+            .expect("signature verifies in its own domain");
+        for other in others {
+            assert_eq!(
+                vk.verify(other, message, &sig),
+                Err(CryptoError::VerificationFailed),
+                "{signed} signature replayed under {other}"
+            );
+        }
+    }
+}
+
+#[test]
 fn random_generate_and_suite_mismatch_rejection() {
     let sk65 = CompositeSigningKey::generate(SuiteId::Ed25519MlDsa65).expect("keygen 65");
     let sk87 = CompositeSigningKey::generate(SuiteId::Ed25519MlDsa87).expect("keygen 87");
