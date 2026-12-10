@@ -1515,10 +1515,19 @@ async fn auth_status_handler(
     }))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct BootstrapAdminRequest {
     username: String,
     password: String,
+}
+
+impl std::fmt::Debug for BootstrapAdminRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BootstrapAdminRequest")
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .finish()
+    }
 }
 
 async fn bootstrap_admin_handler(
@@ -1532,10 +1541,19 @@ async fn bootstrap_admin_handler(
     Ok((StatusCode::CREATED, Json(record)))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct LoginAdminRequest {
     username: String,
     password: String,
+}
+
+impl std::fmt::Debug for LoginAdminRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginAdminRequest")
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Serialize)]
