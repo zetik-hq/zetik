@@ -11,17 +11,24 @@ authors.workspace = true
 
 [dependencies]
 axum = { workspace = true, features = ["http1", "json", "matched-path", "query", "tokio"] }
+base64 = { workspace = true, features = ["std"] }
 deadpool-postgres = { workspace = true, features = ["rt_tokio_1"] }
 getrandom = { workspace = true }
+http = { workspace = true, features = ["std"] }
+http-body-util = { workspace = true }
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 rustls = { workspace = true, features = ["std"] }
 rustls-pki-types = { workspace = true, features = ["std"] }
 rustls-pure = { workspace = true }
+ruzstd = { workspace = true, features = ["std", "hash"] }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 thiserror = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-postgres = { workspace = true, features = ["runtime"] }
 tokio-postgres-rustls = { workspace = true }
+tokio-rustls = { workspace = true, features = ["tls12"] }
 tracing = { workspace = true, features = ["std"] }
 zetik-crypto = { workspace = true }
 

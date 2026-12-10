@@ -4,6 +4,7 @@
 
 use std::fmt::{Debug, Formatter};
 use std::str::FromStr as _;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
@@ -16,6 +17,7 @@ use zetik_crypto::{
 
 use crate::config::{HubConfig, PgTlsMode};
 use crate::error::HubError;
+use crate::ledger_ingest::LedgerIngestionHook;
 use crate::migrations::{format_unix_secs_rfc3339, now_rfc3339, run_migrations};
 use crate::models::{
     AuditLedgerEntry, AuthSessionToken, BreakGlassBootstrapRequest, BreakGlassLoginRequest,
@@ -57,6 +59,7 @@ pub struct HubStore {
     pub(crate) pool: Pool,
     applied_migrations: Vec<u32>,
     session_ttl_secs: u64,
+    ledger_hook: Option<Arc<dyn LedgerIngestionHook>>,
 }
 
 impl Debug for HubStore {
@@ -64,6 +67,7 @@ impl Debug for HubStore {
         f.debug_struct("HubStore")
             .field("applied_migrations", &self.applied_migrations)
             .field("session_ttl_secs", &self.session_ttl_secs)
+            .field("has_ledger_hook", &self.ledger_hook.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -118,7 +122,16 @@ impl HubStore {
             pool,
             applied_migrations,
             session_ttl_secs: config.session_ttl_secs,
+            ledger_hook: None,
         })
+    }
+
+    pub(crate) fn set_ledger_hook(&mut self, hook: Option<Arc<dyn LedgerIngestionHook>>) {
+        self.ledger_hook = hook;
+    }
+
+    pub(crate) fn ledger_hook(&self) -> Option<&Arc<dyn LedgerIngestionHook>> {
+        self.ledger_hook.as_ref()
     }
 
     /// Returns the sorted list of embedded migration versions applied to this database.

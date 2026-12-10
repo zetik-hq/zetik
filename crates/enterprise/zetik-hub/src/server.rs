@@ -6,6 +6,7 @@ use std::fmt::{Debug, Formatter};
 use std::net::SocketAddr;
 use std::sync::Mutex;
 
+use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, StatusCode};
@@ -28,6 +29,7 @@ use crate::models::{
     TransitionTemplateCommitRequest, UpdateEdgeNodeRequest, UpdateLineRequest,
     UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest,
 };
+use crate::outbox::OutboxStatus;
 use crate::rbac::{RbacAction, ScopeTarget, ScopeType, is_authorized};
 use crate::store::{AuthenticatedPrincipal, HubStore};
 
@@ -217,8 +219,21 @@ fn build_router(state: HubAppState, max_body_bytes: usize) -> Router {
             "/api/v1/template-commits/{commit_id}/transition",
             post(handle_transition_template_commit),
         )
-        // Central append-only audit ledger
+        // Central append-only audit ledger, consolidated Edge ledger inspection & WORM outbox
         .route("/api/v1/audit/ledger", get(handle_list_audit_ledger))
+        .route("/api/v1/audit/outbox", get(handle_list_s3_outbox))
+        .route(
+            "/api/v1/ledger/edge-nodes/{edge_node_id}/entries",
+            get(handle_list_edge_ledger_entries),
+        )
+        .route(
+            "/api/v1/ledger/edge-nodes/{edge_node_id}/segments",
+            get(handle_list_edge_ledger_segments).post(handle_ingest_edge_ledger_segment),
+        )
+        .route(
+            "/api/v1/ledger/edge-nodes/{edge_node_id}/verify",
+            get(handle_verify_edge_ledger),
+        )
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .with_state(state)
 }
@@ -976,4 +991,124 @@ async fn handle_list_audit_ledger(
         .list_audit_ledger(query.limit.unwrap_or(200))
         .await?;
     Ok(Json(entries))
+}
+
+#[derive(Deserialize)]
+struct EdgeLedgerEntriesQuery {
+    from_seq: Option<u64>,
+    limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct OutboxQuery {
+    status: Option<String>,
+    tenant_id: Option<String>,
+    limit: Option<i64>,
+}
+
+async fn edge_node_scope_target(
+    state: &HubAppState,
+    edge_node_id: &str,
+) -> Result<ScopeTarget, HubError> {
+    let node = state.store.get_edge_node(edge_node_id).await?;
+    Ok(ScopeTarget {
+        tenant_id: Some(node.tenant_id),
+        site_id: Some(node.site_id),
+        line_id: node.line_id,
+    })
+}
+
+async fn handle_list_edge_ledger_entries(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(edge_node_id): Path<String>,
+    Query(query): Query<EdgeLedgerEntriesQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let target = edge_node_scope_target(&state, &edge_node_id).await?;
+    require_rbac(&principal, RbacAction::ReadAuditLedger, &target)?;
+    let entries = state
+        .store
+        .list_edge_ledger_entries(
+            &edge_node_id,
+            query.from_seq.unwrap_or(1),
+            query.limit.unwrap_or(200),
+        )
+        .await?;
+    Ok(Json(entries))
+}
+
+async fn handle_list_edge_ledger_segments(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(edge_node_id): Path<String>,
+    Query(query): Query<AuditLedgerQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let target = edge_node_scope_target(&state, &edge_node_id).await?;
+    require_rbac(&principal, RbacAction::ReadAuditLedger, &target)?;
+    let segments = state
+        .store
+        .list_edge_ledger_segments(&edge_node_id, query.limit.unwrap_or(200))
+        .await?;
+    Ok(Json(segments))
+}
+
+async fn handle_ingest_edge_ledger_segment(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(edge_node_id): Path<String>,
+    body: Bytes,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let target = edge_node_scope_target(&state, &edge_node_id).await?;
+    require_rbac(&principal, RbacAction::ManageOrg, &target)?;
+    let result = state
+        .store
+        .ingest_ledger_segment(&edge_node_id, &body)
+        .await?;
+    let status = if result.already_ingested {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((status, Json(result)))
+}
+
+async fn handle_verify_edge_ledger(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(edge_node_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let target = edge_node_scope_target(&state, &edge_node_id).await?;
+    require_rbac(&principal, RbacAction::ReadAuditLedger, &target)?;
+    let report = state.store.verify_edge_ledger_chain(&edge_node_id).await?;
+    Ok(Json(report))
+}
+
+async fn handle_list_s3_outbox(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Query(query): Query<OutboxQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let target = match query.tenant_id.as_deref() {
+        Some(tid) => ScopeTarget::tenant(tid),
+        None => ScopeTarget::global(),
+    };
+    require_rbac(&principal, RbacAction::ReadAuditLedger, &target)?;
+    let status = match query.status.as_deref() {
+        Some(s) => Some(OutboxStatus::parse(s)?),
+        None => None,
+    };
+    let records = state
+        .store
+        .list_s3_outbox(
+            status,
+            query.tenant_id.as_deref(),
+            query.limit.unwrap_or(200),
+        )
+        .await?;
+    Ok(Json(records))
 }

@@ -5,12 +5,17 @@ use zetik_hub::{
     BreakGlassLoginRequest, BreakGlassRotateRequest, CreateEdgeNodeRequest, CreateLineRequest,
     CreatePrinterPoolRequest, CreateRbacAssignmentRequest, CreateSiteRequest,
     CreateTemplateCommitRequest, CreateTemplateRequest, CreateTenantRequest, CreateUserRequest,
-    EdgeNodeRecord, HealthResponse, HubConfig, HubError, HubMigration, HubServer, HubServerHandle,
-    HubStore, LifecycleState, LineRecord, PgTlsMode, PrinterPoolRecord, PureRustTlsSummary,
-    RbacAction, RbacAssignmentRecord, Role, ScopeTarget, ScopeType, SiteRecord,
-    TemplateCommitRecord, TemplateRecord, TenantRecord, TransitionTemplateCommitRequest,
-    UpdateEdgeNodeRequest, UpdateLineRequest, UpdatePrinterPoolRequest, UpdateSiteRequest,
-    UpdateTenantRequest, UserRecord, is_authorized, verify_pure_rust_tls_provider,
+    EdgeLedgerEntryDto, EdgeLedgerEntryRecord, EdgeLedgerSealDto, EdgeLedgerSegmentRecord,
+    EdgeLedgerVerificationReport, EdgeNodeRecord, EnqueueRenderedPreviewRequest,
+    FakeWormObjectInfo, GetObjectResult, HealthResponse, HubConfig, HubError, HubMigration,
+    HubServer, HubServerHandle, HubStore, IngestLedgerSegmentResult, LedgerIngestionEvent,
+    LedgerSegmentPayload, LifecycleState, LineRecord, ObjectLockMode, OutboxArtifactKind,
+    OutboxDispatchReport, OutboxStatus, PgTlsMode, PrinterPoolRecord, PureRustTlsSummary,
+    PutObjectResult, RbacAction, RbacAssignmentRecord, Role, S3ArchiveOutboxRecord, S3WormClient,
+    S3WormConfig, S3WormFakeHandle, ScopeTarget, ScopeType, SiteRecord, TemplateCommitRecord,
+    TemplateRecord, TenantRecord, TransitionTemplateCommitRequest, UpdateEdgeNodeRequest,
+    UpdateLineRequest, UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest,
+    UserRecord, WormDeploymentProfile, is_authorized, verify_pure_rust_tls_provider,
 };
 
 fn assert_send_sync<T: Send + Sync>() {}
@@ -32,7 +37,15 @@ fn public_types_are_send_and_sync() {
     assert_send_sync::<CreateTemplateRequest>();
     assert_send_sync::<CreateTenantRequest>();
     assert_send_sync::<CreateUserRequest>();
+    assert_send_sync::<EdgeLedgerEntryDto>();
+    assert_send_sync::<EdgeLedgerEntryRecord>();
+    assert_send_sync::<EdgeLedgerSealDto>();
+    assert_send_sync::<EdgeLedgerSegmentRecord>();
+    assert_send_sync::<EdgeLedgerVerificationReport>();
     assert_send_sync::<EdgeNodeRecord>();
+    assert_send_sync::<EnqueueRenderedPreviewRequest>();
+    assert_send_sync::<FakeWormObjectInfo>();
+    assert_send_sync::<GetObjectResult>();
     assert_send_sync::<HealthResponse>();
     assert_send_sync::<HubConfig>();
     assert_send_sync::<HubError>();
@@ -40,14 +53,26 @@ fn public_types_are_send_and_sync() {
     assert_send_sync::<HubServer>();
     assert_send_sync::<HubServerHandle>();
     assert_send_sync::<HubStore>();
+    assert_send_sync::<IngestLedgerSegmentResult>();
+    assert_send_sync::<LedgerIngestionEvent>();
+    assert_send_sync::<LedgerSegmentPayload>();
     assert_send_sync::<LifecycleState>();
     assert_send_sync::<LineRecord>();
+    assert_send_sync::<ObjectLockMode>();
+    assert_send_sync::<OutboxArtifactKind>();
+    assert_send_sync::<OutboxDispatchReport>();
+    assert_send_sync::<OutboxStatus>();
     assert_send_sync::<PgTlsMode>();
     assert_send_sync::<PrinterPoolRecord>();
     assert_send_sync::<PureRustTlsSummary>();
+    assert_send_sync::<PutObjectResult>();
     assert_send_sync::<RbacAction>();
     assert_send_sync::<RbacAssignmentRecord>();
     assert_send_sync::<Role>();
+    assert_send_sync::<S3ArchiveOutboxRecord>();
+    assert_send_sync::<S3WormClient>();
+    assert_send_sync::<S3WormConfig>();
+    assert_send_sync::<S3WormFakeHandle>();
     assert_send_sync::<ScopeTarget>();
     assert_send_sync::<ScopeType>();
     assert_send_sync::<SiteRecord>();
@@ -61,6 +86,7 @@ fn public_types_are_send_and_sync() {
     assert_send_sync::<UpdateSiteRequest>();
     assert_send_sync::<UpdateTenantRequest>();
     assert_send_sync::<UserRecord>();
+    assert_send_sync::<WormDeploymentProfile>();
 }
 
 #[test]
@@ -104,6 +130,20 @@ fn secret_types_redact_debug_output() {
     let token_dbg = format!("{token:?}");
     assert!(!token_dbg.contains("zhub_secret_bearer_token_value"));
     assert!(token_dbg.contains("[REDACTED]"));
+
+    let mut s3_cfg = S3WormConfig::production(
+        "https://s3.eu-west-1.example.invalid",
+        "eu-west-1",
+        "zetik-worm",
+        "AKIAZETIK",
+        "s3-super-secret-key-999",
+    );
+    s3_cfg.ca_pem =
+        Some("-----BEGIN CERTIFICATE-----\nSECRET_CA\n-----END CERTIFICATE-----".to_owned());
+    let s3_dbg = format!("{s3_cfg:?}");
+    assert!(!s3_dbg.contains("s3-super-secret-key-999"));
+    assert!(!s3_dbg.contains("SECRET_CA"));
+    assert!(s3_dbg.contains("[REDACTED]"));
 }
 
 #[test]
