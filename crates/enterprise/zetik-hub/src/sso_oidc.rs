@@ -89,9 +89,17 @@ struct OidcDiscoveryDocument {
     jwks_uri: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct OidcTokenResponse {
     id_token: String,
+}
+
+impl std::fmt::Debug for OidcTokenResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OidcTokenResponse")
+            .field("id_token", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Deserialize)]

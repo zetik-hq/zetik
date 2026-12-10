@@ -144,8 +144,27 @@ pub_item_re = re.compile(r"^\s*pub\s+(?:const\s+|async\s+|unsafe\s+|extern\s+)*(
 pub_sig_line_re = re.compile(r"^\s*pub\s+(?!\()")
 leaked_type_re = re.compile(r"\b(?:Zeroizing\s*<|rustls::|tokio::sync::|tokio_util::|tokio_tungstenite::|axum::Router\b)")
 derive_debug_re = re.compile(r"#\[derive\([^\]]*\bDebug\b[^\]]*\)\]")
-pub_struct_re = re.compile(r"^\s*pub\s+struct\s+([A-Za-z_][A-Za-z0-9_]*)\b")
-secret_field_re = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(token|api_key|secret|webhook_secret|pairing_key|password|extend_token|basic_auth_header|badge|pin|supervisor_badge|supervisor_pin)\s*:")
+struct_re = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+secret_field_re = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?"
+    r"((?:[a-z0-9_]+_)?(?:token|api_key|secret|secret_access_key|webhook_secret|pairing_key|"
+    r"password|passphrase|extend_token|basic_auth_header|badge|pin|supervisor_badge|supervisor_pin|"
+    r"master_key|private_key|signing_key|client_secret|auth_secret))\s*:"
+)
+custom_cert_verifier_re = re.compile(r"\bwith_custom_certificate_verifier\b")
+read_line_re = re.compile(r"\.\s*(?:read_line|read_until)\s*\(")
+async_fn_re = re.compile(r"\basync\s+(?:unsafe\s+)?fn\b")
+blocking_in_async_re = re.compile(r"\b(hash_password|verify_password|decompress_zstd_bounded)\s*\(")
+
+ALLOW_CUSTOM_CERT_VERIFIER = {
+    # PostgreSQL sslmode=prefer/require opportunistic TLS when no custom CA PEM is configured.
+    "crates/enterprise/zetik-hub/src/tls.rs",
+}
+UNBOUNDED_READ_LINE_ALLOWLIST = {
+    # Pre-existing HTTP CONNECT proxy header readers; bound with .take() when touched.
+    "crates/zetik-assist/src/proxy.rs",
+    "crates/zetik-edge/src/cloud_tunnel.rs",
+}
 
 for pkg_id in sorted(workspace_members):
     pkg = packages[pkg_id]
@@ -192,6 +211,59 @@ for pkg_id in sorted(workspace_members):
                             errors.append(
                                 f"{rel_f}:{line_no} leaks third-party type `{m.group(0).strip()}` in a public signature (M-DONT-LEAK-TYPES)"
                             )
+            in_async_fn = False
+            async_brace_depth = 0
+            awaiting_async_body = False
+            for line_no, raw_line in enumerate(lines, start=1):
+                code_part = raw_line.split("//", 1)[0]
+                if (
+                    custom_cert_verifier_re.search(code_part)
+                    and rel_f not in ALLOW_CUSTOM_CERT_VERIFIER
+                ):
+                    errors.append(
+                        f"{rel_f}:{line_no} calls `with_custom_certificate_verifier` outside the explicit allowlist"
+                    )
+                if (
+                    read_line_re.search(code_part)
+                    and rel_f not in UNBOUNDED_READ_LINE_ALLOWLIST
+                ):
+                    window_start = max(0, line_no - 5)
+                    window_text = "\n".join(
+                        l.split("//", 1)[0] for l in lines[window_start:line_no]
+                    )
+                    if ".take(" not in window_text and "::take(" not in window_text:
+                        errors.append(
+                            f"{rel_f}:{line_no} calls `.read_line`/`.read_until` without bounding the reader via `.take(...)`"
+                        )
+                if not in_async_fn and async_fn_re.search(code_part):
+                    awaiting_async_body = True
+                if awaiting_async_body:
+                    opens = code_part.count("{")
+                    closes = code_part.count("}")
+                    if opens > 0:
+                        in_async_fn = True
+                        awaiting_async_body = False
+                        async_brace_depth = opens - closes
+                        if async_brace_depth <= 0:
+                            in_async_fn = False
+                            async_brace_depth = 0
+                    elif ";" in code_part:
+                        awaiting_async_body = False
+                elif in_async_fn:
+                    bm = blocking_in_async_re.search(code_part)
+                    if bm:
+                        window_start = max(0, line_no - 3)
+                        window_text = "\n".join(
+                            l.split("//", 1)[0] for l in lines[window_start:line_no]
+                        )
+                        if "spawn_blocking" not in window_text:
+                            errors.append(
+                                f"{rel_f}:{line_no} calls blocking `{bm.group(1)}()` inside an `async fn` without `spawn_blocking`"
+                            )
+                    async_brace_depth += code_part.count("{") - code_part.count("}")
+                    if async_brace_depth <= 0:
+                        in_async_fn = False
+                        async_brace_depth = 0
             idx = 0
             while idx < len(lines):
                 stripped = lines[idx].lstrip()
@@ -204,7 +276,7 @@ for pkg_id in sorted(workspace_members):
                     ):
                         j += 1
                     if j < len(lines):
-                        sm = pub_struct_re.match(lines[j])
+                        sm = struct_re.match(lines[j])
                         if sm and "{" in lines[j]:
                             struct_name = sm.group(1)
                             brace_depth = lines[j].count("{") - lines[j].count("}")
@@ -214,7 +286,7 @@ for pkg_id in sorted(workspace_members):
                                 fm = secret_field_re.match(field_line)
                                 if fm:
                                     errors.append(
-                                        f"{rel_f}:{k + 1} `pub struct {struct_name}` derives `Debug` while holding secret field `{fm.group(1)}` (M-PUBLIC-DEBUG)"
+                                        f"{rel_f}:{k + 1} `struct {struct_name}` derives `Debug` while holding secret field `{fm.group(1)}` (M-PUBLIC-DEBUG)"
                                     )
                                 brace_depth += field_line.count("{") - field_line.count("}")
                                 k += 1
