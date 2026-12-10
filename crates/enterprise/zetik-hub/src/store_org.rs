@@ -2,20 +2,23 @@
 
 // Rust guideline compliant 2026-10-09
 
-use zetik_crypto::compute_content_hash;
+use zetik_crypto::{CompositeSigningKey, Domain, compute_content_hash};
 
 use crate::error::HubError;
 use crate::migrations::now_rfc3339;
 use crate::models::{
-    CreateEdgeNodeRequest, CreateLineRequest, CreatePrinterPoolRequest, CreateSiteRequest,
-    CreateTemplateCommitRequest, CreateTemplateRequest, CreateTenantRequest, EdgeNodeRecord,
-    LifecycleState, LineRecord, PrinterPoolRecord, SiteRecord, TemplateCommitRecord,
-    TemplateRecord, TenantRecord, TransitionTemplateCommitRequest, UpdateEdgeNodeRequest,
-    UpdateLineRequest, UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest,
+    CreateEdgeNodeRequest, CreateFragmentCommitRequest, CreateFragmentRequest, CreateLineRequest,
+    CreatePrinterPoolRequest, CreateSiteRequest, CreateTemplateCommitRequest,
+    CreateTemplateRequest, CreateTenantRequest, EdgeNodeRecord, FragmentCommitRecord,
+    FragmentRecord, LifecycleState, LineRecord, PrinterPoolRecord, SiteRecord,
+    TemplateCommitRecord, TemplateRecord, TenantRecord, TransitionTemplateCommitRequest,
+    UpdateEdgeNodeRequest, UpdateLineRequest, UpdatePrinterPoolRequest, UpdateSiteRequest,
+    UpdateTenantRequest,
 };
 use crate::rbac::ScopeTarget;
 use crate::store::{
-    AuthenticatedPrincipal, HubStore, append_audit_in_tx, encode_hex, generate_id, map_pg_err,
+    AuthenticatedPrincipal, HubStore, HubSyncEvent, append_audit_in_tx, encode_hex, generate_id,
+    map_pg_err,
 };
 
 impl HubStore {
@@ -1200,6 +1203,10 @@ impl HubStore {
     ///
     /// Returns [`HubError::NotFound`] if the commit does not exist, [`HubError::Conflict`] if
     /// the requested state transition is invalid, or [`HubError::Database`] on PostgreSQL failure.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "transactional lifecycle transition, approval record, sync log, and audit stay atomic"
+    )]
     pub async fn transition_template_commit(
         &self,
         actor: &AuthenticatedPrincipal,
@@ -1230,6 +1237,7 @@ impl HubStore {
         .await
         .map_err(map_pg_err)?;
 
+        let mut approved_sync_seq: Option<u64> = None;
         if req.target_state == LifecycleState::ApprovedProd {
             tx.execute(
                 "UPDATE templates
@@ -1250,6 +1258,30 @@ impl HubStore {
             )
             .await
             .map_err(map_pg_err)?;
+
+            let tenant_id = scope
+                .tenant_id
+                .as_deref()
+                .ok_or_else(|| HubError::Internal("template missing tenant_id".to_owned()))?;
+            let sync_row = tx
+                .query_one(
+                    "INSERT INTO template_sync_log (
+                        tenant_id, site_id, line_id, template_id, template_commit_id, created_at
+                     ) VALUES ($1, $2, $3, $4, $5, $6)
+                     RETURNING sync_seq",
+                    &[
+                        &tenant_id,
+                        &scope.site_id,
+                        &scope.line_id,
+                        &current.template_id,
+                        &commit_id,
+                        &now,
+                    ],
+                )
+                .await
+                .map_err(map_pg_err)?;
+            let sync_seq_i64: i64 = sync_row.get(0);
+            approved_sync_seq = Some(u64::try_from(sync_seq_i64).unwrap_or(0));
         } else {
             tx.execute(
                 "UPDATE templates SET lifecycle_state = $2, updated_at = $3 WHERE id = $1",
@@ -1288,9 +1320,254 @@ impl HubStore {
             .await
             .map_err(|err| HubError::Database(format!("commit transition tx: {err}")))?;
 
+        if let (Some(_sync_seq), Some(tenant_id)) = (approved_sync_seq, scope.tenant_id) {
+            let _ = self
+                .sync_events
+                .send(HubSyncEvent::TemplateApproved { tenant_id });
+        }
+
         Ok(TemplateCommitRecord {
             lifecycle_state: req.target_state,
             ..current
         })
+    }
+
+    /// Creates a reusable fragment scoped to `tenant_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HubError::InvalidInput`] for empty slug or name, [`HubError::Conflict`]
+    /// for duplicate slugs, or [`HubError::Database`] on PostgreSQL failure.
+    pub async fn create_fragment(
+        &self,
+        tenant_id: &str,
+        req: &CreateFragmentRequest,
+    ) -> Result<FragmentRecord, HubError> {
+        let slug = req.slug.trim();
+        let name = req.name.trim();
+        if slug.is_empty() || name.is_empty() {
+            return Err(HubError::InvalidInput(
+                "fragment slug and name must not be empty".to_owned(),
+            ));
+        }
+        let id = generate_id("frg")?;
+        let now = now_rfc3339();
+        let client = self.get_client().await?;
+        client
+            .execute(
+                "INSERT INTO fragments (
+                    id, tenant_id, slug, name, active_commit_id, lifecycle_state, created_at, updated_at
+                 ) VALUES ($1, $2, $3, $4, NULL, 'APPROVED_PROD', $5, $5)",
+                &[&id, &tenant_id, &slug, &name, &now],
+            )
+            .await
+            .map_err(map_pg_err)?;
+
+        Ok(FragmentRecord {
+            id,
+            tenant_id: tenant_id.to_owned(),
+            slug: slug.to_owned(),
+            name: name.to_owned(),
+            active_commit_id: None,
+            lifecycle_state: LifecycleState::ApprovedProd,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    /// Creates an immutable fragment commit addressed by its 64-byte `SHA-512` `content_hash`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HubError::InvalidInput`] for empty IR, [`HubError::NotFound`] if the
+    /// fragment does not exist, or [`HubError::Database`] on PostgreSQL failure.
+    pub async fn create_fragment_commit(
+        &self,
+        actor: &AuthenticatedPrincipal,
+        fragment_id: &str,
+        req: &CreateFragmentCommitRequest,
+    ) -> Result<FragmentCommitRecord, HubError> {
+        if req.ir_payload.is_empty() {
+            return Err(HubError::InvalidInput(
+                "fragment ir_payload must not be empty".to_owned(),
+            ));
+        }
+        let payload_bytes = req.ir_payload.as_bytes();
+        let content_hash = compute_content_hash(payload_bytes);
+        let hash_slice: &[u8] = content_hash.as_bytes();
+        let id = generate_id("fcm")?;
+        let commit_message = req.commit_message.as_deref().unwrap_or("");
+        let now = now_rfc3339();
+
+        let mut client = self.get_client().await?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|err| HubError::Database(format!("begin create_fragment_commit tx: {err}")))?;
+        tx.execute(
+            "INSERT INTO fragment_commits (
+                id, fragment_id, parent_commit_id, content_hash, ir_payload,
+                author_id, commit_message, created_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            &[
+                &id,
+                &fragment_id,
+                &req.parent_commit_id,
+                &hash_slice,
+                &payload_bytes,
+                &actor.user_id,
+                &commit_message,
+                &now,
+            ],
+        )
+        .await
+        .map_err(map_pg_err)?;
+
+        if req.activate {
+            tx.execute(
+                "UPDATE fragments SET active_commit_id = $2, updated_at = $3 WHERE id = $1",
+                &[&fragment_id, &id, &now],
+            )
+            .await
+            .map_err(map_pg_err)?;
+        }
+
+        tx.commit().await.map_err(|err| {
+            HubError::Database(format!("commit create_fragment_commit tx: {err}"))
+        })?;
+
+        Ok(FragmentCommitRecord {
+            id,
+            fragment_id: fragment_id.to_owned(),
+            parent_commit_id: req.parent_commit_id.clone(),
+            content_hash_hex: encode_hex(content_hash.as_bytes()),
+            author_id: actor.user_id.clone(),
+            commit_message: commit_message.to_owned(),
+            created_at: now,
+        })
+    }
+
+    /// Declares a dependency from a template commit onto a fragment commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HubError::InvalidInput`] for an empty alias or [`HubError::Database`] on failure.
+    pub async fn attach_template_fragment_dependency(
+        &self,
+        template_commit_id: &str,
+        fragment_commit_id: &str,
+        alias: &str,
+    ) -> Result<(), HubError> {
+        let alias = alias.trim();
+        if alias.is_empty() {
+            return Err(HubError::InvalidInput(
+                "fragment dependency alias must not be empty".to_owned(),
+            ));
+        }
+        let client = self.get_client().await?;
+        client
+            .execute(
+                "INSERT INTO fragment_dependencies (template_commit_id, fragment_commit_id, alias)
+                 VALUES ($1, $2, $3)
+                 ON CONFLICT DO NOTHING",
+                &[&template_commit_id, &fragment_commit_id, &alias],
+            )
+            .await
+            .map_err(map_pg_err)?;
+        Ok(())
+    }
+
+    /// Declares a transitive dependency from a parent fragment commit onto a child fragment commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HubError::InvalidInput`] for self-dependency or empty alias, or
+    /// [`HubError::Database`] on failure.
+    pub async fn attach_fragment_dependency(
+        &self,
+        parent_fragment_commit_id: &str,
+        child_fragment_commit_id: &str,
+        alias: &str,
+    ) -> Result<(), HubError> {
+        let alias = alias.trim();
+        if alias.is_empty() {
+            return Err(HubError::InvalidInput(
+                "fragment dependency alias must not be empty".to_owned(),
+            ));
+        }
+        if parent_fragment_commit_id == child_fragment_commit_id {
+            return Err(HubError::InvalidInput(
+                "fragment commit cannot depend on itself".to_owned(),
+            ));
+        }
+        let client = self.get_client().await?;
+        client
+            .execute(
+                "INSERT INTO fragment_fragment_dependencies (
+                    parent_fragment_commit_id, child_fragment_commit_id, alias
+                 ) VALUES ($1, $2, $3)
+                 ON CONFLICT DO NOTHING",
+                &[
+                    &parent_fragment_commit_id,
+                    &child_fragment_commit_id,
+                    &alias,
+                ],
+            )
+            .await
+            .map_err(map_pg_err)?;
+        Ok(())
+    }
+
+    /// Signs an `APPROVED_PROD` template commit with a composite PQC approval key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HubError::NotFound`] if the commit does not exist, [`HubError::Conflict`] if
+    /// the commit is not in `APPROVED_PROD`, or [`HubError::Database`] on PostgreSQL failure.
+    pub async fn sign_template_commit_approval(
+        &self,
+        commit_id: &str,
+        signing_key: &CompositeSigningKey,
+    ) -> Result<(), HubError> {
+        let client = self.get_client().await?;
+        let row = client
+            .query_opt(
+                "SELECT content_hash, lifecycle_state FROM template_commits WHERE id = $1",
+                &[&commit_id],
+            )
+            .await
+            .map_err(map_pg_err)?
+            .ok_or_else(|| HubError::NotFound(format!("template commit not found: {commit_id}")))?;
+        let content_hash: Vec<u8> = row.get(0);
+        let state = LifecycleState::parse(row.get::<_, &str>(1))?;
+        if state != LifecycleState::ApprovedProd {
+            return Err(HubError::Conflict(
+                "only APPROVED_PROD template commits can be signed for Edge distribution"
+                    .to_owned(),
+            ));
+        }
+
+        let signature = signing_key
+            .sign(Domain::TemplateApproval, &content_hash)
+            .map_err(|err| HubError::Internal(format!("sign template approval: {err}")))?;
+        let sig_bytes = signature.to_bytes();
+        let vk_bytes = signing_key.verifying_key().to_bytes();
+        let suite_i32 = i32::from(signing_key.suite().as_byte());
+
+        client
+            .execute(
+                "UPDATE compliance_approvals
+                 SET suite_id = $2, signature = $3, verifying_key = $4
+                 WHERE id = (
+                     SELECT id FROM compliance_approvals
+                     WHERE template_commit_id = $1 AND decision = 'APPROVED'
+                     ORDER BY signed_at DESC, id DESC
+                     LIMIT 1
+                 )",
+                &[&commit_id, &suite_i32, &sig_bytes, &vk_bytes],
+            )
+            .await
+            .map_err(map_pg_err)?;
+        Ok(())
     }
 }

@@ -562,6 +562,48 @@ CREATE TABLE byo_ca_anchors (
 );
 ";
 
+/// Migration v7: Edge sync cursors, transitive fragment dependencies, and monotonic sync logs.
+const MIGRATION_007_EDGE_SYNC_CURSORS: &str = r"
+CREATE TABLE edge_sync_cursors (
+    edge_node_id TEXT PRIMARY KEY REFERENCES edge_nodes(id) ON DELETE CASCADE,
+    last_template_cursor BIGINT NOT NULL DEFAULT 0 CHECK (last_template_cursor >= 0),
+    last_lease_cursor BIGINT NOT NULL DEFAULT 0 CHECK (last_lease_cursor >= 0),
+    last_ledger_seq_no BIGINT NOT NULL DEFAULT 0 CHECK (last_ledger_seq_no >= 0),
+    cnsa_mode BOOLEAN NOT NULL DEFAULT FALSE,
+    edge_kem_ek BYTEA,
+    last_heartbeat_at TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE fragment_fragment_dependencies (
+    parent_fragment_commit_id TEXT NOT NULL REFERENCES fragment_commits(id) ON DELETE CASCADE,
+    child_fragment_commit_id TEXT NOT NULL REFERENCES fragment_commits(id) ON DELETE RESTRICT,
+    alias TEXT NOT NULL,
+    PRIMARY KEY (parent_fragment_commit_id, child_fragment_commit_id, alias)
+);
+
+CREATE TABLE template_sync_log (
+    sync_seq BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    site_id TEXT REFERENCES sites(id) ON DELETE RESTRICT,
+    line_id TEXT REFERENCES lines(id) ON DELETE RESTRICT,
+    template_id TEXT NOT NULL REFERENCES templates(id) ON DELETE RESTRICT,
+    template_commit_id TEXT NOT NULL REFERENCES template_commits(id) ON DELETE RESTRICT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_template_sync_log_tenant_seq ON template_sync_log(tenant_id, sync_seq);
+
+CREATE TABLE lease_sync_log (
+    sync_seq BIGSERIAL PRIMARY KEY,
+    edge_node_id TEXT NOT NULL REFERENCES edge_nodes(id) ON DELETE RESTRICT,
+    lease_id TEXT NOT NULL REFERENCES serial_leases(id) ON DELETE RESTRICT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_lease_sync_log_edge_seq ON lease_sync_log(edge_node_id, sync_seq);
+";
+
 /// Ordered list of embedded PostgreSQL 17+ migrations applied on `zetik-hub` startup.
 pub const HUB_MIGRATIONS: &[HubMigration] = &[
     HubMigration {
@@ -593,6 +635,11 @@ pub const HUB_MIGRATIONS: &[HubMigration] = &[
         version: 6,
         name: "006_hub_pki",
         sql: MIGRATION_006_HUB_PKI,
+    },
+    HubMigration {
+        version: 7,
+        name: "007_edge_sync_cursors",
+        sql: MIGRATION_007_EDGE_SYNC_CURSORS,
     },
 ];
 

@@ -691,8 +691,8 @@ pub(crate) fn build_webpki_client_verifier(
 }
 
 /// Custom `rustls` client certificate verifier enforcing the live per-node revocation denylist.
-struct RevocationAwareClientVerifier {
-    pki_state: Arc<RwLock<PkiRuntimeState>>,
+pub(crate) struct RevocationAwareClientVerifier {
+    pub(crate) pki_state: Arc<RwLock<PkiRuntimeState>>,
 }
 
 impl Debug for RevocationAwareClientVerifier {
@@ -1582,7 +1582,7 @@ pub(crate) fn encode_pem(label: &str, der: &[u8]) -> String {
     out
 }
 
-fn format_named_group(group: NamedGroup) -> String {
+pub(crate) fn format_named_group(group: NamedGroup) -> String {
     match group {
         NamedGroup::X25519MLKEM768 => "X25519MLKEM768".to_owned(),
         NamedGroup::X25519 => "X25519".to_owned(),

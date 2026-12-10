@@ -795,6 +795,11 @@ impl HubStore {
         if let Ok(mut guard) = self.pki_state.write() {
             guard.revoked_nodes.insert(edge_node_id.to_owned());
         }
+        let _ = self
+            .sync_events
+            .send(crate::store::HubSyncEvent::NodeRevoked {
+                edge_node_id: edge_node_id.to_owned(),
+            });
 
         Ok(RevokedNodeRecord {
             edge_node_id: edge_node_id.to_owned(),

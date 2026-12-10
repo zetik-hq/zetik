@@ -4,32 +4,42 @@ use zetik_crypto::SymmetricKey;
 use zetik_hub::{
     AddByoCaRequest, AllocateSerialLeaseRequest, AuditLedgerEntry, AuthSessionToken,
     AuthenticatedPrincipal, BreakGlassBootstrapRequest, BreakGlassLoginRequest,
-    BreakGlassRotateRequest, ByoCaAnchorRecord, CloseLeaseDisposition, CloseSerialLeaseRequest,
-    CreateEdgeNodeRequest, CreateLineRequest, CreatePrinterPoolRequest,
-    CreateRbacAssignmentRequest, CreateSerialPoolRequest, CreateSiteRequest,
-    CreateTemplateCommitRequest, CreateTemplateRequest, CreateTenantRequest, CreateUserRequest,
-    EdgeClientIdentity, EdgeLedgerEntryDto, EdgeLedgerEntryRecord, EdgeLedgerSealDto,
-    EdgeLedgerSegmentRecord, EdgeLedgerVerificationReport, EdgeNodeRecord,
-    EncryptedEd25519CaSigner, EnqueueRenderedPreviewRequest, EnrollEdgeRequest, EnrollEdgeResponse,
-    FakeWormObjectInfo, GetObjectResult, HealthResponse, HubCaInfo, HubConfig, HubError,
-    HubMigration, HubMtlsClientConfig, HubMtlsClientConnection, HubMtlsServer, HubMtlsServerHandle,
-    HubServer, HubServerHandle, HubStore, IngestLedgerSegmentResult, IssuedEnrollmentToken,
-    LedgerIngestionEvent, LedgerSegmentPayload, LifecycleState, LineRecord,
-    MigrateStandalonePoolRequest, MigrateStandalonePoolResponse, MintEnrollmentTokenRequest,
-    ObjectLockMode, OutboxArtifactKind, OutboxDispatchReport, OutboxStatus, PgTlsMode,
-    PrinterPoolRecord, PureRustTlsSummary, PutObjectResult, RbacAction, RbacAssignmentRecord,
-    RenewCertificateRequest, RenewCertificateResponse, RevokeEdgeNodeRequest, RevokedNodeRecord,
-    Role, S3ArchiveOutboxRecord, S3WormClient, S3WormConfig, S3WormFakeHandle, ScopeTarget,
-    ScopeType, SerialLeaseRecord, SerialLeaseStatus, SerialPoolMigrationRecord, SerialPoolRecord,
-    SerialScheme, SiteRecord, TemplateCommitRecord, TemplateRecord, TenantRecord,
+    BreakGlassRotateRequest, ByoCaAnchorRecord, ClientHelloMsg, ClientSyncPayload,
+    CloseLeaseDisposition, CloseSerialLeaseRequest, CreateEdgeNodeRequest,
+    CreateFragmentCommitRequest, CreateFragmentRequest, CreateLineRequest,
+    CreatePrinterPoolRequest, CreateRbacAssignmentRequest, CreateSerialPoolRequest,
+    CreateSiteRequest, CreateTemplateCommitRequest, CreateTemplateRequest, CreateTenantRequest,
+    CreateUserRequest, CursorAckMsg, EdgeClientIdentity, EdgeLedgerEntryDto, EdgeLedgerEntryRecord,
+    EdgeLedgerSealDto, EdgeLedgerSegmentRecord, EdgeLedgerVerificationReport, EdgeNodeRecord,
+    EdgeSyncCursorRecord, EncryptedEd25519CaSigner, EnqueueRenderedPreviewRequest,
+    EnrollEdgeRequest, EnrollEdgeResponse, FakeWormObjectInfo, FragmentBundleMsg,
+    FragmentCommitRecord, FragmentRecord, GetObjectResult, HealthResponse, HeartbeatAckMsg,
+    HeartbeatMsg, HubCaInfo, HubConfig, HubError, HubGrpcSyncConfig, HubGrpcSyncHandle,
+    HubGrpcSyncServer, HubMigration, HubMtlsClientConfig, HubMtlsClientConnection, HubMtlsServer,
+    HubMtlsServerHandle, HubServer, HubServerHandle, HubStore, IngestLedgerSegmentResult,
+    IssuedEnrollmentToken, LedgerIngestionEvent, LedgerSegmentAckMsg, LedgerSegmentPayload,
+    LifecycleState, LineRecord, MigrateStandalonePoolMsg, MigrateStandalonePoolRequest,
+    MigrateStandalonePoolResponse, MigrationAckMsg, MintEnrollmentTokenRequest, ObjectLockMode,
+    OutboxArtifactKind, OutboxDispatchReport, OutboxStatus, PgTlsMode, PrinterPoolRecord,
+    PureRustTlsSummary, PushRangeLeaseMsg, PushTemplateBundleMsg, PutObjectResult, RbacAction,
+    RbacAssignmentRecord, RenewCertificateMsg, RenewCertificateRequest, RenewCertificateResponse,
+    RenewedCertificateMsg, RequestRangeLeaseMsg, RevokeEdgeNodeRequest, RevokedNodeRecord, Role,
+    S3ArchiveOutboxRecord, S3WormClient, S3WormConfig, S3WormFakeHandle, ScopeTarget, ScopeType,
+    SerialLeaseRecord, SerialLeaseStatus, SerialPoolMigrationRecord, SerialPoolRecord,
+    SerialScheme, ServerHelloMsg, ServerSyncPayload, SiteRecord, SyncClientMessage, SyncErrorMsg,
+    SyncServerMessage, TemplateCommitRecord, TemplateRecord, TenantRecord,
     TransitionTemplateCommitRequest, UpdateEdgeNodeRequest, UpdateLineRequest,
-    UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest, UserRecord,
-    WormDeploymentProfile, is_authorized, verify_pure_rust_tls_provider,
+    UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest, UploadLedgerSegmentMsg,
+    UserRecord, WireFrame, WormDeploymentProfile, is_authorized, verify_pure_rust_tls_provider,
 };
 
 fn assert_send_sync<T: Send + Sync>() {}
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single comprehensive Send+Sync assertion table for all zetik-hub public types"
+)]
 fn public_types_are_send_and_sync() {
     assert_send_sync::<AddByoCaRequest>();
     assert_send_sync::<AllocateSerialLeaseRequest>();
@@ -124,6 +134,35 @@ fn public_types_are_send_and_sync() {
     assert_send_sync::<UpdateTenantRequest>();
     assert_send_sync::<UserRecord>();
     assert_send_sync::<WormDeploymentProfile>();
+    assert_send_sync::<ClientHelloMsg>();
+    assert_send_sync::<ClientSyncPayload>();
+    assert_send_sync::<CreateFragmentCommitRequest>();
+    assert_send_sync::<CreateFragmentRequest>();
+    assert_send_sync::<CursorAckMsg>();
+    assert_send_sync::<EdgeSyncCursorRecord>();
+    assert_send_sync::<FragmentBundleMsg>();
+    assert_send_sync::<FragmentCommitRecord>();
+    assert_send_sync::<FragmentRecord>();
+    assert_send_sync::<HeartbeatAckMsg>();
+    assert_send_sync::<HeartbeatMsg>();
+    assert_send_sync::<HubGrpcSyncConfig>();
+    assert_send_sync::<HubGrpcSyncHandle>();
+    assert_send_sync::<HubGrpcSyncServer>();
+    assert_send_sync::<LedgerSegmentAckMsg>();
+    assert_send_sync::<MigrateStandalonePoolMsg>();
+    assert_send_sync::<MigrationAckMsg>();
+    assert_send_sync::<PushRangeLeaseMsg>();
+    assert_send_sync::<PushTemplateBundleMsg>();
+    assert_send_sync::<RenewCertificateMsg>();
+    assert_send_sync::<RenewedCertificateMsg>();
+    assert_send_sync::<RequestRangeLeaseMsg>();
+    assert_send_sync::<ServerHelloMsg>();
+    assert_send_sync::<ServerSyncPayload>();
+    assert_send_sync::<SyncClientMessage>();
+    assert_send_sync::<SyncErrorMsg>();
+    assert_send_sync::<SyncServerMessage>();
+    assert_send_sync::<UploadLedgerSegmentMsg>();
+    assert_send_sync::<WireFrame>();
 }
 
 #[test]
@@ -249,6 +288,16 @@ fn pki_secret_types_redact_debug_output() {
     let renew_resp_dbg = format!("{renew_resp:?}");
     assert!(!renew_resp_dbg.contains("synthetic-renew-secret-key-material"));
     assert!(renew_resp_dbg.contains("[REDACTED]"));
+
+    let renewed_msg = RenewedCertificateMsg {
+        cert_pem: "synthetic-cert".to_owned(),
+        private_key_pem: "synthetic-grpc-renew-secret-key".to_owned(),
+        ca_cert_pem: "synthetic-ca".to_owned(),
+        not_after: "2027-05-11T19:45:00Z".to_owned(),
+    };
+    let renewed_msg_dbg = format!("{renewed_msg:?}");
+    assert!(!renewed_msg_dbg.contains("synthetic-grpc-renew-secret-key"));
+    assert!(renewed_msg_dbg.contains("[REDACTED]"));
 }
 
 #[test]

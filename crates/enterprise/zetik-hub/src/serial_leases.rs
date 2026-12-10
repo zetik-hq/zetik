@@ -1021,9 +1021,25 @@ impl HubStore {
         )
         .await?;
 
+        let _ = tx
+            .query_one(
+                "INSERT INTO lease_sync_log (edge_node_id, lease_id, created_at)
+                 VALUES ($1, $2, $3)
+                 RETURNING sync_seq",
+                &[&req.edge_node_id, &lease.id, &lease.leased_at],
+            )
+            .await
+            .map_err(map_pg_err)?;
+
         tx.commit()
             .await
             .map_err(|err| HubError::Database(format!("commit allocate_serial_lease tx: {err}")))?;
+
+        let _ = self
+            .sync_events
+            .send(crate::store::HubSyncEvent::LeaseAllocated {
+                edge_node_id: req.edge_node_id.clone(),
+            });
 
         Ok(lease)
     }
@@ -1249,6 +1265,10 @@ impl HubStore {
     /// Returns [`HubError::InvalidInput`] for invalid high-water marks or cross-scope nodes,
     /// [`HubError::NotFound`] if the pool or edge node does not exist, [`HubError::Conflict`]
     /// if already migrated or exhausted, or [`HubError::Database`] on PostgreSQL failure.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "transactional pool lock, high-water-mark advance, lease insert, and sync log stay atomic"
+    )]
     pub async fn migrate_standalone_pool_at(
         &self,
         actor: &AuthenticatedPrincipal,
@@ -1354,9 +1374,25 @@ impl HubStore {
         )
         .await?;
 
+        let _ = tx
+            .query_one(
+                "INSERT INTO lease_sync_log (edge_node_id, lease_id, created_at)
+                 VALUES ($1, $2, $3)
+                 RETURNING sync_seq",
+                &[&req.edge_node_id, &initial_lease.id, &now],
+            )
+            .await
+            .map_err(map_pg_err)?;
+
         tx.commit().await.map_err(|err| {
             HubError::Database(format!("commit migrate_standalone_pool tx: {err}"))
         })?;
+
+        let _ = self
+            .sync_events
+            .send(crate::store::HubSyncEvent::LeaseAllocated {
+                edge_node_id: req.edge_node_id.clone(),
+            });
 
         Ok(MigrateStandalonePoolResponse {
             migration,

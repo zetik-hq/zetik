@@ -2648,6 +2648,76 @@ impl EdgeStore {
         })
     }
 
+    /// Retires local standalone leases for `pool_id`, marks it Hub-managed, and returns the high-water mark.
+    ///
+    /// Truncates active local leases to their actually issued upper bound (`cursor - 1`) and
+    /// marks them `RELEASED` so subsequent Hub-managed Range Leases starting above the
+    /// high-water mark install with zero overlap.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite failures.
+    pub fn retire_standalone_leases_for_migration(&self, pool_id: &str) -> Result<i64, EdgeError> {
+        let pool_id = pool_id.to_owned();
+        let hook = self.mutation_hook();
+        self.run_write(move |conn, _head, now_ms, _, _, _signing_key| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| {
+                    map_sqlite_err(
+                        "failed to begin retire_standalone_leases_for_migration tx",
+                        &err,
+                    )
+                })?;
+            let now_str = format_unix_ms_rfc3339(now_ms);
+
+            let hwm: i64 = tx
+                .query_row(
+                    "SELECT COALESCE(MAX(cursor - 1), 0) FROM serial_leases WHERE pool_id = ?1",
+                    params![pool_id],
+                    |r| r.get(0),
+                )
+                .map_err(|err| {
+                    map_sqlite_err("failed to query standalone high-water mark", &err)
+                })?;
+
+            // Remove completely unused local leases and cap partially-used ones at `cursor - 1`.
+            tx.execute(
+                "DELETE FROM serial_leases
+                 WHERE pool_id = ?1 AND status = 'ACTIVE' AND cursor <= range_start",
+                params![pool_id],
+            )
+            .map_err(|err| map_sqlite_err("failed to delete unused standalone leases", &err))?;
+
+            tx.execute(
+                "UPDATE serial_leases
+                 SET range_end = cursor - 1, status = 'RELEASED'
+                 WHERE pool_id = ?1 AND status = 'ACTIVE' AND cursor > range_start",
+                params![pool_id],
+            )
+            .map_err(|err| map_sqlite_err("failed to cap standalone leases", &err))?;
+
+            let _ = tx.execute(
+                "UPDATE serial_pools SET hub_managed = 1, updated_at = ?1 WHERE id = ?2",
+                params![now_str, pool_id],
+            );
+
+            let mutation = DomainMutation::ConfigUpdated {
+                resource_kind: "serial_pool".to_owned(),
+                resource_id: pool_id,
+            };
+            hook.before_mutation(&mutation)?;
+            tx.commit().map_err(|err| {
+                map_sqlite_err(
+                    "failed to commit retire_standalone_leases_for_migration",
+                    &err,
+                )
+            })?;
+            hook.after_mutation(&mutation);
+            Ok(hwm.max(0))
+        })
+    }
+
     /// Lists persisted serial leases for `pool_id` ordered by `range_start`.
     ///
     /// # Errors

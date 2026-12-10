@@ -9,6 +9,7 @@ use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
+use tokio::sync::broadcast;
 use tokio_postgres::config::SslMode;
 use tokio_postgres::{Config as PgConfig, NoTls, Transaction};
 use zetik_crypto::{
@@ -56,6 +57,17 @@ pub struct AuthenticatedPrincipal {
     pub assignments: Vec<(Role, ScopeType, String)>,
 }
 
+/// Internal broadcast event notifying active Edge gRPC sync streams of Hub mutations.
+#[derive(Debug, Clone)]
+pub(crate) enum HubSyncEvent {
+    /// A template commit transitioned to `APPROVED_PROD` and entered `template_sync_log`.
+    TemplateApproved { tenant_id: String },
+    /// A Range Lease was allocated for `edge_node_id` and entered `lease_sync_log`.
+    LeaseAllocated { edge_node_id: String },
+    /// An Edge node was revoked and any active sync stream must terminate immediately.
+    NodeRevoked { edge_node_id: String },
+}
+
 /// PostgreSQL 17+ storage handle for `zetik-hub`.
 #[derive(Clone)]
 pub struct HubStore {
@@ -68,6 +80,7 @@ pub struct HubStore {
     pub(crate) default_enrollment_token_ttl_secs: u64,
     pub(crate) leaf_cert_validity_days: u32,
     pub(crate) renewal_window_days: u32,
+    pub(crate) sync_events: broadcast::Sender<HubSyncEvent>,
 }
 
 impl Debug for HubStore {
@@ -126,6 +139,7 @@ impl HubStore {
 
         let applied_migrations = run_migrations(&mut client).await?;
         let pki_state = initialize_pki_state(&mut client, config).await?;
+        let (sync_events, _) = broadcast::channel(256);
 
         Ok(Self {
             pool,
@@ -137,6 +151,7 @@ impl HubStore {
             default_enrollment_token_ttl_secs: config.default_enrollment_token_ttl_secs,
             leaf_cert_validity_days: config.leaf_cert_validity_days,
             renewal_window_days: config.renewal_window_days,
+            sync_events,
         })
     }
 

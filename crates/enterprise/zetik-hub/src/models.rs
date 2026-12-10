@@ -535,3 +535,65 @@ impl Debug for AuthSessionToken {
             .finish()
     }
 }
+
+/// Reusable template fragment scoped to a tenant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FragmentRecord {
+    /// Unique fragment identifier.
+    pub id: String,
+    /// Owning tenant identifier.
+    pub tenant_id: String,
+    /// Unique fragment slug within the tenant.
+    pub slug: String,
+    /// Human-readable fragment name.
+    pub name: String,
+    /// Currently active fragment commit identifier, if any.
+    pub active_commit_id: Option<String>,
+    /// Current four-state lifecycle of this fragment.
+    pub lifecycle_state: LifecycleState,
+    /// RFC 3339 creation timestamp.
+    pub created_at: String,
+    /// RFC 3339 last update timestamp.
+    pub updated_at: String,
+}
+
+/// Request payload to create a reusable fragment under a tenant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateFragmentRequest {
+    /// Unique fragment slug within the tenant.
+    pub slug: String,
+    /// Human-readable fragment name.
+    pub name: String,
+}
+
+/// Immutable fragment commit addressed by 64-byte `SHA-512` `content_hash`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FragmentCommitRecord {
+    /// Unique fragment commit identifier.
+    pub id: String,
+    /// Parent fragment identifier.
+    pub fragment_id: String,
+    /// Optional parent commit identifier.
+    pub parent_commit_id: Option<String>,
+    /// 128-character lowercase hex `SHA-512` content hash.
+    pub content_hash_hex: String,
+    /// Author user identifier.
+    pub author_id: String,
+    /// Commit message.
+    pub commit_message: String,
+    /// RFC 3339 creation timestamp.
+    pub created_at: String,
+}
+
+/// Request payload to create a fragment commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateFragmentCommitRequest {
+    /// Optional parent fragment commit identifier.
+    pub parent_commit_id: Option<String>,
+    /// Canonical IR JSON payload bytes as UTF-8 string.
+    pub ir_payload: String,
+    /// Optional commit message.
+    pub commit_message: Option<String>,
+    /// Whether to activate this commit on the parent fragment.
+    pub activate: bool,
+}

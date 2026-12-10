@@ -4,6 +4,7 @@
 
 mod config;
 mod error;
+mod grpc_sync;
 mod ledger_ingest;
 mod migrations;
 mod models;
@@ -29,6 +30,16 @@ pub use config::{
 #[doc(inline)]
 pub use error::HubError;
 #[doc(inline)]
+pub use grpc_sync::{
+    ClientHelloMsg, ClientSyncPayload, CursorAckMsg, EDGE_SYNC_GRPC_PATH, EdgeSyncCursorRecord,
+    FragmentBundleMsg, GRPC_SYNC_WIRE_VERSION, HeartbeatAckMsg, HeartbeatMsg, HubGrpcSyncConfig,
+    HubGrpcSyncHandle, HubGrpcSyncServer, LedgerSegmentAckMsg, MAX_GRPC_SYNC_MESSAGE_BYTES,
+    MigrateStandalonePoolMsg, MigrationAckMsg, PushRangeLeaseMsg, PushTemplateBundleMsg,
+    RenewCertificateMsg, RenewedCertificateMsg, RequestRangeLeaseMsg, ServerHelloMsg,
+    ServerSyncPayload, SyncClientMessage, SyncErrorMsg, SyncServerMessage, UploadLedgerSegmentMsg,
+    WireFrame, unwrap_cnsa_wire_frame, wrap_cnsa_wire_frame,
+};
+#[doc(inline)]
 pub use ledger_ingest::{
     EdgeLedgerEntryDto, EdgeLedgerEntryRecord, EdgeLedgerSealDto, EdgeLedgerSegmentRecord,
     EdgeLedgerVerificationReport, IngestLedgerSegmentResult, LedgerIngestionEvent,
@@ -40,13 +51,14 @@ pub use migrations::{HUB_MIGRATIONS, HubMigration};
 #[doc(inline)]
 pub use models::{
     AuditLedgerEntry, AuthSessionToken, BreakGlassBootstrapRequest, BreakGlassLoginRequest,
-    BreakGlassRotateRequest, CreateEdgeNodeRequest, CreateLineRequest, CreatePrinterPoolRequest,
+    BreakGlassRotateRequest, CreateEdgeNodeRequest, CreateFragmentCommitRequest,
+    CreateFragmentRequest, CreateLineRequest, CreatePrinterPoolRequest,
     CreateRbacAssignmentRequest, CreateSiteRequest, CreateTemplateCommitRequest,
-    CreateTemplateRequest, CreateTenantRequest, CreateUserRequest, EdgeNodeRecord, HealthResponse,
-    LifecycleState, LineRecord, PrinterPoolRecord, RbacAssignmentRecord, SiteRecord,
-    TemplateCommitRecord, TemplateRecord, TenantRecord, TransitionTemplateCommitRequest,
-    UpdateEdgeNodeRequest, UpdateLineRequest, UpdatePrinterPoolRequest, UpdateSiteRequest,
-    UpdateTenantRequest, UserRecord,
+    CreateTemplateRequest, CreateTenantRequest, CreateUserRequest, EdgeNodeRecord,
+    FragmentCommitRecord, FragmentRecord, HealthResponse, LifecycleState, LineRecord,
+    PrinterPoolRecord, RbacAssignmentRecord, SiteRecord, TemplateCommitRecord, TemplateRecord,
+    TenantRecord, TransitionTemplateCommitRequest, UpdateEdgeNodeRequest, UpdateLineRequest,
+    UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest, UserRecord,
 };
 #[doc(inline)]
 pub use outbox::{
