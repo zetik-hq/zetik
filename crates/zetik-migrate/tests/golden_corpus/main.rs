@@ -20,7 +20,7 @@ mod harness;
 
 use std::path::{Path, PathBuf};
 
-use harness::{Case, CaseRecord, CorpusReport, TortureShortfall, load_cases, run};
+use harness::{Case, CaseRecord, CorpusReport, Origin, TortureShortfall, load_cases, run};
 
 /// A frame, a text and a Code 128: imports completely and is equivalent.
 const GOOD_ZPL: &str = "^XA^PW600^LL200\
@@ -371,6 +371,64 @@ fn stream_without_a_record_is_refused() {
 fn record_without_a_stream_is_refused() {
     let error = load_cases(&fixture("missing_stream")).expect_err("stream is mandatory");
     assert!(error.contains("ghost.json"), "{error}");
+}
+
+/// Reads a document of the corpus directory.
+fn corpus_doc(name: &str) -> String {
+    std::fs::read_to_string(corpus_dir().join(name)).expect("corpus document is readable")
+}
+
+/// Case names in the first column of the tables of `TORTURE.md`, in name order.
+fn torture_kit_names(kit: &str) -> Vec<String> {
+    let mut names: Vec<String> = kit
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `torture-"))
+        .filter_map(|rest| rest.split_once('`'))
+        .map(|(slug, _)| format!("torture-{slug}"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn torture_kit_names_come_from_the_first_column_only() {
+    let kit = "| Name | Content |\n\
+               | `torture-zpl-002-b` | Same as `torture-zpl-001-a` |\n\
+               | `torture-zpl-001-a` | Text |\n\
+               | `hw-zpl-001-c` | Text |\n";
+    assert_eq!(
+        torture_kit_names(kit),
+        ["torture-zpl-001-a", "torture-zpl-002-b"]
+    );
+}
+
+#[test]
+fn torture_kit_lists_exactly_the_committed_torture_cases() {
+    let cases = load_cases(&corpus_dir().join("cases")).expect("corpus loads");
+    let committed: Vec<&str> = cases
+        .iter()
+        .filter(|case| case.record.torture)
+        .map(|case| case.name.as_str())
+        .collect();
+    assert_eq!(torture_kit_names(&corpus_doc("TORTURE.md")), committed);
+}
+
+#[test]
+fn readme_counts_the_torture_cases_by_origin() {
+    let cases = load_cases(&corpus_dir().join("cases")).expect("corpus loads");
+    let torture: Vec<&Case> = cases.iter().filter(|case| case.record.torture).collect();
+    let driver = torture
+        .iter()
+        .filter(|case| case.record.provenance.origin == Origin::AuthoringTool)
+        .count();
+    let by_hand = torture.len() - driver;
+    let readme = corpus_doc("README.md");
+    for sentence in [
+        format!("{driver} are printer driver output"),
+        format!("and {by_hand} are written by hand"),
+    ] {
+        assert!(readme.contains(&sentence), "README lacks `{sentence}`");
+    }
 }
 
 fn write_summary(path: &Path, summary: &str) {

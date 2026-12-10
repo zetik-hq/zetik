@@ -3,13 +3,15 @@ set -euo pipefail
 
 # Complete local mirror of the GitHub Actions CI pipeline.
 #
-# Usage: bash scripts/verify.sh [--rust-only] [--from <step>]
+# Usage: bash scripts/verify.sh [--rust-only] [--from <step> | --only <step>]
 #
 #   --rust-only     Skip the frontend pnpm and Playwright steps (Rust-only worktrees).
 #   --from <step>   Skip every step before <step> and resume there. <step> is a step
 #                   number (1-12) or its short name (fmt, clippy, test, doctest, deny,
 #                   policy, cross, frontend, e2e, odoo, guards, corpus).
 #                   VERIFY_FROM=<step> in the environment does the same.
+#   --only <step>   Run this one step and stop. Use it to check a fix before a complete
+#                   run: bash scripts/verify.sh --only clippy
 #
 # The default runs every step and exits non-zero on the first failure. On failure the
 # script prints the failed step and the command that resumes from it.
@@ -17,7 +19,7 @@ set -euo pipefail
 # Concurrent runs across git worktrees share one lock, so they queue instead of
 # running several cargo builds at once (out-of-memory kills). VERIFY_NO_LOCK=1 opts out.
 #
-# A complete green run (no --from) records the commit it checked in
+# A complete green run (no --from, no --only) records the commit it checked in
 # <git-dir>/verify-pass. Read it with: cat "$(git rev-parse --git-dir)/verify-pass"
 
 STEP_COUNT=12
@@ -40,7 +42,7 @@ STEP_TITLES=(
 
 usage_error() {
   echo "ERROR: $1" >&2
-  echo "Usage: bash scripts/verify.sh [--rust-only] [--from <1-${STEP_COUNT}|${STEP_SLUGS[*]:1}>]" >&2
+  echo "Usage: bash scripts/verify.sh [--rust-only] [--from <step> | --only <step>], <step> = 1-${STEP_COUNT} or ${STEP_SLUGS[*]:1}" >&2
   exit 2
 }
 
@@ -65,6 +67,7 @@ resolve_step() {
 
 RUST_ONLY=false
 FROM_RAW="${VERIFY_FROM:-1}"
+ONLY_RAW=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --rust-only) RUST_ONLY=true ;;
@@ -74,12 +77,23 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --from=*) FROM_RAW="${1#--from=}" ;;
+    --only)
+      [ "$#" -ge 2 ] || usage_error "--only needs a step number or name"
+      ONLY_RAW="$2"
+      shift
+      ;;
+    --only=*) ONLY_RAW="${1#--only=}" ;;
     *) usage_error "unknown argument: $1" ;;
   esac
   shift
 done
 
 FROM_STEP="$(resolve_step "$FROM_RAW")" || usage_error "unknown step: $FROM_RAW"
+ONLY_STEP=0
+if [ -n "$ONLY_RAW" ]; then
+  ((FROM_STEP == 1)) || usage_error "--only and --from exclude each other"
+  ONLY_STEP="$(resolve_step "$ONLY_RAW")" || usage_error "unknown step: $ONLY_RAW"
+fi
 
 CURRENT_STEP=0
 MUSL_CC_TMPDIR=""
@@ -108,6 +122,9 @@ on_exit() {
   fi
   if [ "$status" -ne 0 ] && [ "$CURRENT_STEP" -gt 0 ]; then
     local resume_args=(--from "${STEP_SLUGS[$CURRENT_STEP]}")
+    if ((ONLY_STEP > 0)); then
+      resume_args=(--only "${STEP_SLUGS[$CURRENT_STEP]}")
+    fi
     if [ "$RUST_ONLY" = true ]; then
       resume_args=(--rust-only "${resume_args[@]}")
     fi
@@ -118,9 +135,12 @@ on_exit() {
 }
 trap on_exit EXIT
 
-# Announces step $1 and returns 0 when it must run, 1 when --from skips it.
+# Announces step $1 and returns 0 when it must run, 1 when --from or --only skips it.
 step() {
   local n="$1"
+  if ((ONLY_STEP > 0 && n != ONLY_STEP)); then
+    return 1
+  fi
   if ((n < FROM_STEP)); then
     echo "==> ${n}/${STEP_COUNT} ${STEP_TITLES[$n]} [${STEP_SLUGS[$n]}] (skipped: --from ${FROM_RAW})"
     return 1
@@ -267,7 +287,7 @@ if step 12; then
 fi
 
 CURRENT_STEP=0
-if ((FROM_STEP == 1)) && [ -n "$PASS_FILE" ]; then
+if ((FROM_STEP == 1 && ONLY_STEP == 0)) && [ -n "$PASS_FILE" ]; then
   tree_state=clean
   if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
     tree_state=dirty
@@ -278,7 +298,9 @@ if ((FROM_STEP == 1)) && [ -n "$PASS_FILE" ]; then
   fi
   echo "$(git rev-parse HEAD) ${scope} ${tree_state}" >"$PASS_FILE"
 fi
-if ((FROM_STEP > 1)); then
+if ((ONLY_STEP > 0)); then
+  echo "STEP PASSED: ${STEP_TITLES[$ONLY_STEP]} [${STEP_SLUGS[$ONLY_STEP]}]. The other steps did not run."
+elif ((FROM_STEP > 1)); then
   echo "ALL CHECKS PASSED (steps ${FROM_STEP}-${STEP_COUNT}; earlier steps skipped by --from)."
 else
   echo "ALL CHECKS PASSED."
