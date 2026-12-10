@@ -308,6 +308,50 @@ pub struct CreateTemplateInput {
     pub description: String,
 }
 
+/// Canonical four-state lifecycle of a template or fragment (`00.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LifecycleState {
+    /// Work in progress, not yet submitted for quality review.
+    Draft,
+    /// Submitted for Four-Eyes quality assurance review.
+    QaReview,
+    /// Approved for production printing on shop-floor edges.
+    ApprovedProd,
+    /// Retired and no longer eligible for new print jobs.
+    Retired,
+}
+
+impl LifecycleState {
+    /// Returns the canonical uppercase SQL identifier for this lifecycle state.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Draft => "DRAFT",
+            Self::QaReview => "QA_REVIEW",
+            Self::ApprovedProd => "APPROVED_PROD",
+            Self::Retired => "RETIRED",
+        }
+    }
+
+    /// Parses a persisted SQL lifecycle state string.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] if `value` is not a valid four-state lifecycle value.
+    pub fn parse_db(value: &str) -> Result<Self, EdgeError> {
+        match value {
+            "DRAFT" => Ok(Self::Draft),
+            "QA_REVIEW" => Ok(Self::QaReview),
+            "APPROVED_PROD" => Ok(Self::ApprovedProd),
+            "RETIRED" => Ok(Self::Retired),
+            other => Err(EdgeError::Storage(format!(
+                "invalid template/fragment lifecycle_state `{other}`"
+            ))),
+        }
+    }
+}
+
 /// Persisted label template record stored in `templates`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TemplateRecord {
@@ -323,12 +367,56 @@ pub struct TemplateRecord {
     pub description: String,
     /// Optional active template commit identifier.
     pub active_commit_id: Option<String>,
-    /// Lifecycle status (`DRAFT`, `ACTIVE`, `ARCHIVED`).
-    pub status: String,
+    /// Canonical four-state lifecycle (`DRAFT`, `QA_REVIEW`, `APPROVED_PROD`, `RETIRED`).
+    pub lifecycle_state: LifecycleState,
     /// UTC RFC 3339 creation timestamp.
     pub created_at: String,
     /// UTC RFC 3339 last update timestamp.
     pub updated_at: String,
+}
+
+/// Persisted reusable label fragment record stored in `fragments`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FragmentRecord {
+    /// Stable fragment identifier.
+    pub id: String,
+    /// Tenant identifier owning the fragment.
+    pub tenant_id: String,
+    /// Unique fragment slug within the tenant.
+    pub slug: String,
+    /// Human-readable fragment name.
+    pub name: String,
+    /// Optional active fragment commit identifier.
+    pub active_commit_id: Option<String>,
+    /// Canonical four-state lifecycle (`DRAFT`, `QA_REVIEW`, `APPROVED_PROD`, `RETIRED`).
+    pub lifecycle_state: LifecycleState,
+    /// UTC RFC 3339 creation timestamp.
+    pub created_at: String,
+    /// UTC RFC 3339 last update timestamp.
+    pub updated_at: String,
+}
+
+/// Persisted serial range lease stored in `serial_leases`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SerialLeaseRecord {
+    /// Stable lease identifier.
+    pub id: String,
+    /// Owning serial pool identifier.
+    pub pool_id: String,
+    /// Edge node identifier holding exclusive ownership of this slice.
+    pub edge_node_id: String,
+    /// Inclusive start of the leased serial range.
+    pub range_start: i64,
+    /// Inclusive end of the leased serial range.
+    pub range_end: i64,
+    /// Next unused serial number within the lease.
+    pub cursor: i64,
+    /// UTC RFC 3339 timestamp when the lease was installed.
+    pub leased_at: String,
+    /// Advisory UTC RFC 3339 expiration timestamp.
+    pub expires_at: String,
+    /// Lease status (`ACTIVE`, `EXHAUSTED`, `RELEASED`, `EXPIRED`).
+    pub status: String,
 }
 
 /// Input parameters for committing an immutable template revision.
@@ -359,7 +447,7 @@ pub struct TemplateCommitRecord {
     pub template_id: String,
     /// Optional parent commit identifier.
     pub parent_commit_id: Option<String>,
-    /// Lowercase hex 32-byte content hash.
+    /// Lowercase hex 64-byte `SHA-512` content hash.
     pub content_hash_hex: String,
     /// Author identifier who created the commit.
     pub author_id: String,

@@ -3,6 +3,7 @@
 // Rust guideline compliant 2026-12-08
 
 use rusqlite::Connection;
+use zetik_crypto::compute_content_hash;
 
 use crate::error::EdgeError;
 
@@ -638,7 +639,159 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "015_shadow_campaign_folder_dpi",
         sql: MIGRATION_015_SHADOW_CAMPAIGN_FOLDER_DPI,
     },
+    Migration {
+        version: 16,
+        name: "016_sha512_lifecycle_state_and_hub_pools",
+        sql: MIGRATION_016_SHA512_LIFECYCLE_AND_HUB_POOLS,
+    },
 ];
+
+/// Migration v16: align `templates`/`fragments` on `lifecycle_state`, upgrade commits to 64-byte `SHA-512`, and add `serial_pools.hub_managed`.
+const MIGRATION_016_SHA512_LIFECYCLE_AND_HUB_POOLS: &str = r"
+CREATE TABLE templates_v15_bak (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    active_commit_id TEXT,
+    lifecycle_state TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+INSERT INTO templates_v15_bak (
+    id, tenant_id, slug, name, description, active_commit_id, lifecycle_state, created_at, updated_at
+)
+SELECT
+    id,
+    tenant_id,
+    slug,
+    name,
+    description,
+    active_commit_id,
+    CASE status
+        WHEN 'ACTIVE' THEN 'APPROVED_PROD'
+        WHEN 'ARCHIVED' THEN 'RETIRED'
+        ELSE 'DRAFT'
+    END,
+    created_at,
+    updated_at
+FROM templates;
+
+DROP TABLE templates;
+
+CREATE TABLE templates (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    active_commit_id TEXT,
+    lifecycle_state TEXT NOT NULL DEFAULT 'DRAFT'
+        CHECK (lifecycle_state IN ('DRAFT', 'QA_REVIEW', 'APPROVED_PROD', 'RETIRED')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (tenant_id, slug)
+);
+
+INSERT INTO templates (
+    id, tenant_id, slug, name, description, active_commit_id, lifecycle_state, created_at, updated_at
+)
+SELECT
+    id, tenant_id, slug, name, description, active_commit_id, lifecycle_state, created_at, updated_at
+FROM templates_v15_bak;
+
+DROP TABLE templates_v15_bak;
+
+DROP TABLE template_commits;
+
+CREATE TABLE template_commits (
+    id TEXT PRIMARY KEY,
+    template_id TEXT NOT NULL REFERENCES templates(id) ON DELETE RESTRICT,
+    parent_commit_id TEXT REFERENCES template_commits(id) ON DELETE RESTRICT,
+    content_hash BLOB NOT NULL CHECK (length(content_hash) = 64),
+    ir_payload BLOB NOT NULL,
+    author_id TEXT NOT NULL,
+    commit_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE (template_id, content_hash)
+);
+
+CREATE INDEX idx_template_commits_template_id ON template_commits(template_id);
+
+CREATE TABLE fragments_v15_bak (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    active_commit_id TEXT,
+    lifecycle_state TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+INSERT INTO fragments_v15_bak (
+    id, tenant_id, slug, name, active_commit_id, lifecycle_state, created_at, updated_at
+)
+SELECT
+    id,
+    tenant_id,
+    slug,
+    name,
+    active_commit_id,
+    CASE status
+        WHEN 'ACTIVE' THEN 'APPROVED_PROD'
+        WHEN 'ARCHIVED' THEN 'RETIRED'
+        ELSE 'DRAFT'
+    END,
+    created_at,
+    updated_at
+FROM fragments;
+
+DROP TABLE fragments;
+
+CREATE TABLE fragments (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    active_commit_id TEXT,
+    lifecycle_state TEXT NOT NULL DEFAULT 'DRAFT'
+        CHECK (lifecycle_state IN ('DRAFT', 'QA_REVIEW', 'APPROVED_PROD', 'RETIRED')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (tenant_id, slug)
+);
+
+INSERT INTO fragments (
+    id, tenant_id, slug, name, active_commit_id, lifecycle_state, created_at, updated_at
+)
+SELECT
+    id, tenant_id, slug, name, active_commit_id, lifecycle_state, created_at, updated_at
+FROM fragments_v15_bak;
+
+DROP TABLE fragments_v15_bak;
+
+DROP TABLE fragment_commits;
+
+CREATE TABLE fragment_commits (
+    id TEXT PRIMARY KEY,
+    fragment_id TEXT NOT NULL REFERENCES fragments(id) ON DELETE RESTRICT,
+    parent_commit_id TEXT REFERENCES fragment_commits(id) ON DELETE RESTRICT,
+    content_hash BLOB NOT NULL CHECK (length(content_hash) = 64),
+    ir_payload BLOB NOT NULL,
+    author_id TEXT NOT NULL,
+    commit_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE (fragment_id, content_hash)
+);
+
+CREATE INDEX idx_fragment_commits_fragment_id ON fragment_commits(fragment_id);
+
+ALTER TABLE serial_pools
+    ADD COLUMN hub_managed INTEGER NOT NULL DEFAULT 0 CHECK (hub_managed IN (0, 1));
+";
 
 /// Migration v15: print density of the files dropped in a campaign's watched folder.
 ///
@@ -969,6 +1122,12 @@ pub(crate) fn apply_migrations(conn: &mut Connection, now_unix_ms: i64) -> Resul
             continue;
         }
 
+        if migration.version == 16 {
+            apply_migration_v16(conn, migration, now_unix_ms)?;
+            current_version = migration.version;
+            continue;
+        }
+
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|err| EdgeError::MigrationFailed {
@@ -1000,4 +1159,174 @@ pub(crate) fn apply_migrations(conn: &mut Connection, now_unix_ms: i64) -> Resul
     }
 
     Ok(current_version)
+}
+
+struct LegacyCommitRow {
+    id: String,
+    owner_id: String,
+    parent_commit_id: Option<String>,
+    ir_payload: Vec<u8>,
+    author_id: String,
+    commit_message: String,
+    created_at: String,
+}
+
+fn read_legacy_commits(
+    tx: &rusqlite::Transaction<'_>,
+    sql: &str,
+) -> Result<Vec<LegacyCommitRow>, EdgeError> {
+    let mut stmt = tx.prepare(sql).map_err(|err| EdgeError::MigrationFailed {
+        version: 16,
+        message: format!("failed to prepare legacy commit read: {err}"),
+    })?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(LegacyCommitRow {
+                id: r.get(0)?,
+                owner_id: r.get(1)?,
+                parent_commit_id: r.get(2)?,
+                ir_payload: r.get(3)?,
+                author_id: r.get(4)?,
+                commit_message: r.get(5)?,
+                created_at: r.get(6)?,
+            })
+        })
+        .map_err(|err| EdgeError::MigrationFailed {
+            version: 16,
+            message: format!("failed to query legacy commits: {err}"),
+        })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|err| EdgeError::MigrationFailed {
+            version: 16,
+            message: format!("failed to decode legacy commit row: {err}"),
+        })?);
+    }
+    Ok(out)
+}
+
+fn reinsert_upgraded_commits(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    owner_col: &str,
+    rows: Vec<LegacyCommitRow>,
+) -> Result<(), EdgeError> {
+    let sql = format!(
+        "INSERT INTO {table} (
+            id, {owner_col}, parent_commit_id, content_hash, ir_payload, author_id, commit_message, created_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+    );
+    for row in rows {
+        let digest = compute_content_hash(&row.ir_payload);
+        tx.execute(
+            &sql,
+            rusqlite::params![
+                row.id,
+                row.owner_id,
+                row.parent_commit_id,
+                digest.as_bytes().as_slice(),
+                row.ir_payload,
+                row.author_id,
+                row.commit_message,
+                row.created_at,
+            ],
+        )
+        .map_err(|err| EdgeError::MigrationFailed {
+            version: 16,
+            message: format!("failed to reinsert upgraded {table} row: {err}"),
+        })?;
+    }
+    Ok(())
+}
+
+fn apply_migration_v16(
+    conn: &mut Connection,
+    migration: &Migration,
+    now_unix_ms: i64,
+) -> Result<(), EdgeError> {
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")
+        .map_err(|err| EdgeError::MigrationFailed {
+            version: migration.version,
+            message: format!("failed to disable foreign_keys for v16 rebuild: {err}"),
+        })?;
+
+    let result = (|| -> Result<(), EdgeError> {
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|err| EdgeError::MigrationFailed {
+                version: migration.version,
+                message: format!("failed to begin immediate transaction: {err}"),
+            })?;
+
+        let legacy_template_commits = read_legacy_commits(
+            &tx,
+            "SELECT id, template_id, parent_commit_id, ir_payload, author_id, commit_message, created_at
+             FROM template_commits ORDER BY created_at ASC, id ASC",
+        )?;
+        let legacy_fragment_commits = read_legacy_commits(
+            &tx,
+            "SELECT id, fragment_id, parent_commit_id, ir_payload, author_id, commit_message, created_at
+             FROM fragment_commits ORDER BY created_at ASC, id ASC",
+        )?;
+
+        tx.execute_batch(migration.sql)
+            .map_err(|err| EdgeError::MigrationFailed {
+                version: migration.version,
+                message: err.to_string(),
+            })?;
+
+        reinsert_upgraded_commits(
+            &tx,
+            "template_commits",
+            "template_id",
+            legacy_template_commits,
+        )?;
+        reinsert_upgraded_commits(
+            &tx,
+            "fragment_commits",
+            "fragment_id",
+            legacy_fragment_commits,
+        )?;
+
+        let fk_violations: usize = tx
+            .prepare("PRAGMA foreign_key_check")
+            .map_err(|err| EdgeError::MigrationFailed {
+                version: migration.version,
+                message: format!("failed to prepare foreign_key_check: {err}"),
+            })?
+            .query_map([], |_| Ok(()))
+            .map_err(|err| EdgeError::MigrationFailed {
+                version: migration.version,
+                message: format!("failed to run foreign_key_check: {err}"),
+            })?
+            .count();
+        if fk_violations > 0 {
+            return Err(EdgeError::MigrationFailed {
+                version: migration.version,
+                message: format!("foreign_key_check reported {fk_violations} violation(s)"),
+            });
+        }
+
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at_ms) VALUES (?1, ?2, ?3)",
+            rusqlite::params![migration.version, migration.name, now_unix_ms],
+        )
+        .map_err(|err| EdgeError::MigrationFailed {
+            version: migration.version,
+            message: format!("failed to record applied migration: {err}"),
+        })?;
+
+        tx.commit().map_err(|err| EdgeError::MigrationFailed {
+            version: migration.version,
+            message: format!("failed to commit migration: {err}"),
+        })?;
+        Ok(())
+    })();
+
+    let reenable = conn.execute_batch("PRAGMA foreign_keys = ON;");
+    result?;
+    reenable.map_err(|err| EdgeError::MigrationFailed {
+        version: migration.version,
+        message: format!("failed to re-enable foreign_keys after v16: {err}"),
+    })
 }
