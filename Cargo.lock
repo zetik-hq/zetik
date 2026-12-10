@@ -3237,6 +3237,7 @@ dependencies = [
  "hyper-util",
  "rcgen",
  "roxmltree",
+ "rust-embed",
  "rustls",
  "rustls-pki-types",
  "rustls-pure",

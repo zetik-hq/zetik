@@ -22,12 +22,12 @@ use tracing::{Level, event};
 use crate::config::HubConfig;
 use crate::error::HubError;
 use crate::models::{
-    BreakGlassBootstrapRequest, BreakGlassLoginRequest, BreakGlassRotateRequest,
-    CreateEdgeNodeRequest, CreateLineRequest, CreatePrinterPoolRequest,
+    AuthMeAssignment, AuthMeResponse, BreakGlassBootstrapRequest, BreakGlassLoginRequest,
+    BreakGlassRotateRequest, CreateEdgeNodeRequest, CreateLineRequest, CreatePrinterPoolRequest,
     CreateRbacAssignmentRequest, CreateSiteRequest, CreateTemplateCommitRequest,
     CreateTemplateRequest, CreateTenantRequest, CreateUserRequest, HealthResponse, LifecycleState,
-    TransitionTemplateCommitRequest, UpdateEdgeNodeRequest, UpdateLineRequest,
-    UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest,
+    PublicAuthDiscoveryResponse, TransitionTemplateCommitRequest, UpdateEdgeNodeRequest,
+    UpdateLineRequest, UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest,
 };
 use crate::outbox::OutboxStatus;
 use crate::pki::{
@@ -45,6 +45,7 @@ use crate::sso_ldap::LdapLoginRequest;
 use crate::sso_oidc::{OidcAuthorizeRequest, OidcCallbackRequest};
 use crate::sso_saml::{SamlAcsRequest, SamlAuthnInitRequest};
 use crate::store::{AuthenticatedPrincipal, HubStore};
+use crate::ui_assets;
 
 /// Shared Axum router state.
 #[derive(Clone)]
@@ -142,6 +143,9 @@ impl HubServer {
 fn build_router(state: HubAppState, max_body_bytes: usize) -> Router {
     Router::new()
         .route("/healthz", get(handle_healthz))
+        // Auth discovery & current session identity
+        .route("/api/v1/auth/providers", get(handle_auth_providers))
+        .route("/api/v1/auth/me", get(handle_auth_me))
         // Break-glass & session auth
         .route(
             "/api/v1/auth/break-glass/bootstrap",
@@ -240,6 +244,7 @@ fn build_router(state: HubAppState, max_body_bytes: usize) -> Router {
         .merge(sso_routes())
         // Hub PKI, enrollment tokens, revocations & BYO-CA trust anchors
         .merge(pki_routes())
+        .fallback(ui_assets::serve_spa_fallback)
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .with_state(state)
 }
@@ -449,6 +454,39 @@ async fn handle_healthz(State(state): State<HubAppState>) -> Json<HealthResponse
         status: "ok".to_owned(),
         migrations: state.store.applied_migrations().to_vec(),
     })
+}
+
+async fn handle_auth_providers(
+    State(state): State<HubAppState>,
+) -> Result<impl IntoResponse, ApiError> {
+    let break_glass_bootstrapped = state.store.is_break_glass_bootstrapped().await?;
+    let providers = state.store.list_enabled_sso_providers_public().await?;
+    Ok(Json(PublicAuthDiscoveryResponse {
+        break_glass_bootstrapped,
+        providers,
+    }))
+}
+
+async fn handle_auth_me(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let assignments = principal
+        .assignments
+        .into_iter()
+        .map(|(role, scope_type, scope_id)| AuthMeAssignment {
+            role,
+            scope_type,
+            scope_id,
+        })
+        .collect();
+    Ok(Json(AuthMeResponse {
+        user_id: principal.user_id,
+        username: principal.username,
+        is_break_glass: principal.is_break_glass,
+        assignments,
+    }))
 }
 
 async fn handle_break_glass_bootstrap(

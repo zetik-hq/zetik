@@ -57,8 +57,15 @@ export async function allocateFreeTcpPort(): Promise<number> {
  * An undrained pipe blocks the child once the OS buffer fills, so stdout is
  * discarded and only a bounded stderr tail is kept for error messages.
  */
-export function spawnDrained(bin: string, args: string[]): DrainedProcess {
-  const child = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
+export function spawnDrained(
+  bin: string,
+  args: string[],
+  env?: NodeJS.ProcessEnv,
+): DrainedProcess {
+  const child = spawn(bin, args, {
+    stdio: ["ignore", "pipe", "pipe"],
+    ...(env ? { env } : {}),
+  });
   let tail = "";
   child.stdout?.resume();
   child.stderr?.on("data", (chunk: Buffer) => {

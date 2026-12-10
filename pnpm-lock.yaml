@@ -84,6 +84,21 @@ importers:
         specifier: ^19.2.4
         version: 19.3.1(react@19.3.1)
 
+  apps/hub-ui:
+    dependencies:
+      '@zetik/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
+      lucide-react:
+        specifier: ^0.563.0
+        version: 0.563.0(react@19.3.1)
+      react:
+        specifier: ^19.2.4
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.2.4
+        version: 19.3.1(react@19.3.1)
+
   apps/station:
     dependencies:
       '@zetik/ui':

@@ -34,7 +34,7 @@ STEP_TITLES=(
   "cargo-deny (advisories, bans, licenses, sources)"
   "Cross-compile targets (musl x86_64/aarch64 + wasm32)"
   "Frontend wasm build, lint, typecheck, tests & build (pnpm)"
-  "Full-stack Air-Gap Playwright E2E suite (Studio, Web Portal, Edge UI, Zetik Station)"
+  "Full-stack Air-Gap Playwright E2E suite (Studio, Web Portal, Edge UI, Zetik Station, Hub UI)"
   "Odoo connector unit, JS/OWL, and v16-v19 packaging/RelaxNG checks"
   "Workflow trigger & secret-scan guards"
   "Golden corpus (legacy streams imported in strict mode and judged)"
@@ -244,6 +244,7 @@ if step 9; then
     echo "    Skipped (secondary git worktree without node_modules; run from main checkout or install deps to check E2E)"
   else
     pnpm build:edge-bins
+    pnpm build:hub-bin
     pnpm exec playwright test
   fi
 fi

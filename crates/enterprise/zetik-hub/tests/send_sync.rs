@@ -2,10 +2,10 @@
 
 use zetik_crypto::SymmetricKey;
 use zetik_hub::{
-    AddByoCaRequest, AllocateSerialLeaseRequest, AuditLedgerEntry, AuthSessionToken,
-    AuthenticatedPrincipal, BreakGlassBootstrapRequest, BreakGlassLoginRequest,
-    BreakGlassRotateRequest, ByoCaAnchorRecord, CloseLeaseDisposition, CloseSerialLeaseRequest,
-    CreateEdgeNodeRequest, CreateLineRequest, CreatePrinterPoolRequest,
+    AddByoCaRequest, AllocateSerialLeaseRequest, AuditLedgerEntry, AuthMeAssignment,
+    AuthMeResponse, AuthSessionToken, AuthenticatedPrincipal, BreakGlassBootstrapRequest,
+    BreakGlassLoginRequest, BreakGlassRotateRequest, ByoCaAnchorRecord, CloseLeaseDisposition,
+    CloseSerialLeaseRequest, CreateEdgeNodeRequest, CreateLineRequest, CreatePrinterPoolRequest,
     CreateRbacAssignmentRequest, CreateSerialPoolRequest, CreateSiteRequest,
     CreateTemplateCommitRequest, CreateTemplateRequest, CreateTenantRequest, CreateUserRequest,
     EdgeClientIdentity, EdgeLedgerEntryDto, EdgeLedgerEntryRecord, EdgeLedgerSealDto,
@@ -17,7 +17,8 @@ use zetik_hub::{
     LdapLoginRequest, LdapProviderConfig, LdapTlsMode, LedgerIngestionEvent, LedgerSegmentPayload,
     LifecycleState, LineRecord, MigrateStandalonePoolRequest, MigrateStandalonePoolResponse,
     MintEnrollmentTokenRequest, ObjectLockMode, OutboxArtifactKind, OutboxDispatchReport,
-    OutboxStatus, PgTlsMode, PrinterPoolRecord, PureRustTlsSummary, PutObjectResult, RbacAction,
+    OutboxStatus, PgTlsMode, PrinterPoolRecord, PublicAuthDiscoveryResponse,
+    PublicSsoProviderSummary, PureRustTlsSummary, PutObjectResult, RbacAction,
     RbacAssignmentRecord, RenewCertificateRequest, RenewCertificateResponse, RevokeEdgeNodeRequest,
     RevokedNodeRecord, Role, S3ArchiveOutboxRecord, S3WormClient, S3WormConfig, S3WormFakeHandle,
     Saml2ProviderConfig, SamlAcsRequest, SamlAuthnInitRequest, SamlAuthnInitResponse, ScopeTarget,
@@ -29,6 +30,14 @@ use zetik_hub::{
 };
 
 fn assert_send_sync<T: Send + Sync>() {}
+
+#[test]
+fn auth_discovery_types_are_send_and_sync() {
+    assert_send_sync::<AuthMeAssignment>();
+    assert_send_sync::<AuthMeResponse>();
+    assert_send_sync::<PublicAuthDiscoveryResponse>();
+    assert_send_sync::<PublicSsoProviderSummary>();
+}
 
 #[test]
 fn public_types_are_send_and_sync() {

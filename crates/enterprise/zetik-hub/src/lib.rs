@@ -21,6 +21,7 @@ mod sso_saml;
 mod store;
 mod store_org;
 mod tls;
+mod ui_assets;
 
 #[doc(inline)]
 pub use config::{
@@ -41,14 +42,16 @@ pub use ledger_ingest::{
 pub use migrations::{HUB_MIGRATIONS, HubMigration};
 #[doc(inline)]
 pub use models::{
-    AuditLedgerEntry, AuthSessionToken, BreakGlassBootstrapRequest, BreakGlassLoginRequest,
-    BreakGlassRotateRequest, CreateEdgeNodeRequest, CreateLineRequest, CreatePrinterPoolRequest,
+    AuditLedgerEntry, AuthMeAssignment, AuthMeResponse, AuthSessionToken,
+    BreakGlassBootstrapRequest, BreakGlassLoginRequest, BreakGlassRotateRequest,
+    CreateEdgeNodeRequest, CreateLineRequest, CreatePrinterPoolRequest,
     CreateRbacAssignmentRequest, CreateSiteRequest, CreateTemplateCommitRequest,
     CreateTemplateRequest, CreateTenantRequest, CreateUserRequest, EdgeNodeRecord, HealthResponse,
-    LifecycleState, LineRecord, PrinterPoolRecord, RbacAssignmentRecord, SiteRecord,
-    TemplateCommitRecord, TemplateRecord, TenantRecord, TransitionTemplateCommitRequest,
-    UpdateEdgeNodeRequest, UpdateLineRequest, UpdatePrinterPoolRequest, UpdateSiteRequest,
-    UpdateTenantRequest, UserRecord,
+    LifecycleState, LineRecord, PrinterPoolRecord, PublicAuthDiscoveryResponse,
+    PublicSsoProviderSummary, RbacAssignmentRecord, SiteRecord, TemplateCommitRecord,
+    TemplateRecord, TenantRecord, TransitionTemplateCommitRequest, UpdateEdgeNodeRequest,
+    UpdateLineRequest, UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest,
+    UserRecord,
 };
 #[doc(inline)]
 pub use outbox::{
