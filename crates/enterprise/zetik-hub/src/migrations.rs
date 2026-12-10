@@ -491,6 +491,77 @@ CREATE INDEX idx_rbac_assignments_source_provider_id
     ON rbac_assignments(source_provider_id);
 ";
 
+/// Migration v6: internal Hub CA encrypted key persistence, Enrollment Tokens,
+/// edge certificates, immediate revocation denylist, and BYO-CA trust anchors.
+const MIGRATION_006_HUB_PKI: &str = r"
+CREATE TABLE hub_pki_ca (
+    id TEXT PRIMARY KEY,
+    common_name TEXT NOT NULL,
+    algorithm TEXT NOT NULL,
+    ca_cert_pem TEXT NOT NULL,
+    ca_cert_der BYTEA NOT NULL,
+    ca_fingerprint_sha256 TEXT NOT NULL,
+    ca_key_nonce BYTEA NOT NULL CHECK (octet_length(ca_key_nonce) = 12),
+    ca_key_ciphertext BYTEA NOT NULL,
+    server_cert_pem TEXT NOT NULL,
+    server_cert_der BYTEA NOT NULL,
+    server_key_nonce BYTEA NOT NULL CHECK (octet_length(server_key_nonce) = 12),
+    server_key_ciphertext BYTEA NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE enrollment_tokens (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE RESTRICT,
+    line_id TEXT REFERENCES lines(id) ON DELETE RESTRICT,
+    token_hash BYTEA NOT NULL UNIQUE CHECK (octet_length(token_hash) = 32),
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    expires_at_unix BIGINT NOT NULL,
+    consumed_at TEXT,
+    consumed_by_edge_node_id TEXT REFERENCES edge_nodes(id) ON DELETE RESTRICT
+);
+
+CREATE INDEX idx_enrollment_tokens_site_id ON enrollment_tokens(site_id);
+
+CREATE TABLE edge_certificates (
+    id TEXT PRIMARY KEY,
+    edge_node_id TEXT NOT NULL REFERENCES edge_nodes(id) ON DELETE RESTRICT,
+    serial_hex TEXT NOT NULL UNIQUE,
+    fingerprint_sha256 TEXT NOT NULL UNIQUE,
+    cert_pem TEXT NOT NULL,
+    not_before TEXT NOT NULL,
+    not_after TEXT NOT NULL,
+    not_after_unix BIGINT NOT NULL,
+    issuer_kind TEXT NOT NULL CHECK (issuer_kind IN ('HUB_CA', 'BYO_CA')),
+    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'SUPERSEDED', 'REVOKED')),
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_edge_certificates_node_id ON edge_certificates(edge_node_id);
+
+CREATE TABLE revoked_nodes (
+    edge_node_id TEXT PRIMARY KEY REFERENCES edge_nodes(id) ON DELETE RESTRICT,
+    reason TEXT NOT NULL DEFAULT '',
+    revoked_by TEXT NOT NULL,
+    revoked_at TEXT NOT NULL
+);
+
+CREATE TABLE byo_ca_anchors (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    cert_pem TEXT NOT NULL,
+    cert_der BYTEA NOT NULL,
+    fingerprint_sha256 TEXT NOT NULL UNIQUE,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+";
+
 /// Ordered list of embedded PostgreSQL 17+ migrations applied on `zetik-hub` startup.
 pub const HUB_MIGRATIONS: &[HubMigration] = &[
     HubMigration {
@@ -517,6 +588,11 @@ pub const HUB_MIGRATIONS: &[HubMigration] = &[
         version: 5,
         name: "005_sso_providers_and_mappings",
         sql: MIGRATION_005_SSO_PROVIDERS_AND_MAPPINGS,
+    },
+    HubMigration {
+        version: 6,
+        name: "006_hub_pki",
+        sql: MIGRATION_006_HUB_PKI,
     },
 ];
 

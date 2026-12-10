@@ -8,6 +8,8 @@ mod ledger_ingest;
 mod migrations;
 mod models;
 mod outbox;
+mod pki;
+mod pki_store;
 mod rbac;
 mod s3_worm;
 mod serial_leases;
@@ -20,7 +22,8 @@ mod tls;
 
 #[doc(inline)]
 pub use config::{
-    DEFAULT_HUB_BIND_ADDR, DEFAULT_MAX_POOL_SIZE, DEFAULT_MAX_REQUEST_BODY_BYTES,
+    DEFAULT_ENROLLMENT_TOKEN_TTL_SECS, DEFAULT_HUB_BIND_ADDR, DEFAULT_LEAF_CERT_VALIDITY_DAYS,
+    DEFAULT_MAX_POOL_SIZE, DEFAULT_MAX_REQUEST_BODY_BYTES, DEFAULT_RENEWAL_WINDOW_DAYS,
     DEFAULT_SESSION_TTL_SECS, HubConfig, PgTlsMode,
 };
 #[doc(inline)]
@@ -49,6 +52,15 @@ pub use models::{
 pub use outbox::{
     EnqueueRenderedPreviewRequest, MAX_OUTBOX_PAYLOAD_BYTES, OutboxArtifactKind,
     OutboxDispatchReport, OutboxStatus, S3ArchiveOutboxRecord,
+};
+#[doc(inline)]
+pub use pki::{
+    AddByoCaRequest, ByoCaAnchorRecord, CaSigner, EDGE_SAN_URI_PREFIX, EdgeClientIdentity,
+    EncryptedEd25519CaSigner, EnrollEdgeRequest, EnrollEdgeResponse, HubCaInfo,
+    HubMtlsClientConfig, HubMtlsClientConnection, HubMtlsServer, HubMtlsServerHandle,
+    IssuedEnrollmentToken, MAX_CA_PEM_BYTES, MAX_CERT_DER_BYTES, MAX_ENROLLMENT_TOKEN_TTL_SECS,
+    MintEnrollmentTokenRequest, RenewCertificateRequest, RenewCertificateResponse,
+    RevokeEdgeNodeRequest, RevokedNodeRecord, extract_edge_node_id_from_cert_der,
 };
 #[doc(inline)]
 pub use rbac::{RbacAction, Role, ScopeTarget, ScopeType, is_authorized, scope_covers};

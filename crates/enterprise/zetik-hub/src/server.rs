@@ -30,6 +30,9 @@ use crate::models::{
     UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest,
 };
 use crate::outbox::OutboxStatus;
+use crate::pki::{
+    AddByoCaRequest, EnrollEdgeRequest, MintEnrollmentTokenRequest, RevokeEdgeNodeRequest,
+};
 use crate::rbac::{RbacAction, ScopeTarget, ScopeType, is_authorized};
 use crate::serial_leases::{
     AllocateSerialLeaseRequest, CloseSerialLeaseRequest, CreateSerialPoolRequest,
@@ -233,6 +236,8 @@ fn build_router(state: HubAppState, max_body_bytes: usize) -> Router {
         .merge(audit_and_ledger_routes())
         // Enterprise SSO providers, IdP group mappings & OIDC auth flow
         .merge(sso_routes())
+        // Hub PKI, enrollment tokens, revocations & BYO-CA trust anchors
+        .merge(pki_routes())
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .with_state(state)
 }
@@ -305,6 +310,25 @@ fn sso_routes() -> Router<HubAppState> {
             "/api/v1/auth/sso/oidc/{provider_id}/callback",
             post(handle_oidc_callback),
         )
+}
+
+fn pki_routes() -> Router<HubAppState> {
+    Router::new()
+        .route("/api/v1/pki/ca", get(handle_get_pki_ca))
+        .route(
+            "/api/v1/pki/enrollment-tokens",
+            post(handle_mint_enrollment_token),
+        )
+        .route("/api/v1/pki/enroll", post(handle_enroll_edge))
+        .route(
+            "/api/v1/pki/revocations",
+            post(handle_revoke_edge_node).get(handle_list_revoked_nodes),
+        )
+        .route(
+            "/api/v1/pki/byo-ca",
+            post(handle_add_byo_ca).get(handle_list_byo_ca),
+        )
+        .route("/api/v1/pki/byo-ca/{id}", delete(handle_delete_byo_ca))
 }
 
 #[derive(Serialize)]
@@ -1535,4 +1559,120 @@ async fn handle_oidc_callback(
         .complete_oidc_callback(&provider_id, &req)
         .await?;
     Ok(Json(login))
+}
+
+async fn handle_get_pki_ca(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+    let _principal = authenticate(&state, &headers).await?;
+    let info = state.store.get_hub_ca_info()?;
+    Ok(Json(info))
+}
+
+async fn handle_mint_enrollment_token(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Json(req): Json<MintEnrollmentTokenRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let target = ScopeTarget {
+        tenant_id: Some(req.tenant_id.clone()),
+        site_id: Some(req.site_id.clone()),
+        line_id: req.line_id.clone(),
+    };
+    require_rbac(&principal, RbacAction::ManageOrg, &target)?;
+    let issued = state.store.mint_enrollment_token(&principal, &req).await?;
+    Ok((StatusCode::CREATED, Json(issued)))
+}
+
+async fn handle_enroll_edge(
+    State(state): State<HubAppState>,
+    Json(req): Json<EnrollEdgeRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let enrolled = state.store.redeem_enrollment_token(&req).await?;
+    Ok((StatusCode::CREATED, Json(enrolled)))
+}
+
+async fn handle_revoke_edge_node(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Json(req): Json<RevokeEdgeNodeRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let node = state.store.get_edge_node(&req.edge_node_id).await?;
+    let target = ScopeTarget {
+        tenant_id: Some(node.tenant_id.clone()),
+        site_id: Some(node.site_id.clone()),
+        line_id: node.line_id.clone(),
+    };
+    require_rbac(&principal, RbacAction::ManageOrg, &target)?;
+    let record = state.store.revoke_edge_node(&principal, &req).await?;
+    Ok((StatusCode::CREATED, Json(record)))
+}
+
+async fn handle_list_revoked_nodes(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    if !principal
+        .assignments
+        .iter()
+        .any(|(role, _, _)| role.permits(RbacAction::ReadOrg))
+    {
+        return Err(ApiError(HubError::Forbidden(
+            "ReadOrg role required to list revoked nodes".to_owned(),
+        )));
+    }
+    let records = state.store.list_revoked_nodes().await?;
+    Ok(Json(records))
+}
+
+async fn handle_add_byo_ca(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Json(req): Json<AddByoCaRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    require_rbac(
+        &principal,
+        RbacAction::ManageTenants,
+        &ScopeTarget::global(),
+    )?;
+    let anchor = state.store.add_byo_ca_anchor(&principal, &req).await?;
+    Ok((StatusCode::CREATED, Json(anchor)))
+}
+
+async fn handle_list_byo_ca(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    if !principal
+        .assignments
+        .iter()
+        .any(|(role, _, _)| role.permits(RbacAction::ManageOrg))
+    {
+        return Err(ApiError(HubError::Forbidden(
+            "ManageOrg role required to list BYO-CA trust anchors".to_owned(),
+        )));
+    }
+    let anchors = state.store.list_byo_ca_anchors().await?;
+    Ok(Json(anchors))
+}
+
+async fn handle_delete_byo_ca(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    require_rbac(
+        &principal,
+        RbacAction::ManageTenants,
+        &ScopeTarget::global(),
+    )?;
+    state.store.delete_byo_ca_anchor(&principal, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

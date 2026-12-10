@@ -658,6 +658,32 @@ impl Ed25519TlsKey {
         Ok(Self { seed })
     }
 
+    /// Reconstructs an Ed25519 TLS keypair from a 32-byte private seed.
+    #[must_use]
+    pub fn from_seed(seed: [u8; 32]) -> Self {
+        Self {
+            seed: Zeroizing::new(seed),
+        }
+    }
+
+    /// Reconstructs an Ed25519 TLS keypair from RFC 8410 PKCS#8 v1 DER bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError::KeyParsingFailed`] if the DER length or prefix is invalid.
+    pub fn from_pkcs8_der(der: impl AsRef<[u8]>) -> Result<Self, CryptoError> {
+        let bytes = der.as_ref();
+        if bytes.len() != ED25519_PKCS8_PREFIX.len() + 32 {
+            return Err(CryptoError::KeyParsingFailed);
+        }
+        if !constant_time_eq_bytes(&bytes[..ED25519_PKCS8_PREFIX.len()], &ED25519_PKCS8_PREFIX) {
+            return Err(CryptoError::KeyParsingFailed);
+        }
+        let mut seed = [0_u8; 32];
+        seed.copy_from_slice(&bytes[ED25519_PKCS8_PREFIX.len()..]);
+        Ok(Self::from_seed(seed))
+    }
+
     /// Returns the 32-byte Ed25519 public verifying key.
     #[must_use]
     pub fn public_key_bytes(&self) -> [u8; 32] {

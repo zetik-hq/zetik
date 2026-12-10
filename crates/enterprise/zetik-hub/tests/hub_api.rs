@@ -17,8 +17,8 @@ use zetik_crypto::{
     AUDIT_HASH_LEN, AuditChainEntry, AuditHash, compute_content_hash, verify_audit_chain,
 };
 use zetik_hub::{
-    AuditLedgerEntry, AuthSessionToken, HealthResponse, HubConfig, HubServer, HubServerHandle,
-    HubStore, PgTlsMode,
+    AuditLedgerEntry, AuthSessionToken, HUB_MIGRATIONS, HealthResponse, HubConfig, HubServer,
+    HubServerHandle, HubStore, PgTlsMode,
 };
 
 const DEFAULT_PG17_URL: &str = "postgres://zetik:zetik@127.0.0.1:55432/zetik";
@@ -274,10 +274,7 @@ async fn hub_bootstrap_migrations_healthz_and_append_only_ledger() {
     assert_eq!(status, 200);
     let health: HealthResponse = serde_json::from_value(body).expect("parse healthz");
     assert_eq!(health.status, "ok");
-    let expected_versions: Vec<u32> = zetik_hub::HUB_MIGRATIONS
-        .iter()
-        .map(|m| m.version)
-        .collect();
+    let expected_versions: Vec<u32> = HUB_MIGRATIONS.iter().map(|m| m.version).collect();
     assert_eq!(health.migrations, expected_versions);
 
     let _tok = bootstrap_and_login(

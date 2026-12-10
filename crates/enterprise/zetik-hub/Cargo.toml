@@ -18,6 +18,7 @@ http = { workspace = true, features = ["std"] }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
+rcgen = { workspace = true }
 rustls = { workspace = true, features = ["std"] }
 rustls-pki-types = { workspace = true, features = ["std"] }
 rustls-pure = { workspace = true }
