@@ -35,6 +35,10 @@ use crate::serial_leases::{
     AllocateSerialLeaseRequest, CloseSerialLeaseRequest, CreateSerialPoolRequest,
     MigrateStandalonePoolRequest, SerialLeaseStatus, SerialPoolRecord,
 };
+use crate::sso::{
+    CreateIdpGroupMappingRequest, CreateSsoProviderRequest, UpdateSsoProviderRequest,
+};
+use crate::sso_oidc::{OidcAuthorizeRequest, OidcCallbackRequest};
 use crate::store::{AuthenticatedPrincipal, HubStore};
 
 /// Shared Axum router state.
@@ -227,6 +231,8 @@ fn build_router(state: HubAppState, max_body_bytes: usize) -> Router {
         .merge(serial_lease_routes())
         // Central append-only audit ledger, consolidated Edge ledger inspection & WORM outbox
         .merge(audit_and_ledger_routes())
+        // Enterprise SSO providers, IdP group mappings & OIDC auth flow
+        .merge(sso_routes())
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .with_state(state)
 }
@@ -268,6 +274,36 @@ fn serial_lease_routes() -> Router<HubAppState> {
         .route(
             "/api/v1/serial-pools/{pool_id}/migrations",
             post(handle_migrate_standalone_pool).get(handle_list_serial_pool_migrations),
+        )
+}
+
+fn sso_routes() -> Router<HubAppState> {
+    Router::new()
+        .route(
+            "/api/v1/tenants/{tenant_id}/sso/providers",
+            post(handle_create_sso_provider).get(handle_list_sso_providers),
+        )
+        .route(
+            "/api/v1/sso/providers/{id}",
+            get(handle_get_sso_provider)
+                .patch(handle_update_sso_provider)
+                .delete(handle_delete_sso_provider),
+        )
+        .route(
+            "/api/v1/sso/providers/{provider_id}/group-mappings",
+            post(handle_create_idp_group_mapping).get(handle_list_idp_group_mappings),
+        )
+        .route(
+            "/api/v1/sso/group-mappings/{id}",
+            delete(handle_delete_idp_group_mapping),
+        )
+        .route(
+            "/api/v1/auth/sso/oidc/{provider_id}/authorize",
+            post(handle_oidc_authorize),
+        )
+        .route(
+            "/api/v1/auth/sso/oidc/{provider_id}/callback",
+            post(handle_oidc_callback),
         )
 }
 
@@ -1329,4 +1365,174 @@ async fn handle_list_serial_pool_migrations(
     )?;
     let migrations = state.store.list_serial_pool_migrations(&pool_id).await?;
     Ok(Json(migrations))
+}
+
+async fn handle_create_sso_provider(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(tenant_id): Path<String>,
+    Json(req): Json<CreateSsoProviderRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    require_rbac(
+        &principal,
+        RbacAction::ManageRbac,
+        &ScopeTarget::tenant(&tenant_id),
+    )?;
+    let provider = state
+        .store
+        .create_sso_provider(&tenant_id, &req, &principal.user_id)
+        .await?;
+    Ok((StatusCode::CREATED, Json(provider)))
+}
+
+async fn handle_list_sso_providers(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(tenant_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    require_rbac(
+        &principal,
+        RbacAction::ManageRbac,
+        &ScopeTarget::tenant(&tenant_id),
+    )?;
+    let providers = state.store.list_sso_providers(&tenant_id).await?;
+    Ok(Json(providers))
+}
+
+async fn handle_get_sso_provider(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let provider = state.store.get_sso_provider(&id).await?;
+    require_rbac(
+        &principal,
+        RbacAction::ManageRbac,
+        &ScopeTarget::tenant(&provider.tenant_id),
+    )?;
+    Ok(Json(provider))
+}
+
+async fn handle_update_sso_provider(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateSsoProviderRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let existing = state.store.get_sso_provider(&id).await?;
+    require_rbac(
+        &principal,
+        RbacAction::ManageRbac,
+        &ScopeTarget::tenant(&existing.tenant_id),
+    )?;
+    let updated = state
+        .store
+        .update_sso_provider(&id, &req, &principal.user_id)
+        .await?;
+    Ok(Json(updated))
+}
+
+async fn handle_delete_sso_provider(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let existing = state.store.get_sso_provider(&id).await?;
+    require_rbac(
+        &principal,
+        RbacAction::ManageRbac,
+        &ScopeTarget::tenant(&existing.tenant_id),
+    )?;
+    state
+        .store
+        .delete_sso_provider(&id, &principal.user_id)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn handle_create_idp_group_mapping(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(provider_id): Path<String>,
+    Json(req): Json<CreateIdpGroupMappingRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let provider = state.store.get_sso_provider(&provider_id).await?;
+    let target = if req.scope_type == ScopeType::Global {
+        ScopeTarget::global()
+    } else {
+        ScopeTarget::tenant(&provider.tenant_id)
+    };
+    require_rbac(&principal, RbacAction::ManageRbac, &target)?;
+    let mapping = state
+        .store
+        .create_idp_group_mapping(&provider_id, &req, &principal.user_id)
+        .await?;
+    Ok((StatusCode::CREATED, Json(mapping)))
+}
+
+async fn handle_list_idp_group_mappings(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(provider_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let provider = state.store.get_sso_provider(&provider_id).await?;
+    require_rbac(
+        &principal,
+        RbacAction::ManageRbac,
+        &ScopeTarget::tenant(&provider.tenant_id),
+    )?;
+    let mappings = state.store.list_idp_group_mappings(&provider_id).await?;
+    Ok(Json(mappings))
+}
+
+async fn handle_delete_idp_group_mapping(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let mapping = state.store.get_idp_group_mapping(&id).await?;
+    let provider = state.store.get_sso_provider(&mapping.provider_id).await?;
+    require_rbac(
+        &principal,
+        RbacAction::ManageRbac,
+        &ScopeTarget::tenant(&provider.tenant_id),
+    )?;
+    state
+        .store
+        .delete_idp_group_mapping(&id, &principal.user_id)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn handle_oidc_authorize(
+    State(state): State<HubAppState>,
+    Path(provider_id): Path<String>,
+    body: Option<Json<OidcAuthorizeRequest>>,
+) -> Result<impl IntoResponse, ApiError> {
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let resp = state
+        .store
+        .begin_oidc_authorization(&provider_id, &req)
+        .await?;
+    Ok(Json(resp))
+}
+
+async fn handle_oidc_callback(
+    State(state): State<HubAppState>,
+    Path(provider_id): Path<String>,
+    Json(req): Json<OidcCallbackRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let login = state
+        .store
+        .complete_oidc_callback(&provider_id, &req)
+        .await?;
+    Ok(Json(login))
 }

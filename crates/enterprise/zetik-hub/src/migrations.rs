@@ -416,6 +416,81 @@ CREATE TABLE serial_pool_migrations (
 CREATE INDEX idx_serial_pool_migrations_pool_id ON serial_pool_migrations(pool_id);
 ";
 
+/// Migration v5: Enterprise SSO providers, `IdP` group-to-RBAC mappings, and OIDC auth states.
+const MIGRATION_005_SSO_PROVIDERS_AND_MAPPINGS: &str = r"
+CREATE TABLE sso_providers (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    slug TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    provider_type TEXT NOT NULL CHECK (provider_type IN ('OIDC', 'SAML2', 'LDAP')),
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    config_json TEXT NOT NULL,
+    client_secret TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (tenant_id, slug)
+);
+
+CREATE INDEX idx_sso_providers_tenant_id ON sso_providers(tenant_id);
+
+CREATE TABLE idp_group_mappings (
+    id TEXT PRIMARY KEY,
+    provider_id TEXT NOT NULL REFERENCES sso_providers(id) ON DELETE CASCADE,
+    idp_group TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (
+        role IN (
+            'SUPER_ADMIN',
+            'SITE_ADMIN',
+            'QUALITY_APPROVER',
+            'DESIGNER',
+            'SUPERVISOR',
+            'OPERATOR',
+            'AUDITOR'
+        )
+    ),
+    scope_type TEXT NOT NULL CHECK (scope_type IN ('GLOBAL', 'TENANT', 'SITE', 'LINE')),
+    scope_id TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (provider_id, idp_group, role, scope_type, scope_id)
+);
+
+CREATE INDEX idx_idp_group_mappings_provider_id ON idp_group_mappings(provider_id);
+
+CREATE TABLE sso_identities (
+    id TEXT PRIMARY KEY,
+    provider_id TEXT NOT NULL REFERENCES sso_providers(id) ON DELETE CASCADE,
+    external_subject TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES hub_users(id) ON DELETE CASCADE,
+    last_groups_json TEXT NOT NULL DEFAULT '[]',
+    last_login_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (provider_id, external_subject)
+);
+
+CREATE INDEX idx_sso_identities_user_id ON sso_identities(user_id);
+
+CREATE TABLE oidc_auth_states (
+    state TEXT PRIMARY KEY,
+    provider_id TEXT NOT NULL REFERENCES sso_providers(id) ON DELETE CASCADE,
+    nonce TEXT NOT NULL,
+    code_verifier TEXT NOT NULL,
+    redirect_uri TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    consumed_at TEXT
+);
+
+CREATE INDEX idx_oidc_auth_states_provider_id ON oidc_auth_states(provider_id);
+
+ALTER TABLE rbac_assignments
+    ADD COLUMN source_provider_id TEXT REFERENCES sso_providers(id) ON DELETE CASCADE;
+
+CREATE INDEX idx_rbac_assignments_source_provider_id
+    ON rbac_assignments(source_provider_id);
+";
+
 /// Ordered list of embedded PostgreSQL 17+ migrations applied on `zetik-hub` startup.
 pub const HUB_MIGRATIONS: &[HubMigration] = &[
     HubMigration {
@@ -437,6 +512,11 @@ pub const HUB_MIGRATIONS: &[HubMigration] = &[
         version: 4,
         name: "004_serial_leases_range_management",
         sql: MIGRATION_004_SERIAL_LEASES_RANGE_MANAGEMENT,
+    },
+    HubMigration {
+        version: 5,
+        name: "005_sso_providers_and_mappings",
+        sql: MIGRATION_005_SSO_PROVIDERS_AND_MAPPINGS,
     },
 ];
 

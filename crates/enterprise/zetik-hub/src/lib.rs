@@ -12,6 +12,8 @@ mod rbac;
 mod s3_worm;
 mod serial_leases;
 mod server;
+mod sso;
+mod sso_oidc;
 mod store;
 mod store_org;
 mod tls;
@@ -66,6 +68,14 @@ pub use serial_leases::{
 };
 #[doc(inline)]
 pub use server::{HubServer, HubServerHandle};
+#[doc(inline)]
+pub use sso::{
+    CreateIdpGroupMappingRequest, CreateSsoProviderRequest, IdpGroupMappingRecord,
+    OidcProviderConfig, SsoAuthenticatedIdentity, SsoLoginResponse, SsoProviderRecord,
+    SsoProviderType, UpdateSsoProviderRequest,
+};
+#[doc(inline)]
+pub use sso_oidc::{OidcAuthorizeRequest, OidcAuthorizeResponse, OidcCallbackRequest};
 #[doc(inline)]
 pub use store::{AuthenticatedPrincipal, HubStore, MIN_BREAK_GLASS_PASSWORD_LEN};
 #[doc(inline)]

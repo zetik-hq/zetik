@@ -326,6 +326,7 @@ dependencies = [
  "hybrid-array",
  "num-traits",
  "rand_core",
+ "serdect",
  "subtle",
  "zeroize",
 ]
@@ -2866,10 +2867,13 @@ name = "zetik-crypto"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "crypto-bigint",
  "ed25519-dalek",
  "getrandom 0.4.3",
  "ml-dsa",
  "ml-kem",
+ "p256",
+ "p384",
  "sha2",
  "signature",
  "slh-dsa",
@@ -2956,6 +2960,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rcgen",
  "rustls",
  "rustls-pki-types",
  "rustls-pure",
