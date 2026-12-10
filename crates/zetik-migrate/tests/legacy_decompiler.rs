@@ -6,8 +6,8 @@
 #![expect(clippy::expect_used, reason = "integration test assertions")]
 
 use zetik_ir::{
-    Barcode1dSymbology, DocumentId, LabelDocument, Layer, MediaType, Orientation, TextAlign,
-    ValidationProfile,
+    Barcode1dSymbology, Barcode2dSymbology, DocumentId, LabelDocument, Layer, MediaType,
+    Orientation, TextAlign, ValidationProfile,
 };
 use zetik_migrate::{
     ElementKind, Import, ImportOptions, MigrateError, SkipReason, decompile, interpret, parse_zpl,
@@ -367,4 +367,39 @@ fn stream_without_size_or_elements_is_rejected() {
     let result = decompile(&parse_zpl(b"^XA^XZ"), &ImportOptions::new(DOC_ID));
 
     assert_eq!(result.err(), Some(MigrateError::EmptyLabel));
+}
+
+#[test]
+fn bx_with_fnc1_becomes_a_gs1_datamatrix_layer() {
+    let zpl = "^XA^PW400^LL300^FO40,40^BXN,8,200,,,,_,1^FD_101020123450000181727031410KP7741^FS^XZ";
+    let out = import(zpl);
+
+    let Layer::Barcode2d(barcode) = only_layer(&out.document) else {
+        panic!("expected a matrix barcode, got {:?}", out.document.layers);
+    };
+    assert_eq!(barcode.symbology, Barcode2dSymbology::Gs1DataMatrix);
+    let elements: Vec<(&str, &str)> = barcode
+        .gs1_elements
+        .iter()
+        .map(|element| (element.ai.as_str(), element.expr.as_str()))
+        .collect();
+    assert_eq!(
+        elements,
+        [
+            ("01", "\"02012345000018\""),
+            ("17", "\"270314\""),
+            ("10", "\"KP7741\"")
+        ]
+    );
+    assert_eq!(barcode.target_module_um, 1_000);
+    assert_eq!(barcode.quiet_zone_modules, 1);
+    // 18 modules of 8 dots plus one module of quiet zone on each side: 160 dots.
+    assert_eq!((barcode.x_um, barcode.y_um), (4_000, 4_000));
+    assert_eq!((barcode.width_um, barcode.height_um), (20_000, 20_000));
+    assert_eq!(out.report.native_elements[0].kind, ElementKind::Matrix);
+
+    let profile = ThermalHeadProfile::Dpi203;
+    let legacy = interpret(&parse_zpl(zpl.as_bytes()), profile).expect("interprets");
+    let zetik = render_ir(&out, profile).expect("renders");
+    assert_eq!(legacy.raster, zetik.raster);
 }

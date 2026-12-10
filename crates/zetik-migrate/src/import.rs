@@ -239,7 +239,7 @@ fn drawn_element(native: &NativeElement, page: &QuantizedLabel) -> DrawnElement 
                 symbol.symbol_bounds
             }
             QuantizedLayer::DynamicTable(table) => table.bounds,
-            QuantizedLayer::Barcode2d(symbol) => symbol.bounds,
+            QuantizedLayer::Barcode2d(symbol) => symbol.symbol_bounds,
             QuantizedLayer::MonochromeGraphic(graphic) => graphic.bounds,
             // A layer kind this crate does not know yet may draw anywhere on the label.
             _ => DotRect::new(

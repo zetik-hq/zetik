@@ -21,9 +21,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use zetik_ir::{
-    Barcode1dLayer, Barcode1dSymbology, Canvas, DitherMode, DocumentId, Gs1Element, IrVersion,
-    LabelDocument, Layer, LineLayer, MediaType, MonochromeGraphicLayer, Orientation, RichTextLayer,
-    ShapeBoxLayer, TextAlign, VariableSpec,
+    Barcode1dLayer, Barcode1dSymbology, Barcode2dLayer, Barcode2dSymbology, Canvas, DitherMode,
+    DocumentId, Gs1Element, IrVersion, LabelDocument, Layer, LineLayer, MediaType,
+    MonochromeGraphicLayer, Orientation, RichTextLayer, ShapeBoxLayer, TextAlign, VariableSpec,
 };
 use zetik_render::{Bitmap1Bit, DotRect, ResolvedAsset, ThermalHeadProfile};
 
@@ -429,7 +429,7 @@ impl Output {
                 });
                 self.report.native_elements.push(native);
             }
-            Body::Rects { .. } | Body::Text { .. } | Body::Barcode { .. } => {
+            Body::Rects { .. } | Body::Text { .. } | Body::Barcode { .. } | Body::Matrix { .. } => {
                 if let Some(variable) = &item.variable {
                     self.variables
                         .insert(variable.name.clone(), variable.spec());
@@ -514,6 +514,7 @@ const fn kind_prefix(kind: ElementKind) -> &'static str {
         ElementKind::Box => "box",
         ElementKind::ReverseArea => "reverse",
         ElementKind::Barcode => "barcode",
+        ElementKind::Matrix => "matrix",
         ElementKind::Graphic => "graphic",
     }
 }
@@ -541,6 +542,13 @@ enum Body {
         module_dots: i64,
         symbology: Barcode1dSymbology,
         data: String,
+        gs1: Vec<(String, String)>,
+    },
+    /// Matrix barcode whose layer box `frame` includes the quiet zone on all four sides.
+    Matrix {
+        frame: DotRect,
+        module_dots: i64,
+        symbology: Barcode2dSymbology,
         gs1: Vec<(String, String)>,
     },
     /// Stream-embedded image that covers `rect`.
@@ -590,7 +598,9 @@ impl Item {
     fn cover(&self) -> Vec<DotRect> {
         match &self.body {
             Body::Rects { ink, .. } => ink.clone(),
-            Body::Text { frame, .. } | Body::Barcode { frame, .. } => vec![*frame],
+            Body::Text { frame, .. } | Body::Barcode { frame, .. } | Body::Matrix { frame, .. } => {
+                vec![*frame]
+            }
             Body::Graphic { rect, .. } => vec![*rect],
             Body::Fallback { region, .. } => vec![*region],
         }
@@ -667,7 +677,7 @@ impl Builder {
         let sample = match &element.shape {
             Shape::Text { text, .. } => text.clone(),
             Shape::Barcode { data, .. } => data.clone(),
-            Shape::Rect { .. } | Shape::Graphic { .. } => String::new(),
+            Shape::Rect { .. } | Shape::Graphic { .. } | Shape::Matrix { .. } => String::new(),
         };
         Variable {
             name,
@@ -694,7 +704,10 @@ impl Builder {
                     *pristine = false;
                 }
                 Body::Fallback { .. } => {}
-                Body::Text { .. } | Body::Barcode { .. } | Body::Graphic { .. } => {
+                Body::Text { .. }
+                | Body::Barcode { .. }
+                | Body::Matrix { .. }
+                | Body::Graphic { .. } => {
                     let detail = "a reverse field drawn over it has no native equivalent";
                     if item.variable.is_some() {
                         self.skip(&item.command, item.offset, item.line, detail);
@@ -805,20 +818,61 @@ impl Builder {
                     gs1: gs1.clone(),
                 })
             }
-            Shape::Graphic { bitmap, .. } => {
-                let rect = element.bounds();
-                if !contains(label, rect) {
-                    return Err("the graphic extends past the label edge");
-                }
-                if element.reverse && self.touches_ink(rect) {
-                    return Err("a reverse graphic over other elements has no native equivalent");
-                }
-                Ok(Body::Graphic {
-                    rect,
-                    bitmap: bitmap.clone(),
-                })
-            }
+            Shape::Matrix {
+                module_dots,
+                symbology,
+                gs1,
+                ..
+            } => self.matrix_body(element, *module_dots, *symbology, gs1),
+            Shape::Graphic { bitmap, .. } => self.graphic_body(element, bitmap),
         }
+    }
+
+    fn matrix_body(
+        &self,
+        element: &Element,
+        module_dots: i64,
+        symbology: Barcode2dSymbology,
+        gs1: &[(String, String)],
+    ) -> Result<Body, &'static str> {
+        let module_nm = i128::from(module_dots) * i128::from(self.scale.profile.dot_pitch_nm());
+        if module_nm < i128::from(symbology.min_target_module_um()) * 1_000 {
+            return Err("the barcode module is below the normative minimum width");
+        }
+        let symbol = element.bounds();
+        let quiet = i64::from(symbology.min_quiet_zone_modules()) * module_dots;
+        let frame = DotRect::new(
+            symbol.x - quiet,
+            symbol.y - quiet,
+            symbol.width + 2 * quiet,
+            symbol.height + 2 * quiet,
+        );
+        if !contains(self.label(), frame) {
+            return Err("the barcode quiet zones do not fit on the label");
+        }
+        if element.reverse && self.touches_ink(frame) {
+            return Err("a reverse barcode over other elements has no native equivalent");
+        }
+        Ok(Body::Matrix {
+            frame,
+            module_dots,
+            symbology,
+            gs1: gs1.to_vec(),
+        })
+    }
+
+    fn graphic_body(&self, element: &Element, bitmap: &Bitmap1Bit) -> Result<Body, &'static str> {
+        let rect = element.bounds();
+        if !contains(self.label(), rect) {
+            return Err("the graphic extends past the label edge");
+        }
+        if element.reverse && self.touches_ink(rect) {
+            return Err("a reverse graphic over other elements has no native equivalent");
+        }
+        Ok(Body::Graphic {
+            rect,
+            bitmap: bitmap.clone(),
+        })
     }
 
     /// Applies a reverse box: earlier boxes lose the overlap, the box keeps the rest.
@@ -879,6 +933,7 @@ fn command_name(stream: &LegacyStream, element: &Element) -> String {
     let name = match (&element.shape, &element.binding) {
         (Shape::Rect { .. }, _) => "^GB",
         (Shape::Barcode { .. }, _) => "^BC",
+        (Shape::Matrix { .. }, _) => "^BX",
         (Shape::Graphic { command, .. }, _) => command,
         (Shape::Text { .. }, Some(Binding::Counter(counter))) if counter.mask.is_none() => "^SN",
         (Shape::Text { text, .. }, Some(Binding::FieldNumber(_))) if text.is_empty() => "^FN",
@@ -994,18 +1049,20 @@ impl Scale {
         };
         match &item.body {
             Body::Graphic { rect, .. } | Body::Fallback { region: rect, .. } => {
-                let (x_um, y_um, width_um, height_um) = self.rect_um(*rect)?;
-                Ok(vec![Layer::MonochromeGraphic(MonochromeGraphicLayer {
-                    layer_id: base_id.to_owned(),
-                    x_um,
-                    y_um,
-                    width_um,
-                    height_um,
-                    asset_ref: format!("{ASSET_PREFIX}{base_id}"),
-                    dither_mode: DitherMode::Threshold,
-                    rotation: Orientation::Deg0,
-                })])
+                Ok(vec![self.graphic_layer(base_id, *rect)?])
             }
+            Body::Matrix {
+                frame,
+                module_dots,
+                symbology,
+                gs1,
+            } => Ok(vec![self.matrix_layer(
+                base_id,
+                *frame,
+                *module_dots,
+                *symbology,
+                gs1,
+            )?]),
             Body::Rects {
                 rect,
                 thickness,
@@ -1079,6 +1136,53 @@ impl Scale {
                 })])
             }
         }
+    }
+
+    /// Builds the graphic layer that shows the asset of `layer_id` over `rect`.
+    fn graphic_layer(&self, layer_id: &str, rect: DotRect) -> Result<Layer, MigrateError> {
+        let (x_um, y_um, width_um, height_um) = self.rect_um(rect)?;
+        Ok(Layer::MonochromeGraphic(MonochromeGraphicLayer {
+            layer_id: layer_id.to_owned(),
+            x_um,
+            y_um,
+            width_um,
+            height_um,
+            asset_ref: format!("{ASSET_PREFIX}{layer_id}"),
+            dither_mode: DitherMode::Threshold,
+            rotation: Orientation::Deg0,
+        }))
+    }
+
+    /// Builds the layer of a matrix barcode that fills `frame` with its quiet zone.
+    fn matrix_layer(
+        &self,
+        layer_id: &str,
+        frame: DotRect,
+        module_dots: i64,
+        symbology: Barcode2dSymbology,
+        gs1: &[(String, String)],
+    ) -> Result<Layer, MigrateError> {
+        let (x_um, y_um, width_um, height_um) = self.rect_um(frame)?;
+        Ok(Layer::Barcode2d(Barcode2dLayer {
+            layer_id: layer_id.to_owned(),
+            x_um,
+            y_um,
+            width_um,
+            height_um,
+            symbology,
+            target_module_um: self.um(module_dots)?,
+            quiet_zone_modules: symbology.min_quiet_zone_modules(),
+            digital_link_domain: None,
+            data_expr: None,
+            gs1_elements: gs1
+                .iter()
+                .map(|(ai, value)| Gs1Element {
+                    ai: ai.clone(),
+                    expr: string_literal(value),
+                })
+                .collect(),
+            rotation: Orientation::Deg0,
+        }))
     }
 
     /// Builds the layer of an untouched `^GB` shape: a line, a filled box or an outline.

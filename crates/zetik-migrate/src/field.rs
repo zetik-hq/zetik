@@ -13,10 +13,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use zetik_backends::decode_zpl_gfa;
 use zetik_gs1::{EncodedGs1, audit_gs1};
-use zetik_ir::{Barcode1dSymbology, Orientation};
+use zetik_ir::{Barcode1dSymbology, Barcode2dSymbology, Orientation};
 use zetik_render::{
     Bitmap1Bit, DotRect, EmbeddedFontFamily, FontWeight, ThermalHeadProfile, encode_code128_raw,
-    encode_gs1_128, rasterize_glyph,
+    encode_gs1_128, encode_gs1_datamatrix, rasterize_glyph,
 };
 
 use crate::error::MigrateError;
@@ -61,6 +61,9 @@ const DEFAULT_HEX_INDICATOR: char = '_';
 /// `^FB` field data sequence that breaks the line.
 const BLOCK_LINE_BREAK: &str = "\\&";
 /// Most lines a `^FB` field block may declare (the printer limit).
+/// Largest `^BX` module size, in dots.
+const MAX_MATRIX_MODULE_DOTS: i64 = 100;
+
 const MAX_BLOCK_LINES: i64 = 9_999;
 /// `^BC` field data prefix that selects Start C and adds FNC1: a GS1-128 symbol.
 const ZPL_GS1_128_PREFIX: &str = ">;>8";
@@ -87,6 +90,8 @@ pub enum ElementKind {
     ReverseArea,
     /// Linear barcode.
     Barcode,
+    /// Two-dimensional matrix barcode.
+    Matrix,
     /// Bitmap image carried by the stream itself, such as `^GF` data.
     Graphic,
 }
@@ -198,6 +203,19 @@ pub(crate) enum Shape {
         gs1: Vec<(String, String)>,
         modules: Vec<bool>,
     },
+    /// Matrix barcode whose top-left module is at `(x, y)`.
+    ///
+    /// `modules` lists the square modules row by row, `cols` per row. `gs1` lists the
+    /// `(AI, value)` pairs of the symbol in encoding order.
+    Matrix {
+        x: i64,
+        y: i64,
+        module_dots: i64,
+        cols: i64,
+        symbology: Barcode2dSymbology,
+        gs1: Vec<(String, String)>,
+        modules: Vec<bool>,
+    },
     /// Stream-embedded bitmap whose top-left corner is `(x, y)`.
     ///
     /// `command` names the legacy command that carries the image, so another language can
@@ -243,6 +261,17 @@ impl Element {
                 modules,
                 ..
             } => DotRect::new(*x, *y, module_count(modules) * module_dots, *height_dots),
+            Shape::Matrix {
+                x,
+                y,
+                module_dots,
+                cols,
+                modules,
+                ..
+            } => {
+                let rows = module_count(modules) / (*cols).max(1);
+                DotRect::new(*x, *y, cols * module_dots, rows * module_dots)
+            }
             Shape::Text { x, y, glyphs, .. } => {
                 let mut ink: Option<(i64, i64, i64, i64)> = None;
                 for glyph in glyphs {
@@ -404,6 +433,12 @@ enum Content<'a> {
         cmd: &'a LegacyCommand,
         bitmap: Bitmap1Bit,
     },
+    /// `^BX` Data Matrix. `spec` holds the module size in dots and the character that
+    /// introduces FNC1 in the data.
+    Matrix {
+        cmd: &'a LegacyCommand,
+        spec: (i64, char),
+    },
 }
 
 /// Horizontal placement of the lines of a `^FB` field block.
@@ -429,6 +464,18 @@ struct Block {
 struct Serial<'a> {
     cmd: &'a LegacyCommand,
     counter: LegacyCounter,
+}
+
+impl<'a> Content<'a> {
+    /// The command that declared the content.
+    fn command(&self) -> &'a LegacyCommand {
+        match self {
+            Content::Rect { cmd, .. }
+            | Content::Barcode { cmd, .. }
+            | Content::Graphic { cmd, .. }
+            | Content::Matrix { cmd, .. } => cmd,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -654,6 +701,7 @@ impl<'a> Resolver<'a> {
             "^GB" => self.apply_box(cmd, &parts),
             "^BY" => self.apply_barcode_defaults(cmd, &parts),
             "^BC" => self.apply_code128(cmd, &parts),
+            "^BX" => self.apply_datamatrix(cmd, &parts),
             "^FN" => self.apply_field_number(cmd),
             "^SN" => self.apply_serial_number(cmd, &parts),
             "^SF" => self.apply_serial_format(cmd, &parts),
@@ -733,7 +781,7 @@ impl<'a> Resolver<'a> {
                     *y = turned_y;
                     *bitmap = bitmap.rotated(Orientation::Deg180);
                 }
-                Shape::Text { .. } | Shape::Barcode { .. } => continue,
+                Shape::Text { .. } | Shape::Barcode { .. } | Shape::Matrix { .. } => continue,
             }
             kept.push(element);
         }
@@ -932,6 +980,52 @@ impl<'a> Resolver<'a> {
         self.field().content = Some(Content::Barcode { cmd, height, mode });
     }
 
+    /// `^BX orientation,module,quality,columns,rows,format,escape,aspect`: Data Matrix.
+    ///
+    /// Only an upright ECC 200 symbol whose size the printer picks is accepted, with an
+    /// explicit escape character: the default one changed across firmware versions.
+    fn apply_datamatrix(&mut self, cmd: &'a LegacyCommand, parts: &[&str]) {
+        self.field();
+        let part = |idx: usize| parts.get(idx).copied().unwrap_or_default();
+        if !matches!(part(0), "" | "N" | "n") {
+            self.reject(cmd, "rotated barcodes are not supported");
+            return;
+        }
+        let module_dots = match int_at(parts, 1) {
+            Ok(Some(dots)) if (1..=MAX_MATRIX_MODULE_DOTS).contains(&dots) => dots,
+            _ => {
+                self.reject(cmd, "the module size must be given, from 1 to 100 dots");
+                return;
+            }
+        };
+        if part(2) != "200" {
+            self.reject(cmd, "only quality level 200 (ECC 200) is supported");
+            return;
+        }
+        if !matches!(part(3), "" | "0") || !matches!(part(4), "" | "0") {
+            self.reject(cmd, "a fixed symbol size is not supported");
+            return;
+        }
+        if !matches!(part(5), "" | "6") {
+            self.reject(cmd, "only format 6 is supported");
+            return;
+        }
+        let mut chars = part(6).chars();
+        let (Some(escape), None) = (chars.next().filter(char::is_ascii_graphic), chars.next())
+        else {
+            self.reject(cmd, "an explicit escape character is required");
+            return;
+        };
+        if !matches!(part(7), "" | "1") {
+            self.reject(cmd, "only square symbols are supported");
+            return;
+        }
+        self.field().content = Some(Content::Matrix {
+            cmd,
+            spec: (module_dots, escape),
+        });
+    }
+
     /// `^FN<n>`: the field takes its data per print. A quoted prompt after the number is
     /// dropped.
     fn apply_field_number(&mut self, cmd: &'a LegacyCommand) {
@@ -1053,6 +1147,8 @@ impl<'a> Resolver<'a> {
         match &field.content {
             Some(Content::Rect { height, .. } | Content::Barcode { height, .. }) => *height,
             Some(Content::Graphic { bitmap, .. }) => i64::from(bitmap.height_dots()),
+            // The symbol height depends on the data: `push_matrix` refuses the field.
+            Some(Content::Matrix { .. }) => 0,
             None => field
                 .font_height
                 .or(self.default_font_height)
@@ -1068,14 +1164,7 @@ impl<'a> Resolver<'a> {
         if field.typeset {
             field.y -= self.typeset_rise(&field);
         }
-        let content_cmd = match &field.content {
-            Some(
-                Content::Rect { cmd, .. }
-                | Content::Barcode { cmd, .. }
-                | Content::Graphic { cmd, .. },
-            ) => Some(*cmd),
-            None => None,
-        };
+        let content_cmd = field.content.as_ref().map(Content::command);
         let serial_cmd = field.serial.as_ref().map(|serial| serial.cmd);
         if field.poisoned {
             for cmd in content_cmd.into_iter().chain(field.data).chain(serial_cmd) {
@@ -1157,8 +1246,11 @@ impl<'a> Resolver<'a> {
             (Some(Content::Barcode { cmd, height, mode }), Some((data, text))) => {
                 self.push_barcode(&field, cmd, data, text, binding, (*height, *mode));
             }
+            (Some(Content::Matrix { cmd, spec }), Some((data, text))) => {
+                self.push_matrix(&field, cmd, data, text, binding.as_ref(), *spec);
+            }
             (None, Some((data, text))) => self.push_text(&field, data, text, binding),
-            (Some(Content::Barcode { .. }) | None, None) => {}
+            (Some(Content::Barcode { .. } | Content::Matrix { .. }) | None, None) => {}
         }
     }
 
@@ -1311,6 +1403,53 @@ impl<'a> Resolver<'a> {
             },
             binding,
         });
+    }
+
+    /// Draws a `^BX` field whose data starts with FNC1: a GS1 Data Matrix symbol.
+    fn push_matrix(
+        &mut self,
+        field: &OpenField<'_>,
+        cmd: &LegacyCommand,
+        data: &LegacyCommand,
+        text: &str,
+        binding: Option<&Binding>,
+        (module_dots, escape): (i64, char),
+    ) {
+        let refusal = if binding.is_some() {
+            Err("a variable Data Matrix symbol is not supported")
+        } else if field.typeset {
+            Err("a Data Matrix symbol placed with ^FT is not supported")
+        } else if !in_range(field.x, field.y) {
+            Err("field origin out of range")
+        } else {
+            gs1_datamatrix_symbol(text, escape)
+        };
+        match refusal {
+            Ok((gs1, cols, modules)) => self.elements.push(Element {
+                kind: ElementKind::Matrix,
+                reverse: field.reverse,
+                offset: cmd.offset,
+                line: cmd.line,
+                shape: Shape::Matrix {
+                    x: field.x,
+                    y: field.y,
+                    module_dots,
+                    cols,
+                    symbology: Barcode2dSymbology::Gs1DataMatrix,
+                    gs1,
+                    modules,
+                },
+                binding: None,
+            }),
+            Err(detail) => {
+                self.skip(cmd, SkipReason::UnsupportedParameters, detail);
+                self.skip(
+                    data,
+                    SkipReason::DependsOnSkipped,
+                    "its barcode was skipped",
+                );
+            }
+        }
     }
 
     fn push_text(
@@ -1652,6 +1791,47 @@ fn gs1_128_symbol(digits: &str) -> Result<Gs1Symbol, &'static str> {
         elements,
         modules: symbol.modules,
     })
+}
+
+/// `(AI, value)` pairs, column count and row-major modules of a matrix symbol.
+type MatrixSymbol = (Vec<(String, String)>, i64, Vec<bool>);
+
+/// Encodes `^BX` field data that starts with FNC1 as a square GS1 Data Matrix symbol.
+///
+/// `escape` followed by `1` stands for FNC1. Only a leading FNC1 is accepted, so the data
+/// holds no variable-length element before its last one.
+fn gs1_datamatrix_symbol(text: &str, escape: char) -> Result<MatrixSymbol, &'static str> {
+    let Some(elements) = text
+        .strip_prefix(escape)
+        .and_then(|rest| rest.strip_prefix('1'))
+    else {
+        return Err("only Data Matrix data that starts with FNC1 (GS1) is supported");
+    };
+    if elements.contains(escape) {
+        return Err("escape sequences after the leading FNC1 are not supported");
+    }
+    let report = audit_gs1(elements);
+    if !report.is_valid() {
+        return Err("the data after FNC1 is not a valid GS1 element string");
+    }
+    let Ok(encoded) = EncodedGs1::from_elements(report.elements().iter().cloned()) else {
+        return Err("the data after FNC1 is not a valid GS1 element string");
+    };
+    if encoded.element_string() != elements {
+        return Err("the Zetik encoder would order the GS1 elements differently");
+    }
+    let Ok(symbol) = encode_gs1_datamatrix("legacy", &encoded) else {
+        return Err("barcode data cannot be encoded");
+    };
+    if symbol.cols != symbol.rows {
+        return Err("the Zetik encoder would not draw a square symbol");
+    }
+    let pairs = encoded
+        .elements()
+        .iter()
+        .map(|element| (element.ai().to_owned(), element.value().to_owned()))
+        .collect();
+    Ok((pairs, i64::from(symbol.cols), symbol.modules))
 }
 
 /// Tells whether `modules` encodes `text` in Code 128 subset B without any subset switch.

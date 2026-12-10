@@ -180,6 +180,25 @@ pub(crate) fn draw<'a>(
                     left += module_dots;
                 }
             }
+            Shape::Matrix {
+                x,
+                y,
+                module_dots,
+                cols,
+                modules,
+                ..
+            } => {
+                let cells = (0_i64..).flat_map(|row| (0..*cols).map(move |col| (col, row)));
+                for ((col, row), _) in cells.zip(modules).filter(|(_, module)| **module) {
+                    let cell = DotRect::new(
+                        x + col * module_dots,
+                        y + row * module_dots,
+                        *module_dots,
+                        *module_dots,
+                    );
+                    paint_rect(&mut raster, cell, element.reverse);
+                }
+            }
             Shape::Graphic { x, y, bitmap, .. } => {
                 paint_bitmap(&mut raster, bitmap, *x, *y, element.reverse);
             }

@@ -471,3 +471,27 @@ fn field_hexadecimal_escape_that_is_not_two_hex_digits_is_refused() {
     assert_eq!(kinds(&render), []);
     assert!(render.incomplete);
 }
+
+#[test]
+fn bx_with_fnc1_draws_a_gs1_datamatrix_symbol() {
+    let render =
+        run("^XA^PW400^LL300^FO40,40^BXN,8,200,,,,_,1^FD_101020123450000181727031410KP7741^FS^XZ");
+
+    assert!(render.skipped.is_empty(), "{:?}", render.skipped);
+    assert_eq!(kinds(&render), [ElementKind::Matrix]);
+    // FNC1, 14 digit pairs, `K`, `P` and 2 digit pairs: 18 codewords, which fill the
+    // 18 x 18 symbol. Each module is 8 dots.
+    assert_eq!(render.elements[0].bounds, DotRect::new(40, 40, 144, 144));
+    // The finder pattern blackens the whole left column and bottom row.
+    assert!((40..184).all(|y| render.raster.get_dot(40, y)));
+    assert!((40..184).all(|x| render.raster.get_dot(x, 183)));
+}
+
+#[test]
+fn bx_without_fnc1_is_refused() {
+    let render = run("^XA^PW400^LL300^FO40,40^BXN,8,200,,,,_,1^FDKP7741^FS^XZ");
+
+    assert_eq!(kinds(&render), [] as [ElementKind; 0]);
+    assert_eq!(render.skipped[0].name, "^BX");
+    assert_eq!(render.skipped[0].reason, SkipReason::UnsupportedParameters);
+}

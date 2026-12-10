@@ -68,7 +68,7 @@ impl LegacyStream {
 /// command that gains support, major for a command that loses it. The committed document
 /// `docs/migrate/support-matrix.md` carries the same version and is checked against
 /// [`support_matrix_markdown`] by the test suite.
-pub const SUPPORT_MATRIX_VERSION: &str = "1.6.0";
+pub const SUPPORT_MATRIX_VERSION: &str = "1.7.0";
 
 /// One row of the support matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -167,6 +167,12 @@ const SUPPORT_MATRIX: &[SupportEntry] = &[
         SupportLevel::Native,
         "Upright Code 128 without interpretation line, subset modes N and A. Data that opens \
          with Start C and FNC1 (`>;>8`) becomes a GS1-128 barcode.",
+    ),
+    zpl(
+        "^BX",
+        SupportLevel::Native,
+        "Upright square ECC 200 Data Matrix with an explicit escape character. Data that opens \
+         with FNC1 becomes a GS1 Data Matrix barcode.",
     ),
     zpl(
         "^GF",
