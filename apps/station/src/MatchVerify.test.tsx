@@ -283,14 +283,20 @@ describe("Match & Verify UI & Global HID Capture (Issue #72)", () => {
     expect(printBtn).toBeDisabled();
 
     // Focus-free USB HID scan of matching tote arms printing
-    act(() => {
-      dispatchHidBurst("(01)03760123456789(10)LOT-26-441A");
-    });
-
+    // The operator name can render before React attaches the global keydown listener
+    // (a passive effect), and a burst sent in that gap is lost. Replay the burst until
+    // the listener takes it: the call is synchronous, so a taken burst is never replayed.
     await waitFor(() => {
+      act(() => {
+        dispatchHidBurst("(01)03760123456789(10)LOT-26-441A");
+      });
       expect(client.verifyMatchScan).toHaveBeenCalledWith("station-mv-1", {
         payload: "(01)03760123456789(10)LOT-26-441A",
       });
+    });
+    expect(client.verifyMatchScan).toHaveBeenCalledTimes(1);
+
+    await waitFor(() => {
       expect(screen.getByRole("button", { name: /IMPRIMER/i })).toBeEnabled();
     });
 
@@ -336,6 +342,12 @@ describe("Match & Verify UI & Global HID Capture (Issue #72)", () => {
     render(<StationApp apiClient={client} />);
 
     expect(await screen.findByText("Alice Martin")).toBeInTheDocument();
+
+    // The SSE subscription opens in a passive effect that can run after the operator
+    // name renders. An event emitted before it is dropped.
+    await waitFor(() => {
+      expect(client.subscribeEvents).toHaveBeenCalled();
+    });
 
     act(() => {
       emitMatchVerifyLocked({
