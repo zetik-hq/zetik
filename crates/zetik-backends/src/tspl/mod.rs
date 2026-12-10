@@ -157,6 +157,16 @@ fn emit_layer(out: &mut Vec<u8>, layer: &QuantizedLayer) -> Result<(), BackendEr
             );
             Ok(())
         }
+        QuantizedLayer::Polygon(polygon) => {
+            emit_bitmap_block(
+                out,
+                polygon.bounds.x,
+                polygon.bounds.y,
+                &polygon.raster,
+                TSPL_BITMAP_MODE_OR,
+            );
+            Ok(())
+        }
         QuantizedLayer::Barcode1d(barcode) => {
             // In a "128M" symbol `!` opens a subset or function code (`!105` is Start C)
             // and this backend has no verified way to send a literal one.

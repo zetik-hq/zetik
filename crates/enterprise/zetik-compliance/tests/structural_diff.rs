@@ -10,7 +10,8 @@ use zetik_compliance::{
 };
 use zetik_ir::{
     AllergenEmphasis, DiffKind, DiffSection, DocumentId, FragmentDocument, FragmentInclusion,
-    FragmentRef, IrVersion, LabelDocument, Layer, Orientation, RichTextLayer, TextAlign,
+    FragmentRef, InkChannel, IrVersion, LabelDocument, Layer, Orientation, PolygonLayer,
+    RichTextLayer, TextAlign,
 };
 
 const fn assert_send_sync<T: Send + Sync>() {}
@@ -309,6 +310,7 @@ fn added_layer_is_boxed_by_its_new_geometry_only() {
         inco_formatter: None,
         rotation: Orientation::Deg0,
         reverse: false,
+        ink_channel: InkChannel::Black,
     }));
 
     let result = diff(&old, &new);
@@ -376,6 +378,7 @@ fn batch_fragment(text_expr: &str) -> FragmentDocument {
             inco_formatter: None,
             rotation: Orientation::Deg0,
             reverse: false,
+            ink_channel: InkChannel::Black,
         })],
     }
 }
@@ -467,4 +470,22 @@ fn unresolvable_master_fragment_is_rejected() {
         compliance_diff(&base(), &doc, &Store::new()),
         Err(ComplianceError::InvalidDocument(_))
     ));
+}
+
+#[test]
+fn polygon_layer_is_boxed_by_its_vertices_padded_by_half_the_stroke() {
+    let diamond = PolygonLayer::diamond(
+        "ghs",
+        10_000,
+        20_000,
+        40_000,
+        40_000,
+        801,
+        InkChannel::SpotRed,
+    );
+    // Vertices span x 10000..50000, y 20000..60000; half of 801 rounds up to 401.
+    assert_eq!(
+        BoundingBoxUm::of_layer(&Layer::Polygon(diamond)),
+        bbox(9_599, 19_599, 40_802, 40_802)
+    );
 }

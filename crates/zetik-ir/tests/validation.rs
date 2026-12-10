@@ -8,10 +8,10 @@ use zetik_ir::{
     AllergenEmphasis, Barcode1dLayer, Barcode1dSymbology, Barcode2dLayer, Barcode2dSymbology,
     Canvas, DitherMode, DocumentId, DynamicTableLayer, FragmentDocument, FragmentInclusion,
     FragmentRef, INCO_SMALL_PACKAGE_MAX_AREA_UM2, INCO_SMALL_PACKAGE_MIN_FONT_UM,
-    INCO_STANDARD_MIN_FONT_UM, IncoFormatterConfig, IrVersion, LabelDocument, Layer, LineLayer,
-    MediaType, MonochromeGraphicLayer, Orientation, RichTextLayer, ShapeBoxLayer, TableColumn,
-    TextAlign, ValidationCode, ValidationDiagnostic, ValidationProfile, ValidationReport,
-    ValidationSeverity,
+    INCO_STANDARD_MIN_FONT_UM, IncoFormatterConfig, InkChannel, IrVersion, LabelDocument, Layer,
+    LineLayer, MediaType, MonochromeGraphicLayer, Orientation, RichTextLayer, ShapeBoxLayer,
+    TableColumn, TextAlign, ValidationCode, ValidationDiagnostic, ValidationProfile,
+    ValidationReport, ValidationSeverity,
 };
 
 const fn assert_send_sync<T: Send + Sync>() {}
@@ -63,6 +63,7 @@ fn sample_text_layer(layer_id: &str, x_um: i64, y_um: i64, width_um: i64, height
         inco_formatter: None,
         rotation: Orientation::Deg0,
         reverse: false,
+        ink_channel: InkChannel::Black,
     })
 }
 
@@ -191,6 +192,7 @@ fn build_multi_violation_document() -> LabelDocument {
         stroke_um: 0,
         corner_radius_um: 0,
         filled: false,
+        ink_channel: InkChannel::Black,
     }));
     doc.layers.push(Layer::Line(LineLayer {
         layer_id: "bad_line".to_owned(),
@@ -199,6 +201,7 @@ fn build_multi_violation_document() -> LabelDocument {
         x2_um: 50_000,
         y2_um: 5_000,
         stroke_um: 0,
+        ink_channel: InkChannel::Black,
     }));
     doc.layers
         .push(Layer::MonochromeGraphic(MonochromeGraphicLayer {
@@ -210,6 +213,7 @@ fn build_multi_violation_document() -> LabelDocument {
             asset_ref: "sha512:abc".to_owned(),
             dither_mode: DitherMode::Threshold,
             rotation: Orientation::Deg0,
+            ink_channel: InkChannel::Black,
         }));
     doc.layers.push(Layer::DynamicTable(DynamicTableLayer {
         layer_id: "manifest".to_owned(),
@@ -251,6 +255,7 @@ fn warnings_alone_do_not_invalidate_report() {
         stroke_um: 0,
         corner_radius_um: 0,
         filled: false,
+        ink_channel: InkChannel::Black,
     }));
 
     let report = doc.validate(ValidationProfile::Standard);
@@ -524,6 +529,7 @@ fn inco_text_layer(layer_id: &str, font_size_um: i64, auto_shrink_min_um: Option
         }),
         rotation: Orientation::Deg0,
         reverse: false,
+        ink_channel: InkChannel::Black,
     })
 }
 
@@ -553,6 +559,7 @@ fn eu_inco_standard_profile_blocks_below_1200_um_on_font_size_and_auto_shrink() 
         inco_formatter: None,
         rotation: Orientation::Deg0,
         reverse: false,
+        ink_channel: InkChannel::Black,
     }));
     assert!(ok_doc.validate(ValidationProfile::Standard).is_valid());
 

@@ -8,9 +8,9 @@ use zetik_crypto::compute_content_hash;
 use zetik_ir::{
     Barcode1dLayer, Barcode1dSymbology, Barcode2dLayer, Barcode2dSymbology, Canvas, CommitId,
     DitherMode, DocumentId, DynamicTableLayer, FragmentDocument, FragmentInclusion, FragmentRef,
-    FragmentResolver, IrError, IrVersion, LabelDocument, Layer, LineLayer, MAX_FRAGMENT_DEPTH,
-    MediaType, MonochromeGraphicLayer, Orientation, RichTextLayer, ShapeBoxLayer, TableColumn,
-    TextAlign, VariableSpec,
+    FragmentResolver, InkChannel, IrError, IrVersion, LabelDocument, Layer, LineLayer,
+    MAX_FRAGMENT_DEPTH, MediaType, MonochromeGraphicLayer, Orientation, RichTextLayer,
+    ShapeBoxLayer, TableColumn, TextAlign, VariableSpec,
 };
 
 const fn assert_send_sync<T: Send + Sync>() {}
@@ -223,6 +223,7 @@ fn rich_text(layer_id: &str, x_um: i64, y_um: i64, text_expr: &str) -> Layer {
         inco_formatter: None,
         rotation: Orientation::Deg0,
         reverse: false,
+        ink_channel: InkChannel::Black,
     })
 }
 
@@ -277,6 +278,7 @@ fn all_seven_layers() -> Vec<Layer> {
             stroke_um: 250,
             corner_radius_um: 0,
             filled: false,
+            ink_channel: InkChannel::Black,
         }),
         Layer::Line(LineLayer {
             layer_id: "rule".to_owned(),
@@ -285,6 +287,7 @@ fn all_seven_layers() -> Vec<Layer> {
             x2_um: 9_100,
             y2_um: 200,
             stroke_um: 200,
+            ink_channel: InkChannel::Black,
         }),
         Layer::MonochromeGraphic(MonochromeGraphicLayer {
             layer_id: "logo".to_owned(),
@@ -295,6 +298,7 @@ fn all_seven_layers() -> Vec<Layer> {
             asset_ref: "eu-leaf".to_owned(),
             dither_mode: DitherMode::Threshold,
             rotation: Orientation::Deg0,
+            ink_channel: InkChannel::Black,
         }),
         Layer::DynamicTable(DynamicTableLayer {
             layer_id: "grid".to_owned(),

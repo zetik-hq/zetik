@@ -13,9 +13,9 @@ use zetik_backends::{BackendTarget, PrintJobConfig, compile};
 use zetik_expr::EvalContext;
 use zetik_ir::{
     AllergenEmphasis, Barcode1dLayer, Barcode1dSymbology, Barcode2dLayer, Barcode2dSymbology,
-    Canvas, DitherMode, DocumentId, DynamicTableLayer, Gs1Element, IncoFormatterConfig, IrVersion,
-    LabelDocument, Layer, LineLayer, MediaType, MonochromeGraphicLayer, Orientation, RichTextLayer,
-    ShapeBoxLayer, TableColumn, TextAlign,
+    Canvas, DitherMode, DocumentId, DynamicTableLayer, Gs1Element, IncoFormatterConfig, InkChannel,
+    IrVersion, LabelDocument, Layer, LineLayer, MediaType, MonochromeGraphicLayer, Orientation,
+    RichTextLayer, ShapeBoxLayer, TableColumn, TextAlign,
 };
 use zetik_render::{
     BUILTIN_B3_STENCIL_URI, BuiltinAssetResolver, EmptyAssetResolver, ThermalHeadProfile,
@@ -84,6 +84,7 @@ fn sbpl_emits_esc_a_to_esc_z_framing_and_print_job_config_headers() {
         force_full_raster: false,
         sheet_layout: None,
         rfid: None,
+        ..PrintJobConfig::default()
     };
 
     let bytes = compile(&labels, BackendTarget::Sbpl, &config).expect("compile SBPL");
@@ -118,6 +119,7 @@ fn sbpl_hybrid_emits_native_frames_lines_and_binary_graphics() {
             stroke_um: 500,
             corner_radius_um: 0,
             filled: false,
+            ink_channel: InkChannel::Black,
         }),
         Layer::Line(LineLayer {
             layer_id: "h_rule".to_owned(),
@@ -126,6 +128,7 @@ fn sbpl_hybrid_emits_native_frames_lines_and_binary_graphics() {
             x2_um: 96_000,
             y2_um: 12_000,
             stroke_um: 375,
+            ink_channel: InkChannel::Black,
         }),
         Layer::Line(LineLayer {
             layer_id: "diag_rule".to_owned(),
@@ -134,6 +137,7 @@ fn sbpl_hybrid_emits_native_frames_lines_and_binary_graphics() {
             x2_um: 14_000,
             y2_um: 24_000,
             stroke_um: 250,
+            ink_channel: InkChannel::Black,
         }),
         Layer::RichText(RichTextLayer {
             layer_id: "ingredients".to_owned(),
@@ -152,6 +156,7 @@ fn sbpl_hybrid_emits_native_frames_lines_and_binary_graphics() {
             }),
             rotation: Orientation::Deg0,
             reverse: false,
+            ink_channel: InkChannel::Black,
         }),
         Layer::MonochromeGraphic(MonochromeGraphicLayer {
             layer_id: "stencil".to_owned(),
@@ -162,6 +167,7 @@ fn sbpl_hybrid_emits_native_frames_lines_and_binary_graphics() {
             asset_ref: BUILTIN_B3_STENCIL_URI.to_owned(),
             dither_mode: DitherMode::Threshold,
             rotation: Orientation::Deg0,
+            ink_channel: InkChannel::Black,
         }),
     ];
 
@@ -359,6 +365,7 @@ fn sbpl_force_full_raster_emits_single_graphic_block_without_native_primitives()
             stroke_um: 500,
             corner_radius_um: 0,
             filled: false,
+            ink_channel: InkChannel::Black,
         }),
         Layer::Barcode1d(Barcode1dLayer {
             layer_id: "code".to_owned(),

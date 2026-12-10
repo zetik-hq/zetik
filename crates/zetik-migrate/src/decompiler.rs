@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use zetik_ir::{
     Barcode1dLayer, Barcode1dSymbology, Barcode2dLayer, Barcode2dSymbology, Canvas, DitherMode,
-    DocumentId, Gs1Element, IrVersion, LabelDocument, Layer, LineLayer, MediaType,
+    DocumentId, Gs1Element, InkChannel, IrVersion, LabelDocument, Layer, LineLayer, MediaType,
     MonochromeGraphicLayer, Orientation, RichTextLayer, ShapeBoxLayer, TextAlign, VariableSpec,
 };
 use zetik_render::{Bitmap1Bit, DotRect, ResolvedAsset, ThermalHeadProfile};
@@ -1153,6 +1153,7 @@ impl Scale {
             stroke_um: 0,
             corner_radius_um: 0,
             filled: true,
+            ink_channel: InkChannel::Black,
         }))
     }
 
@@ -1219,6 +1220,7 @@ impl Scale {
                     inco_formatter: None,
                     rotation: *rotation,
                     reverse: *reverse,
+                    ink_channel: InkChannel::Black,
                 })])
             }
             Body::Barcode {
@@ -1271,6 +1273,7 @@ impl Scale {
             asset_ref: format!("{ASSET_PREFIX}{layer_id}"),
             dither_mode: DitherMode::Threshold,
             rotation: Orientation::Deg0,
+            ink_channel: InkChannel::Black,
         }))
     }
 
@@ -1327,6 +1330,7 @@ impl Scale {
                 x2_um: self.um(rect.x + rect.width - 1)?,
                 y2_um: y_um,
                 stroke_um: self.um(rect.height)?,
+                ink_channel: InkChannel::Black,
             }));
         }
         if vertical {
@@ -1338,6 +1342,7 @@ impl Scale {
                 x2_um: x_um,
                 y2_um: self.um(rect.y + rect.height - 1)?,
                 stroke_um: self.um(rect.width)?,
+                ink_channel: InkChannel::Black,
             }));
         }
         if thickness * 2 >= rect.width.min(rect.height) {
@@ -1353,6 +1358,7 @@ impl Scale {
             stroke_um: self.um(thickness)?,
             corner_radius_um: 0,
             filled: false,
+            ink_channel: InkChannel::Black,
         }))
     }
 }

@@ -13,7 +13,8 @@ use miniz_oxide::deflate::compress_to_vec_zlib;
 use pdf_writer::types::OutputIntentSubtype;
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, TextStr};
 use zetik_crypto::compute_content_hash;
-use zetik_render::{NM_PER_INCH, NM_PER_UM, QuantizedLabel, rasterize};
+use zetik_ir::InkChannel;
+use zetik_render::{NM_PER_INCH, NM_PER_UM, QuantizedLabel, rasterize_planes};
 
 use crate::config::{PrintJobConfig, SheetLayout};
 use crate::error::BackendError;
@@ -297,12 +298,20 @@ fn compile_label_stream(
     }
 
     if force_full_raster {
-        let full_bitmap = rasterize(label)?;
+        let planes = rasterize_planes(label)?;
+        let full_rect = (0.0, 0.0, width_pt, height_pt);
         pending_images.push(PendingImageMask {
             name: "Im0".to_owned(),
-            bitmap: full_bitmap,
+            bitmap: planes.black,
         });
-        draw::place_image_mask(&mut content, "Im0", 0.0, 0.0, width_pt, height_pt);
+        draw::place_image_mask(&mut content, "Im0", full_rect, InkChannel::Black);
+        if let Some(red) = planes.spot_red {
+            pending_images.push(PendingImageMask {
+                name: "Im1".to_owned(),
+                bitmap: red,
+            });
+            draw::place_image_mask(&mut content, "Im1", full_rect, InkChannel::SpotRed);
+        }
     } else {
         draw::draw_vector_layers(&mut content, label, &mut pending_images);
     }
