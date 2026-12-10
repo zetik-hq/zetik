@@ -29,10 +29,10 @@ use zetik_hub::{
     SamlAuthnInitRequest, SamlAuthnInitResponse, ScopeTarget, ScopeType, SerialLeaseRecord,
     SerialLeaseStatus, SerialPoolMigrationRecord, SerialPoolRecord, SerialScheme, ServerHelloMsg,
     ServerSyncPayload, SiteRecord, SyncClientMessage, SyncErrorMsg, SyncServerMessage,
-    TemplateCommitRecord, TemplateRecord, TenantRecord,
-    TransitionTemplateCommitRequest, UpdateEdgeNodeRequest, UpdateLineRequest,
-    UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest, UploadLedgerSegmentMsg,
-    UserRecord, WireFrame, WormDeploymentProfile, is_authorized, verify_pure_rust_tls_provider,
+    TemplateCommitRecord, TemplateRecord, TenantRecord, TransitionTemplateCommitRequest,
+    UpdateEdgeNodeRequest, UpdateLineRequest, UpdatePrinterPoolRequest, UpdateSiteRequest,
+    UpdateTenantRequest, UploadLedgerSegmentMsg, UserRecord, WireFrame, WormDeploymentProfile,
+    is_authorized, verify_pure_rust_tls_provider,
 };
 
 fn assert_send_sync<T: Send + Sync>() {}
