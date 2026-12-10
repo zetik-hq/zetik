@@ -127,11 +127,12 @@ fn support_matrix_separates_native_ignored_and_unsupported_commands() {
         "TEXT",
         "BARCODE",
         "BITMAP",
+        "CODEPAGE",
         "PRINT",
     ] {
         assert_eq!(tspl_support_level(name), SupportLevel::Native, "{name}");
     }
-    for name in ["GAP", "SPEED", "DENSITY", "SET", "CODEPAGE", "SHIFT"] {
+    for name in ["GAP", "SPEED", "DENSITY", "SET", "SHIFT"] {
         assert_eq!(tspl_support_level(name), SupportLevel::Ignored, "{name}");
     }
     for name in ["QRCODE", "CIRCLE", "NOPE"] {
@@ -201,4 +202,24 @@ fn content_without_any_marker_is_not_detected() {
 fn languages_print_their_customer_facing_name() {
     assert_eq!(LegacyLanguage::Zpl.to_string(), "ZPL II");
     assert_eq!(LegacyLanguage::Tspl.to_string(), "TSPL");
+}
+
+#[test]
+fn bytes_after_codepage_1252_are_read_as_windows_1252() {
+    // 0xE8 is "e grave", 0x80 the euro sign and 0x81 has no character in Windows-1252.
+    let stream = parse_tspl(b"TEXT \"\xC3\xA8\"\nCODEPAGE 1252\nTEXT \"\xE8\x80\x81\"\n");
+    assert_eq!(stream.commands[0].params, "\"\u{e8}\"");
+    assert_eq!(stream.commands[2].params, "\"\u{e8}\u{20ac}\u{fffd}\"");
+}
+
+#[test]
+fn bytes_after_codepage_utf8_are_read_as_utf8_again() {
+    let stream = parse_tspl(b"CODEPAGE 1252\ncodepage utf-8\nTEXT \"\xC3\xA8\"\n");
+    assert_eq!(stream.commands[2].params, "\"\u{e8}\"");
+}
+
+#[test]
+fn bytes_outside_ascii_under_an_unknown_code_page_are_not_guessed() {
+    let stream = parse_tspl(b"CODEPAGE 850\nTEXT \"a\xC3\xA8\"\n");
+    assert_eq!(stream.commands[1].params, "\"a\u{fffd}\u{fffd}\"");
 }

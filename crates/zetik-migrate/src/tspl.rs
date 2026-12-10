@@ -31,6 +31,7 @@ const BITMAP: &str = "BITMAP";
 /// TSPL command that stores a file, raw bytes included, in printer memory.
 const DOWNLOAD: &str = "DOWNLOAD";
 const PUTBMP: &str = "PUTBMP";
+const CODEPAGE: &str = "CODEPAGE";
 /// Commas before the raw bytes of a `BITMAP` command (`x,y,width,height,mode,`).
 const BITMAP_HEADER_COMMAS: usize = 5;
 /// Digits the raw bytes of a `BITMAP` command are kept as in its parameters.
@@ -57,9 +58,9 @@ const POINTS_PER_INCH: i64 = 72;
 /// The native set covers label size and framing (`SIZE`, `REFERENCE`, `DIRECTION`, `CLS`,
 /// `PRINT`), filled bars and outlined boxes (`BAR`, `BOX`), reverse areas (`REVERSE`),
 /// scalable text (`TEXT`), Code 128 (`BARCODE`) and embedded images (`BITMAP`). Media and
-/// printer settings (`GAP`, `BLINE`, `OFFSET`, `SPEED`, `DENSITY`, `SET`, `CODEPAGE`,
-/// `COUNTRY`) are ignored: the importer and the reference interpreter both leave them out.
-/// `CODEPAGE` still changes what a real printer prints for bytes outside ASCII. Every
+/// printer settings (`GAP`, `BLINE`, `OFFSET`, `SPEED`, `DENSITY`, `SET`, `COUNTRY`) are
+/// ignored: the importer and the reference interpreter both leave them out. `CODEPAGE`
+/// decides how [`parse_tspl`] reads the bytes outside ASCII of the commands after it. Every
 /// other word is unsupported. The level comes from
 /// [`support_matrix`](crate::support_matrix).
 #[must_use]
@@ -67,11 +68,53 @@ pub fn tspl_support_level(name: &str) -> SupportLevel {
     matrix_level(LegacyLanguage::Tspl, name)
 }
 
+/// Character set of the bytes outside ASCII, as the last `CODEPAGE` command selected it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodePage {
+    Utf8,
+    Windows1252,
+    /// A code page the import has no table for.
+    Other,
+}
+
+/// Characters of the Windows-1252 bytes 0x80 to 0x9F; U+FFFD where the byte has none.
+const WINDOWS_1252_HIGH: [char; 32] = [
+    '\u{20ac}', '\u{fffd}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}',
+    '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{fffd}', '\u{17d}', '\u{fffd}',
+    '\u{fffd}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{fffd}', '\u{17e}', '\u{178}',
+];
+
+impl CodePage {
+    /// Reads the parameter of a `CODEPAGE` command.
+    fn named(params: &str) -> Self {
+        match params.trim().to_ascii_uppercase().as_str() {
+            "UTF-8" => Self::Utf8,
+            "1252" => Self::Windows1252,
+            _ => Self::Other,
+        }
+    }
+
+    fn decode(self, bytes: &[u8]) -> String {
+        let character = |byte: u8| match (self, byte) {
+            (_, 0..0x80) | (Self::Windows1252, 0xA0..) => char::from(byte),
+            (Self::Windows1252, _) => WINDOWS_1252_HIGH[usize::from(byte - 0x80)],
+            _ => char::REPLACEMENT_CHARACTER,
+        };
+        match self {
+            Self::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
+            Self::Windows1252 | Self::Other => bytes.iter().copied().map(character).collect(),
+        }
+    }
+}
+
 /// Parses legacy TSPL bytes into positioned commands.
 ///
 /// Each non-blank line is one command: the leading word is its upper-case name and the
-/// rest of the line its parameters, trimmed. Bytes that are not valid UTF-8 are replaced
-/// with U+FFFD. The raw bytes of a `BITMAP` command are read using the size its header
+/// rest of the line its parameters, trimmed. Parameters are read as UTF-8 until a
+/// `CODEPAGE` command selects Windows-1252 (`1252`) or UTF-8 again; under any other code
+/// page a byte outside ASCII is not guessed. A byte without a character becomes U+FFFD.
+/// The raw bytes of a `BITMAP` command are read using the size its header
 /// declares, so they are never read as commands; its parameters hold them as upper-case
 /// hexadecimal digits after the header. The raw bytes of a `DOWNLOAD` command are kept the
 /// same way, using the size its header declares.
@@ -92,6 +135,7 @@ pub fn parse_tspl(bytes: &[u8]) -> LegacyStream {
     let mut commands = Vec::new();
     let mut line = 1_u32;
     let mut idx = 0_usize;
+    let mut code_page = CodePage::Utf8;
 
     while idx < bytes.len() {
         match bytes[idx] {
@@ -117,9 +161,13 @@ pub fn parse_tspl(bytes: &[u8]) -> LegacyStream {
                 (end, end, end)
             }
         };
-        let mut params = String::from_utf8_lossy(&bytes[name_end..params_end])
+        let mut params = code_page
+            .decode(&bytes[name_end..params_end])
             .trim()
             .to_owned();
+        if name == CODEPAGE {
+            code_page = CodePage::named(&params);
+        }
         if (name == BITMAP || name == DOWNLOAD) && params_end < data_end {
             // Parameters are text: the raw bytes follow the header as hexadecimal digits.
             params.push(',');
