@@ -117,7 +117,7 @@ fn all_seven_symbologies_encode_and_rasterize_deterministically_at_203_300_600_d
             height_um: 16_000,
             symbology: Barcode1dSymbology::Ean13,
             target_module_um: 264,
-            quiet_zone_modules: 11,
+            quiet_zone_modules: 12,
             show_human_readable: true,
             data_expr: Some("ean".to_owned()),
             gs1_elements: Vec::new(),
@@ -218,8 +218,8 @@ fn smart_dot_snapping_promotes_ean13_at_203_dpi_and_redistributes_quiet_zones() 
         width_um: 50_000, // 400 dots @ 203 dpi
         height_um: 20_000,
         symbology: Barcode1dSymbology::Ean13,
-        target_module_um: 264, // floor @ 203 dpi = 2 dots (250 um < 264 um) -> promoted to 3 dots (375 um)
-        quiet_zone_modules: 11,
+        target_module_um: 249, // floor @ 203 dpi = 1 dot (125 um < 249 um) -> promoted to 2 dots (250 um)
+        quiet_zone_modules: 12,
         show_human_readable: true,
         data_expr: Some("ean".to_owned()),
         gs1_elements: Vec::new(),
@@ -243,17 +243,17 @@ fn smart_dot_snapping_promotes_ean13_at_203_dpi_and_redistributes_quiet_zones() 
     );
 
     // Verify exact Quiet Zone remainder redistribution:
-    // 95 modules * 3 dots = 285 dots; min QZ = 11 * 3 = 33 dots each; required = 351 dots.
-    // Layer width = 400 dots -> slack = 49 dots -> left QZ = 33 + 24 = 57, right QZ = 33 + 25 = 58.
+    // 95 modules * 2 dots = 190 dots; min QZ = 12 * 2 = 24 dots each; required = 238 dots.
+    // Layer width = 400 dots -> slack = 162 dots -> left QZ = 24 + 81 = 105, right QZ = 105.
     match &label.layers[0] {
         QuantizedLayer::Barcode1d(b) => {
-            assert_eq!(b.module_dots, 3);
+            assert_eq!(b.module_dots, 2);
             assert!(b.promoted_to_ceil);
-            assert_eq!(b.quiet_zone_left_dots, 57);
-            assert_eq!(b.quiet_zone_right_dots, 58);
-            assert_eq!(b.symbol_bounds.width, 285);
+            assert_eq!(b.quiet_zone_left_dots, 105);
+            assert_eq!(b.quiet_zone_right_dots, 105);
+            assert_eq!(b.symbol_bounds.width, 190);
             assert_eq!(b.bounds.width, 400);
-            assert_eq!(b.symbol_bounds.x, b.bounds.x + 57);
+            assert_eq!(b.symbol_bounds.x, b.bounds.x + 105);
             let hri_rect = b.hri_bounds.expect("HRI bounds reserved");
             assert!(hri_rect.y >= b.symbol_bounds.bottom());
             assert!(hri_rect.bottom() <= b.bounds.bottom());
@@ -280,16 +280,16 @@ fn smart_dot_snapping_promotes_ean13_at_203_dpi_and_redistributes_quiet_zones() 
 fn smart_dot_snapping_blocks_when_promoted_symbol_overflows_or_below_floor() {
     let data = EvalContext::new().with_var("ean", "5901234123457");
 
-    // 38 mm = 304 dots @ 203 dpi: promoted EAN-13 needs 351 dots -> blocking BarcodeOverflow!
+    // 28 mm = 224 dots @ 203 dpi: promoted EAN-13 needs 238 dots -> blocking BarcodeOverflow!
     let tight_layer = Layer::Barcode1d(Barcode1dLayer {
         layer_id: "ean_overflow".to_owned(),
         x_um: 2_000,
         y_um: 2_000,
-        width_um: 38_000,
+        width_um: 28_000,
         height_um: 20_000,
         symbology: Barcode1dSymbology::Ean13,
-        target_module_um: 264,
-        quiet_zone_modules: 11,
+        target_module_um: 249,
+        quiet_zone_modules: 12,
         show_human_readable: false,
         data_expr: Some("ean".to_owned()),
         gs1_elements: Vec::new(),
@@ -309,7 +309,7 @@ fn smart_dot_snapping_blocks_when_promoted_symbol_overflows_or_below_floor() {
         })
     ));
 
-    // target_module_um below normative minimum (200 um < 264 um) -> blocking ModuleBelowNormativeFloor!
+    // target_module_um below normative minimum (200 um < 249 um) -> blocking ModuleBelowNormativeFloor!
     let subfloor_layer = Layer::Barcode1d(Barcode1dLayer {
         layer_id: "ean_subfloor".to_owned(),
         x_um: 2_000,
@@ -318,7 +318,7 @@ fn smart_dot_snapping_blocks_when_promoted_symbol_overflows_or_below_floor() {
         height_um: 20_000,
         symbology: Barcode1dSymbology::Ean13,
         target_module_um: 200,
-        quiet_zone_modules: 11,
+        quiet_zone_modules: 12,
         show_human_readable: false,
         data_expr: Some("ean".to_owned()),
         gs1_elements: Vec::new(),
@@ -359,7 +359,7 @@ fn barcode_1d_and_2d_rasterization_is_bit_exact_across_all_four_orientations() {
                     height_um: 14_000,
                     symbology: Barcode1dSymbology::Ean13,
                     target_module_um: 264,
-                    quiet_zone_modules: 11,
+                    quiet_zone_modules: 12,
                     show_human_readable: false,
                     data_expr: Some("ean".to_owned()),
                     gs1_elements: Vec::new(),
@@ -436,7 +436,7 @@ fn barcode_1d_hri_is_rasterized_inside_hri_bounds_for_all_orientations() {
             height_um: h_um,
             symbology: Barcode1dSymbology::Ean13,
             target_module_um: 330,
-            quiet_zone_modules: 11,
+            quiet_zone_modules: 12,
             show_human_readable: true,
             data_expr: Some("ean".to_owned()),
             gs1_elements: Vec::new(),

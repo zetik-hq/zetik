@@ -241,7 +241,7 @@ fn tspl2_emits_all_seven_barcode_symbologies() {
             height_um: 18_000,
             symbology: Barcode1dSymbology::Ean13,
             target_module_um: 375,
-            quiet_zone_modules: 11,
+            quiet_zone_modules: 12,
             show_human_readable: true,
             data_expr: Some("\"3760123456784\"".to_owned()),
             gs1_elements: Vec::new(),

@@ -48,7 +48,7 @@ fn one_inch_rounds_to_exact_nominal_dpi_across_all_profiles() {
 
 #[test]
 fn floor_and_ceil_dot_snapping_match_gs1_ean13_worked_example() {
-    // EAN-13 nominal minimum module = 264 um (264,000 nm)
+    // EAN-13 module at 80% magnification = 264 um (264,000 nm)
     // At 203 dpi (125,000 nm): floor = 2 dots (250,000 nm < 264,000 nm), ceil = 3 dots (375,000 nm)
     let profile = ThermalHeadProfile::Dpi203;
     assert_eq!(profile.um_to_dots_floor(264), Ok(2));

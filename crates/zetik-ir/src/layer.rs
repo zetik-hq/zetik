@@ -161,8 +161,10 @@ impl Barcode1dSymbology {
             Self::Gs1128 => 250,
             // GS1 General Specifications minimum X-dimension for ITF-14 general distribution (0.495 mm).
             Self::Itf14 => 495,
-            // GS1 General Specifications 80% magnification floor for EAN-13 (0.264 mm).
-            Self::Ean13 => 264,
+            // GS1 General Specifications 75% magnification floor for EAN-13 (0.249 mm). GS1
+            // allows it under 80% (0.264 mm) for on-demand thermal and laser printing only,
+            // which is the only printing Zetik drives.
+            Self::Ean13 => 249,
             // ISO/IEC 15417 industrial thermal minimum X-dimension for raw Code 128 (0.190 mm).
             Self::Code128Raw | Self::Code128B => 190,
         }
@@ -174,8 +176,10 @@ impl Barcode1dSymbology {
         match self {
             // ISO/IEC 15417 and ISO/IEC 16390 require at least 10X quiet zones on each side.
             Self::Gs1128 | Self::Itf14 | Self::Code128Raw | Self::Code128B => 10,
-            // ISO/IEC 15420 requires 11X left and 7X right; 11X guarantees both sides comply.
-            Self::Ean13 => 11,
+            // ISO/IEC 15420 requires 11X left and 7X right. GS1 keeps the 80% magnification
+            // quiet zone (11 x 0.264 mm = 2.904 mm) for a symbol printed under 80%: 12X
+            // reaches it from the 0.249 mm module floor.
+            Self::Ean13 => 12,
         }
     }
 }

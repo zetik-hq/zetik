@@ -321,7 +321,7 @@ fn hybrid_zpl_emits_native_1d_and_2d_barcodes_with_fnc1_and_rotations() {
             height_um: 18_000,
             symbology: Barcode1dSymbology::Ean13,
             target_module_um: 330,
-            quiet_zone_modules: 11,
+            quiet_zone_modules: 12,
             show_human_readable: true,
             data_expr: Some("\"3760123456784\"".to_owned()),
             gs1_elements: Vec::new(),

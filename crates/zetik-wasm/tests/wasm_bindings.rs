@@ -246,8 +246,8 @@ fn audit_gs1_and_dpi_reports_grade_a_and_zero_jitter_on_exact_dot_grid() {
 
 #[test]
 fn audit_gs1_and_dpi_reports_grade_b_on_dot_snapping_promotion_and_grade_f_on_failure() {
-    // EAN-13 at 264 um on 203 dpi (125_000 nm pitch): floor = 2 dots (250 um < 264 um),
-    // so smart Dot-Snapping promotes to 3 dots (375_000 nm), jitter = +111_000 nm -> Grade B.
+    // EAN-13 at 249 um on 203 dpi (125_000 nm pitch): floor = 1 dot (125 um < 249 um),
+    // so smart Dot-Snapping promotes to 2 dots (250_000 nm), jitter = +1_000 nm -> Grade B.
     let ean_doc = r#"{
         "ir_version": "1.0",
         "id": "0195f2c0-7a1b-7000-8000-000000000032",
@@ -272,8 +272,8 @@ fn audit_gs1_and_dpi_reports_grade_b_on_dot_snapping_promotion_and_grade_f_on_fa
                 "width_um": 70000,
                 "height_um": 28000,
                 "symbology": "ean13",
-                "target_module_um": 264,
-                "quiet_zone_modules": 11,
+                "target_module_um": 249,
+                "quiet_zone_modules": 12,
                 "show_human_readable": true,
                 "data_expr": "ean",
                 "gs1_elements": [],
@@ -291,8 +291,8 @@ fn audit_gs1_and_dpi_reports_grade_b_on_dot_snapping_promotion_and_grade_f_on_fa
         promoted["barcodes"][0]["promoted_to_ceil"],
         JsonValue::Bool(true)
     );
-    assert_eq!(promoted["barcodes"][0]["module_dots"], 3);
-    assert_eq!(promoted["barcodes"][0]["jitter_nm"], 111_000);
+    assert_eq!(promoted["barcodes"][0]["module_dots"], 2);
+    assert_eq!(promoted["barcodes"][0]["jitter_nm"], 1_000);
 
     // Bad GTIN check digit -> Grade F (structured audit report, not an Err panic).
     let bad_gtin_json = audit_gs1_and_dpi_inner(

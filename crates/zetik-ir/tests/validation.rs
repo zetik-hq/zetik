@@ -383,7 +383,7 @@ fn barcode_1d_enforces_normative_module_and_quiet_zone_floors() {
     let cases = [
         (Barcode1dSymbology::Gs1128, 250_i64, 10_u32),
         (Barcode1dSymbology::Itf14, 495_i64, 10_u32),
-        (Barcode1dSymbology::Ean13, 264_i64, 11_u32),
+        (Barcode1dSymbology::Ean13, 249_i64, 12_u32),
         (Barcode1dSymbology::Code128Raw, 190_i64, 10_u32),
         (Barcode1dSymbology::Code128B, 190_i64, 10_u32),
     ];
