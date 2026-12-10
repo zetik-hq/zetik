@@ -11,6 +11,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use zetik_crypto::{CompositeSigningKey, CompositeVerifyingKey, SuiteId};
 
+use crate::auth::encode_hex;
 use crate::clock::Clock;
 use crate::error::EdgeError;
 use crate::ledger::{
@@ -20,6 +21,10 @@ use crate::ledger::{
     verify_ledger_from_conn,
 };
 use crate::migrations::apply_migrations;
+use crate::ports::{
+    DomainMutation, DomainMutationHook, LocalSerialPoolPolicy, NoopDomainMutationHook,
+    SerialPoolPolicy,
+};
 
 /// Default number of parallel read-only WAL connections in the reader pool.
 ///
@@ -42,7 +47,7 @@ const WRITER_POLL_CAP_MS: u64 = 250;
 const SHADOW_CAPTURE_DIR_NAME: &str = "shadow-captures";
 
 /// Configuration for opening an [`EdgeStore`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct EdgeStoreConfig {
     /// Filesystem path to the SQLite WAL database file.
     pub path: PathBuf,
@@ -54,6 +59,10 @@ pub struct EdgeStoreConfig {
     pub seal_interval_ms: i64,
     /// SQLite busy timeout in milliseconds.
     pub busy_timeout_ms: u64,
+    /// Neutral hook intercepting critical domain mutations around SQLite commit.
+    pub mutation_hook: Arc<dyn DomainMutationHook>,
+    /// Neutral policy deciding whether serial pools are local or Hub-managed.
+    pub serial_pool_policy: Arc<dyn SerialPoolPolicy>,
 }
 
 impl EdgeStoreConfig {
@@ -66,6 +75,8 @@ impl EdgeStoreConfig {
             seal_every_entries: DEFAULT_SEAL_EVERY_ENTRIES,
             seal_interval_ms: DEFAULT_SEAL_INTERVAL_MS,
             busy_timeout_ms: DEFAULT_BUSY_TIMEOUT_MS,
+            mutation_hook: Arc::new(NoopDomainMutationHook),
+            serial_pool_policy: Arc::new(LocalSerialPoolPolicy),
         }
     }
 
@@ -185,6 +196,8 @@ struct EdgeStoreInner {
     readers: ReaderPool,
     verifying_key: CompositeVerifyingKey,
     shadow_capture_dir: PathBuf,
+    mutation_hook: Arc<dyn DomainMutationHook>,
+    serial_pool_policy: Arc<dyn SerialPoolPolicy>,
 }
 
 impl Drop for EdgeStoreInner {
@@ -284,6 +297,9 @@ impl EdgeStore {
         let (tx, rx) = mpsc::channel::<WriterCommand>();
         let seal_every_entries = config.seal_every_entries;
         let seal_interval_ms = config.seal_interval_ms;
+        let mutation_hook = config.mutation_hook.clone();
+        let writer_hook = mutation_hook.clone();
+        let serial_pool_policy = config.serial_pool_policy.clone();
 
         let join_handle = thread::Builder::new()
             .name("zetik-edge-sqlite-writer".to_owned())
@@ -295,6 +311,7 @@ impl EdgeStore {
                     clock.as_ref(),
                     seal_every_entries,
                     seal_interval_ms,
+                    writer_hook.as_ref(),
                     &rx,
                 );
             })?;
@@ -306,6 +323,8 @@ impl EdgeStore {
                 readers,
                 verifying_key,
                 shadow_capture_dir,
+                mutation_hook,
+                serial_pool_policy,
             }),
         })
     }
@@ -490,6 +509,14 @@ impl EdgeStore {
         result
     }
 
+    pub(crate) fn mutation_hook(&self) -> Arc<dyn DomainMutationHook> {
+        self.inner.mutation_hook.clone()
+    }
+
+    pub(crate) fn serial_pool_policy(&self) -> Arc<dyn SerialPoolPolicy> {
+        self.inner.serial_pool_policy.clone()
+    }
+
     pub(crate) fn run_read<T>(
         &self,
         op: impl FnOnce(&Connection) -> Result<T, EdgeError>,
@@ -535,6 +562,10 @@ impl EdgeStore {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "single-writer actor loop coordinates SQLite, clock, sealing, and mutation hook"
+)]
 fn run_writer_actor(
     mut conn: Connection,
     mut head: LedgerHeadState,
@@ -542,6 +573,7 @@ fn run_writer_actor(
     clock: &dyn Clock,
     seal_every_entries: u64,
     seal_interval_ms: i64,
+    mutation_hook: &dyn DomainMutationHook,
     rx: &mpsc::Receiver<WriterCommand>,
 ) {
     let poll_timeout = Duration::from_millis(
@@ -561,6 +593,7 @@ fn run_writer_actor(
                     seal_every_entries,
                     seal_interval_ms,
                     signing_key,
+                    mutation_hook,
                 );
                 let _ = reply.send(res);
             }
@@ -644,6 +677,10 @@ fn run_writer_actor(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal ledger append coordinates SQLite tx, sealing, and mutation hook"
+)]
 fn handle_append(
     conn: &mut Connection,
     head: &mut LedgerHeadState,
@@ -652,6 +689,7 @@ fn handle_append(
     seal_every_entries: u64,
     seal_interval_ms: i64,
     signing_key: &CompositeSigningKey,
+    mutation_hook: &dyn DomainMutationHook,
 ) -> Result<LedgerEntry, EdgeError> {
     let elapsed_ms = now_unix_ms.saturating_sub(head.last_seal_at_ms);
     let attach_seal = head.entries_since_last_seal.saturating_add(1) >= seal_every_entries
@@ -671,9 +709,18 @@ fn handle_append(
         signing_key,
     )?;
 
+    let mutation = DomainMutation::LedgerEntryAppended {
+        seq_no: entry.seq_no,
+        event_type: entry.event_type.clone(),
+        job_id: entry.job_id.clone(),
+        entry_hash_hex: encode_hex(entry.entry_hash.as_bytes()),
+    };
+    mutation_hook.before_mutation(&mutation)?;
+
     tx.commit()
         .map_err(|err| EdgeError::Storage(format!("failed to commit ledger append: {err}")))?;
     *head = next_head;
+    mutation_hook.after_mutation(&mutation);
     Ok(entry)
 }
 

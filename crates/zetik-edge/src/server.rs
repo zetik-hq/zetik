@@ -62,14 +62,19 @@ use crate::migrate_routes::with_migrate_routes;
 use crate::models::{
     AdminUserRecord, ApiKeyRecord, CreatePrinterEndpointInput, CreatePrinterPoolInput,
     CreateTemplateCommitInput, CreateTemplateInput, CreateWatchedFolderRuleInput,
-    FieldMappingConfig, IdempotencyReservation, IssuedApiKey, MqttConfigRecord, PrintJobRecord,
-    PrinterEndpointRecord, PrinterPoolRecord, PrinterRfidCalibration, PrinterVoidLogEntry,
-    ReservePrintJobInput, TemplateCommitRecord, TemplateRecord, UpdateWatchedFolderRuleInput,
-    UpsertMqttConfigInput, WatchedFileFormat, WatchedFolderRuleRecord, is_zero_u32,
+    FieldMappingConfig, FragmentRecord, IdempotencyReservation, IssuedApiKey, MqttConfigRecord,
+    PrintJobRecord, PrinterEndpointRecord, PrinterPoolRecord, PrinterRfidCalibration,
+    PrinterVoidLogEntry, ReservePrintJobInput, SerialLeaseRecord, TemplateCommitRecord,
+    TemplateRecord, UpdateWatchedFolderRuleInput, UpsertMqttConfigInput, WatchedFileFormat,
+    WatchedFolderRuleRecord, is_zero_u32,
 };
 use crate::mqtt::{MqttBridgeConfig, MqttBridgeHandle};
 use crate::pairing::{
     DEFAULT_PAIRING_KEY_TTL_MS, IssuedPairingKey, PairExchangeResponse, decode_pairing_key,
+};
+use crate::ports::{
+    LeadershipGate, LeadershipState, StandaloneLeadershipGate, SyncedFragmentInstall,
+    SyncedRangeLeaseInstall, SyncedTemplateInstall,
 };
 use crate::render_pipeline::{
     PreviewResponse, TemplateSchemaResponse, compile_label_stream, decode_label_document,
@@ -154,6 +159,8 @@ pub struct EdgeServerConfig {
     pub rfid_lock_secret: Option<RfidLockSecret>,
     /// License policy deciding which capabilities this edge serves.
     pub entitlement: Arc<dyn EntitlementProvider>,
+    /// Neutral leadership gate rejecting mutating requests on passive followers.
+    pub leadership_gate: Arc<dyn LeadershipGate>,
     /// Local address shadow sinks listen on; all IPv4 interfaces by default.
     pub shadow_sink_bind_ip: IpAddr,
     /// Delay between the closing of a shadow campaign and the purge of its raw streams.
@@ -190,6 +197,7 @@ impl Default for EdgeServerConfig {
             cloud_tunnel: None,
             rfid_lock_secret: None,
             entitlement: Arc::new(CommunityEntitlementProvider),
+            leadership_gate: Arc::new(StandaloneLeadershipGate),
             shadow_sink_bind_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             shadow_purge_delay: DEFAULT_SHADOW_PURGE_DELAY,
             shadow_maintenance_interval: DEFAULT_SHADOW_MAINTENANCE_INTERVAL,
@@ -735,6 +743,10 @@ impl EdgeServer {
             .fallback(serve_spa_fallback)
             .layer(middleware::from_fn_with_state(
                 self.clone(),
+                leadership_write_gate_middleware,
+            ))
+            .layer(middleware::from_fn_with_state(
+                self.clone(),
                 cors_pna_middleware,
             ))
             .with_state(self.clone())
@@ -1026,6 +1038,54 @@ impl EdgeServer {
         self.collect_pool_states().await
     }
 
+    /// Returns the node's current cluster leadership state.
+    #[must_use]
+    pub fn leadership_state(&self) -> LeadershipState {
+        self.inner.config.leadership_gate.state()
+    }
+
+    /// Installs a Hub-synced template and commit after verifying leadership.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::ServiceUnavailable`] if not leader, [`EdgeError::BadRequest`]
+    /// on hash mismatch, or [`EdgeError::Storage`] on persistence failure.
+    pub fn install_synced_template(
+        &self,
+        install: SyncedTemplateInstall,
+    ) -> Result<TemplateRecord, EdgeError> {
+        self.inner.config.leadership_gate.require_leader()?;
+        self.inner.store.install_synced_template(install)
+    }
+
+    /// Installs a Hub-synced fragment and commit after verifying leadership.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::ServiceUnavailable`] if not leader, [`EdgeError::BadRequest`]
+    /// on hash mismatch, or [`EdgeError::Storage`] on persistence failure.
+    pub fn install_synced_fragment(
+        &self,
+        install: SyncedFragmentInstall,
+    ) -> Result<FragmentRecord, EdgeError> {
+        self.inner.config.leadership_gate.require_leader()?;
+        self.inner.store.install_synced_fragment(install)
+    }
+
+    /// Installs a Hub-allocated Range Lease after verifying leadership.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::ServiceUnavailable`] if not leader, [`EdgeError::BadRequest`]
+    /// on invalid bounds, [`EdgeError::Conflict`] on overlap, or [`EdgeError::Storage`] on failure.
+    pub fn install_synced_range_lease(
+        &self,
+        install: SyncedRangeLeaseInstall,
+    ) -> Result<SerialLeaseRecord, EdgeError> {
+        self.inner.config.leadership_gate.require_leader()?;
+        self.inner.store.install_synced_range_lease(install)
+    }
+
     /// Dispatches one deduplicated print request through the edge pipeline.
     ///
     /// Used by REST, MQTT UNS, and watched-folder ingestion channels to share
@@ -1034,13 +1094,15 @@ impl EdgeServer {
     ///
     /// # Errors
     ///
-    /// Returns [`EdgeError::BadRequest`] on invalid parameters, [`EdgeError::NotFound`]
-    /// if the pool has no registered printers, [`EdgeError::Conflict`] on idempotency
-    /// payload mismatch, or [`EdgeError::Spool`] / [`EdgeError::Storage`] on failure.
+    /// Returns [`EdgeError::ServiceUnavailable`] if not leader, [`EdgeError::BadRequest`] on
+    /// invalid parameters, [`EdgeError::NotFound`] if the pool has no registered printers,
+    /// [`EdgeError::Conflict`] on idempotency payload mismatch, or [`EdgeError::Spool`] /
+    /// [`EdgeError::Storage`] on failure.
     pub async fn dispatch_print(
         &self,
         request: EdgePrintRequest,
     ) -> Result<PrintJobResponse, EdgeError> {
+        self.inner.config.leadership_gate.require_leader()?;
         if request.quantity == 0 {
             return Err(EdgeError::BadRequest(
                 "quantity must be at least 1".to_owned(),
@@ -1705,6 +1767,21 @@ struct PairExchangeRequest {
 
 const HEADER_ALLOW_PRIVATE_NETWORK: HeaderName =
     HeaderName::from_static("access-control-allow-private-network");
+
+async fn leadership_write_gate_middleware(
+    State(server): State<EdgeServer>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let is_mutating = matches!(
+        *request.method(),
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    );
+    if is_mutating && let Err(err) = server.inner.config.leadership_gate.require_leader() {
+        return ApiError(err).into_response();
+    }
+    next.run(request).await
+}
 
 async fn cors_pna_middleware(
     State(server): State<EdgeServer>,

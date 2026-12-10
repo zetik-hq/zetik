@@ -19,15 +19,20 @@ use crate::ledger::{LedgerEventInput, LedgerHeadState, append_entry_in_tx};
 use crate::models::{
     AdminSessionRecord, AdminUserRecord, ApiKeyRecord, CreatePrinterEndpointInput,
     CreatePrinterPoolInput, CreateTemplateCommitInput, CreateTemplateInput,
-    CreateWatchedFolderRuleInput, FieldMappingConfig, IdempotencyReservation, IssuedAdminSession,
-    IssuedApiKey, MqttConfigRecord, PrintJobRecord, PrinterEndpointRecord, PrinterPoolRecord,
-    PrinterRfidCalibration, PrinterVoidLogEntry, ReservePrintJobInput, TemplateCommitRecord,
-    TemplateRecord, UpdateWatchedFolderRuleInput, UpsertMqttConfigInput, WatchedFileFormat,
+    CreateWatchedFolderRuleInput, FieldMappingConfig, FragmentRecord, IdempotencyReservation,
+    IssuedAdminSession, IssuedApiKey, LifecycleState, MqttConfigRecord, PrintJobRecord,
+    PrinterEndpointRecord, PrinterPoolRecord, PrinterRfidCalibration, PrinterVoidLogEntry,
+    ReservePrintJobInput, SerialLeaseRecord, TemplateCommitRecord, TemplateRecord,
+    UpdateWatchedFolderRuleInput, UpsertMqttConfigInput, WatchedFileFormat,
     WatchedFolderRuleRecord,
 };
 use crate::pairing::{
     IssuedPairingKey, MAX_PAIRING_KEY_TTL_MS, PairExchangeResponse, PairingPayload,
     WEBHOOK_SECRET_PREFIX, encode_pairing_key, hash_pairing_token,
+};
+use crate::ports::{
+    DomainMutation, SerialPoolMode, SyncInstallPort, SyncedFragmentInstall,
+    SyncedRangeLeaseInstall, SyncedTemplateInstall,
 };
 use crate::sscc::{
     DEFAULT_SSCC_COMPANY_PREFIX, DEFAULT_SSCC_LEASE_BLOCK_SIZE, DEFAULT_SSCC_POOL_ID,
@@ -751,6 +756,7 @@ impl EdgeStore {
             )));
         }
 
+        let hook = self.mutation_hook();
         self.run_write(move |conn, _, now_ms, _, _, _| {
             let id = match input.id {
                 Some(explicit) if !explicit.trim().is_empty() => explicit,
@@ -776,8 +782,14 @@ impl EdgeStore {
                 ],
             )
             .map_err(|err| map_sqlite_err("failed to insert printer pool", &err))?;
+            let mutation = DomainMutation::ConfigUpdated {
+                resource_kind: "printer_pool".to_owned(),
+                resource_id: id.clone(),
+            };
+            hook.before_mutation(&mutation)?;
             tx.commit()
                 .map_err(|err| map_sqlite_err("failed to commit printer pool", &err))?;
+            hook.after_mutation(&mutation);
 
             Ok(PrinterPoolRecord {
                 id,
@@ -879,6 +891,7 @@ impl EdgeStore {
             ));
         }
 
+        let hook = self.mutation_hook();
         self.run_write(move |conn, _, now_ms, _, _, _| {
             let id = match input.id {
                 Some(explicit) if !explicit.trim().is_empty() => explicit,
@@ -913,8 +926,14 @@ impl EdgeStore {
                 ],
             )
             .map_err(|err| map_sqlite_err("failed to insert printer endpoint", &err))?;
+            let mutation = DomainMutation::ConfigUpdated {
+                resource_kind: "printer_endpoint".to_owned(),
+                resource_id: id.clone(),
+            };
+            hook.before_mutation(&mutation)?;
             tx.commit()
                 .map_err(|err| map_sqlite_err("failed to commit printer endpoint", &err))?;
+            hook.after_mutation(&mutation);
 
             Ok(PrinterEndpointRecord {
                 id,
@@ -1201,6 +1220,7 @@ impl EdgeStore {
                 "template slug and name must not be empty".to_owned(),
             ));
         }
+        let hook = self.mutation_hook();
         self.run_write(move |conn, _, now_ms, _, _, _| {
             let id = match input.id {
                 Some(explicit) if !explicit.trim().is_empty() => explicit,
@@ -1211,7 +1231,7 @@ impl EdgeStore {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|err| map_sqlite_err("failed to begin create_template tx", &err))?;
             tx.execute(
-                "INSERT INTO templates (id, tenant_id, slug, name, description, active_commit_id, status, created_at, updated_at)
+                "INSERT INTO templates (id, tenant_id, slug, name, description, active_commit_id, lifecycle_state, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'DRAFT', ?6, ?7)",
                 params![
                     id,
@@ -1224,8 +1244,15 @@ impl EdgeStore {
                 ],
             )
             .map_err(|err| map_sqlite_err("failed to insert template", &err))?;
+            let mutation = DomainMutation::TemplateSynced {
+                template_id: id.clone(),
+                commit_id: None,
+                lifecycle_state: LifecycleState::Draft,
+            };
+            hook.before_mutation(&mutation)?;
             tx.commit()
                 .map_err(|err| map_sqlite_err("failed to commit template", &err))?;
+            hook.after_mutation(&mutation);
 
             Ok(TemplateRecord {
                 id,
@@ -1234,7 +1261,7 @@ impl EdgeStore {
                 name: input.name,
                 description: input.description,
                 active_commit_id: None,
-                status: "DRAFT".to_owned(),
+                lifecycle_state: LifecycleState::Draft,
                 created_at: now_str.clone(),
                 updated_at: now_str,
             })
@@ -1250,31 +1277,50 @@ impl EdgeStore {
         self.run_read(|conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, tenant_id, slug, name, description, active_commit_id, status, created_at, updated_at
+                    "SELECT id, tenant_id, slug, name, description, active_commit_id, lifecycle_state, created_at, updated_at
                      FROM templates ORDER BY created_at ASC, id ASC",
                 )
                 .map_err(|err| map_sqlite_err("failed to prepare list_templates", &err))?;
             let rows = stmt
                 .query_map([], |r| {
-                    Ok(TemplateRecord {
-                        id: r.get(0)?,
-                        tenant_id: r.get(1)?,
-                        slug: r.get(2)?,
-                        name: r.get(3)?,
-                        description: r.get(4)?,
-                        active_commit_id: r.get(5)?,
-                        status: r.get(6)?,
-                        created_at: r.get(7)?,
-                        updated_at: r.get(8)?,
-                    })
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, String>(8)?,
+                    ))
                 })
                 .map_err(|err| map_sqlite_err("failed to query templates", &err))?;
             let mut out = Vec::new();
             for row_res in rows {
-                out.push(
-                    row_res
-                        .map_err(|err| map_sqlite_err("failed to decode template row", &err))?,
-                );
+                let (
+                    id,
+                    tenant_id,
+                    slug,
+                    name,
+                    description,
+                    active_commit_id,
+                    state_raw,
+                    created_at,
+                    updated_at,
+                ) = row_res
+                    .map_err(|err| map_sqlite_err("failed to decode template row", &err))?;
+                out.push(TemplateRecord {
+                    id,
+                    tenant_id,
+                    slug,
+                    name,
+                    description,
+                    active_commit_id,
+                    lifecycle_state: LifecycleState::parse_db(&state_raw)?,
+                    created_at,
+                    updated_at,
+                });
             }
             Ok(out)
         })
@@ -1289,14 +1335,13 @@ impl EdgeStore {
         &self,
         input: CreateTemplateCommitInput,
     ) -> Result<TemplateCommitRecord, EdgeError> {
+        let hook = self.mutation_hook();
         self.run_write(move |conn, _, now_ms, _, _, _| {
             let id = match input.id {
                 Some(explicit) if !explicit.trim().is_empty() => explicit,
                 _ => generate_id("cmt")?,
             };
             let full_hash = compute_content_hash(&input.ir_payload);
-            let mut hash32 = [0_u8; 32];
-            hash32.copy_from_slice(&full_hash.as_bytes()[..32]);
             let now_str = format_unix_ms_rfc3339(now_ms);
 
             let tx = conn
@@ -1309,7 +1354,7 @@ impl EdgeStore {
                     id,
                     input.template_id,
                     input.parent_commit_id,
-                    hash32.as_slice(),
+                    full_hash.as_bytes().as_slice(),
                     input.ir_payload,
                     input.author_id,
                     input.commit_message,
@@ -1320,19 +1365,30 @@ impl EdgeStore {
 
             if input.activate {
                 tx.execute(
-                    "UPDATE templates SET active_commit_id = ?1, status = 'ACTIVE', updated_at = ?2 WHERE id = ?3",
+                    "UPDATE templates SET active_commit_id = ?1, lifecycle_state = 'APPROVED_PROD', updated_at = ?2 WHERE id = ?3",
                     params![id, now_str, input.template_id],
                 )
                 .map_err(|err| map_sqlite_err("failed to activate template commit", &err))?;
             }
+            let mutation = DomainMutation::TemplateSynced {
+                template_id: input.template_id.clone(),
+                commit_id: Some(id.clone()),
+                lifecycle_state: if input.activate {
+                    LifecycleState::ApprovedProd
+                } else {
+                    LifecycleState::Draft
+                },
+            };
+            hook.before_mutation(&mutation)?;
             tx.commit()
                 .map_err(|err| map_sqlite_err("failed to commit template_commit", &err))?;
+            hook.after_mutation(&mutation);
 
             Ok(TemplateCommitRecord {
                 id,
                 template_id: input.template_id,
                 parent_commit_id: input.parent_commit_id,
-                content_hash_hex: encode_hex(&hash32),
+                content_hash_hex: encode_hex(full_hash.as_bytes()),
                 author_id: input.author_id,
                 commit_message: input.commit_message,
                 created_at: now_str,
@@ -1355,6 +1411,7 @@ impl EdgeStore {
             ));
         }
 
+        let hook = self.mutation_hook();
         self.run_write(move |conn, _, now_ms, _, _, _| {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1413,8 +1470,16 @@ impl EdgeStore {
                 ],
             )
             .map_err(|err| map_sqlite_err("failed to insert print_job", &err))?;
+            let mutation = DomainMutation::PrintJobTransition {
+                job_id: job_id.clone(),
+                pool_id: input.pool_id.clone(),
+                status: "DISPATCHING".to_owned(),
+                printed_count: 0,
+            };
+            hook.before_mutation(&mutation)?;
             tx.commit()
                 .map_err(|err| map_sqlite_err("failed to commit print_job reservation", &err))?;
+            hook.after_mutation(&mutation);
 
             Ok(IdempotencyReservation::Created(PrintJobRecord {
                 id: job_id,
@@ -1448,11 +1513,21 @@ impl EdgeStore {
     ) -> Result<(), EdgeError> {
         let jid = job_id.to_owned();
         let pid = printer_endpoint_id.map(ToOwned::to_owned);
+        let hook = self.mutation_hook();
         self.run_write(move |conn, _, now_ms, _, _, _| {
             let now_str = format_unix_ms_rfc3339(now_ms);
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|err| map_sqlite_err("failed to begin complete_print_job tx", &err))?;
+            let pool_id: String = tx
+                .query_row(
+                    "SELECT pool_id FROM print_jobs WHERE id = ?1",
+                    params![jid],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|err| map_sqlite_err("failed to look up print_job pool", &err))?
+                .unwrap_or_default();
             tx.execute(
                 "UPDATE print_jobs
                  SET status = 'COMPLETED', printed_count = ?1, printer_endpoint_id = ?2, updated_at = ?3
@@ -1460,8 +1535,16 @@ impl EdgeStore {
                 params![i64::from(printed_count), pid, now_str, jid],
             )
             .map_err(|err| map_sqlite_err("failed to complete print_job", &err))?;
+            let mutation = DomainMutation::PrintJobTransition {
+                job_id: jid,
+                pool_id,
+                status: "COMPLETED".to_owned(),
+                printed_count,
+            };
+            hook.before_mutation(&mutation)?;
             tx.commit()
                 .map_err(|err| map_sqlite_err("failed to commit complete_print_job", &err))?;
+            hook.after_mutation(&mutation);
             Ok(())
         })
     }
@@ -1474,11 +1557,21 @@ impl EdgeStore {
     pub fn fail_print_job(&self, job_id: &str, error_message: &str) -> Result<(), EdgeError> {
         let jid = job_id.to_owned();
         let msg = error_message.to_owned();
+        let hook = self.mutation_hook();
         self.run_write(move |conn, _, now_ms, _, _, _| {
             let now_str = format_unix_ms_rfc3339(now_ms);
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|err| map_sqlite_err("failed to begin fail_print_job tx", &err))?;
+            let pool_id: String = tx
+                .query_row(
+                    "SELECT pool_id FROM print_jobs WHERE id = ?1",
+                    params![jid],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|err| map_sqlite_err("failed to look up print_job pool", &err))?
+                .unwrap_or_default();
             tx.execute(
                 "UPDATE print_jobs
                  SET status = 'FAILED', error_message = ?1, updated_at = ?2
@@ -1486,8 +1579,16 @@ impl EdgeStore {
                 params![msg, now_str, jid],
             )
             .map_err(|err| map_sqlite_err("failed to mark print_job failed", &err))?;
+            let mutation = DomainMutation::PrintJobTransition {
+                job_id: jid,
+                pool_id,
+                status: "FAILED".to_owned(),
+                printed_count: 0,
+            };
+            hook.before_mutation(&mutation)?;
             tx.commit()
                 .map_err(|err| map_sqlite_err("failed to commit fail_print_job", &err))?;
+            hook.after_mutation(&mutation);
             Ok(())
         })
     }
@@ -1507,11 +1608,21 @@ impl EdgeStore {
     ) -> Result<(), EdgeError> {
         let jid = job_id.to_owned();
         let msg = reason.to_owned();
+        let hook = self.mutation_hook();
         self.run_write(move |conn, _, now_ms, _, _, _| {
             let now_str = format_unix_ms_rfc3339(now_ms);
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|err| map_sqlite_err("failed to begin pause_print_job tx", &err))?;
+            let pool_id: String = tx
+                .query_row(
+                    "SELECT pool_id FROM print_jobs WHERE id = ?1",
+                    params![jid],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|err| map_sqlite_err("failed to look up print_job pool", &err))?
+                .unwrap_or_default();
             tx.execute(
                 "UPDATE print_jobs
                  SET status = 'PAUSED', error_message = ?1, printed_count = ?2, updated_at = ?3
@@ -1519,8 +1630,16 @@ impl EdgeStore {
                 params![msg, i64::from(printed_count), now_str, jid],
             )
             .map_err(|err| map_sqlite_err("failed to mark print_job paused", &err))?;
+            let mutation = DomainMutation::PrintJobTransition {
+                job_id: jid,
+                pool_id,
+                status: "PAUSED".to_owned(),
+                printed_count,
+            };
+            hook.before_mutation(&mutation)?;
             tx.commit()
                 .map_err(|err| map_sqlite_err("failed to commit pause_print_job", &err))?;
+            hook.after_mutation(&mutation);
             Ok(())
         })
     }
@@ -1991,26 +2110,53 @@ impl EdgeStore {
     pub fn get_template(&self, template_id: &str) -> Result<Option<TemplateRecord>, EdgeError> {
         let tid = template_id.to_owned();
         self.run_read(move |conn| {
-            conn.query_row(
-                "SELECT id, tenant_id, slug, name, description, active_commit_id, status, created_at, updated_at
-                 FROM templates WHERE id = ?1",
-                params![tid],
-                |r| {
+            let row = conn
+                .query_row(
+                    "SELECT id, tenant_id, slug, name, description, active_commit_id, lifecycle_state, created_at, updated_at
+                     FROM templates WHERE id = ?1",
+                    params![tid],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, Option<String>>(5)?,
+                            r.get::<_, String>(6)?,
+                            r.get::<_, String>(7)?,
+                            r.get::<_, String>(8)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|err| map_sqlite_err("failed to load template", &err))?;
+            row.map(
+                |(
+                    id,
+                    tenant_id,
+                    slug,
+                    name,
+                    description,
+                    active_commit_id,
+                    state_raw,
+                    created_at,
+                    updated_at,
+                )| {
                     Ok(TemplateRecord {
-                        id: r.get(0)?,
-                        tenant_id: r.get(1)?,
-                        slug: r.get(2)?,
-                        name: r.get(3)?,
-                        description: r.get(4)?,
-                        active_commit_id: r.get(5)?,
-                        status: r.get(6)?,
-                        created_at: r.get(7)?,
-                        updated_at: r.get(8)?,
+                        id,
+                        tenant_id,
+                        slug,
+                        name,
+                        description,
+                        active_commit_id,
+                        lifecycle_state: LifecycleState::parse_db(&state_raw)?,
+                        created_at,
+                        updated_at,
                     })
                 },
             )
-            .optional()
-            .map_err(|err| map_sqlite_err("failed to load template", &err))
+            .transpose()
         })
     }
 
@@ -2323,6 +2469,9 @@ impl EdgeStore {
             let _ = validate_company_prefix_and_max_serial(prefix)?;
         }
         let edge_node_id = edge_node_id.to_owned();
+        let hook = self.mutation_hook();
+        let policy_hub_managed =
+            self.serial_pool_policy().mode_for_pool(&pool_id) == SerialPoolMode::HubManaged;
 
         self.run_write(move |conn, _head, now_ms, _, _, _signing_key| {
             let tx = conn
@@ -2333,18 +2482,25 @@ impl EdgeStore {
             // Lease validity window: 30 days in milliseconds for local offline autonomy.
             let lease_expires_str = format_unix_ms_rfc3339(now_ms + 30 * 24 * 60 * 60 * 1_000);
 
-            let (company_prefix, mut pool_next, max_value) =
-                ensure_sscc_pool_in_tx(&tx, &pool_id, requested_prefix.as_deref(), &now_str)?;
-            let (lease_id, start_serial) = reserve_sscc_range_in_tx(
+            let (company_prefix, mut pool_next, max_value, hub_managed) = ensure_sscc_pool_in_tx(
                 &tx,
                 &pool_id,
-                &edge_node_id,
-                &mut pool_next,
-                max_value,
-                qty_i64,
+                requested_prefix.as_deref(),
+                policy_hub_managed,
                 &now_str,
-                &lease_expires_str,
             )?;
+            let (lease_id, start_serial, new_cursor, remaining_in_lease) =
+                reserve_sscc_range_in_tx(
+                    &tx,
+                    &pool_id,
+                    &edge_node_id,
+                    &mut pool_next,
+                    max_value,
+                    qty_i64,
+                    hub_managed,
+                    &now_str,
+                    &lease_expires_str,
+                )?;
 
             let mut ssccs = Vec::with_capacity(usize::try_from(quantity).unwrap_or(1));
             let mut primary_serial_ref = String::new();
@@ -2361,8 +2517,19 @@ impl EdgeStore {
                 ssccs.push(sscc);
             }
 
+            let mutation = DomainMutation::SerialLeaseConsumed {
+                pool_id: pool_id.clone(),
+                lease_id: lease_id.clone(),
+                start_serial,
+                quantity,
+                new_cursor,
+                remaining_in_lease,
+            };
+            hook.before_mutation(&mutation)?;
+
             tx.commit()
                 .map_err(|err| map_sqlite_err("failed to commit allocate_sscc", &err))?;
+            hook.after_mutation(&mutation);
 
             let primary_sscc = ssccs.first().cloned().unwrap_or_default();
             Ok(SsccAllocateResponse {
@@ -2406,15 +2573,452 @@ impl EdgeStore {
             return Ok(false);
         }
         let lease_id = lease_id.to_owned();
+        let hook = self.mutation_hook();
         self.run_write(move |conn, _head, _now_ms, _, _, _signing_key| {
-            let released = conn
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err("failed to begin release_sscc_tail tx", &err))?;
+            let released = tx
                 .execute(
                     "UPDATE serial_leases SET cursor = ?1, status = 'ACTIVE'
                      WHERE id = ?2 AND cursor = ?3 AND range_start <= ?1",
                     params![first_unused, lease_id, reserved_end],
                 )
                 .map_err(|err| map_sqlite_err("failed to release SSCC tail", &err))?;
-            Ok(released == 1)
+            if released == 1 {
+                let mutation = DomainMutation::SerialLeaseTailReleased {
+                    lease_id,
+                    restored_cursor: first_unused,
+                };
+                hook.before_mutation(&mutation)?;
+                tx.commit()
+                    .map_err(|err| map_sqlite_err("failed to commit release_sscc_tail", &err))?;
+                hook.after_mutation(&mutation);
+                Ok(true)
+            } else {
+                tx.commit()
+                    .map_err(|err| map_sqlite_err("failed to commit release_sscc_tail", &err))?;
+                Ok(false)
+            }
+        })
+    }
+
+    /// Marks an existing serial pool as Hub-managed or locally autonomous.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::NotFound`] if `pool_id` does not exist, or [`EdgeError::Storage`]
+    /// on SQLite failures.
+    pub fn set_serial_pool_hub_managed(
+        &self,
+        pool_id: &str,
+        hub_managed: bool,
+    ) -> Result<(), EdgeError> {
+        let pool_id = pool_id.to_owned();
+        let hook = self.mutation_hook();
+        self.run_write(move |conn, _head, now_ms, _, _, _signing_key| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| {
+                    map_sqlite_err("failed to begin set_serial_pool_hub_managed tx", &err)
+                })?;
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let flag = i64::from(hub_managed);
+            let updated = tx
+                .execute(
+                    "UPDATE serial_pools SET hub_managed = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![flag, now_str, pool_id],
+                )
+                .map_err(|err| map_sqlite_err("failed to update serial_pools.hub_managed", &err))?;
+            if updated == 0 {
+                return Err(EdgeError::NotFound(format!(
+                    "serial pool `{pool_id}` not found"
+                )));
+            }
+            let mutation = DomainMutation::ConfigUpdated {
+                resource_kind: "serial_pool".to_owned(),
+                resource_id: pool_id,
+            };
+            hook.before_mutation(&mutation)?;
+            tx.commit().map_err(|err| {
+                map_sqlite_err("failed to commit set_serial_pool_hub_managed", &err)
+            })?;
+            hook.after_mutation(&mutation);
+            Ok(())
+        })
+    }
+
+    /// Lists persisted serial leases for `pool_id` ordered by `range_start`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn list_serial_leases(&self, pool_id: &str) -> Result<Vec<SerialLeaseRecord>, EdgeError> {
+        let pool_id = pool_id.to_owned();
+        self.run_read(move |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, pool_id, edge_node_id, range_start, range_end, cursor, leased_at, expires_at, status
+                     FROM serial_leases WHERE pool_id = ?1 ORDER BY range_start ASC",
+                )
+                .map_err(|err| map_sqlite_err("failed to prepare list_serial_leases", &err))?;
+            let rows = stmt
+                .query_map(params![pool_id], |r| {
+                    Ok(SerialLeaseRecord {
+                        id: r.get(0)?,
+                        pool_id: r.get(1)?,
+                        edge_node_id: r.get(2)?,
+                        range_start: r.get(3)?,
+                        range_end: r.get(4)?,
+                        cursor: r.get(5)?,
+                        leased_at: r.get(6)?,
+                        expires_at: r.get(7)?,
+                        status: r.get(8)?,
+                    })
+                })
+                .map_err(|err| map_sqlite_err("failed to query serial_leases", &err))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(
+                    row.map_err(|err| map_sqlite_err("failed to decode serial_lease row", &err))?,
+                );
+            }
+            Ok(out)
+        })
+    }
+
+    /// Loads one reusable fragment by identifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn get_fragment(&self, fragment_id: &str) -> Result<Option<FragmentRecord>, EdgeError> {
+        let fid = fragment_id.to_owned();
+        self.run_read(move |conn| {
+            let row = conn
+                .query_row(
+                    "SELECT id, tenant_id, slug, name, active_commit_id, lifecycle_state, created_at, updated_at
+                     FROM fragments WHERE id = ?1",
+                    params![fid],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, Option<String>>(4)?,
+                            r.get::<_, String>(5)?,
+                            r.get::<_, String>(6)?,
+                            r.get::<_, String>(7)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|err| map_sqlite_err("failed to load fragment", &err))?;
+            row.map(
+                |(id, tenant_id, slug, name, active_commit_id, state_raw, created_at, updated_at)| {
+                    Ok(FragmentRecord {
+                        id,
+                        tenant_id,
+                        slug,
+                        name,
+                        active_commit_id,
+                        lifecycle_state: LifecycleState::parse_db(&state_raw)?,
+                        created_at,
+                        updated_at,
+                    })
+                },
+            )
+            .transpose()
+        })
+    }
+
+    /// Lists all reusable fragments ordered by creation time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn list_fragments(&self) -> Result<Vec<FragmentRecord>, EdgeError> {
+        self.run_read(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, tenant_id, slug, name, active_commit_id, lifecycle_state, created_at, updated_at
+                     FROM fragments ORDER BY created_at ASC, id ASC",
+                )
+                .map_err(|err| map_sqlite_err("failed to prepare list_fragments", &err))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                    ))
+                })
+                .map_err(|err| map_sqlite_err("failed to query fragments", &err))?;
+            let mut out = Vec::new();
+            for row_res in rows {
+                let (
+                    id,
+                    tenant_id,
+                    slug,
+                    name,
+                    active_commit_id,
+                    state_raw,
+                    created_at,
+                    updated_at,
+                ) = row_res
+                    .map_err(|err| map_sqlite_err("failed to decode fragment row", &err))?;
+                out.push(FragmentRecord {
+                    id,
+                    tenant_id,
+                    slug,
+                    name,
+                    active_commit_id,
+                    lifecycle_state: LifecycleState::parse_db(&state_raw)?,
+                    created_at,
+                    updated_at,
+                });
+            }
+            Ok(out)
+        })
+    }
+
+    /// Loads the raw stored IR payload bytes for a fragment commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn get_fragment_commit_ir(&self, commit_id: &str) -> Result<Option<Vec<u8>>, EdgeError> {
+        let cid = commit_id.to_owned();
+        self.run_read(move |conn| {
+            conn.query_row(
+                "SELECT ir_payload FROM fragment_commits WHERE id = ?1",
+                params![cid],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|err| map_sqlite_err("failed to load fragment commit IR", &err))
+        })
+    }
+
+    /// Installs or updates a Hub-synced template and its verified 64-byte `SHA-512` commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] on empty identifiers or `content_hash` mismatch,
+    /// or [`EdgeError::Storage`] on SQLite failures.
+    pub fn install_synced_template(
+        &self,
+        install: SyncedTemplateInstall,
+    ) -> Result<TemplateRecord, EdgeError> {
+        if install.template_id.trim().is_empty()
+            || install.commit_id.trim().is_empty()
+            || install.slug.trim().is_empty()
+            || install.name.trim().is_empty()
+        {
+            return Err(EdgeError::BadRequest(
+                "synced template id, commit_id, slug, and name must not be empty".to_owned(),
+            ));
+        }
+        let computed = compute_content_hash(&install.ir_payload);
+        if install.content_hash.as_slice() != computed.as_bytes() {
+            return Err(EdgeError::BadRequest(
+                "synced template content_hash does not match SHA-512 digest of ir_payload"
+                    .to_owned(),
+            ));
+        }
+        let hook = self.mutation_hook();
+        self.run_write(move |conn, _head, now_ms, _, _, _signing_key| {
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| {
+                    map_sqlite_err("failed to begin install_synced_template tx", &err)
+                })?;
+
+            let (created_at, next_active_commit) =
+                upsert_synced_template_in_tx(&tx, &install, computed.as_bytes(), &now_str)?;
+
+            let mutation = DomainMutation::TemplateSynced {
+                template_id: install.template_id.clone(),
+                commit_id: Some(install.commit_id),
+                lifecycle_state: install.lifecycle_state,
+            };
+            hook.before_mutation(&mutation)?;
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit install_synced_template", &err))?;
+            hook.after_mutation(&mutation);
+
+            Ok(TemplateRecord {
+                id: install.template_id,
+                tenant_id: install.tenant_id,
+                slug: install.slug,
+                name: install.name,
+                description: install.description,
+                active_commit_id: next_active_commit,
+                lifecycle_state: install.lifecycle_state,
+                created_at,
+                updated_at: now_str,
+            })
+        })
+    }
+
+    /// Installs or updates a Hub-synced fragment and its verified 64-byte `SHA-512` commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] on empty identifiers or `content_hash` mismatch,
+    /// or [`EdgeError::Storage`] on SQLite failures.
+    pub fn install_synced_fragment(
+        &self,
+        install: SyncedFragmentInstall,
+    ) -> Result<FragmentRecord, EdgeError> {
+        if install.fragment_id.trim().is_empty()
+            || install.commit_id.trim().is_empty()
+            || install.slug.trim().is_empty()
+            || install.name.trim().is_empty()
+        {
+            return Err(EdgeError::BadRequest(
+                "synced fragment id, commit_id, slug, and name must not be empty".to_owned(),
+            ));
+        }
+        let computed = compute_content_hash(&install.ir_payload);
+        if install.content_hash.as_slice() != computed.as_bytes() {
+            return Err(EdgeError::BadRequest(
+                "synced fragment content_hash does not match SHA-512 digest of ir_payload"
+                    .to_owned(),
+            ));
+        }
+        let hook = self.mutation_hook();
+        self.run_write(move |conn, _head, now_ms, _, _, _signing_key| {
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| {
+                    map_sqlite_err("failed to begin install_synced_fragment tx", &err)
+                })?;
+
+            let (created_at, next_active_commit) =
+                upsert_synced_fragment_in_tx(&tx, &install, computed.as_bytes(), &now_str)?;
+
+            let mutation = DomainMutation::FragmentSynced {
+                fragment_id: install.fragment_id.clone(),
+                commit_id: Some(install.commit_id),
+                lifecycle_state: install.lifecycle_state,
+            };
+            hook.before_mutation(&mutation)?;
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit install_synced_fragment", &err))?;
+            hook.after_mutation(&mutation);
+
+            Ok(FragmentRecord {
+                id: install.fragment_id,
+                tenant_id: install.tenant_id,
+                slug: install.slug,
+                name: install.name,
+                active_commit_id: next_active_commit,
+                lifecycle_state: install.lifecycle_state,
+                created_at,
+                updated_at: now_str,
+            })
+        })
+    }
+
+    /// Installs an exclusive Hub-allocated Range Lease and marks its pool Hub-managed.
+    ///
+    /// Replaying the same `lease_id` is idempotent and preserves its existing cursor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::BadRequest`] on invalid bounds, [`EdgeError::Conflict`] on
+    /// overlapping serial ranges, or [`EdgeError::Storage`] on SQLite failures.
+    pub fn install_synced_range_lease(
+        &self,
+        install: SyncedRangeLeaseInstall,
+    ) -> Result<SerialLeaseRecord, EdgeError> {
+        if install.lease_id.trim().is_empty()
+            || install.pool_id.trim().is_empty()
+            || install.edge_node_id.trim().is_empty()
+        {
+            return Err(EdgeError::BadRequest(
+                "lease_id, pool_id, and edge_node_id must not be empty".to_owned(),
+            ));
+        }
+        if install.range_start < 0
+            || install.range_end < install.range_start
+            || install.range_end > install.max_value
+        {
+            return Err(EdgeError::BadRequest(format!(
+                "invalid serial range [{}..={}] for max_value {}",
+                install.range_start, install.range_end, install.max_value
+            )));
+        }
+
+        let hook = self.mutation_hook();
+        self.run_write(move |conn, _head, now_ms, _, _, _signing_key| {
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| {
+                    map_sqlite_err("failed to begin install_synced_range_lease tx", &err)
+                })?;
+
+            upsert_hub_serial_pool_in_tx(&tx, &install, &now_str)?;
+
+            if let Some(existing) = load_serial_lease_by_id(&tx, &install.lease_id)? {
+                tx.commit().map_err(|err| {
+                    map_sqlite_err("failed to commit idempotent range lease", &err)
+                })?;
+                return Ok(existing);
+            }
+
+            ensure_no_serial_lease_overlap(&tx, &install)?;
+
+            tx.execute(
+                "INSERT INTO serial_leases (
+                    id, pool_id, edge_node_id, range_start, range_end, cursor, leased_at, expires_at, status
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'ACTIVE')",
+                params![
+                    install.lease_id,
+                    install.pool_id,
+                    install.edge_node_id,
+                    install.range_start,
+                    install.range_end,
+                    install.range_start,
+                    now_str,
+                    install.expires_at,
+                ],
+            )
+            .map_err(|err| map_sqlite_err("failed to insert synced serial_lease", &err))?;
+
+            let mutation = DomainMutation::SerialLeaseInstalled {
+                pool_id: install.pool_id.clone(),
+                lease_id: install.lease_id.clone(),
+                range_start: install.range_start,
+                range_end: install.range_end,
+            };
+            hook.before_mutation(&mutation)?;
+            tx.commit().map_err(|err| {
+                map_sqlite_err("failed to commit install_synced_range_lease", &err)
+            })?;
+            hook.after_mutation(&mutation);
+
+            Ok(SerialLeaseRecord {
+                id: install.lease_id,
+                pool_id: install.pool_id,
+                edge_node_id: install.edge_node_id,
+                range_start: install.range_start,
+                range_end: install.range_end,
+                cursor: install.range_start,
+                leased_at: now_str,
+                expires_at: install.expires_at,
+                status: "ACTIVE".to_owned(),
+            })
         })
     }
 
@@ -2624,22 +3228,321 @@ impl EdgeStore {
     }
 }
 
+impl SyncInstallPort for EdgeStore {
+    fn install_synced_template(
+        &self,
+        install: SyncedTemplateInstall,
+    ) -> Result<TemplateRecord, EdgeError> {
+        Self::install_synced_template(self, install)
+    }
+
+    fn install_synced_fragment(
+        &self,
+        install: SyncedFragmentInstall,
+    ) -> Result<FragmentRecord, EdgeError> {
+        Self::install_synced_fragment(self, install)
+    }
+
+    fn install_synced_range_lease(
+        &self,
+        install: SyncedRangeLeaseInstall,
+    ) -> Result<SerialLeaseRecord, EdgeError> {
+        Self::install_synced_range_lease(self, install)
+    }
+}
+
+fn upsert_synced_template_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    install: &SyncedTemplateInstall,
+    digest: &[u8; 64],
+    now_str: &str,
+) -> Result<(String, Option<String>), EdgeError> {
+    let state_str = install.lifecycle_state.as_str();
+    let existing: Option<(String, Option<String>)> = tx
+        .query_row(
+            "SELECT created_at, active_commit_id FROM templates WHERE id = ?1",
+            params![install.template_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|err| map_sqlite_err("failed to query existing template", &err))?;
+
+    let (created_at, next_active_commit) = if let Some((created, prev_active)) = existing {
+        let active = if install.activate {
+            Some(install.commit_id.clone())
+        } else {
+            prev_active
+        };
+        tx.execute(
+            "UPDATE templates
+             SET tenant_id = ?1, slug = ?2, name = ?3, description = ?4,
+                 active_commit_id = ?5, lifecycle_state = ?6, updated_at = ?7
+             WHERE id = ?8",
+            params![
+                install.tenant_id,
+                install.slug,
+                install.name,
+                install.description,
+                active,
+                state_str,
+                now_str,
+                install.template_id,
+            ],
+        )
+        .map_err(|err| map_sqlite_err("failed to update synced template", &err))?;
+        (created, active)
+    } else {
+        let active = install.activate.then(|| install.commit_id.clone());
+        tx.execute(
+            "INSERT INTO templates (
+                id, tenant_id, slug, name, description, active_commit_id,
+                lifecycle_state, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+            params![
+                install.template_id,
+                install.tenant_id,
+                install.slug,
+                install.name,
+                install.description,
+                active,
+                state_str,
+                now_str,
+            ],
+        )
+        .map_err(|err| map_sqlite_err("failed to insert synced template", &err))?;
+        (now_str.to_owned(), active)
+    };
+
+    let commit_exists: bool = tx
+        .query_row(
+            "SELECT 1 FROM template_commits WHERE id = ?1",
+            params![install.commit_id],
+            |_| Ok(true),
+        )
+        .optional()
+        .map_err(|err| map_sqlite_err("failed to check template_commit", &err))?
+        .unwrap_or(false);
+    if !commit_exists {
+        tx.execute(
+            "INSERT INTO template_commits (
+                id, template_id, parent_commit_id, content_hash, ir_payload,
+                author_id, commit_message, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                install.commit_id,
+                install.template_id,
+                install.parent_commit_id,
+                digest.as_slice(),
+                install.ir_payload,
+                install.author_id,
+                install.commit_message,
+                now_str,
+            ],
+        )
+        .map_err(|err| map_sqlite_err("failed to insert synced template_commit", &err))?;
+    }
+    Ok((created_at, next_active_commit))
+}
+
+fn upsert_synced_fragment_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    install: &SyncedFragmentInstall,
+    digest: &[u8; 64],
+    now_str: &str,
+) -> Result<(String, Option<String>), EdgeError> {
+    let state_str = install.lifecycle_state.as_str();
+    let existing: Option<(String, Option<String>)> = tx
+        .query_row(
+            "SELECT created_at, active_commit_id FROM fragments WHERE id = ?1",
+            params![install.fragment_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|err| map_sqlite_err("failed to query existing fragment", &err))?;
+
+    let (created_at, next_active_commit) = if let Some((created, prev_active)) = existing {
+        let active = if install.activate {
+            Some(install.commit_id.clone())
+        } else {
+            prev_active
+        };
+        tx.execute(
+            "UPDATE fragments
+             SET tenant_id = ?1, slug = ?2, name = ?3,
+                 active_commit_id = ?4, lifecycle_state = ?5, updated_at = ?6
+             WHERE id = ?7",
+            params![
+                install.tenant_id,
+                install.slug,
+                install.name,
+                active,
+                state_str,
+                now_str,
+                install.fragment_id,
+            ],
+        )
+        .map_err(|err| map_sqlite_err("failed to update synced fragment", &err))?;
+        (created, active)
+    } else {
+        let active = install.activate.then(|| install.commit_id.clone());
+        tx.execute(
+            "INSERT INTO fragments (
+                id, tenant_id, slug, name, active_commit_id,
+                lifecycle_state, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            params![
+                install.fragment_id,
+                install.tenant_id,
+                install.slug,
+                install.name,
+                active,
+                state_str,
+                now_str,
+            ],
+        )
+        .map_err(|err| map_sqlite_err("failed to insert synced fragment", &err))?;
+        (now_str.to_owned(), active)
+    };
+
+    let commit_exists: bool = tx
+        .query_row(
+            "SELECT 1 FROM fragment_commits WHERE id = ?1",
+            params![install.commit_id],
+            |_| Ok(true),
+        )
+        .optional()
+        .map_err(|err| map_sqlite_err("failed to check fragment_commit", &err))?
+        .unwrap_or(false);
+    if !commit_exists {
+        tx.execute(
+            "INSERT INTO fragment_commits (
+                id, fragment_id, parent_commit_id, content_hash, ir_payload,
+                author_id, commit_message, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                install.commit_id,
+                install.fragment_id,
+                install.parent_commit_id,
+                digest.as_slice(),
+                install.ir_payload,
+                install.author_id,
+                install.commit_message,
+                now_str,
+            ],
+        )
+        .map_err(|err| map_sqlite_err("failed to insert synced fragment_commit", &err))?;
+    }
+    Ok((created_at, next_active_commit))
+}
+
+fn upsert_hub_serial_pool_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    install: &SyncedRangeLeaseInstall,
+    now_str: &str,
+) -> Result<(), EdgeError> {
+    let pool_exists: bool = tx
+        .query_row(
+            "SELECT 1 FROM serial_pools WHERE id = ?1",
+            params![install.pool_id],
+            |_| Ok(true),
+        )
+        .optional()
+        .map_err(|err| map_sqlite_err("failed to query serial_pools", &err))?
+        .unwrap_or(false);
+    if pool_exists {
+        tx.execute(
+            "UPDATE serial_pools SET hub_managed = 1, updated_at = ?1 WHERE id = ?2",
+            params![now_str, install.pool_id],
+        )
+        .map_err(|err| map_sqlite_err("failed to mark serial_pool hub_managed", &err))?;
+    } else {
+        tx.execute(
+            "INSERT INTO serial_pools (
+                id, tenant_id, name, scheme, prefix, next_value, max_value,
+                step, low_watermark, created_at, updated_at, hub_managed
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, 100, ?8, ?8, 1)",
+            params![
+                install.pool_id,
+                install.tenant_id,
+                install.pool_name,
+                install.scheme,
+                install.prefix,
+                install.range_end.saturating_add(1),
+                install.max_value,
+                now_str,
+            ],
+        )
+        .map_err(|err| map_sqlite_err("failed to insert hub serial_pool", &err))?;
+    }
+    Ok(())
+}
+
+fn load_serial_lease_by_id(
+    tx: &rusqlite::Transaction<'_>,
+    lease_id: &str,
+) -> Result<Option<SerialLeaseRecord>, EdgeError> {
+    tx.query_row(
+        "SELECT id, pool_id, edge_node_id, range_start, range_end, cursor, leased_at, expires_at, status
+         FROM serial_leases WHERE id = ?1",
+        params![lease_id],
+        |r| {
+            Ok(SerialLeaseRecord {
+                id: r.get(0)?,
+                pool_id: r.get(1)?,
+                edge_node_id: r.get(2)?,
+                range_start: r.get(3)?,
+                range_end: r.get(4)?,
+                cursor: r.get(5)?,
+                leased_at: r.get(6)?,
+                expires_at: r.get(7)?,
+                status: r.get(8)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(|err| map_sqlite_err("failed to check existing serial_lease", &err))
+}
+
+fn ensure_no_serial_lease_overlap(
+    tx: &rusqlite::Transaction<'_>,
+    install: &SyncedRangeLeaseInstall,
+) -> Result<(), EdgeError> {
+    let overlap: Option<String> = tx
+        .query_row(
+            "SELECT id FROM serial_leases
+             WHERE pool_id = ?1 AND range_start <= ?2 AND range_end >= ?3
+             LIMIT 1",
+            params![install.pool_id, install.range_end, install.range_start],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|err| map_sqlite_err("failed to check serial_lease overlap", &err))?;
+    if let Some(conflict_id) = overlap {
+        return Err(EdgeError::Conflict(format!(
+            "serial range [{}..={}] overlaps existing lease `{conflict_id}` in pool `{}`",
+            install.range_start, install.range_end, install.pool_id
+        )));
+    }
+    Ok(())
+}
+
 fn ensure_sscc_pool_in_tx(
     tx: &rusqlite::Transaction<'_>,
     pool_id: &str,
     requested_prefix: Option<&str>,
+    policy_hub_managed: bool,
     now_str: &str,
-) -> Result<(String, i64, i64), EdgeError> {
-    let pool_row: Option<(String, i64, i64)> = tx
+) -> Result<(String, i64, i64, bool), EdgeError> {
+    let pool_row: Option<(String, i64, i64, i64)> = tx
         .query_row(
-            "SELECT prefix, next_value, max_value FROM serial_pools WHERE id = ?1",
+            "SELECT prefix, next_value, max_value, hub_managed FROM serial_pools WHERE id = ?1",
             params![pool_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()
         .map_err(|err| map_sqlite_err("failed to query serial_pools", &err))?;
 
-    if let Some((existing_prefix, next_val, max_val)) = pool_row {
+    if let Some((existing_prefix, next_val, max_val, db_hub_managed)) = pool_row {
         if let Some(req_pref) = requested_prefix
             && req_pref != existing_prefix
         {
@@ -2647,20 +3550,30 @@ fn ensure_sscc_pool_in_tx(
                 "serial pool `{pool_id}` is locked to company_prefix `{existing_prefix}`, cannot switch to `{req_pref}`"
             )));
         }
-        Ok((existing_prefix, next_val, max_val))
+        Ok((
+            existing_prefix,
+            next_val,
+            max_val,
+            db_hub_managed != 0 || policy_hub_managed,
+        ))
     } else {
+        if policy_hub_managed {
+            return Err(EdgeError::Conflict(format!(
+                "Hub-managed serial pool `{pool_id}` has no installed range lease; local self-allocation is disabled"
+            )));
+        }
         let prefix = requested_prefix
             .unwrap_or(DEFAULT_SSCC_COMPANY_PREFIX)
             .to_owned();
         let (_width, max_serial) = validate_company_prefix_and_max_serial(&prefix)?;
         tx.execute(
             "INSERT INTO serial_pools (
-                id, tenant_id, name, scheme, prefix, next_value, max_value, step, low_watermark, created_at, updated_at
-            ) VALUES (?1, 'local', ?2, 'SSCC18', ?3, 1, ?4, 1, 100, ?5, ?5)",
+                id, tenant_id, name, scheme, prefix, next_value, max_value, step, low_watermark, created_at, updated_at, hub_managed
+            ) VALUES (?1, 'local', ?2, 'SSCC18', ?3, 1, ?4, 1, 100, ?5, ?5, 0)",
             params![pool_id, pool_id, prefix, max_serial, now_str],
         )
         .map_err(|err| map_sqlite_err("failed to create SSCC serial_pool", &err))?;
-        Ok((prefix, 1_i64, max_serial))
+        Ok((prefix, 1_i64, max_serial, false))
     }
 }
 
@@ -2745,63 +3658,69 @@ fn reserve_sscc_range_in_tx(
     pool_next: &mut i64,
     max_value: i64,
     qty_i64: i64,
+    hub_managed: bool,
     now_str: &str,
     lease_expires_str: &str,
-) -> Result<(String, i64), EdgeError> {
-    let active_lease: Option<(String, i64, i64)> = tx
-        .query_row(
-            "SELECT id, range_end, cursor FROM serial_leases
-             WHERE pool_id = ?1 AND edge_node_id = ?2 AND status = 'ACTIVE'
-             ORDER BY range_start ASC LIMIT 1",
-            params![pool_id, edge_node_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()
-        .map_err(|err| map_sqlite_err("failed to query serial_leases", &err))?;
+) -> Result<(String, i64, i64, i64), EdgeError> {
+    let active_leases: Vec<(String, i64, i64)> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT id, range_end, cursor FROM serial_leases
+                 WHERE pool_id = ?1 AND edge_node_id = ?2 AND status = 'ACTIVE'
+                 ORDER BY range_start ASC",
+            )
+            .map_err(|err| map_sqlite_err("failed to prepare serial_leases query", &err))?;
+        let rows = stmt
+            .query_map(params![pool_id, edge_node_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .map_err(|err| map_sqlite_err("failed to query serial_leases", &err))?;
+        let mut collected = Vec::new();
+        for row in rows {
+            collected.push(row.map_err(|err| map_sqlite_err("failed to decode lease row", &err))?);
+        }
+        collected
+    };
 
-    match active_lease {
-        Some((lid, range_end, cursor)) if cursor + qty_i64 - 1 <= range_end => {
+    for (lid, range_end, cursor) in active_leases {
+        if cursor + qty_i64 - 1 <= range_end {
             let new_cursor = cursor + qty_i64;
             let new_status = if new_cursor > range_end {
                 "EXHAUSTED"
             } else {
                 "ACTIVE"
             };
+            let remaining = (range_end - new_cursor + 1).max(0);
             tx.execute(
                 "UPDATE serial_leases SET cursor = ?1, status = ?2 WHERE id = ?3",
                 params![new_cursor, new_status, lid],
             )
             .map_err(|err| map_sqlite_err("failed to advance serial_lease", &err))?;
-            Ok((lid, cursor))
+            return Ok((lid, cursor, new_cursor, remaining));
         }
-        Some((old_lid, _range_end, _cursor)) => {
-            tx.execute(
-                "UPDATE serial_leases SET status = 'EXHAUSTED' WHERE id = ?1",
-                params![old_lid],
-            )
-            .map_err(|err| map_sqlite_err("failed to exhaust old serial_lease", &err))?;
-            allocate_new_sscc_lease(
-                tx,
-                pool_id,
-                edge_node_id,
-                pool_next,
-                max_value,
-                qty_i64,
-                now_str,
-                lease_expires_str,
-            )
-        }
-        None => allocate_new_sscc_lease(
-            tx,
-            pool_id,
-            edge_node_id,
-            pool_next,
-            max_value,
-            qty_i64,
-            now_str,
-            lease_expires_str,
-        ),
+        tx.execute(
+            "UPDATE serial_leases SET status = 'EXHAUSTED' WHERE id = ?1",
+            params![lid],
+        )
+        .map_err(|err| map_sqlite_err("failed to exhaust old serial_lease", &err))?;
     }
+
+    if hub_managed {
+        return Err(EdgeError::Conflict(format!(
+            "Hub-managed serial pool `{pool_id}` has exhausted all local range leases"
+        )));
+    }
+
+    allocate_new_sscc_lease(
+        tx,
+        pool_id,
+        edge_node_id,
+        pool_next,
+        max_value,
+        qty_i64,
+        now_str,
+        lease_expires_str,
+    )
 }
 
 #[expect(
@@ -2817,7 +3736,7 @@ fn allocate_new_sscc_lease(
     qty_i64: i64,
     now_str: &str,
     lease_expires_str: &str,
-) -> Result<(String, i64), EdgeError> {
+) -> Result<(String, i64, i64, i64), EdgeError> {
     if *pool_next > max_value || *pool_next + qty_i64 - 1 > max_value {
         return Err(EdgeError::Conflict(format!(
             "SSCC serial pool `{pool_id}` is exhausted"
@@ -2828,6 +3747,7 @@ fn allocate_new_sscc_lease(
     let range_end = (range_start + block_size - 1).min(max_value);
     let new_pool_next = range_end + 1;
     let new_cursor = range_start + qty_i64;
+    let remaining = (range_end - new_cursor + 1).max(0);
     let status = if new_cursor > range_end {
         "EXHAUSTED"
     } else {
@@ -2860,7 +3780,7 @@ fn allocate_new_sscc_lease(
     .map_err(|err| map_sqlite_err("failed to insert serial_lease", &err))?;
 
     *pool_next = new_pool_next;
-    Ok((lease_id, range_start))
+    Ok((lease_id, range_start, new_cursor, remaining))
 }
 
 struct PairingTokenRow {
