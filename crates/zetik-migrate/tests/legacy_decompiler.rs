@@ -10,7 +10,8 @@ use zetik_ir::{
     ValidationProfile,
 };
 use zetik_migrate::{
-    ElementKind, Import, ImportOptions, MigrateError, SkipReason, decompile, parse_zpl,
+    ElementKind, Import, ImportOptions, MigrateError, SkipReason, decompile, interpret, parse_zpl,
+    render_ir,
 };
 use zetik_render::ThermalHeadProfile;
 
@@ -121,6 +122,44 @@ fn scalable_text_becomes_a_rich_text_layer_with_a_literal_expression() {
     assert_eq!(text.align, TextAlign::Left);
     assert_eq!(text.auto_shrink_min_um, None);
     assert_eq!(out.report.native_elements[0].kind, ElementKind::Text);
+}
+
+#[test]
+fn text_whose_first_glyph_hangs_one_dot_left_of_the_origin_stays_native() {
+    let zpl = "^XA^PW300^LL80^FO40,10^A0N,34,34^FDjar^FS^XZ";
+    let stream = parse_zpl(zpl.as_bytes());
+    let reference = interpret(&stream, ThermalHeadProfile::Dpi203).expect("interprets");
+    assert!(
+        reference.elements[0].bounds.x < 40,
+        "the fixture must overhang"
+    );
+
+    let out = import(zpl);
+
+    assert!(matches!(only_layer(&out.document), Layer::RichText(_)));
+    assert_eq!(out.report.raster_fallbacks.len(), 0);
+    let zetik = render_ir(&out, ThermalHeadProfile::Dpi203).expect("renders");
+    // The native layer clips the overhanging column; the left edge moves by that one dot.
+    assert_eq!(reference.elements[0].bounds.x, 39);
+    assert_eq!(zetik.elements[0].bounds.x, 40);
+}
+
+#[test]
+fn field_block_becomes_one_rich_text_layer_per_line() {
+    let out = import("^XA^PW400^LL200^FO20,10^A0N,40,40^FB60,3,6,L,0^FDHH HH^FS^XZ");
+
+    let lines: Vec<(i64, i64)> = out
+        .document
+        .layers
+        .iter()
+        .map(|layer| match layer {
+            Layer::RichText(text) => (text.x_um, text.y_um),
+            other => panic!("expected text, got {other:?}"),
+        })
+        .collect();
+    // 20 dots is 2.5 mm; the second line sits 46 dots (5.75 mm) below the first.
+    assert_eq!(lines, [(2_500, 1_250), (2_500, 7_000)]);
+    assert_eq!(out.report.raster_fallbacks.len(), 0);
 }
 
 #[test]

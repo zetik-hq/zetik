@@ -56,6 +56,12 @@ const CODE128_START_B: [bool; CODE128_CHAR_MODULES] = [
 const CODE128_START_C: [bool; CODE128_CHAR_MODULES] = [
     true, true, false, true, false, false, true, true, true, false, false,
 ];
+/// `^FH` default character that introduces a hexadecimal byte.
+const DEFAULT_HEX_INDICATOR: char = '_';
+/// `^FB` field data sequence that breaks the line.
+const BLOCK_LINE_BREAK: &str = "\\&";
+/// Most lines a `^FB` field block may declare (the printer limit).
+const MAX_BLOCK_LINES: i64 = 9_999;
 /// `^BC` field data prefix that selects Start C and adds FNC1: a GS1-128 symbol.
 const ZPL_GS1_128_PREFIX: &str = ">;>8";
 /// Printer default narrow-bar width in dots (`^BY` default).
@@ -400,6 +406,24 @@ enum Content<'a> {
     },
 }
 
+/// Horizontal placement of the lines of a `^FB` field block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// `^FB` field block: text wraps at `width` dots on at most `max_lines` lines.
+#[derive(Debug, Clone, Copy)]
+struct Block {
+    width: i64,
+    max_lines: usize,
+    /// Dots added to the font height between two lines.
+    spacing: i64,
+    align: BlockAlign,
+}
+
 /// Serialization command of the open field.
 #[derive(Debug, Clone)]
 struct Serial<'a> {
@@ -416,6 +440,9 @@ struct OpenField<'a> {
     reverse: bool,
     poisoned: bool,
     font_height: Option<i64>,
+    block: Option<Block>,
+    /// `^FH`: character that introduces a two-digit hexadecimal byte in the field data.
+    hex: Option<char>,
     content: Option<Content<'a>>,
     data: Option<&'a LegacyCommand>,
     number: Option<(u32, &'a LegacyCommand)>,
@@ -563,6 +590,8 @@ impl<'a> Resolver<'a> {
             reverse: self.label_reverse,
             poisoned,
             font_height: None,
+            block: None,
+            hex: None,
             content: None,
             data: None,
             number: None,
@@ -618,6 +647,8 @@ impl<'a> Resolver<'a> {
                 self.field();
                 self.close_field();
             }
+            "^FB" => self.apply_field_block(cmd, &parts),
+            "^FH" => self.apply_field_hex(cmd),
             "^CF" => self.apply_default_font(cmd, &parts),
             "^A" => self.apply_font(cmd, &parts),
             "^GB" => self.apply_box(cmd, &parts),
@@ -752,6 +783,52 @@ impl<'a> Resolver<'a> {
                     "only upright scalable font 0 with equal height and width is supported",
                 );
             }
+        }
+    }
+
+    fn apply_field_hex(&mut self, cmd: &LegacyCommand) {
+        let mut chars = cmd.params.chars();
+        match (chars.next().unwrap_or(DEFAULT_HEX_INDICATOR), chars.next()) {
+            (indicator, None) if indicator.is_ascii_graphic() => {
+                self.field().hex = Some(indicator);
+            }
+            _ => {
+                self.field();
+                self.reject(cmd, "invalid hexadecimal indicator");
+            }
+        }
+    }
+
+    fn apply_field_block(&mut self, cmd: &LegacyCommand, parts: &[&str]) {
+        let width = int_at(parts, 0);
+        let max_lines = int_at(parts, 1);
+        let spacing = int_at(parts, 2);
+        let align = match parts.get(3).copied().unwrap_or_default() {
+            "" | "L" | "l" => Some(BlockAlign::Left),
+            "C" | "c" => Some(BlockAlign::Center),
+            "R" | "r" => Some(BlockAlign::Right),
+            _ => None,
+        };
+        let indent = int_at(parts, 4);
+        self.field();
+        match (width, max_lines, spacing, align, indent) {
+            (Ok(Some(width)), Ok(lines), Ok(spacing), Some(align), Ok(None | Some(0)))
+                if (1..=MAX_DOTS).contains(&width)
+                    && (1..=MAX_BLOCK_LINES).contains(&lines.unwrap_or(1))
+                    && (-MAX_DOTS..=MAX_DOTS).contains(&spacing.unwrap_or(0)) =>
+            {
+                self.field().block = Some(Block {
+                    width,
+                    max_lines: usize::try_from(lines.unwrap_or(1)).unwrap_or(1),
+                    spacing: spacing.unwrap_or(0),
+                    align,
+                });
+            }
+            _ => self.reject(
+                cmd,
+                "only a field block with a width, left, center or right alignment and no \
+                 hanging indent is supported",
+            ),
         }
     }
 
@@ -1041,6 +1118,23 @@ impl<'a> Resolver<'a> {
                 (_, None, Some((n, cmd))) => (Some((cmd, "")), Some(Binding::FieldNumber(n))),
                 (_, None, None) => (None, None),
             };
+        let decoded;
+        let data = match (field.hex, data) {
+            (Some(indicator), Some((cmd, text))) => {
+                let Some(text) = decode_hex_escapes(text, indicator) else {
+                    self.skip(
+                        cmd,
+                        SkipReason::UnsupportedParameters,
+                        "a hexadecimal escape is not two hexadecimal digits or the data is not \
+                         UTF-8",
+                    );
+                    return;
+                };
+                decoded = text;
+                Some((cmd, decoded.as_str()))
+            }
+            (_, data) => data,
+        };
         if let (Some(serial), false) = (&field.serial, matches!(binding, Some(Binding::Counter(_))))
         {
             self.skip(
@@ -1224,7 +1318,7 @@ impl<'a> Resolver<'a> {
         field: &OpenField<'_>,
         data: &LegacyCommand,
         text: &str,
-        binding: Option<Binding>,
+        mut binding: Option<Binding>,
     ) {
         if text.is_empty() && binding.is_none() {
             return;
@@ -1245,29 +1339,57 @@ impl<'a> Resolver<'a> {
             );
             return;
         }
-        let shaped = shape_text(text, height, self.profile, &mut self.raster_budget_dots);
-        let (glyphs, advance_dots) = match shaped {
-            Ok(shaped) => shaped,
-            Err(detail) => {
-                self.skip(data, SkipReason::UnsupportedParameters, detail);
-                return;
-            }
-        };
-        self.elements.push(Element {
-            kind: ElementKind::Text,
-            reverse: field.reverse,
-            offset: data.offset,
-            line: data.line,
-            shape: Shape::Text {
-                x: field.x,
-                y: field.y,
-                height_dots: height,
-                advance_dots,
+        // A field block becomes one single-line text per line; a plain field is one line.
+        let lines = match field.block {
+            None => Ok(vec![BlockLine {
+                dx: 0,
+                dy: 0,
                 text: text.to_owned(),
-                glyphs,
-            },
-            binding,
+            }]),
+            Some(_) if binding.is_some() => Err("a variable field block is not supported"),
+            Some(block) if field.typeset && block.max_lines > 1 => {
+                Err("a field block of several lines placed by ^FT is not supported")
+            }
+            Some(block) => block_lines(text, block, height, self.profile, self.raster_budget_dots),
+        };
+        let mut shapes = Vec::new();
+        let outcome = lines.and_then(|lines| {
+            for line in lines {
+                let (glyphs, advance_dots) = shape_text(
+                    &line.text,
+                    height,
+                    self.profile,
+                    &mut self.raster_budget_dots,
+                )?;
+                shapes.push(Shape::Text {
+                    x: field.x + line.dx,
+                    y: field.y + line.dy,
+                    height_dots: height,
+                    advance_dots,
+                    text: line.text,
+                    glyphs,
+                });
+            }
+            Ok(())
         });
+        if let Err(detail) = outcome {
+            self.skip(data, SkipReason::UnsupportedParameters, detail);
+            return;
+        }
+        // Elements are paired across renderings by offset, so each line of a block needs
+        // its own: the line index is added. A line holds at least one byte of the field
+        // data, so the offset stays below the one of the next command.
+        for (index, shape) in shapes.into_iter().enumerate() {
+            self.elements.push(Element {
+                kind: ElementKind::Text,
+                reverse: field.reverse,
+                offset: data.offset + index,
+                line: data.line,
+                shape,
+                // Only a plain field is bound, and it is one line.
+                binding: binding.take(),
+            });
+        }
     }
 }
 
@@ -1379,6 +1501,109 @@ pub(crate) fn shape_text(
         pen_x += glyph.advance_dots;
     }
     Ok((glyphs, pen_x))
+}
+
+/// One line of a field block, placed relative to the field origin.
+struct BlockLine {
+    dx: i64,
+    dy: i64,
+    text: String,
+}
+
+/// Lays out `text` in a `^FB` field block.
+///
+/// `\&` breaks the line. Words are separated by one space and wrap when the next word
+/// does not fit the block width. Lines are stacked by the font height plus the block
+/// line spacing. An empty line takes its place in the stack and is not returned.
+///
+/// # Errors
+///
+/// Returns the skip detail: the text has leading, trailing or repeated spaces, a word is
+/// wider than the block, the text needs more lines than the block has, or a character
+/// cannot be drawn.
+fn block_lines(
+    text: &str,
+    block: Block,
+    height_dots: i64,
+    profile: ThermalHeadProfile,
+    budget_dots: i64,
+) -> Result<Vec<BlockLine>, &'static str> {
+    // Words are measured against a copy of the budget: only the final lines are charged.
+    let measure = |word: &str| {
+        let mut scratch = budget_dots;
+        shape_text(word, height_dots, profile, &mut scratch).map(|(_, advance)| advance)
+    };
+    let space = measure(" ")?;
+    let mut lines: Vec<(String, i64)> = Vec::new();
+    for paragraph in text.split(BLOCK_LINE_BREAK) {
+        let mut line = String::new();
+        let mut width = 0_i64;
+        if !paragraph.is_empty() {
+            for word in paragraph.split(' ') {
+                if word.is_empty() {
+                    return Err(
+                        "leading, trailing or repeated spaces in a field block are not supported",
+                    );
+                }
+                let advance = measure(word)?;
+                if advance > block.width {
+                    return Err("a word is wider than its field block");
+                }
+                if line.is_empty() {
+                    width = advance;
+                } else if width + space + advance <= block.width {
+                    line.push(' ');
+                    width += space + advance;
+                } else {
+                    lines.push((std::mem::take(&mut line), width));
+                    width = advance;
+                }
+                line.push_str(word);
+            }
+        }
+        lines.push((line, width));
+    }
+    if lines.len() > block.max_lines {
+        return Err("the text needs more lines than its field block has");
+    }
+    let pitch = height_dots + block.spacing;
+    let mut placed = Vec::new();
+    let mut dy = 0_i64;
+    for (text, width) in lines {
+        let free = block.width - width;
+        let dx = match block.align {
+            BlockAlign::Left => 0,
+            BlockAlign::Center => free / 2,
+            BlockAlign::Right => free,
+        };
+        if !text.is_empty() {
+            placed.push(BlockLine { dx, dy, text });
+        }
+        dy += pitch;
+    }
+    Ok(placed)
+}
+
+/// Replaces each `^FH` escape (`indicator` and two hexadecimal digits) by its byte.
+///
+/// Returns `None` when an indicator is not followed by two hexadecimal digits or when the
+/// decoded bytes are not UTF-8.
+fn decode_hex_escapes(text: &str, indicator: char) -> Option<String> {
+    let indicator = u8::try_from(indicator).ok()?;
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&byte) = bytes.get(i) {
+        if byte == indicator {
+            let digits = text.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(digits, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(byte);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// GS1-128 symbol: its `(AI, value)` pairs in stream order and its modules.

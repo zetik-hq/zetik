@@ -450,6 +450,8 @@ impl Output {
 
 /// Prefix of the asset references the import creates.
 const ASSET_PREFIX: &str = "legacy/";
+/// Most dots the ink of a text may start left of its field origin and stay native.
+const MAX_LEFT_OVERHANG_DOTS: i64 = 1;
 
 /// Adds `variable` to the report, or adds the layers to its existing entry.
 fn declare(
@@ -742,7 +744,9 @@ impl Builder {
                     return Err("text starting with a space has no exact native placement");
                 }
                 let ink = element.bounds();
-                if ink.x < *x || ink.y < *y {
+                // A first glyph may hang left of the origin by its side bearing. The native
+                // layer clips that column, which the text tolerance of the comparator allows.
+                if ink.x < *x - MAX_LEFT_OVERHANG_DOTS || ink.y < *y {
                     return Err("the text draws left of or above its field origin");
                 }
                 let font_um = dots_to_um(*height_dots, self.scale.profile)

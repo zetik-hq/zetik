@@ -411,3 +411,63 @@ fn start_c_with_fnc1_refuses_data_that_is_not_a_gs1_element_string() {
     assert_eq!(kinds(&render), []);
     assert!(render.incomplete);
 }
+
+#[test]
+fn field_block_wraps_words_and_stacks_lines_by_font_height_plus_spacing() {
+    // `HH HH` is wider than 60 dots at 40 dots of font height, `HH` is not: two lines.
+    let render = run("^XA^PW200^LL200^FO10,10^A0N,40,40^FB60,3,6,L,0^FDHH HH^FS^XZ");
+    let single = run("^XA^PW200^LL200^FO10,10^A0N,40,40^FDHH^FS^XZ");
+
+    assert_eq!(kinds(&render), [ElementKind::Text, ElementKind::Text]);
+    let first = single.elements[0].bounds;
+    assert_eq!(render.elements[0].bounds, first);
+    // Line pitch: 40 dots of font height plus 6 dots of line spacing.
+    let second = DotRect::new(first.x, first.y + 46, first.width, first.height);
+    assert_eq!(render.elements[1].bounds, second);
+    assert!(!render.incomplete);
+}
+
+#[test]
+fn field_block_breaks_lines_on_the_explicit_break_and_centers_them() {
+    let left = run("^XA^PW400^LL200^FO10,10^A0N,40,40^FB300,2,0,L,0^FDH\\&H^FS^XZ");
+    let right = run("^XA^PW400^LL200^FO10,10^A0N,40,40^FB300,2,0,R,0^FDH\\&H^FS^XZ");
+    let center = run("^XA^PW400^LL200^FO10,10^A0N,40,40^FB300,2,0,C,0^FDH\\&H^FS^XZ");
+
+    assert_eq!(kinds(&center), [ElementKind::Text, ElementKind::Text]);
+    assert_eq!(
+        center.elements[1].bounds.y,
+        center.elements[0].bounds.y + 40
+    );
+    // A centered line sits half as far from the left edge as a right-aligned one.
+    let shift = |render: &ReferenceRender| render.elements[0].bounds.x - left.elements[0].bounds.x;
+    assert!(shift(&right) > 200);
+    assert_eq!(shift(&center), shift(&right) / 2);
+    assert!(!center.incomplete);
+}
+
+#[test]
+fn field_block_refuses_text_that_needs_more_lines_than_it_has() {
+    let render = run("^XA^PW200^LL200^FO10,10^A0N,40,40^FB60,1,0,L,0^FDHH HH^FS^XZ");
+
+    assert_eq!(kinds(&render), []);
+    assert!(render.incomplete);
+}
+
+#[test]
+fn field_hexadecimal_escapes_decode_to_utf8_text() {
+    // `\2D` is a hyphen; `\C2\B0` is the UTF-8 encoding of the degree sign.
+    let escaped = run("^XA^PW400^LL100^CI28^FO10,10^A0N,40,40^FH\\^FD2\\2D8 \\C2\\B0C^FS^XZ");
+    let plain = run("^XA^PW400^LL100^CI28^FO10,10^A0N,40,40^FD2-8 \u{b0}C^FS^XZ");
+
+    assert_eq!(kinds(&escaped), [ElementKind::Text]);
+    assert_eq!(escaped.raster, plain.raster);
+    assert!(!escaped.incomplete);
+}
+
+#[test]
+fn field_hexadecimal_escape_that_is_not_two_hex_digits_is_refused() {
+    let render = run("^XA^PW400^LL100^FO10,10^A0N,40,40^FH^FDa_ZZb^FS^XZ");
+
+    assert_eq!(kinds(&render), []);
+    assert!(render.incomplete);
+}

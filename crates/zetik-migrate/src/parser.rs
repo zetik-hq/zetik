@@ -68,7 +68,7 @@ impl LegacyStream {
 /// command that gains support, major for a command that loses it. The committed document
 /// `docs/migrate/support-matrix.md` carries the same version and is checked against
 /// [`support_matrix_markdown`] by the test suite.
-pub const SUPPORT_MATRIX_VERSION: &str = "1.5.0";
+pub const SUPPORT_MATRIX_VERSION: &str = "1.6.0";
 
 /// One row of the support matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -126,6 +126,17 @@ const SUPPORT_MATRIX: &[SupportEntry] = &[
     ),
     zpl("^FD", SupportLevel::Native, "Field data."),
     zpl("^FS", SupportLevel::Native, "Field separator."),
+    zpl(
+        "^FB",
+        SupportLevel::Native,
+        "Field block: words wrap at the block width, `\\&` breaks the line, each line becomes \
+         a text. Left, center or right alignment, no hanging indent, single spaces.",
+    ),
+    zpl(
+        "^FH",
+        SupportLevel::Native,
+        "Hexadecimal escapes in field data, decoded as UTF-8 bytes.",
+    ),
     zpl(
         "^FR",
         SupportLevel::Native,

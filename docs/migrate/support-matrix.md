@@ -1,6 +1,6 @@
 # Legacy import support matrix
 
-Version 1.5.0. Generated from the `zetik-migrate` parser table; do not edit by hand.
+Version 1.6.0. Generated from the `zetik-migrate` parser table; do not edit by hand.
 
 - `native`: the command is interpreted. Its element becomes native layers when the document model can express it exactly; otherwise that one element becomes a raster layer covering only its own area (a raster fallback), listed in the import report.
 - `ignored`: the command is dropped without a report entry. The importer and the reference interpreter both leave it out, so it cannot change a verdict. On a real printer it can still change the print: see the coverage column.
@@ -19,6 +19,8 @@ Variable fields (`^FN`, `^SN`, `^SF`) never fall back to raster. No other field 
 | ZPL | `^FT` | native | Field typeset: the position names the baseline of a text and the bottom edge of a box, a barcode or a graphic. |
 | ZPL | `^FD` | native | Field data. |
 | ZPL | `^FS` | native | Field separator. |
+| ZPL | `^FB` | native | Field block: words wrap at the block width, `\&` breaks the line, each line becomes a text. Left, center or right alignment, no hanging indent, single spaces. |
+| ZPL | `^FH` | native | Hexadecimal escapes in field data, decoded as UTF-8 bytes. |
 | ZPL | `^FR` | native | Reverse field. Native over blank media and over boxes; otherwise a raster fallback. |
 | ZPL | `^A` | native | Upright scalable font 0 with equal height and width, drawn with a substitute face. |
 | ZPL | `^CF` | native | Default font: scalable font 0 with equal height and width. |
