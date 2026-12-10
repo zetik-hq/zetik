@@ -1,0 +1,13 @@
+{
+  "language": "zpl",
+  "dpi": 203,
+  "torture": true,
+  "locked": false,
+  "provenance": {
+    "origin": "authoring-tool",
+    "tool": "LibreOffice Draw",
+    "version": "24.2.7.2 (Build 420), Linux, headless",
+    "driver": "CUPS 2.4.7 rastertolabel, model \"Zebra ZPL Label Printer\" (sample.drv, PPD 2.4); raster from cups-filters 2.0.0 and Ghostscript 10.02.1",
+    "note": "LibreOffice Draw rendered the label to PDF; cupsfilter and rastertolabel were run by hand with the PPD of the model, with no print queue. The driver sends the whole label as one image. All data invented."
+  }
+}

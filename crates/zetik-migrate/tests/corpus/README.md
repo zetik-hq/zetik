@@ -5,9 +5,11 @@ printers. Each case is a legacy stream. The runner imports it in strict mode, re
 imported document with Zetik, and compares the result with the reference raster of the
 stream.
 
-The complete corpus has 100 cases: 25 torture cases produced with real authoring tools and
-75 cases written by hand. No case contains customer data. Every name, address, lot and
-serial number in this directory is invented.
+The complete corpus has 100 cases: 25 torture cases and 75 ordinary cases. An
+ordinary case is written by hand. A torture case is real printer driver output, or a
+stream written by hand in its place where a tool could not be used; see "License terms".
+No case contains customer data. Every name, address, lot and serial number in this
+directory is invented.
 
 ## Run it
 
@@ -58,7 +60,7 @@ The record of a torture case:
 | --- | --- | --- |
 | `language` | `zpl`, `tspl` | Language of the stream |
 | `dpi` | `203`, `300`, `600` | Resolution the stream was produced for. The stream does not declare it |
-| `torture` | `true`, `false` | `true` for one of the 25 cases produced with a real authoring tool |
+| `torture` | `true`, `false` | `true` for a torture case; [TORTURE.md](TORTURE.md) lists them |
 | `locked` | `true`, `false` | `true` once the case has passed. From then on a failure fails the run |
 | `provenance.origin` | `hand-written`, `authoring-tool` | Where the bytes come from |
 | `provenance.tool` | text | Authoring tool. Required for `authoring-tool` |
@@ -91,8 +93,9 @@ and the reason names the command and its line.
 ## When the run fails
 
 - A locked case fails.
-- Fewer than 23 torture cases pass, once the corpus has 25 torture cases. Below 25 torture
-  cases the threshold is not applied.
+- Fewer than 23 of the 25 torture cases pass, once the threshold is enforced. It is not
+  enforced yet: `TORTURE_THRESHOLD_ENFORCED` in the harness is `false` until the support
+  matrix reaches 23 of 25, and the summary reports the shortfall without failing the run.
 - The corpus cannot be loaded: missing or invalid record, missing stream.
 
 A failing case that is not locked does not fail the run. It is listed in the summary with
@@ -102,7 +105,7 @@ its reason, and the per-layer rate shows how close it is.
 
 1. Put the stream in `cases/` under a new name. Use the prefix `hw-` for a hand-written
    case and `torture-` for a torture case, then the language, a number and a short slug:
-   `hw-zpl-014-pallet`, `torture-tspl-004-nicelabel-carton`.
+   `hw-zpl-014-pallet`, `torture-tspl-002-hw-carton`.
 2. Write `<name>.json` next to it with `"locked": false`.
 3. Run the corpus. If the case uses a command outside the support matrix, add the command
    to the engine first: the command scope is driven by the corpus.
@@ -119,6 +122,30 @@ For a torture case, also:
   give the reason in `note`.
 - Use a fictitious label. Do not start from a customer template.
 - Commit the bytes as the tool wrote them. Do not reformat the stream.
+
+## License terms
+
+The terms of each tool were read on 2026-12-09, on the publisher's site, before any output
+was committed. This is the maintainers' reading, not legal advice. Read the terms again
+when a tool or a driver changes version: the license an installer shows is the one that
+binds.
+
+| Tool | Terms read | What they say | Conclusion |
+| --- | --- | --- | --- |
+| BarTender | [End User License Agreement by Seagull Software, LLC](https://www.bartendersoftware.com/legal/consolidated-eula), undated | No clause on the output itself. 3.2(g) forbids using the software to develop a product that competes with a Seagull product. 3.2(e) forbids publishing performance information or benchmarks about it. 2.6.8 limits a trial to evaluation before purchase and excludes competitive analysis | Not used. Cases written by hand |
+| Seagull-made Zebra and TSC drivers | The same agreement: its definition of the software includes drivers. The separate driver agreement could not be found | 3.2(g) and 3.2(e) apply | Not used |
+| NiceLabel Designer | [NiceLabel End User License Agreement](https://www.loftware.com/about-us/legal/end-user-license-agreement), revised February 2023 | 2(b)(i) forbids using a single-user license to generate printer language files for a print system that is not NiceLabel. 2(a)(x) forbids using the software for competitive analysis or to develop a competing product | Not used. Cases written by hand |
+| Loftware-made TSC driver | No license shown before the download | Unknown | Not used |
+| CUPS Zebra ZPL driver (`rastertolabel`) | Apache License 2.0, as shipped with CUPS 2.4 | No condition on the output | Used for the 8 ZPL driver cases |
+| Zebra ZDesigner driver | [End User License Agreement (Unrestricted Software)](https://www.zebra.com/us/en/support-downloads/eula/unrestricted-eula.html), undated. That this agreement covers the driver is inferred from where Zebra publishes the driver documentation | No clause on the output, on benchmarks or on competing products. 1(A) limits software provided with Zebra hardware to internal business purposes in support of that hardware | Not used: it needs Windows, and the CUPS driver has clearer terms |
+| TSC's own driver | No license text found on tscprinters.com, for the Windows or the Linux driver | Unknown | Not used. Its 5 cases are written by hand |
+
+Zetik imports labels designed with these tools, so it is a competing product in the sense
+of the BarTender and NiceLabel clauses. Their cases are therefore written by hand from
+the printer language manuals, without looking at a stream the tools produced, and their
+records say so. The corpus summary names no authoring tool.
+
+The cases, their sources and the capture procedure are in [TORTURE.md](TORTURE.md).
 
 ## The 75 hand-written cases
 
@@ -165,4 +192,5 @@ Plan for the remaining 56 cases:
    fallback for images.
 
 Each case is added locked, by the steps of "Add a case". The 25 torture cases are tracked
-separately: they need the licensed authoring tools and are produced by the maintainers.
+separately in [TORTURE.md](TORTURE.md): 8 are printer driver output, captured on Linux
+through CUPS, and 17 are written by hand.

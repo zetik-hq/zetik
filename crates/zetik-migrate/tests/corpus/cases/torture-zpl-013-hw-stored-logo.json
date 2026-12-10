@@ -1,0 +1,10 @@
+{
+  "language": "zpl",
+  "dpi": 203,
+  "torture": true,
+  "locked": false,
+  "provenance": {
+    "origin": "hand-written",
+    "note": "Stands in for design-tool output: the BarTender EULA (3.2(g)) and the NiceLabel EULA (2(a)(x), 2(b)(i)) forbid producing this case with the tools. Written from the ZPL II manual. A graphic downloaded once, recalled twice, then deleted by a second format. All data invented."
+  }
+}
