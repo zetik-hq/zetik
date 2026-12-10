@@ -21,7 +21,8 @@ mod harness;
 use std::path::{Path, PathBuf};
 
 use harness::{
-    Case, CaseRecord, CorpusReport, Origin, TortureShortfall, load_cases, run, run_with,
+    Case, CaseRecord, CorpusReport, Origin, TORTURE_CASES, TortureShortfall, load_cases, run,
+    run_with,
 };
 use zetik_migrate::Tolerances;
 
@@ -451,7 +452,18 @@ fn write_summary(path: &Path, summary: &str) {
 #[ignore = "run by the golden-corpus CI job and scripts/verify.sh"]
 fn golden_corpus_holds() {
     let cases = load_cases(&corpus_dir().join("cases")).expect("corpus loads");
-    assert!(!cases.is_empty(), "the corpus has no case");
+    // A removed case must fail the run: under TORTURE_CASES torture cases the threshold
+    // would stop applying.
+    assert!(
+        cases.len() >= CORPUS_CASES,
+        "the corpus holds {} cases; it must keep at least {CORPUS_CASES}",
+        cases.len()
+    );
+    let torture = cases.iter().filter(|case| case.record.torture).count();
+    assert!(
+        torture >= TORTURE_CASES,
+        "the corpus holds {torture} torture cases; it must keep at least {TORTURE_CASES}"
+    );
     let report = run(&cases);
     let summary = report.summary();
     println!("{summary}");
@@ -465,6 +477,9 @@ fn golden_corpus_holds() {
         failures.join("\n")
     );
 }
+
+/// Fewest cases the committed corpus holds.
+const CORPUS_CASES: usize = 100;
 
 /// Tolerance pairs of the calibration, as (shapes, text) in dots, from strictest to loosest.
 ///

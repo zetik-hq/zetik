@@ -8,7 +8,7 @@
 
 use zetik_render::Bitmap1Bit;
 
-use crate::field::MAX_DOTS;
+use crate::field::{MAX_DOTS, RASTER_BUDGET_DETAIL};
 
 /// Length of the file header that precedes the image header.
 const FILE_HEADER_LEN: usize = 14;
@@ -19,13 +19,15 @@ const MIN_INFO_HEADER_LEN: usize = 40;
 ///
 /// The palette entry closer to black gives the black dots; a file without a palette uses
 /// entry 0 for black. Rows are read bottom first unless the file declares a negative
-/// height.
+/// height. The dots are taken from `budget_dots`, the raster area the import may still
+/// allocate: every placement of a stored file holds its own copy.
 ///
 /// # Errors
 ///
 /// Returns the reason when `file` is not a BMP file, is compressed, does not use one bit
-/// per dot, is larger than a label can be, or ends before its last row.
-pub(crate) fn decode_bmp(file: &[u8]) -> Result<Bitmap1Bit, &'static str> {
+/// per dot, is larger than a label can be, ends before its last row, or needs more dots
+/// than `budget_dots` holds. Nothing is allocated in any of these cases.
+pub(crate) fn decode_bmp(file: &[u8], budget_dots: &mut i64) -> Result<Bitmap1Bit, &'static str> {
     const NOT_BMP: &str = "the stored file is not a BMP image";
     const TRUNCATED: &str = "the BMP file ends before its last row";
 
@@ -50,11 +52,12 @@ pub(crate) fn decode_bmp(file: &[u8]) -> Result<Bitmap1Bit, &'static str> {
     }
 
     // Palette entries are blue, green, red, reserved.
-    let palette = FILE_HEADER_LEN + header_len;
+    let palette = FILE_HEADER_LEN.checked_add(header_len).ok_or(NOT_BMP)?;
     let luminance = |entry: usize| {
-        let start = palette + entry * 4;
-        (start + 4 <= data_start)
-            .then(|| file.get(start..start + 3))
+        let start = palette.checked_add(entry * 4)?;
+        let end = start.checked_add(4)?;
+        (end <= data_start)
+            .then(|| file.get(start..end - 1))
             .flatten()
             .map(|bgr| bgr.iter().map(|c| u32::from(*c)).sum::<u32>())
     };
@@ -66,6 +69,20 @@ pub(crate) fn decode_bmp(file: &[u8]) -> Result<Bitmap1Bit, &'static str> {
     let stride = usize::try_from((width + 31) / 32 * 4).map_err(|_| NOT_BMP)?;
     let dots_wide = u32::try_from(width).map_err(|_| NOT_BMP)?;
     let dots_high = u32::try_from(height).map_err(|_| NOT_BMP)?;
+    // The rows must be in the file before any dot is allocated for them.
+    let rows_end = usize::try_from(height)
+        .ok()
+        .and_then(|rows| rows.checked_mul(stride))
+        .and_then(|len| len.checked_add(data_start))
+        .ok_or(TRUNCATED)?;
+    if rows_end > file.len() {
+        return Err(TRUNCATED);
+    }
+    let area = width * height;
+    if area > *budget_dots {
+        return Err(RASTER_BUDGET_DETAIL);
+    }
+    *budget_dots -= area;
     let mut bitmap = Bitmap1Bit::new(dots_wide, dots_high).map_err(|_| NOT_BMP)?;
     for row in 0..height {
         let stored = if signed_height < 0 {

@@ -417,6 +417,76 @@ fn bmp_palette_decides_which_bit_value_is_black() {
     assert!(!zetik.get_dot(4, 3) && zetik.get_dot(8, 3) && zetik.get_dot(11, 3));
 }
 
+/// A 1-bit BMP file of `width` by `height` white dots.
+fn blank_bmp(width: i32, height: i32) -> Vec<u8> {
+    let stride = usize::try_from((width + 31) / 32 * 4).expect("positive width");
+    let rows = usize::try_from(height).expect("positive height");
+    let mut file = b"BM".to_vec();
+    file.extend_from_slice(&[0; 8]);
+    file.extend_from_slice(&62_u32.to_le_bytes());
+    file.extend_from_slice(&40_u32.to_le_bytes());
+    file.extend_from_slice(&width.to_le_bytes());
+    file.extend_from_slice(&height.to_le_bytes());
+    file.extend_from_slice(&1_u16.to_le_bytes());
+    file.extend_from_slice(&1_u16.to_le_bytes());
+    file.extend_from_slice(&[0; 24]);
+    // Entry 0 is white and entry 1 black: the clear bits below are white dots.
+    file.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0]);
+    file.resize(62 + stride * rows, 0);
+    file
+}
+
+fn skipped_count(source: &[u8], name: &str) -> usize {
+    let stream = parse_tspl(source);
+    let skipped = interpret(&stream, ThermalHeadProfile::Dpi203).map(|r| r.skipped);
+    skipped
+        .unwrap_or_default()
+        .iter()
+        .filter(|s| s.name == name && s.reason == SkipReason::UnsupportedParameters)
+        .count()
+}
+
+#[test]
+fn bmp_one_dot_wider_than_a_label_can_be_is_reported() {
+    // 32 000 dots is the widest label; the file one dot wider is not decoded.
+    assert_eq!(
+        skipped_count(&download_then_putbmp(&blank_bmp(32_000, 1)), "PUTBMP"),
+        0
+    );
+    assert_eq!(
+        skipped_count(&download_then_putbmp(&blank_bmp(32_001, 1)), "PUTBMP"),
+        1
+    );
+}
+
+#[test]
+fn putbmp_placements_share_the_raster_budget_of_the_import() {
+    // One placement holds 16 000 000 dots: four fill the 64 000 000 dot budget, and the
+    // fifth is one placement over.
+    let file = blank_bmp(4_000, 4_000);
+    let mut source = format!("DOWNLOAD \"LOGO.BMP\",{},", file.len()).into_bytes();
+    source.extend_from_slice(&file);
+    source.extend_from_slice(b"\nSIZE 4000 dot,4000 dot\nCLS\n");
+    for _ in 0..5 {
+        source.extend_from_slice(b"PUTBMP 0,0,\"LOGO.BMP\"\n");
+    }
+    source.extend_from_slice(b"PRINT 1\n");
+    assert_eq!(skipped_count(&source, "PUTBMP"), 1);
+}
+
+#[test]
+fn download_one_byte_over_the_stored_file_cap_is_reported() {
+    const CAP: usize = 8 * 1024 * 1024;
+    assert_eq!(
+        skipped_count(&download_then_putbmp(&vec![0; CAP]), "DOWNLOAD"),
+        0
+    );
+    assert_eq!(
+        skipped_count(&download_then_putbmp(&vec![0; CAP + 1]), "DOWNLOAD"),
+        1
+    );
+}
+
 #[test]
 fn putbmp_of_a_missing_or_unreadable_file_is_reported() {
     let mut truncated = bmp_8_wide(&[0xF0, 0x01], 1);

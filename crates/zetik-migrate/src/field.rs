@@ -60,10 +60,9 @@ const CODE128_START_C: [bool; CODE128_CHAR_MODULES] = [
 const DEFAULT_HEX_INDICATOR: char = '_';
 /// `^FB` field data sequence that breaks the line.
 const BLOCK_LINE_BREAK: &str = "\\&";
-/// Most lines a `^FB` field block may declare (the printer limit).
 /// Largest `^BX` module size, in dots.
 const MAX_MATRIX_MODULE_DOTS: i64 = 100;
-
+/// Most lines a `^FB` field block may declare (the printer limit).
 const MAX_BLOCK_LINES: i64 = 9_999;
 /// `^BC` field data prefix that selects Start C and adds FNC1: a GS1-128 symbol.
 const ZPL_GS1_128_PREFIX: &str = ">;>8";
@@ -1970,7 +1969,6 @@ fn is_plain_subset_b(text: &str, modules: &[bool]) -> bool {
     })
 }
 
-/// Reads the integer at `idx`: `Ok(None)` when absent or empty, `Err` when malformed.
 /// Commands a format may hold without printing a label: they set or clear printer state.
 const ZPL_SETUP_COMMANDS: [&str; 15] = [
     "^XA", "^XZ", "^FS", "^ID", "^PW", "^LL", "^LH", "^CF", "^BY", "~DG", "^PO", "^LR", "^PM",
@@ -2009,6 +2007,7 @@ fn setup_flag(parts: &[&str], on: char) -> Option<bool> {
     }
 }
 
+/// Reads the integer at `idx`: `Ok(None)` when absent or empty, `Err` when malformed.
 fn int_at(parts: &[&str], idx: usize) -> Result<Option<i64>, ()> {
     match parts.get(idx) {
         None | Some(&"") => Ok(None),

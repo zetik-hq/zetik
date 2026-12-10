@@ -769,7 +769,7 @@ fn tspl2_dmatrix_and_1d_barcodes_emit_exact_rotation_params_and_rotated_anchors(
     }
 }
 
-fn code128_b_document() -> LabelDocument {
+fn code128_b_document(data_expr: &str) -> LabelDocument {
     let mut doc = empty_document(100_000, 40_000, Orientation::Deg0);
     doc.layers = vec![Layer::Barcode1d(Barcode1dLayer {
         layer_id: "serial".to_owned(),
@@ -781,7 +781,7 @@ fn code128_b_document() -> LabelDocument {
         target_module_um: 250,
         quiet_zone_modules: 10,
         show_human_readable: false,
-        data_expr: Some("\"SN000501\"".to_owned()),
+        data_expr: Some(data_expr.to_owned()),
         gs1_elements: Vec::new(),
         rotation: Orientation::Deg0,
     })];
@@ -791,7 +791,7 @@ fn code128_b_document() -> LabelDocument {
 #[test]
 fn code128_b_is_emitted_as_128m_with_an_explicit_start_b() {
     let labels = prepare_label(
-        &code128_b_document(),
+        &code128_b_document("\"SN000501\""),
         &EvalContext::new(),
         ThermalHeadProfile::Dpi203,
         &EmptyAssetResolver,
@@ -805,6 +805,22 @@ fn code128_b_is_emitted_as_128m_with_an_explicit_start_b() {
 
     assert!(tspl.contains(",\"128M\","), "{tspl}");
     assert!(tspl.contains(",\"!104SN000501\"\r\n"), "{tspl}");
+}
+
+#[test]
+fn code128_b_data_holding_a_128m_code_marker_is_refused() {
+    // In a "128M" symbol `!105` would switch the printer to subset C.
+    let labels = prepare_label(
+        &code128_b_document("\"AB!10512\""),
+        &EvalContext::new(),
+        ThermalHeadProfile::Dpi203,
+        &EmptyAssetResolver,
+    )
+    .expect("prepare label");
+
+    let error = compile(&labels, BackendTarget::Tspl2, &PrintJobConfig::default())
+        .expect_err("a literal `!` has no verified 128M form");
+    assert!(error.to_string().contains("serial"), "{error}");
 }
 
 fn raw_datamatrix_document(data_expr: &str) -> LabelDocument {

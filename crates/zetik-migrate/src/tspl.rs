@@ -37,6 +37,8 @@ const BITMAP: &str = "BITMAP";
 const DOWNLOAD: &str = "DOWNLOAD";
 const PUTBMP: &str = "PUTBMP";
 const CODEPAGE: &str = "CODEPAGE";
+/// Largest file a `DOWNLOAD` may store: a 1-bit BMP of the whole raster budget fits.
+const MAX_STORED_FILE_BYTES: usize = 8 * 1024 * 1024;
 /// Start B code of a `"128M"` barcode: the data picks the Code 128 subsets itself.
 const CODE128M_START_B: &str = "!104";
 
@@ -1039,6 +1041,9 @@ impl Resolver<'_> {
         else {
             return Err("only a file sent with its size is supported");
         };
+        if data.len() > 2 * MAX_STORED_FILE_BYTES {
+            return Err("the file is larger than a stored image can be");
+        }
         let file = decode_hex(data).ok_or("malformed file data")?;
         if size.int().and_then(|size| usize::try_from(size).ok()) != Some(file.len()) {
             return Err("the file data does not have the declared size");
@@ -1058,7 +1063,7 @@ impl Resolver<'_> {
             .files
             .get(&name.to_ascii_uppercase())
             .ok_or("the file was not stored by this stream")?;
-        let bitmap = decode_bmp(file)?;
+        let bitmap = decode_bmp(file, &mut self.raster_budget_dots)?;
         self.elements.push(Element {
             kind: ElementKind::Graphic,
             reverse: false,

@@ -208,6 +208,7 @@ Result on the 100 cases (509 judged layers), support matrix 1.16.0:
 | 1 | 1 | 98 / 100 | 509 / 509 |
 | 1 | 2 | 98 / 100 | 509 / 509 |
 | 2 | 2 | 98 / 100 | 509 / 509 |
+| 2 | 3 | 98 / 100 | 509 / 509 |
 | 3 | 4 | 98 / 100 | 509 / 509 |
 
 What the figures say:

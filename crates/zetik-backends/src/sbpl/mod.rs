@@ -133,6 +133,17 @@ fn emit_layer(out: &mut Vec<u8>, layer: &QuantizedLayer) -> Result<(), BackendEr
             Ok(())
         }
         QuantizedLayer::Barcode2d(barcode) => {
+            // `~` opens a control sequence in the symbol data (`~1` is FNC1) and this
+            // backend has no verified way to send a literal one.
+            if barcode.symbology == Barcode2dSymbology::DataMatrixRaw
+                && barcode.payload.contains('~')
+            {
+                return Err(BackendError::UnsupportedLayer {
+                    backend: "sbpl",
+                    layer_id: barcode.layer_id.clone(),
+                    reason: "raw Data Matrix data holding `~` cannot be sent literally".to_owned(),
+                });
+            }
             emit_barcode_2d(out, barcode);
             Ok(())
         }

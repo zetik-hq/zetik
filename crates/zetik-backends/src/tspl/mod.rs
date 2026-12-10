@@ -158,6 +158,16 @@ fn emit_layer(out: &mut Vec<u8>, layer: &QuantizedLayer) -> Result<(), BackendEr
             Ok(())
         }
         QuantizedLayer::Barcode1d(barcode) => {
+            // In a "128M" symbol `!` opens a subset or function code (`!105` is Start C)
+            // and this backend has no verified way to send a literal one.
+            if barcode.symbology == Barcode1dSymbology::Code128B && barcode.payload.contains('!') {
+                return Err(BackendError::UnsupportedLayer {
+                    backend: "tspl2",
+                    layer_id: barcode.layer_id.clone(),
+                    reason: "subset B Code 128 data holding `!` cannot be sent literally"
+                        .to_owned(),
+                });
+            }
             emit_barcode_1d(out, barcode);
             Ok(())
         }

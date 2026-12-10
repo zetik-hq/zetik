@@ -308,8 +308,9 @@ fn dropped_file_in_no_known_language_is_left_in_place_and_not_captured() {
     let campaign = rig.open_campaign_watching(&folder);
 
     // Neither a ZPL format start nor a TSPL command line: not a label stream.
+    // The first word must not be a TSPL command name: `SHIFT` is one.
     let stray = folder.join("readme.prn");
-    fs::write(&stray, b"Shift report, line 4\r\n").expect("drop stray file");
+    fs::write(&stray, b"Night report, line 4\r\n").expect("drop stray file");
     // The content decides when the extension names no language, even without `^XA` first.
     fs::write(folder.join("pallet.prn"), TSPL_LABEL).expect("drop TSPL file");
 
