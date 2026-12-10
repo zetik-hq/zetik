@@ -1,0 +1,10 @@
+{
+  "language": "zpl",
+  "dpi": 600,
+  "torture": false,
+  "locked": true,
+  "provenance": {
+    "origin": "hand-written",
+    "note": "Tag at 600 dpi with a 5-dot Code 128 module."
+  }
+}

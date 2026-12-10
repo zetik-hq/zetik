@@ -1,0 +1,10 @@
+{
+  "language": "tspl",
+  "dpi": 203,
+  "torture": false,
+  "locked": true,
+  "provenance": {
+    "origin": "hand-written",
+    "note": "Boxes and bars with strokes of 1, 2, 6, 12 and 20 dots."
+  }
+}

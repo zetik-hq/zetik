@@ -1,0 +1,9 @@
+SIZE 100 mm,50 mm
+GAP 3 mm,0 mm
+CLS
+TEXT 30,20,"1",0,1,1,"Font 1 sample 0123"
+TEXT 30,60,"2",0,1,1,"Font 2 sample 0123"
+TEXT 30,110,"3",0,1,1,"Font 3 sample 0123"
+TEXT 30,170,"4",0,1,1,"Font 4 sample 0123"
+TEXT 30,250,"5",0,1,1,"Font 5 0123"
+PRINT 1

@@ -1,0 +1,8 @@
+SIZE 75 mm,40 mm
+GAP 3 mm,0 mm
+CLS
+TEXT 20,20,"0",0,6,6,"Made for testing only. Not for sale."
+TEXT 20,60,"0",0,7,7,"Keep away from heat and direct sunlight."
+TEXT 20,110,"0",0,8,8,"Contents: 12 sample units, model T-4."
+TEXT 20,170,"0",0,9,9,"Inspected by station 07, line B."
+PRINT 1

@@ -1,0 +1,13 @@
+^XA
+^CI28
+^PW609
+^LL406
+^FO10,10^GB589,386,3^FS
+^FO30,30^A0N,36,36^FDSample Dispensary 12^FS
+^FO10,80^GB589,0,3^FS
+^FO30,100^A0N,30,30^FDPatient: Test Person A^FS
+^FO30,145^A0N,40,40^FDPlacebo 10 mg tablets^FS
+^FO30,200^A0N,26,26^FB380,3,4,L,0^FDTake one tablet twice a day with water. Do not exceed the stated dose.^FS
+^FO430,110^BXN,6,200,,,,_,1^FD_101021000000041711728022910RX417A^FS
+^FO30,330^A0N,26,26^FDRx 000417 / dispensed 2027-02-03^FS
+^XZ

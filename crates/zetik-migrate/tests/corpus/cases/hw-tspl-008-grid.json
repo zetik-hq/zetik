@@ -1,0 +1,10 @@
+{
+  "language": "tspl",
+  "dpi": 203,
+  "torture": false,
+  "locked": true,
+  "provenance": {
+    "origin": "hand-written",
+    "note": "Table grid drawn with a box and bars."
+  }
+}

@@ -15,8 +15,8 @@ use std::path::Path;
 use serde::Deserialize;
 use zetik_ir::DocumentId;
 use zetik_migrate::{
-    ElementKind, Equivalence, ImportOptions, LegacyLanguage, LegacyStream, detect_language, import,
-    parse_legacy,
+    ElementKind, Equivalence, ImportOptions, LegacyLanguage, LegacyStream, Tolerances,
+    detect_language, import, parse_legacy,
 };
 use zetik_render::ThermalHeadProfile;
 
@@ -255,10 +255,18 @@ pub fn load_cases(dir: &Path) -> Result<Vec<Case>, String> {
     Ok(cases)
 }
 
-/// Judges every case and collects the outcomes.
+/// Judges every case with the tolerances of the specification and collects the outcomes.
 pub fn run(cases: &[Case]) -> CorpusReport {
+    run_with(cases, Tolerances::default())
+}
+
+/// Judges every case with `tolerances` and collects the outcomes.
+///
+/// The corpus run uses [`run`]. This entry point serves the tolerance calibration, which
+/// measures what other tolerances would let through.
+pub fn run_with(cases: &[Case], tolerances: Tolerances) -> CorpusReport {
     CorpusReport {
-        outcomes: cases.iter().map(judge).collect(),
+        outcomes: cases.iter().map(|case| judge(case, tolerances)).collect(),
     }
 }
 
@@ -268,7 +276,7 @@ pub fn run(cases: &[Case]) -> CorpusReport {
 /// a command outside the support matrix, and a skipped command leaves the verdict incomplete.
 /// A torture case also fails when the report lists a raster fallback for an element that
 /// was not already an image in the stream, whatever the verdict.
-fn judge(case: &Case) -> CaseOutcome {
+fn judge(case: &Case, tolerances: Tolerances) -> CaseOutcome {
     let mut outcome = CaseOutcome {
         name: case.name.clone(),
         torture: case.record.torture,
@@ -290,6 +298,7 @@ fn judge(case: &Case) -> CaseOutcome {
     };
     let options = ImportOptions::new(DOCUMENT_ID)
         .with_profile(profile)
+        .with_tolerances(tolerances)
         .with_strict(true);
     let report = match import(&stream, &options) {
         Ok(import) => import.report,

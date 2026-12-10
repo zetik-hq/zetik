@@ -1,0 +1,10 @@
+{
+  "language": "tspl",
+  "dpi": 300,
+  "torture": false,
+  "locked": true,
+  "provenance": {
+    "origin": "hand-written",
+    "note": "Bay label at 300 dpi with a 3-dot Code 128 module."
+  }
+}
