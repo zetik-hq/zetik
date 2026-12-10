@@ -15,7 +15,9 @@ mod s3_worm;
 mod serial_leases;
 mod server;
 mod sso;
+mod sso_ldap;
 mod sso_oidc;
+mod sso_saml;
 mod store;
 mod store_org;
 mod tls;
@@ -83,11 +85,23 @@ pub use server::{HubServer, HubServerHandle};
 #[doc(inline)]
 pub use sso::{
     CreateIdpGroupMappingRequest, CreateSsoProviderRequest, IdpGroupMappingRecord,
-    OidcProviderConfig, SsoAuthenticatedIdentity, SsoLoginResponse, SsoProviderRecord,
+    LdapProviderConfig, LdapTlsMode, MAX_SAML_CERTS_PER_PROVIDER, OidcProviderConfig,
+    Saml2ProviderConfig, SsoAuthenticatedIdentity, SsoLoginResponse, SsoProviderRecord,
     SsoProviderType, UpdateSsoProviderRequest,
 };
 #[doc(inline)]
+pub use sso_ldap::{
+    LDAP_STARTTLS_OID, LdapLoginRequest, MAX_LDAP_MESSAGE_BYTES, MAX_LDAP_PASSWORD_LEN,
+    MAX_LDAP_SEARCH_ENTRIES, MAX_LDAP_USERNAME_LEN,
+};
+#[doc(inline)]
 pub use sso_oidc::{OidcAuthorizeRequest, OidcAuthorizeResponse, OidcCallbackRequest};
+#[doc(inline)]
+pub use sso_saml::{
+    MAX_SAML_GROUPS_PER_ASSERTION, MAX_SAML_RESPONSE_B64_BYTES, MAX_SAML_RESPONSE_XML_BYTES,
+    SAML_AUTHN_REQUEST_TTL_SECS, SAML_CLOCK_SKEW_SECS, SamlAcsRequest, SamlAuthnInitRequest,
+    SamlAuthnInitResponse,
+};
 #[doc(inline)]
 pub use store::{AuthenticatedPrincipal, HubStore, MIN_BREAK_GLASS_PASSWORD_LEN};
 #[doc(inline)]

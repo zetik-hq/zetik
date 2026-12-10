@@ -20,6 +20,28 @@ const DEFAULT_OIDC_SCOPES: &[&str] = &["openid", "profile", "email", "groups"];
 /// Default JWT claim name carrying `IdP` group memberships.
 const DEFAULT_OIDC_GROUPS_CLAIM: &str = "groups";
 
+/// Default SAML 2.0 attribute name carrying `IdP` group memberships.
+const DEFAULT_SAML_GROUPS_ATTR: &str = "groups";
+
+/// Maximum number of `IdP` X.509 certificates allowed per SAML 2.0 provider.
+pub const MAX_SAML_CERTS_PER_PROVIDER: usize = 8;
+
+/// Default LDAP user search filter template.
+const DEFAULT_LDAP_USER_FILTER: &str = "(uid={username})";
+
+/// Default LDAP group search filter template.
+const DEFAULT_LDAP_GROUP_FILTER: &str =
+    "(|(member={user_dn})(uniqueMember={user_dn})(memberUid={username}))";
+
+/// Default LDAP group name attribute.
+const DEFAULT_LDAP_GROUP_NAME_ATTR: &str = "cn";
+
+/// Default LDAP email attribute.
+const DEFAULT_LDAP_EMAIL_ATTR: &str = "mail";
+
+/// Default LDAP display name attribute.
+const DEFAULT_LDAP_DISPLAY_NAME_ATTR: &str = "displayName";
+
 /// Supported Enterprise SSO protocol connectors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -173,6 +195,238 @@ impl OidcProviderConfig {
     }
 }
 
+/// Non-secret SAML 2.0 Service Provider configuration persisted in `sso_providers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saml2ProviderConfig {
+    /// Expected Service Provider `EntityID` (`Audience` and `AuthnRequest` `Issuer`).
+    pub sp_entity_id: String,
+    /// Assertion Consumer Service URL (`Destination`, `Recipient`, and `AssertionConsumerServiceURL`).
+    pub acs_url: String,
+    /// Expected Identity Provider `EntityID` (`Issuer` in Response and Assertion).
+    pub idp_entity_id: String,
+    /// Identity Provider `SingleSignOnService` endpoint URL.
+    pub idp_sso_url: String,
+    /// One or more PEM-encoded `IdP` X.509 signing certificates for XML-DSig verification.
+    pub idp_certificates_pem: Vec<String>,
+    /// SAML attribute name carrying group memberships (defaults to `groups`).
+    #[serde(default)]
+    pub groups_attribute: String,
+    /// Optional SAML attribute name carrying the username (falls back to `NameID`).
+    #[serde(default)]
+    pub username_attribute: Option<String>,
+    /// Optional SAML attribute name carrying the user display name.
+    #[serde(default)]
+    pub display_name_attribute: Option<String>,
+    /// Optional SAML attribute name carrying the user email address.
+    #[serde(default)]
+    pub email_attribute: Option<String>,
+    /// Whether unsolicited `IdP`-initiated responses without `InResponseTo` are permitted.
+    #[serde(default)]
+    pub allow_idp_initiated: bool,
+}
+
+impl Saml2ProviderConfig {
+    /// Validates and normalizes SAML 2.0 provider metadata and X.509 certificates.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HubError::InvalidInput`] if required fields are empty, certificate count
+    /// exceeds [`MAX_SAML_CERTS_PER_PROVIDER`], or any PEM certificate is malformed.
+    pub fn normalized(&self) -> Result<Self, HubError> {
+        let sp_entity_id = self.sp_entity_id.trim();
+        let acs_url = self.acs_url.trim();
+        let idp_entity_id = self.idp_entity_id.trim();
+        let idp_sso_url = self.idp_sso_url.trim();
+        if sp_entity_id.is_empty()
+            || acs_url.is_empty()
+            || idp_entity_id.is_empty()
+            || idp_sso_url.is_empty()
+        {
+            return Err(HubError::InvalidInput(
+                "saml2 requires non-empty sp_entity_id, acs_url, idp_entity_id, and idp_sso_url"
+                    .to_owned(),
+            ));
+        }
+
+        let certs: Vec<String> = self
+            .idp_certificates_pem
+            .iter()
+            .map(|c| c.trim().to_owned())
+            .filter(|c| !c.is_empty())
+            .collect();
+        if certs.is_empty() {
+            return Err(HubError::InvalidInput(
+                "saml2 requires at least one PEM-encoded IdP X.509 certificate".to_owned(),
+            ));
+        }
+        if certs.len() > MAX_SAML_CERTS_PER_PROVIDER {
+            return Err(HubError::InvalidInput(format!(
+                "saml2 supports at most {MAX_SAML_CERTS_PER_PROVIDER} IdP certificates"
+            )));
+        }
+        for pem in &certs {
+            validate_x509_pem_extractable(pem)?;
+        }
+
+        let groups_attribute = if self.groups_attribute.trim().is_empty() {
+            DEFAULT_SAML_GROUPS_ATTR.to_owned()
+        } else {
+            self.groups_attribute.trim().to_owned()
+        };
+
+        Ok(Self {
+            sp_entity_id: sp_entity_id.to_owned(),
+            acs_url: acs_url.to_owned(),
+            idp_entity_id: idp_entity_id.to_owned(),
+            idp_sso_url: idp_sso_url.to_owned(),
+            idp_certificates_pem: certs,
+            groups_attribute,
+            username_attribute: normalize_opt_str(self.username_attribute.as_deref()),
+            display_name_attribute: normalize_opt_str(self.display_name_attribute.as_deref()),
+            email_attribute: normalize_opt_str(self.email_attribute.as_deref()),
+            allow_idp_initiated: self.allow_idp_initiated,
+        })
+    }
+}
+
+/// Pure-Rust TLS transport mode for LDAP / Active Directory connections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LdapTlsMode {
+    /// Implicit TLS over `rustls-pure` (typically TCP port 636).
+    Ldaps,
+    /// Explicit `LDAPv3` `StartTLS` upgrade (`1.3.6.1.4.1.1466.20037`) over `rustls-pure`.
+    StartTls,
+}
+
+/// Non-secret LDAP / Active Directory configuration persisted in `sso_providers`.
+///
+/// Service-account bind passwords are stored separately in `sso_providers.client_secret`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LdapProviderConfig {
+    /// Directory server hostname or IP address verified against TLS certificate SANs.
+    pub host: String,
+    /// Directory server TCP port (e.g., `636` for LDAPS or `389` for `StartTLS`).
+    pub port: u16,
+    /// TLS transport mode (`LDAPS` or `START_TLS`); plaintext LDAP is forbidden.
+    pub tls_mode: LdapTlsMode,
+    /// Required PEM-encoded CA certificate bundle for `rustls-pure` server verification.
+    pub ca_pem: String,
+    /// Base Distinguished Name for user searches (e.g., `dc=factory,dc=example,dc=com`).
+    pub base_dn: String,
+    /// Optional service-account DN used to search for the user's DN before direct bind.
+    #[serde(default)]
+    pub bind_dn: Option<String>,
+    /// Optional DN template containing `{username}` for direct user bind without service lookup.
+    #[serde(default)]
+    pub user_dn_template: Option<String>,
+    /// RFC 4515 filter template for user lookup (defaults to `(uid={username})`).
+    #[serde(default)]
+    pub user_search_filter: String,
+    /// Optional base DN for group membership searches (defaults to `base_dn`).
+    #[serde(default)]
+    pub group_search_base_dn: Option<String>,
+    /// RFC 4515 filter template for group membership lookup.
+    #[serde(default)]
+    pub group_search_filter: String,
+    /// Attribute name extracted from matched group entries (defaults to `cn`).
+    #[serde(default)]
+    pub group_name_attribute: String,
+    /// Attribute name carrying user email (defaults to `mail`).
+    #[serde(default)]
+    pub email_attribute: String,
+    /// Attribute name carrying user display name (defaults to `displayName`).
+    #[serde(default)]
+    pub display_name_attribute: String,
+}
+
+impl LdapProviderConfig {
+    /// Validates and normalizes LDAP / Active Directory provider configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HubError::InvalidInput`] if host, port, `base_dn`, `ca_pem`, bind strategy,
+    /// or filter templates are invalid.
+    pub fn normalized(&self) -> Result<Self, HubError> {
+        let host = self.host.trim();
+        let base_dn = self.base_dn.trim();
+        let ca_pem = self.ca_pem.trim();
+        if host.is_empty() || self.port == 0 || base_dn.is_empty() {
+            return Err(HubError::InvalidInput(
+                "ldap requires non-empty host, non-zero port, and base_dn".to_owned(),
+            ));
+        }
+        if ca_pem.is_empty() {
+            return Err(HubError::InvalidInput(
+                "ldap requires a PEM-encoded ca_pem trust anchor for rustls-pure verification"
+                    .to_owned(),
+            ));
+        }
+        // Validate CA PEM parses as at least one X.509 certificate.
+        validate_ca_pem_bundle(ca_pem)?;
+
+        let bind_dn = normalize_opt_str(self.bind_dn.as_deref());
+        let user_dn_template = normalize_opt_str(self.user_dn_template.as_deref());
+        if bind_dn.is_none() && user_dn_template.is_none() {
+            return Err(HubError::InvalidInput(
+                "ldap requires either bind_dn or user_dn_template".to_owned(),
+            ));
+        }
+        if let Some(tpl) = &user_dn_template
+            && !tpl.contains("{username}")
+        {
+            return Err(HubError::InvalidInput(
+                "ldap.user_dn_template must contain `{username}` placeholder".to_owned(),
+            ));
+        }
+
+        let user_search_filter = if self.user_search_filter.trim().is_empty() {
+            DEFAULT_LDAP_USER_FILTER.to_owned()
+        } else {
+            self.user_search_filter.trim().to_owned()
+        };
+        let group_search_filter = if self.group_search_filter.trim().is_empty() {
+            DEFAULT_LDAP_GROUP_FILTER.to_owned()
+        } else {
+            self.group_search_filter.trim().to_owned()
+        };
+        validate_filter_template_syntax(&user_search_filter)?;
+        validate_filter_template_syntax(&group_search_filter)?;
+
+        let group_name_attribute = if self.group_name_attribute.trim().is_empty() {
+            DEFAULT_LDAP_GROUP_NAME_ATTR.to_owned()
+        } else {
+            self.group_name_attribute.trim().to_owned()
+        };
+        let email_attribute = if self.email_attribute.trim().is_empty() {
+            DEFAULT_LDAP_EMAIL_ATTR.to_owned()
+        } else {
+            self.email_attribute.trim().to_owned()
+        };
+        let display_name_attribute = if self.display_name_attribute.trim().is_empty() {
+            DEFAULT_LDAP_DISPLAY_NAME_ATTR.to_owned()
+        } else {
+            self.display_name_attribute.trim().to_owned()
+        };
+
+        Ok(Self {
+            host: host.to_owned(),
+            port: self.port,
+            tls_mode: self.tls_mode,
+            ca_pem: ca_pem.to_owned(),
+            base_dn: base_dn.to_owned(),
+            bind_dn,
+            user_dn_template,
+            user_search_filter,
+            group_search_base_dn: normalize_opt_str(self.group_search_base_dn.as_deref()),
+            group_search_filter,
+            group_name_attribute,
+            email_attribute,
+            display_name_attribute,
+        })
+    }
+}
+
 /// Persisted Enterprise SSO provider record (never exposes client secrets).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SsoProviderRecord {
@@ -191,8 +445,14 @@ pub struct SsoProviderRecord {
     /// Indicates whether a confidential client secret is stored.
     pub has_client_secret: bool,
     /// Typed OIDC metadata when `provider_type` is `OIDC`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oidc: Option<OidcProviderConfig>,
+    /// Typed SAML 2.0 metadata when `provider_type` is `SAML2`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saml2: Option<Saml2ProviderConfig>,
+    /// Typed LDAP / AD metadata when `provider_type` is `LDAP`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ldap: Option<LdapProviderConfig>,
     /// RFC 3339 creation timestamp.
     pub created_at: String,
     /// RFC 3339 last update timestamp.
@@ -211,13 +471,19 @@ pub struct CreateSsoProviderRequest {
     /// Whether this provider is initially enabled (defaults to `true`).
     #[serde(default)]
     pub enabled: Option<bool>,
-    /// Optional confidential client secret (redacted in `Debug` output).
+    /// Optional confidential client secret or LDAP bind password (redacted in `Debug` output).
     #[serde(default)]
     pub client_secret: Option<String>,
     /// OIDC metadata required when `provider_type` is `OIDC`.
     #[serde(default)]
     pub oidc: Option<OidcProviderConfig>,
-    /// Optional raw JSON configuration for non-OIDC providers.
+    /// SAML 2.0 metadata required when `provider_type` is `SAML2`.
+    #[serde(default)]
+    pub saml2: Option<Saml2ProviderConfig>,
+    /// LDAP / AD metadata required when `provider_type` is `LDAP`.
+    #[serde(default)]
+    pub ldap: Option<LdapProviderConfig>,
+    /// Optional raw JSON configuration fallback for legacy callers.
     #[serde(default)]
     pub raw_config_json: Option<String>,
 }
@@ -234,6 +500,8 @@ impl Debug for CreateSsoProviderRequest {
                 &self.client_secret.as_ref().map(|_| "[REDACTED]"),
             )
             .field("oidc", &self.oidc)
+            .field("saml2", &self.saml2)
+            .field("ldap", &self.ldap)
             .finish_non_exhaustive()
     }
 }
@@ -247,12 +515,18 @@ pub struct UpdateSsoProviderRequest {
     /// Optional updated enabled flag.
     #[serde(default)]
     pub enabled: Option<bool>,
-    /// Optional replacement confidential client secret (redacted in `Debug` output).
+    /// Optional replacement confidential client secret or LDAP bind password (redacted in `Debug`).
     #[serde(default)]
     pub client_secret: Option<String>,
     /// Optional replacement OIDC configuration.
     #[serde(default)]
     pub oidc: Option<OidcProviderConfig>,
+    /// Optional replacement SAML 2.0 configuration.
+    #[serde(default)]
+    pub saml2: Option<Saml2ProviderConfig>,
+    /// Optional replacement LDAP / AD configuration.
+    #[serde(default)]
+    pub ldap: Option<LdapProviderConfig>,
 }
 
 impl Debug for UpdateSsoProviderRequest {
@@ -265,6 +539,8 @@ impl Debug for UpdateSsoProviderRequest {
                 &self.client_secret.as_ref().map(|_| "[REDACTED]"),
             )
             .field("oidc", &self.oidc)
+            .field("saml2", &self.saml2)
+            .field("ldap", &self.ldap)
             .finish()
     }
 }
@@ -358,6 +634,10 @@ impl HubStore {
     /// Returns [`HubError::InvalidInput`] on invalid configuration, [`HubError::Conflict`]
     /// on duplicate slug within the tenant, [`HubError::NotFound`] if the tenant does not
     /// exist, or [`HubError::Database`] on PostgreSQL failure.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "transactional provider creation validates protocol config, inserts row, and appends audit"
+    )]
     pub async fn create_sso_provider(
         &self,
         tenant_id: &str,
@@ -372,7 +652,9 @@ impl HubStore {
             ));
         }
 
-        let (config_json, oidc_normalized) = match req.provider_type {
+        let (config_json, oidc_normalized, saml2_normalized, ldap_normalized) = match req
+            .provider_type
+        {
             SsoProviderType::Oidc => {
                 let cfg = req
                     .oidc
@@ -383,14 +665,41 @@ impl HubStore {
                     .normalized()?;
                 let json = serde_json::to_string(&cfg)
                     .map_err(|err| HubError::Internal(format!("serialize oidc config: {err}")))?;
-                (json, Some(cfg))
+                (json, Some(cfg), None, None)
             }
-            SsoProviderType::Saml2 | SsoProviderType::Ldap => {
-                let raw = req.raw_config_json.as_deref().unwrap_or("{}");
-                let _: serde_json::Value = serde_json::from_str(raw).map_err(|err| {
-                    HubError::InvalidInput(format!("invalid raw_config_json: {err}"))
-                })?;
-                (raw.to_owned(), None)
+            SsoProviderType::Saml2 => {
+                let parsed = if let Some(cfg) = &req.saml2 {
+                    cfg.normalized()?
+                } else {
+                    let raw = req.raw_config_json.as_deref().ok_or_else(|| {
+                        HubError::InvalidInput(
+                            "saml2 configuration is required for SAML2".to_owned(),
+                        )
+                    })?;
+                    let cfg: Saml2ProviderConfig = serde_json::from_str(raw).map_err(|err| {
+                        HubError::InvalidInput(format!("invalid saml2 config JSON: {err}"))
+                    })?;
+                    cfg.normalized()?
+                };
+                let json = serde_json::to_string(&parsed)
+                    .map_err(|err| HubError::Internal(format!("serialize saml2 config: {err}")))?;
+                (json, None, Some(parsed), None)
+            }
+            SsoProviderType::Ldap => {
+                let parsed = if let Some(cfg) = &req.ldap {
+                    cfg.normalized()?
+                } else {
+                    let raw = req.raw_config_json.as_deref().ok_or_else(|| {
+                        HubError::InvalidInput("ldap configuration is required for LDAP".to_owned())
+                    })?;
+                    let cfg: LdapProviderConfig = serde_json::from_str(raw).map_err(|err| {
+                        HubError::InvalidInput(format!("invalid ldap config JSON: {err}"))
+                    })?;
+                    cfg.normalized()?
+                };
+                let json = serde_json::to_string(&parsed)
+                    .map_err(|err| HubError::Internal(format!("serialize ldap config: {err}")))?;
+                (json, None, None, Some(parsed))
             }
         };
 
@@ -459,6 +768,8 @@ impl HubStore {
             enabled,
             has_client_secret: client_secret.is_some(),
             oidc: oidc_normalized,
+            saml2: saml2_normalized,
+            ldap: ldap_normalized,
             created_at: now.clone(),
             updated_at: now,
         })
@@ -520,10 +831,6 @@ impl HubStore {
     ///
     /// Returns [`HubError::NotFound`] if the provider does not exist, [`HubError::InvalidInput`]
     /// on invalid OIDC metadata, or [`HubError::Database`] on PostgreSQL failure.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "transactional provider update validates config, updates row, and appends audit"
-    )]
     pub async fn update_sso_provider(
         &self,
         id: &str,
@@ -576,23 +883,8 @@ impl HubStore {
             Some(secret) => normalize_opt_str(Some(secret)),
             None => cur_secret,
         };
-        let (next_config_json, oidc_cfg) = if let Some(oidc) = &req.oidc {
-            if provider_type != SsoProviderType::Oidc {
-                return Err(HubError::InvalidInput(
-                    "oidc config update is only valid for OIDC providers".to_owned(),
-                ));
-            }
-            let normalized = oidc.normalized()?;
-            let serialized = serde_json::to_string(&normalized)
-                .map_err(|err| HubError::Internal(format!("serialize oidc config: {err}")))?;
-            (serialized, Some(normalized))
-        } else if provider_type == SsoProviderType::Oidc {
-            let parsed: OidcProviderConfig = serde_json::from_str(&cur_config_json)
-                .map_err(|err| HubError::Internal(format!("parse stored oidc config: {err}")))?;
-            (cur_config_json, Some(parsed))
-        } else {
-            (cur_config_json, None)
-        };
+        let (next_config_json, oidc_cfg, saml2_cfg, ldap_cfg) =
+            resolve_updated_provider_config(provider_type, &cur_config_json, req)?;
 
         let now = now_rfc3339();
         tx.execute(
@@ -642,6 +934,8 @@ impl HubStore {
             enabled: next_enabled,
             has_client_secret: next_secret.is_some(),
             oidc: oidc_cfg,
+            saml2: saml2_cfg,
+            ldap: ldap_cfg,
             created_at,
             updated_at: now,
         })
@@ -1247,14 +1541,7 @@ impl HubStore {
         let provider_type = SsoProviderType::parse(row.get(4))?;
         let config_json: String = row.get(6);
         let client_secret: Option<String> = row.get(7);
-        let oidc = if provider_type == SsoProviderType::Oidc {
-            Some(
-                serde_json::from_str::<OidcProviderConfig>(&config_json)
-                    .map_err(|err| HubError::Internal(format!("parse oidc config: {err}")))?,
-            )
-        } else {
-            None
-        };
+        let (oidc, saml2, ldap) = decode_provider_config(provider_type, &config_json)?;
 
         let record = SsoProviderRecord {
             id: row.get(0),
@@ -1265,6 +1552,8 @@ impl HubStore {
             enabled: row.get(5),
             has_client_secret: client_secret.is_some(),
             oidc,
+            saml2,
+            ldap,
             created_at: row.get(8),
             updated_at: row.get(9),
         };
@@ -1275,14 +1564,7 @@ impl HubStore {
 fn row_to_sso_provider(row: &Row) -> Result<SsoProviderRecord, HubError> {
     let provider_type = SsoProviderType::parse(row.get(4))?;
     let config_json: String = row.get(6);
-    let oidc = if provider_type == SsoProviderType::Oidc {
-        Some(
-            serde_json::from_str::<OidcProviderConfig>(&config_json)
-                .map_err(|err| HubError::Internal(format!("parse oidc config: {err}")))?,
-        )
-    } else {
-        None
-    };
+    let (oidc, saml2, ldap) = decode_provider_config(provider_type, &config_json)?;
     Ok(SsoProviderRecord {
         id: row.get(0),
         tenant_id: row.get(1),
@@ -1292,9 +1574,177 @@ fn row_to_sso_provider(row: &Row) -> Result<SsoProviderRecord, HubError> {
         enabled: row.get(5),
         has_client_secret: row.get(7),
         oidc,
+        saml2,
+        ldap,
         created_at: row.get(8),
         updated_at: row.get(9),
     })
+}
+
+type DecodedProviderConfig = (
+    Option<OidcProviderConfig>,
+    Option<Saml2ProviderConfig>,
+    Option<LdapProviderConfig>,
+);
+
+fn decode_provider_config(
+    provider_type: SsoProviderType,
+    config_json: &str,
+) -> Result<DecodedProviderConfig, HubError> {
+    match provider_type {
+        SsoProviderType::Oidc => {
+            let cfg: OidcProviderConfig = serde_json::from_str(config_json)
+                .map_err(|err| HubError::Internal(format!("parse oidc config: {err}")))?;
+            Ok((Some(cfg), None, None))
+        }
+        SsoProviderType::Saml2 => {
+            let cfg: Saml2ProviderConfig = serde_json::from_str(config_json)
+                .map_err(|err| HubError::Internal(format!("parse saml2 config: {err}")))?;
+            Ok((None, Some(cfg), None))
+        }
+        SsoProviderType::Ldap => {
+            let cfg: LdapProviderConfig = serde_json::from_str(config_json)
+                .map_err(|err| HubError::Internal(format!("parse ldap config: {err}")))?;
+            Ok((None, None, Some(cfg)))
+        }
+    }
+}
+
+type UpdatedProviderConfig = (
+    String,
+    Option<OidcProviderConfig>,
+    Option<Saml2ProviderConfig>,
+    Option<LdapProviderConfig>,
+);
+
+fn resolve_updated_provider_config(
+    provider_type: SsoProviderType,
+    cur_config_json: &str,
+    req: &UpdateSsoProviderRequest,
+) -> Result<UpdatedProviderConfig, HubError> {
+    if req.oidc.is_some() && provider_type != SsoProviderType::Oidc {
+        return Err(HubError::InvalidInput(
+            "oidc config update is only valid for OIDC providers".to_owned(),
+        ));
+    }
+    if req.saml2.is_some() && provider_type != SsoProviderType::Saml2 {
+        return Err(HubError::InvalidInput(
+            "saml2 config update is only valid for SAML2 providers".to_owned(),
+        ));
+    }
+    if req.ldap.is_some() && provider_type != SsoProviderType::Ldap {
+        return Err(HubError::InvalidInput(
+            "ldap config update is only valid for LDAP providers".to_owned(),
+        ));
+    }
+
+    match provider_type {
+        SsoProviderType::Oidc => {
+            if let Some(oidc) = &req.oidc {
+                let normalized = oidc.normalized()?;
+                let serialized = serde_json::to_string(&normalized)
+                    .map_err(|err| HubError::Internal(format!("serialize oidc config: {err}")))?;
+                Ok((serialized, Some(normalized), None, None))
+            } else {
+                let (oidc, saml2, ldap) = decode_provider_config(provider_type, cur_config_json)?;
+                Ok((cur_config_json.to_owned(), oidc, saml2, ldap))
+            }
+        }
+        SsoProviderType::Saml2 => {
+            if let Some(saml2) = &req.saml2 {
+                let normalized = saml2.normalized()?;
+                let serialized = serde_json::to_string(&normalized)
+                    .map_err(|err| HubError::Internal(format!("serialize saml2 config: {err}")))?;
+                Ok((serialized, None, Some(normalized), None))
+            } else {
+                let (oidc, saml2, ldap) = decode_provider_config(provider_type, cur_config_json)?;
+                Ok((cur_config_json.to_owned(), oidc, saml2, ldap))
+            }
+        }
+        SsoProviderType::Ldap => {
+            if let Some(ldap) = &req.ldap {
+                let normalized = ldap.normalized()?;
+                let serialized = serde_json::to_string(&normalized)
+                    .map_err(|err| HubError::Internal(format!("serialize ldap config: {err}")))?;
+                Ok((serialized, None, None, Some(normalized)))
+            } else {
+                let (oidc, saml2, ldap) = decode_provider_config(provider_type, cur_config_json)?;
+                Ok((cur_config_json.to_owned(), oidc, saml2, ldap))
+            }
+        }
+    }
+}
+
+fn validate_x509_pem_extractable(pem: &str) -> Result<(), HubError> {
+    let mut reader = std::io::Cursor::new(pem.as_bytes());
+    let mut count = 0_usize;
+    for item in rustls_pki_types::pem::PemObject::pem_reader_iter(&mut reader) {
+        let cert: rustls_pki_types::CertificateDer<'static> = item.map_err(|err| {
+            HubError::InvalidInput(format!("invalid PEM X.509 certificate: {err}"))
+        })?;
+        zetik_crypto::extract_public_key_from_x509_der(cert.as_ref()).map_err(|_| {
+            HubError::InvalidInput(
+                "unsupported or malformed X.509 public key in SAML2 certificate".to_owned(),
+            )
+        })?;
+        count += 1;
+    }
+    if count == 0 {
+        return Err(HubError::InvalidInput(
+            "no X.509 certificate found in SAML2 PEM entry".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_ca_pem_bundle(pem: &str) -> Result<(), HubError> {
+    let mut reader = std::io::Cursor::new(pem.as_bytes());
+    let mut count = 0_usize;
+    for item in rustls_pki_types::pem::PemObject::pem_reader_iter(&mut reader) {
+        let _cert: rustls_pki_types::CertificateDer<'static> =
+            item.map_err(|err| HubError::InvalidInput(format!("invalid LDAP CA PEM: {err}")))?;
+        count += 1;
+    }
+    if count == 0 {
+        return Err(HubError::InvalidInput(
+            "no certificates found in LDAP ca_pem bundle".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_filter_template_syntax(filter: &str) -> Result<(), HubError> {
+    if filter.contains('\0') {
+        return Err(HubError::InvalidInput(
+            "LDAP filter template must not contain NUL bytes".to_owned(),
+        ));
+    }
+    if !filter.starts_with('(') || !filter.ends_with(')') {
+        return Err(HubError::InvalidInput(
+            "LDAP filter template must be enclosed in parentheses".to_owned(),
+        ));
+    }
+    let mut depth = 0_i32;
+    for ch in filter.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err(HubError::InvalidInput(
+                        "unbalanced parentheses in LDAP filter template".to_owned(),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return Err(HubError::InvalidInput(
+            "unbalanced parentheses in LDAP filter template".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn row_to_group_mapping(row: &Row) -> Result<IdpGroupMappingRecord, HubError> {

@@ -721,6 +721,8 @@ fn sso_public_types_send_sync_and_redacted_debug() {
         enabled: Some(true),
         client_secret: Some("super-secret-oidc-credential-999".to_owned()),
         oidc: None,
+        saml2: None,
+        ldap: None,
         raw_config_json: None,
     };
     let create_dbg = format!("{create_req:?}");
@@ -732,6 +734,8 @@ fn sso_public_types_send_sync_and_redacted_debug() {
         enabled: Some(true),
         client_secret: Some("rotated-secret-value-777".to_owned()),
         oidc: None,
+        saml2: None,
+        ldap: None,
     };
     let update_dbg = format!("{update_req:?}");
     assert!(!update_dbg.contains("rotated-secret-value-777"));

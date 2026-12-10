@@ -562,6 +562,33 @@ CREATE TABLE byo_ca_anchors (
 );
 ";
 
+/// Migration v7: SAML 2.0 in-flight `AuthnRequests` and assertion replay-protection ledger.
+const MIGRATION_007_SSO_SAML_AND_LDAP: &str = "
+CREATE TABLE saml_authn_requests (
+    request_id TEXT PRIMARY KEY,
+    provider_id TEXT NOT NULL REFERENCES sso_providers(id) ON DELETE CASCADE,
+    acs_url TEXT NOT NULL,
+    relay_state TEXT,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    consumed_at TEXT
+);
+
+CREATE INDEX idx_saml_authn_requests_provider_expires
+    ON saml_authn_requests(provider_id, expires_at);
+
+CREATE TABLE saml_consumed_assertions (
+    provider_id TEXT NOT NULL REFERENCES sso_providers(id) ON DELETE CASCADE,
+    assertion_id TEXT NOT NULL,
+    consumed_at TEXT NOT NULL,
+    not_on_or_after TEXT NOT NULL,
+    PRIMARY KEY (provider_id, assertion_id)
+);
+
+CREATE INDEX idx_saml_consumed_assertions_expiry
+    ON saml_consumed_assertions(not_on_or_after);
+";
+
 /// Ordered list of embedded PostgreSQL 17+ migrations applied on `zetik-hub` startup.
 pub const HUB_MIGRATIONS: &[HubMigration] = &[
     HubMigration {
@@ -593,6 +620,11 @@ pub const HUB_MIGRATIONS: &[HubMigration] = &[
         version: 6,
         name: "006_hub_pki",
         sql: MIGRATION_006_HUB_PKI,
+    },
+    HubMigration {
+        version: 7,
+        name: "007_sso_saml_and_ldap",
+        sql: MIGRATION_007_SSO_SAML_AND_LDAP,
     },
 ];
 
