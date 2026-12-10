@@ -226,7 +226,7 @@ fn tampering_any_manifest_field_breaks_verification() {
 
     let mutations: Vec<(&str, Mutation)> = vec![
         ("target_kind", |m| {
-            m.target_kind = ApprovalTargetKind::FragmentCommit
+            m.target_kind = ApprovalTargetKind::FragmentCommit;
         }),
         ("target_id", |m| m.target_id.push('x')),
         ("commit_id", |m| m.commit_id = "commit-8".to_owned()),
@@ -241,7 +241,7 @@ fn tampering_any_manifest_field_breaks_verification() {
             m.approver_display_name = "Dana QB".to_owned();
         }),
         ("approver_role", |m| {
-            m.approver_role = "SITE_ADMIN".to_owned()
+            m.approver_role = "SITE_ADMIN".to_owned();
         }),
         ("decision", |m| m.decision = ApprovalDecision::Revoked),
         ("signature_meaning", |m| {
@@ -256,7 +256,7 @@ fn tampering_any_manifest_field_breaks_verification() {
         }),
         ("key_id", |m| m.key_id = "hub-ca-2027".to_owned()),
         ("signed_at_utc", |m| {
-            m.signed_at_utc = "2026-12-10T09:30:01Z".to_owned()
+            m.signed_at_utc = "2026-12-10T09:30:01Z".to_owned();
         }),
     ];
 

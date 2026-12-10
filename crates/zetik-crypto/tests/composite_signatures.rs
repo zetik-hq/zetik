@@ -103,23 +103,35 @@ fn ed25519_ml_dsa_87_sign_verify_and_negative_tamper() {
 
 #[test]
 fn compliance_report_and_sbom_signatures_do_not_replay_across_domains() {
-    let sk = CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &[0x5C_u8; 64])
-        .expect("keygen");
+    let sk =
+        CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &[0x5C_u8; 64]).expect("keygen");
     let vk = sk.verifying_key();
     let message = b"compliance-report-sha512";
 
     for (signed, others) in [
         (
             Domain::ComplianceReport,
-            [Domain::SbomRelease, Domain::TemplateApproval, Domain::AuditSeal],
+            [
+                Domain::SbomRelease,
+                Domain::TemplateApproval,
+                Domain::AuditSeal,
+            ],
         ),
         (
             Domain::SbomRelease,
-            [Domain::ComplianceReport, Domain::License, Domain::ColdRelease],
+            [
+                Domain::ComplianceReport,
+                Domain::License,
+                Domain::ColdRelease,
+            ],
         ),
         (
             Domain::TemplateApproval,
-            [Domain::ComplianceReport, Domain::SbomRelease, Domain::License],
+            [
+                Domain::ComplianceReport,
+                Domain::SbomRelease,
+                Domain::License,
+            ],
         ),
     ] {
         let sig = sk.sign(signed, message).expect("sign");
