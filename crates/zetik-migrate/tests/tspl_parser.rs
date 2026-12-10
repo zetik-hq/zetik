@@ -127,10 +127,10 @@ fn support_matrix_separates_native_ignored_and_unsupported_commands() {
     ] {
         assert_eq!(tspl_support_level(name), SupportLevel::Native, "{name}");
     }
-    for name in ["GAP", "SPEED", "DENSITY", "SET", "CODEPAGE"] {
+    for name in ["GAP", "SPEED", "DENSITY", "SET", "CODEPAGE", "SHIFT"] {
         assert_eq!(tspl_support_level(name), SupportLevel::Ignored, "{name}");
     }
-    for name in ["PUTBMP", "QRCODE", "SHIFT", "CIRCLE", "NOPE"] {
+    for name in ["PUTBMP", "QRCODE", "CIRCLE", "NOPE"] {
         assert_eq!(
             tspl_support_level(name),
             SupportLevel::Unsupported,

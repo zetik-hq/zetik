@@ -1,6 +1,6 @@
 # Legacy import support matrix
 
-Version 1.3.0. Generated from the `zetik-migrate` parser table; do not edit by hand.
+Version 1.4.0. Generated from the `zetik-migrate` parser table; do not edit by hand.
 
 - `native`: the command is interpreted. Its element becomes native layers when the document model can express it exactly; otherwise that one element becomes a raster layer covering only its own area (a raster fallback), listed in the import report.
 - `ignored`: the command is dropped without a report entry. The importer and the reference interpreter both leave it out, so it cannot change a verdict. On a real printer it can still change the print: see the coverage column.
@@ -65,3 +65,4 @@ Variable fields (`^FN`, `^SN`, `^SF`) never fall back to raster. No other field 
 | TSPL | `SET` | ignored | Printer settings. |
 | TSPL | `CODEPAGE` | ignored | Character set selection: text is always read as UTF-8. A printer set to another code page prints bytes outside ASCII differently, and the verdict does not show it. |
 | TSPL | `COUNTRY` | ignored | Keyboard country code. |
+| TSPL | `SHIFT` | ignored | Vertical print position adjustment. |
