@@ -92,8 +92,9 @@ and the reason names the command and its line.
 ## When the run fails
 
 - A locked case fails.
-- Fewer than 23 torture cases pass, once the corpus has 25 torture cases. Below 25 torture
-  cases the threshold is not applied.
+- Fewer than 23 of the 25 torture cases pass, once the threshold is enforced. It is not
+  enforced yet: `TORTURE_THRESHOLD_ENFORCED` in the harness is `false` until the support
+  matrix reaches 23 of 25, and the summary reports the shortfall without failing the run.
 - The corpus cannot be loaded: missing or invalid record, missing stream.
 
 A failing case that is not locked does not fail the run. It is listed in the summary with
@@ -136,7 +137,7 @@ binds.
 | Loftware-made TSC driver | No license shown before the download | Unknown | Not used |
 | CUPS Zebra ZPL driver (`rastertolabel`) | Apache License 2.0, as shipped with CUPS 2.4 | No condition on the output | Used for the 8 ZPL driver cases |
 | Zebra ZDesigner driver | [End User License Agreement (Unrestricted Software)](https://www.zebra.com/us/en/support-downloads/eula/unrestricted-eula.html), undated. That this agreement covers the driver is inferred from where Zebra publishes the driver documentation | No clause on the output, on benchmarks or on competing products. 1(A) limits software provided with Zebra hardware to internal business purposes in support of that hardware | Not used: it needs Windows, and the CUPS driver has clearer terms |
-| TSC's own driver | No license text found on tscprinters.com | Unknown | Not used yet. Read the license of the Linux driver before the 5 TSPL driver cases are captured; if it forbids this use, they are written by hand |
+| TSC's own driver | No license text found on tscprinters.com, for the Windows or the Linux driver | Unknown | Not used. Its 5 cases are written by hand |
 
 Zetik imports labels designed with these tools, so it is a competing product in the sense
 of the BarTender and NiceLabel clauses. Their cases are therefore written by hand from
@@ -190,5 +191,5 @@ Plan for the remaining 56 cases:
    fallback for images.
 
 Each case is added locked, by the steps of "Add a case". The 25 torture cases are tracked
-separately in [TORTURE.md](TORTURE.md): 13 are printer driver output, captured on Linux
-through CUPS.
+separately in [TORTURE.md](TORTURE.md): 8 are printer driver output, captured on Linux
+through CUPS, and 17 are written by hand.

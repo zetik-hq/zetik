@@ -2,3 +2,5 @@
 crates/zetik-migrate/tests/corpus/cases/*.prn binary
 # This TSPL case carries raw BITMAP and DOWNLOAD payloads.
 crates/zetik-migrate/tests/corpus/cases/torture-tspl-010-hw-logo-carton.tspl binary
+# This TSPL case carries Windows-1252 bytes.
+crates/zetik-migrate/tests/corpus/cases/torture-tspl-004-hw-accents.tspl binary

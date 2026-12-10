@@ -1,0 +1,10 @@
+{
+  "language": "tspl",
+  "dpi": 600,
+  "torture": true,
+  "locked": false,
+  "provenance": {
+    "origin": "hand-written",
+    "note": "Stands in for TSC driver output: no license text was found for the TSC Linux driver, so the driver was not used. Written from the TSPL manual. 600 dpi, a label 12 mm high and a rule one dot thick. All data invented."
+  }
+}

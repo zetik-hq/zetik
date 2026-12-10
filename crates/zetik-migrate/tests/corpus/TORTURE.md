@@ -12,7 +12,7 @@ The license terms decide the source; see "License terms" in the README.
 | Source | Cases | Origin in the record |
 | --- | --- | --- |
 | CUPS Zebra ZPL driver (`rastertolabel`), fed by LibreOffice Draw | 8 ZPL | `authoring-tool` |
-| TSC's Linux driver, fed by LibreOffice Draw | 5 TSPL, not captured yet | `authoring-tool`, if its license allows it |
+| Written by hand in place of TSC driver output | 5 TSPL | `hand-written` |
 | Written by hand in place of BarTender and NiceLabel output | 7 ZPL, 5 TSPL | `hand-written` |
 
 BarTender, NiceLabel, the Seagull-made drivers and the Loftware-made drivers are not used:
@@ -33,10 +33,9 @@ would run are run by hand, so the bytes land in a file.
   /usr/lib/cups/daemon/cups-driverd cat drv:///sample.drv/zebra.ppd > zebra.ppd
   ```
 
-- For TSPL, the Linux driver from tscprinters.com. Read its license first and keep a copy
-  of the text. If it forbids publishing the output or using the driver for a competing
-  product, stop: the five TSPL driver cases are then written by hand, and the README
-  records why.
+CUPS ships no TSPL driver, and no license text was found for TSC's own Linux driver. The
+five TSPL cases planned as driver output are therefore written by hand; see
+"Hand-written cases".
 
 The stream does not declare its resolution, so the `Resolution` option of the capture is
 the only source of the `dpi` field.
@@ -93,7 +92,7 @@ the only source of the `dpi` field.
 `.gitattributes` marks `cases/*.prn` as binary, so Git keeps the bytes of the driver on
 every platform.
 
-### The 13 driver cases
+### The 8 driver cases
 
 Label sizes are width by height. The CUPS driver sends every label as one compressed
 image (`~DG`, then `^XG`), so a case stresses the image path and the commands around it,
@@ -109,19 +108,15 @@ whatever the label shows.
 | `torture-zpl-006-cups-accents` | 203 | 4 x 2 in | "Crème brûlée, pâte feuilletée, Käse, 12 °C, 4,50 €" | Accented text that reaches the printer as an image |
 | `torture-zpl-007-cups-table` | 203 | 4 x 4 in | Packing list as a grid of 4 columns by 6 rows; items `PL-001` to `PL-005` with quantities | Many thin lines in the image |
 | `torture-zpl-008-cups-micro-600dpi` | 600 | 1 x 0.5 in | Part `R-0402-10K`; Code 128 `R040210K`; one frame one dot thick | 600 dpi, one-dot strokes |
-| `torture-tspl-001-tsc-shipping` | 203 | 100 x 150 mm | Same content as `torture-zpl-001` | Driver preamble, `SET` lines |
-| `torture-tspl-002-tsc-carton` | 203 | 100 x 100 mm | "CARTON 3 OF 12"; item `BX-2291`; quantity `24`; Code 128 `BX2291024`; frame of 8 dots | Thick frame, barcode as dots |
-| `torture-tspl-003-tsc-truetype-price` | 203 | 60 x 40 mm | Price `12.90`; product "Walnut oil 500 ml"; EAN-13 `2112345000015` | Small label |
-| `torture-tspl-004-tsc-accents` | 203 | 100 x 50 mm | Same text as `torture-zpl-006` | Accented text |
-| `torture-tspl-005-tsc-cable-600dpi` | 600 | 40 x 12 mm | Cable `CB-0091-A`; Code 128 `CB0091A`; one hairline rule | 600 dpi, very short label |
 
-The eight ZPL cases are in `cases/`. The five TSPL cases are not captured yet. A case the
+A case the
 driver cannot produce as written keeps its name and its purpose: change the row in the
 same pull request and say what changed.
 
 ## Hand-written cases
 
-These 12 cases stand in for BarTender and NiceLabel output. Write each stream from the
+These 17 cases stand in for tool output: 12 for BarTender and NiceLabel, 5 for the TSC
+driver. Write each stream from the
 Zebra and TSC programming manuals, with the commands and the structure a design tool
 relies on: a setup preamble, fields placed by their baseline, text blocks, escapes, stored
 objects. Do not look at a stream BarTender or NiceLabel produced while writing one.
@@ -141,6 +136,9 @@ Name the file `<name>.zpl` or `<name>.tspl`. The record says why the case is han
 }
 ```
 
+The five cases that stand in for TSC driver output give their own reason in the note: no
+license text was found for the driver, so it was not used.
+
 | Name | dpi | Label | Content | Stresses |
 | --- | --- | --- | --- | --- |
 | `torture-zpl-009-hw-sscc-pallet` | 203 | 4 x 6 in | GS1-128 with SSCC `(00)002012345000000018`; text "PALLET 1 OF 4", gross weight `412.5 kg`, lot `L-7741` | GS1-128 function characters, subset C digits, `^FT` placement |
@@ -150,6 +148,11 @@ Name the file `<name>.zpl` or `<name>.tspl`. The record says why the case is han
 | `torture-zpl-013-hw-stored-logo` | 203 | 4 x 3 in | A black circle 200 dots wide, downloaded once and recalled twice; text "Halvard Freight" | `~DG` and `^XG` |
 | `torture-zpl-014-hw-reverse-table` | 203 | 4 x 4 in | Grid of 4 columns by 6 rows; header row reversed; items `PL-001` to `PL-005` | `^FR` over boxes and text, `^LR` |
 | `torture-zpl-015-hw-jewelry-600dpi` | 600 | 2 x 0.5 in | SKU `JW-55021`; price `149.00`; Code 128 `JW55021` with a module of 2 dots | 600 dpi, narrow barcode module, setup preamble (`^MM`, `^PR`, `^MD`) |
+| `torture-tspl-001-hw-shipping` | 203 | 100 x 150 mm | Same content as `torture-zpl-001` | Full setup preamble, every `SET` line, scalable font at five sizes |
+| `torture-tspl-002-hw-carton` | 203 | 100 x 100 mm | "CARTON 3 OF 12"; item `BX-2291`; quantity `24`; Code 128 `BX2291024`; frame of 8 dots | Thick frame, `128M` with a manual start code |
+| `torture-tspl-003-hw-price` | 203 | 60 x 40 mm | Price `12.90`; product "Walnut oil 500 ml"; EAN-13 `2112345000015` | Small label, `COUNTRY`, check digit left to the printer |
+| `torture-tspl-004-hw-accents` | 203 | 100 x 50 mm | Same text as `torture-zpl-006` | Windows-1252 bytes under `CODEPAGE 1252` |
+| `torture-tspl-005-hw-cable-600dpi` | 600 | 40 x 12 mm | Cable `CB-0091-A`; Code 128 `CB0091A`; one hairline rule | 600 dpi, very short label, one-dot rule |
 | `torture-tspl-006-hw-carton-reverse` | 203 | 100 x 100 mm | "CARTON 1 OF 1"; Code 128 `NL000101`; reversed banner "THIS SIDE UP" | `REVERSE` over text |
 | `torture-tspl-007-hw-qr-asset` | 300 | 50 x 30 mm | Asset `AT-000318`; QR code `https://example.com/a/AT-000318` | `QRCODE`, small label at 300 dpi |
 | `torture-tspl-008-hw-pharmacy` | 300 | 70 x 35 mm | "Kestrel Pharma (fictitious) - Saline 0.9 % 10 ml"; lot `KP7741`; expiry `2027-03`; Data Matrix `KP7741-2703` | `DMATRIX`, dense small text |
