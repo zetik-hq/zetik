@@ -6,6 +6,8 @@
 //! - [`compliance_diff`]: a fragment-resolved structural diff with exact `i64` micrometer boxes.
 //! - [`ComplianceReport`]: a deterministic `PDF/A-2b` report, sealed under
 //!   [`zetik_crypto::Domain::ComplianceReport`] as a [`SealedComplianceReport`].
+//! - [`GhsEngine`]: CLP pictogram precedence, localized H/P/EUH phrases, UFI and pictogram
+//!   size checks, and a compacting [`GhsPictogramGrid`] that never emits an empty diamond.
 
 // Rust guideline compliant 2026-12-10
 
@@ -14,6 +16,7 @@
 
 mod diff;
 mod error;
+mod ghs;
 mod hex;
 mod manifest;
 mod report;
@@ -22,6 +25,12 @@ mod report;
 pub use diff::{BoundingBoxUm, ChangeCategory, ComplianceChange, ComplianceDiff, compliance_diff};
 #[doc(inline)]
 pub use error::ComplianceError;
+#[doc(inline)]
+pub use ghs::{
+    ClassifiedHazard, GhsClassification, GhsDiagnostic, GhsEngine, GhsPictogram, GhsPictogramGrid,
+    GhsPlacement, MAX_CONTAINER_VOLUME_ML, MaterializedGhsLabel, ResolvedPhrase, SdsInput,
+    SignalWord, UfiDefect, minimum_pictogram_side_um, ufi_check_character, validate_ufi,
+};
 #[doc(inline)]
 pub use manifest::{
     APPROVAL_MANIFEST_VERSION, ApprovalDecision, ApprovalManifest, ApprovalTargetKind,

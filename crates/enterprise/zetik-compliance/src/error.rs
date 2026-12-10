@@ -4,6 +4,8 @@
 
 use zetik_crypto::{CryptoError, SuiteId};
 
+use crate::ghs::GhsDiagnostic;
+
 /// Failure raised by approval manifests, structural diffs, and report composition.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -23,6 +25,12 @@ pub enum ComplianceError {
     /// A compliance report could not be composed or its seal is malformed.
     #[error("invalid compliance report: {0}")]
     InvalidReport(String),
+    /// A GHS / CLP label request violates the regulation; every defect is listed.
+    #[error("GHS/CLP label is not compliant: {} defect(s)", .0.len())]
+    GhsNonCompliant(Vec<GhsDiagnostic>),
+    /// A GHS phrase language pack is malformed or out of bounds.
+    #[error("invalid GHS language pack: {0}")]
+    InvalidLanguagePack(String),
     /// Signing or verification failed inside `zetik-crypto`.
     #[error(transparent)]
     Crypto(#[from] CryptoError),

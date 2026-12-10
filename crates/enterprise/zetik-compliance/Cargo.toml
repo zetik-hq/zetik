@@ -20,5 +20,8 @@ zetik-crypto = { workspace = true }
 zetik-ir = { workspace = true }
 zetik-render = { workspace = true }
 
+[dev-dependencies]
+zetik-expr = { workspace = true }
+
 [lints]
 workspace = true
