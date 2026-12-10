@@ -86,6 +86,15 @@ impl Role {
                 self,
                 Self::SuperAdmin | Self::SiteAdmin | Self::QualityApprover | Self::Auditor
             ),
+            RbacAction::ManageSerialPools => matches!(self, Self::SuperAdmin | Self::SiteAdmin),
+            RbacAction::ReadSerialPools => matches!(
+                self,
+                Self::SuperAdmin
+                    | Self::SiteAdmin
+                    | Self::QualityApprover
+                    | Self::Supervisor
+                    | Self::Auditor
+            ),
         }
     }
 }
@@ -167,6 +176,10 @@ pub enum RbacAction {
     ReadTemplates,
     /// Read central append-only audit ledger entries.
     ReadAuditLedger,
+    /// Create serial pools, allocate or close Range Leases, and run pool migrations.
+    ManageSerialPools,
+    /// Inspect serial pools, active or historical Range Leases, and pool migrations.
+    ReadSerialPools,
 }
 
 /// Resolved ancestry of a target resource in `tenant -> site -> line` order.

@@ -296,6 +296,45 @@ CREATE TABLE rbac_assignments (
 CREATE INDEX idx_rbac_assignments_user_id ON rbac_assignments(user_id);
 ";
 
+/// Migration v3: range-lease slice configuration, consumption audit fields, and migration handshake.
+const MIGRATION_003_SERIAL_LEASES_RANGE_MANAGEMENT: &str = r"
+ALTER TABLE serial_pools
+    ADD COLUMN min_value BIGINT NOT NULL DEFAULT 1 CHECK (min_value >= 0),
+    ADD COLUMN default_slice_size BIGINT NOT NULL DEFAULT 1000 CHECK (default_slice_size > 0),
+    ADD COLUMN watermark_pct SMALLINT NOT NULL DEFAULT 70
+        CHECK (watermark_pct >= 1 AND watermark_pct <= 99),
+    ADD CONSTRAINT chk_serial_pools_scheme
+        CHECK (scheme IN ('SSCC_18', 'SGTIN_96', 'GENERIC_NUMERIC', 'DPP_NUMERIC')),
+    ADD CONSTRAINT chk_serial_pools_bounds
+        CHECK (max_value >= min_value AND next_value >= min_value);
+
+CREATE INDEX idx_serial_pools_tenant_id ON serial_pools(tenant_id);
+CREATE INDEX idx_serial_pools_site_id ON serial_pools(site_id);
+
+ALTER TABLE serial_leases
+    ADD COLUMN consumed_count BIGINT NOT NULL DEFAULT 0 CHECK (consumed_count >= 0),
+    ADD COLUMN closed_at TEXT,
+    ADD COLUMN close_reason TEXT,
+    ADD CONSTRAINT uq_serial_leases_pool_range_start UNIQUE (pool_id, range_start);
+
+CREATE INDEX idx_serial_leases_edge_node_id ON serial_leases(edge_node_id);
+CREATE INDEX idx_serial_leases_pool_status ON serial_leases(pool_id, status);
+
+CREATE TABLE serial_pool_migrations (
+    id TEXT PRIMARY KEY,
+    pool_id TEXT NOT NULL REFERENCES serial_pools(id) ON DELETE RESTRICT,
+    edge_node_id TEXT NOT NULL REFERENCES edge_nodes(id) ON DELETE RESTRICT,
+    reported_high_water_mark BIGINT NOT NULL CHECK (reported_high_water_mark >= 0),
+    pool_next_value_before BIGINT NOT NULL,
+    pool_next_value_after BIGINT NOT NULL,
+    initial_lease_id TEXT NOT NULL REFERENCES serial_leases(id) ON DELETE RESTRICT,
+    migrated_at TEXT NOT NULL,
+    UNIQUE (pool_id, edge_node_id)
+);
+
+CREATE INDEX idx_serial_pool_migrations_pool_id ON serial_pool_migrations(pool_id);
+";
+
 /// Ordered list of embedded PostgreSQL 17+ migrations applied on `zetik-hub` startup.
 pub const HUB_MIGRATIONS: &[HubMigration] = &[
     HubMigration {
@@ -307,6 +346,11 @@ pub const HUB_MIGRATIONS: &[HubMigration] = &[
         version: 2,
         name: "002_rbac_and_break_glass",
         sql: MIGRATION_002_RBAC_AND_BREAK_GLASS,
+    },
+    HubMigration {
+        version: 3,
+        name: "003_serial_leases_range_management",
+        sql: MIGRATION_003_SERIAL_LEASES_RANGE_MANAGEMENT,
     },
 ];
 

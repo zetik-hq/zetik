@@ -29,6 +29,10 @@ use crate::models::{
     UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest,
 };
 use crate::rbac::{RbacAction, ScopeTarget, ScopeType, is_authorized};
+use crate::serial_leases::{
+    AllocateSerialLeaseRequest, CloseSerialLeaseRequest, CreateSerialPoolRequest,
+    MigrateStandalonePoolRequest, SerialLeaseStatus, SerialPoolRecord,
+};
 use crate::store::{AuthenticatedPrincipal, HubStore};
 
 /// Shared Axum router state.
@@ -217,10 +221,34 @@ fn build_router(state: HubAppState, max_body_bytes: usize) -> Router {
             "/api/v1/template-commits/{commit_id}/transition",
             post(handle_transition_template_commit),
         )
+        // Serial pools & Range Leases
+        .merge(serial_lease_routes())
         // Central append-only audit ledger
         .route("/api/v1/audit/ledger", get(handle_list_audit_ledger))
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .with_state(state)
+}
+
+fn serial_lease_routes() -> Router<HubAppState> {
+    Router::new()
+        .route(
+            "/api/v1/tenants/{tenant_id}/serial-pools",
+            post(handle_create_serial_pool).get(handle_list_serial_pools),
+        )
+        .route("/api/v1/serial-pools/{id}", get(handle_get_serial_pool))
+        .route(
+            "/api/v1/serial-pools/{pool_id}/leases",
+            post(handle_allocate_serial_lease).get(handle_list_serial_leases),
+        )
+        .route("/api/v1/serial-leases/{id}", get(handle_get_serial_lease))
+        .route(
+            "/api/v1/serial-leases/{id}/close",
+            post(handle_close_serial_lease),
+        )
+        .route(
+            "/api/v1/serial-pools/{pool_id}/migrations",
+            post(handle_migrate_standalone_pool).get(handle_list_serial_pool_migrations),
+        )
 }
 
 #[derive(Serialize)]
@@ -976,4 +1004,189 @@ async fn handle_list_audit_ledger(
         .list_audit_ledger(query.limit.unwrap_or(200))
         .await?;
     Ok(Json(entries))
+}
+
+fn serial_pool_scope(pool: &SerialPoolRecord) -> ScopeTarget {
+    ScopeTarget {
+        tenant_id: Some(pool.tenant_id.clone()),
+        site_id: pool.site_id.clone(),
+        line_id: None,
+    }
+}
+
+async fn handle_create_serial_pool(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(tenant_id): Path<String>,
+    Json(req): Json<CreateSerialPoolRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let target = ScopeTarget {
+        tenant_id: Some(tenant_id.clone()),
+        site_id: req.site_id.clone(),
+        line_id: None,
+    };
+    require_rbac(&principal, RbacAction::ManageSerialPools, &target)?;
+    let pool = state
+        .store
+        .create_serial_pool(&principal, &tenant_id, &req)
+        .await?;
+    Ok((StatusCode::CREATED, Json(pool)))
+}
+
+async fn handle_list_serial_pools(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(tenant_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let all = state.store.list_serial_pools(&tenant_id).await?;
+    let visible: Vec<_> = all
+        .into_iter()
+        .filter(|p| {
+            is_authorized(
+                &principal.assignments,
+                RbacAction::ReadSerialPools,
+                &serial_pool_scope(p),
+            )
+        })
+        .collect();
+    Ok(Json(visible))
+}
+
+async fn handle_get_serial_pool(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let pool = state.store.get_serial_pool(&id).await?;
+    require_rbac(
+        &principal,
+        RbacAction::ReadSerialPools,
+        &serial_pool_scope(&pool),
+    )?;
+    Ok(Json(pool))
+}
+
+async fn handle_allocate_serial_lease(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(pool_id): Path<String>,
+    Json(req): Json<AllocateSerialLeaseRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let pool = state.store.get_serial_pool(&pool_id).await?;
+    require_rbac(
+        &principal,
+        RbacAction::ManageSerialPools,
+        &serial_pool_scope(&pool),
+    )?;
+    let lease = state
+        .store
+        .allocate_serial_lease(&principal, &pool_id, &req)
+        .await?;
+    Ok((StatusCode::CREATED, Json(lease)))
+}
+
+#[derive(Deserialize)]
+struct ListSerialLeasesQuery {
+    status: Option<String>,
+}
+
+async fn handle_list_serial_leases(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(pool_id): Path<String>,
+    Query(query): Query<ListSerialLeasesQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let pool = state.store.get_serial_pool(&pool_id).await?;
+    require_rbac(
+        &principal,
+        RbacAction::ReadSerialPools,
+        &serial_pool_scope(&pool),
+    )?;
+    let status_filter = match query.status.as_deref() {
+        Some(raw) => Some(SerialLeaseStatus::parse(raw)?),
+        None => None,
+    };
+    let leases = state
+        .store
+        .list_serial_leases(&pool_id, status_filter)
+        .await?;
+    Ok(Json(leases))
+}
+
+async fn handle_get_serial_lease(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let lease = state.store.get_serial_lease(&id).await?;
+    let pool = state.store.get_serial_pool(&lease.pool_id).await?;
+    require_rbac(
+        &principal,
+        RbacAction::ReadSerialPools,
+        &serial_pool_scope(&pool),
+    )?;
+    Ok(Json(lease))
+}
+
+async fn handle_close_serial_lease(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<CloseSerialLeaseRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let lease = state.store.get_serial_lease(&id).await?;
+    let pool = state.store.get_serial_pool(&lease.pool_id).await?;
+    require_rbac(
+        &principal,
+        RbacAction::ManageSerialPools,
+        &serial_pool_scope(&pool),
+    )?;
+    let updated = state
+        .store
+        .close_serial_lease(&principal, &id, &req)
+        .await?;
+    Ok(Json(updated))
+}
+
+async fn handle_migrate_standalone_pool(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(pool_id): Path<String>,
+    Json(req): Json<MigrateStandalonePoolRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let pool = state.store.get_serial_pool(&pool_id).await?;
+    require_rbac(
+        &principal,
+        RbacAction::ManageSerialPools,
+        &serial_pool_scope(&pool),
+    )?;
+    let migrated = state
+        .store
+        .migrate_standalone_pool(&principal, &pool_id, &req)
+        .await?;
+    Ok((StatusCode::CREATED, Json(migrated)))
+}
+
+async fn handle_list_serial_pool_migrations(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(pool_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let pool = state.store.get_serial_pool(&pool_id).await?;
+    require_rbac(
+        &principal,
+        RbacAction::ReadSerialPools,
+        &serial_pool_scope(&pool),
+    )?;
+    let migrations = state.store.list_serial_pool_migrations(&pool_id).await?;
+    Ok(Json(migrations))
 }
