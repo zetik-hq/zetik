@@ -205,6 +205,18 @@ pub struct HeartbeatMsg {
     /// Edge UTC unix timestamp in seconds.
     #[prost(uint64, tag = "5")]
     pub timestamp_unix_secs: u64,
+    /// Current Raft role (`STANDALONE`, `RAFT_LEADER`, `RAFT_FOLLOWER`, `RAFT_CANDIDATE`, `WITNESS`).
+    #[prost(string, tag = "6")]
+    pub raft_role: String,
+    /// Current Raft election term (`0` for standalone nodes).
+    #[prost(uint64, tag = "7")]
+    pub raft_term: u64,
+    /// Active Raft leader numeric node identifier (`0` if unknown or standalone).
+    #[prost(uint64, tag = "8")]
+    pub raft_leader_id: u64,
+    /// Number of voting members in the Raft cluster (`1` for standalone).
+    #[prost(uint32, tag = "9")]
+    pub raft_voter_count: u32,
 }
 
 /// Explicit Edge acknowledgement of applied downstream sync cursors.
@@ -527,6 +539,18 @@ pub struct EdgeSyncCursorRecord {
     pub last_heartbeat_at: Option<String>,
     /// RFC 3339 last update timestamp.
     pub updated_at: String,
+    /// Latest reported Raft role (`STANDALONE`, `RAFT_LEADER`, `RAFT_FOLLOWER`, etc.).
+    pub raft_role: String,
+    /// Latest reported Raft election term (`0` for standalone).
+    pub raft_term: u64,
+    /// Latest reported Raft leader numeric node identifier, if known.
+    pub raft_leader_id: Option<u64>,
+    /// Latest reported Raft voter count (`1` for standalone).
+    pub raft_voter_count: u32,
+    /// Latest reported locally queued print job count.
+    pub queued_jobs: u32,
+    /// Latest reported active local serial lease count.
+    pub active_lease_count: u32,
 }
 
 /// Configuration for [`HubGrpcSyncServer`].
@@ -1527,8 +1551,8 @@ async fn handle_client_message(
                 Err(err) => Some(sync_error_msg(hub_error_code(&err), &err.to_string())),
             }
         }
-        ClientSyncPayload::Heartbeat(_) => {
-            let _ = store.record_edge_heartbeat(edge_node_id).await;
+        ClientSyncPayload::Heartbeat(hb) => {
+            let _ = store.record_edge_heartbeat(edge_node_id, &hb).await;
             let now_unix = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0_u64, |d| d.as_secs());
@@ -1678,7 +1702,8 @@ impl HubStore {
         let row = client
             .query_opt(
                 "SELECT edge_node_id, last_template_cursor, last_lease_cursor, last_ledger_seq_no,
-                        cnsa_mode, last_heartbeat_at, updated_at
+                        cnsa_mode, last_heartbeat_at, updated_at, raft_role, raft_term,
+                        raft_leader_id, raft_voter_count, queued_jobs, active_lease_count
                  FROM edge_sync_cursors
                  WHERE edge_node_id = $1",
                 &[&edge_node_id],
@@ -1686,15 +1711,35 @@ impl HubStore {
             .await
             .map_err(map_pg_err)?;
 
-        Ok(row.map(|r| EdgeSyncCursorRecord {
-            edge_node_id: r.get(0),
-            last_template_cursor: u64::try_from(r.get::<_, i64>(1)).unwrap_or(0),
-            last_lease_cursor: u64::try_from(r.get::<_, i64>(2)).unwrap_or(0),
-            last_ledger_seq_no: u64::try_from(r.get::<_, i64>(3)).unwrap_or(0),
-            cnsa_mode: r.get(4),
-            last_heartbeat_at: r.get(5),
-            updated_at: r.get(6),
-        }))
+        Ok(row.map(|r| row_to_edge_sync_cursor(&r)))
+    }
+
+    /// Lists persisted sync cursors and Raft health for all Edge nodes under `site_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HubError::Database`] on PostgreSQL failure.
+    pub async fn list_site_edge_sync_status(
+        &self,
+        site_id: &str,
+    ) -> Result<Vec<EdgeSyncCursorRecord>, HubError> {
+        let client = self.get_client().await?;
+        let rows = client
+            .query(
+                "SELECT c.edge_node_id, c.last_template_cursor, c.last_lease_cursor,
+                        c.last_ledger_seq_no, c.cnsa_mode, c.last_heartbeat_at, c.updated_at,
+                        c.raft_role, c.raft_term, c.raft_leader_id, c.raft_voter_count,
+                        c.queued_jobs, c.active_lease_count
+                 FROM edge_sync_cursors c
+                 JOIN edge_nodes e ON e.id = c.edge_node_id
+                 WHERE e.site_id = $1
+                 ORDER BY e.created_at, e.id",
+                &[&site_id],
+            )
+            .await
+            .map_err(map_pg_err)?;
+
+        Ok(rows.iter().map(row_to_edge_sync_cursor).collect())
     }
 
     pub(crate) async fn upsert_edge_sync_hello(
@@ -1734,7 +1779,8 @@ impl HubStore {
                     last_heartbeat_at = EXCLUDED.last_heartbeat_at,
                     updated_at = EXCLUDED.updated_at
                  RETURNING edge_node_id, last_template_cursor, last_lease_cursor, last_ledger_seq_no,
-                           cnsa_mode, last_heartbeat_at, updated_at",
+                           cnsa_mode, last_heartbeat_at, updated_at, raft_role, raft_term,
+                           raft_leader_id, raft_voter_count, queued_jobs, active_lease_count",
                 &[
                     &edge_node_id,
                     &tpl_i64,
@@ -1755,15 +1801,7 @@ impl HubStore {
             )
             .await;
 
-        Ok(EdgeSyncCursorRecord {
-            edge_node_id: row.get(0),
-            last_template_cursor: u64::try_from(row.get::<_, i64>(1)).unwrap_or(0),
-            last_lease_cursor: u64::try_from(row.get::<_, i64>(2)).unwrap_or(0),
-            last_ledger_seq_no: u64::try_from(row.get::<_, i64>(3)).unwrap_or(0),
-            cnsa_mode: row.get(4),
-            last_heartbeat_at: row.get(5),
-            updated_at: row.get(6),
-        })
+        Ok(row_to_edge_sync_cursor(&row))
     }
 
     pub(crate) async fn update_edge_sync_cursors(
@@ -1814,13 +1852,50 @@ impl HubStore {
         Ok(())
     }
 
-    pub(crate) async fn record_edge_heartbeat(&self, edge_node_id: &str) -> Result<(), HubError> {
+    pub(crate) async fn record_edge_heartbeat(
+        &self,
+        edge_node_id: &str,
+        hb: &HeartbeatMsg,
+    ) -> Result<(), HubError> {
         let client = self.get_client().await?;
         let now = now_rfc3339();
+        let raft_role = if hb.raft_role.trim().is_empty() {
+            "STANDALONE"
+        } else {
+            hb.raft_role.trim()
+        };
+        let raft_term_i64 = i64::try_from(hb.raft_term).unwrap_or(i64::MAX);
+        let raft_leader_id_i64: Option<i64> = if hb.raft_leader_id == 0 {
+            None
+        } else {
+            Some(i64::try_from(hb.raft_leader_id).unwrap_or(i64::MAX))
+        };
+        let raft_voter_count_i32 = i32::try_from(hb.raft_voter_count).unwrap_or(i32::MAX);
+        let queued_jobs_i32 = i32::try_from(hb.queued_jobs).unwrap_or(i32::MAX);
+        let active_lease_count_i32 = i32::try_from(hb.active_lease_count).unwrap_or(i32::MAX);
+
         client
             .execute(
-                "UPDATE edge_sync_cursors SET last_heartbeat_at = $2, updated_at = $2 WHERE edge_node_id = $1",
-                &[&edge_node_id, &now],
+                "UPDATE edge_sync_cursors
+                 SET last_heartbeat_at = $2,
+                     updated_at = $2,
+                     raft_role = $3,
+                     raft_term = $4,
+                     raft_leader_id = $5,
+                     raft_voter_count = $6,
+                     queued_jobs = $7,
+                     active_lease_count = $8
+                 WHERE edge_node_id = $1",
+                &[
+                    &edge_node_id,
+                    &now,
+                    &raft_role,
+                    &raft_term_i64,
+                    &raft_leader_id_i64,
+                    &raft_voter_count_i32,
+                    &queued_jobs_i32,
+                    &active_lease_count_i32,
+                ],
             )
             .await
             .map_err(map_pg_err)?;
@@ -2074,5 +2149,25 @@ impl HubStore {
             watermark_pct: u32::try_from(r.get::<_, i16>(12)).unwrap_or(70),
             default_slice_size: r.get(13),
         })
+    }
+}
+
+fn row_to_edge_sync_cursor(r: &tokio_postgres::Row) -> EdgeSyncCursorRecord {
+    EdgeSyncCursorRecord {
+        edge_node_id: r.get(0),
+        last_template_cursor: u64::try_from(r.get::<_, i64>(1)).unwrap_or(0),
+        last_lease_cursor: u64::try_from(r.get::<_, i64>(2)).unwrap_or(0),
+        last_ledger_seq_no: u64::try_from(r.get::<_, i64>(3)).unwrap_or(0),
+        cnsa_mode: r.get(4),
+        last_heartbeat_at: r.get(5),
+        updated_at: r.get(6),
+        raft_role: r.get(7),
+        raft_term: u64::try_from(r.get::<_, i64>(8)).unwrap_or(0),
+        raft_leader_id: r
+            .get::<_, Option<i64>>(9)
+            .and_then(|v| u64::try_from(v).ok()),
+        raft_voter_count: u32::try_from(r.get::<_, i32>(10)).unwrap_or(0),
+        queued_jobs: u32::try_from(r.get::<_, i32>(11)).unwrap_or(0),
+        active_lease_count: u32::try_from(r.get::<_, i32>(12)).unwrap_or(0),
     }
 }

@@ -153,6 +153,22 @@ export interface EdgeNodeRecord {
   updated_at: string;
 }
 
+export interface EdgeSyncCursorRecord {
+  edge_node_id: string;
+  last_template_cursor: number;
+  last_lease_cursor: number;
+  last_ledger_seq_no: number;
+  cnsa_mode: boolean;
+  last_heartbeat_at: string | null;
+  updated_at: string;
+  raft_role: string;
+  raft_term: number;
+  raft_leader_id: number | null;
+  raft_voter_count: number;
+  queued_jobs: number;
+  active_lease_count: number;
+}
+
 export interface PrinterPoolRecord {
   id: string;
   tenant_id: string;

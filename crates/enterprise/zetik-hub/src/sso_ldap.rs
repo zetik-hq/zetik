@@ -4,12 +4,11 @@
 
 use std::collections::BTreeSet;
 use std::fmt::{Debug, Formatter, Write as _};
-use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::{ClientConfig, RootCertStore};
+use rustls::ClientConfig;
+use rustls::pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpStream;
@@ -21,6 +20,7 @@ use crate::sso::{
     LdapProviderConfig, LdapTlsMode, SsoAuthenticatedIdentity, SsoLoginResponse, SsoProviderType,
 };
 use crate::store::HubStore;
+use crate::tls::parse_pem_root_store;
 
 /// `LDAPv3` `StartTLS` Extended Operation OID (RFC 4511 Section 4.14).
 pub const LDAP_STARTTLS_OID: &str = "1.3.6.1.4.1.1466.20037";
@@ -378,23 +378,7 @@ async fn connect_ldap_tls(
 
 fn build_strict_rustls_client_config(ca_pem: &str) -> Result<ClientConfig, HubError> {
     let provider = Arc::new(rustls_pure::provider());
-    let mut root_store = RootCertStore::empty();
-    let mut reader = Cursor::new(ca_pem.as_bytes());
-    let mut count = 0_usize;
-    for item in rustls_pki_types::pem::PemObject::pem_reader_iter(&mut reader) {
-        let cert: CertificateDer<'static> =
-            item.map_err(|err| HubError::Tls(format!("invalid LDAP CA PEM: {err}")))?;
-        root_store
-            .add(cert)
-            .map_err(|err| HubError::Tls(format!("rejected LDAP CA certificate: {err}")))?;
-        count += 1;
-    }
-    if count == 0 {
-        return Err(HubError::Tls(
-            "LDAP ca_pem bundle contains no certificates".to_owned(),
-        ));
-    }
-
+    let root_store = parse_pem_root_store(ca_pem)?;
     ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|err| HubError::Tls(format!("rustls protocol version error: {err}")))

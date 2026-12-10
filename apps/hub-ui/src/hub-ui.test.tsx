@@ -118,6 +118,23 @@ function createMockHubApi(overrides: Partial<HubApiClient> = {}): HubApiClient {
         updated_at: "2026-12-10T00:00:00Z",
       },
     ]),
+    listSiteEdgeSyncStatus: vi.fn().mockResolvedValue([
+      {
+        edge_node_id: "edge-1",
+        last_template_cursor: 4,
+        last_lease_cursor: 2,
+        last_ledger_seq_no: 42,
+        cnsa_mode: false,
+        last_heartbeat_at: "2026-12-10T10:00:00Z",
+        updated_at: "2026-12-10T10:00:00Z",
+        raft_role: "RAFT_LEADER",
+        raft_term: 3,
+        raft_leader_id: 1,
+        raft_voter_count: 3,
+        queued_jobs: 0,
+        active_lease_count: 2,
+      },
+    ]),
     createEdgeNode: vi.fn(),
     listPrinterPools: vi.fn().mockResolvedValue([]),
 
@@ -379,9 +396,11 @@ describe("HubControlPlaneApp", () => {
     const api = createMockHubApi();
     render(<HubControlPlaneApp apiClient={api} />);
 
-    // Edge Fleet tab: mint token & view cursor
+    // Edge Fleet tab: mint token & view real sync cursors + Raft leadership health
     await user.click(await screen.findByRole("tab", { name: /Edge Fleet & HA/i }));
-    expect(await screen.findByText(/cursor #42/i)).toBeInTheDocument();
+    expect(await screen.findByText(/tpl #4 · lease #2 · ledger #42/i)).toBeInTheDocument();
+    expect(screen.getByText(/RAFT_LEADER/)).toBeInTheDocument();
+    expect(screen.getByText(/term 3 · leader #1 · 3 voters/i)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Mint Enrollment Token/i }));
     expect(await screen.findByTestId("minted-enrollment-token")).toHaveTextContent(
       "ztk_enroll_demo_single_use_token",

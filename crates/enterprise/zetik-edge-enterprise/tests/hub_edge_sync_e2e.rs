@@ -176,6 +176,7 @@ impl TestHubStack {
         let mut cfg = HubConfig::new(&db.db_url);
         cfg.pg_tls_mode = PgTlsMode::Disable;
         cfg.bind_addr = loopback_ephemeral();
+        cfg.ca_master_key = Some([0x31_u8; 32]);
 
         let store = HubStore::connect(&cfg).await.expect("connect HubStore");
         let http = HubServer::bind(&cfg, store.clone())

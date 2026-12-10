@@ -216,7 +216,7 @@ impl HubStore {
         let user_id = generate_id("usr")?;
         let now = now_rfc3339();
         let salt = generate_random_bytes::<16>()?;
-        let password_hash = hash_password(&req.password, &salt);
+        let password_hash = hash_password_blocking(req.password.clone(), salt).await?;
 
         tx.execute(
             "INSERT INTO hub_users (id, username, display_name, email, is_break_glass, disabled, created_at, updated_at)
@@ -392,7 +392,9 @@ impl HubStore {
             .try_into()
             .map_err(|_| HubError::Internal("stored break-glass hash length invalid".to_owned()))?;
 
-        if disabled || !verify_password(&req.password, &salt, &expected_hash) {
+        let password_ok = !disabled
+            && verify_password_blocking(req.password.clone(), salt, expected_hash).await?;
+        if !password_ok {
             let payload = serde_json::json!({
                 "username": req.username,
                 "reason": if disabled { "account_disabled" } else { "invalid_password" },
@@ -491,7 +493,7 @@ impl HubStore {
             .try_into()
             .map_err(|_| HubError::Internal("stored break-glass hash length invalid".to_owned()))?;
 
-        if !verify_password(&req.current_password, &salt, &expected_hash) {
+        if !verify_password_blocking(req.current_password.clone(), salt, expected_hash).await? {
             return Err(HubError::Unauthorized(
                 "current break-glass password is incorrect".to_owned(),
             ));
@@ -499,7 +501,7 @@ impl HubStore {
 
         let now = now_rfc3339();
         let new_salt = generate_random_bytes::<16>()?;
-        let new_hash = hash_password(&req.new_password, &new_salt);
+        let new_hash = hash_password_blocking(req.new_password.clone(), new_salt).await?;
         let new_salt_slice: &[u8] = &new_salt;
         let new_hash_slice: &[u8] = &new_hash;
 
@@ -1198,4 +1200,20 @@ pub(crate) fn map_pg_err(err: tokio_postgres::Error) -> HubError {
         }
     }
     HubError::Database(err.to_string())
+}
+
+async fn hash_password_blocking(password: String, salt: [u8; 16]) -> Result<[u8; 32], HubError> {
+    tokio::task::spawn_blocking(move || hash_password(&password, &salt))
+        .await
+        .map_err(|err| HubError::Internal(format!("password hashing task failed: {err}")))
+}
+
+async fn verify_password_blocking(
+    password: String,
+    salt: [u8; 16],
+    expected_hash: [u8; 32],
+) -> Result<bool, HubError> {
+    tokio::task::spawn_blocking(move || verify_password(&password, &salt, &expected_hash))
+        .await
+        .map_err(|err| HubError::Internal(format!("password verification task failed: {err}")))
 }

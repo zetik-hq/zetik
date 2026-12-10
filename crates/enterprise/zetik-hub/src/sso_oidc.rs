@@ -3,12 +3,11 @@
 // Rust guideline compliant 2026-10-09
 
 use std::fmt::{Debug, Formatter};
-use std::io::Cursor;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::{ClientConfig, RootCertStore};
+use rustls::ClientConfig;
+use rustls::pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -23,6 +22,7 @@ use crate::error::HubError;
 use crate::migrations::format_unix_secs_rfc3339;
 use crate::sso::{OidcProviderConfig, SsoAuthenticatedIdentity, SsoLoginResponse, SsoProviderType};
 use crate::store::{HubStore, generate_random_bytes, map_pg_err};
+use crate::tls::parse_pem_root_store;
 
 /// Lifetime of an in-flight OIDC authorization `state`/PKCE transaction in seconds (5 minutes).
 ///
@@ -762,24 +762,7 @@ fn build_oidc_tls_client_config(ca_pem: Option<&str>) -> Result<ClientConfig, Hu
                 .to_owned(),
         )
     })?;
-    let mut root_store = RootCertStore::empty();
-    let mut reader = Cursor::new(pem.as_bytes());
-    let mut count = 0_usize;
-    for cert_res in rustls_pki_types::pem::PemObject::pem_reader_iter(&mut reader) {
-        let cert: CertificateDer<'static> = cert_res.map_err(|err| {
-            HubError::Tls(format!("invalid PEM CA certificate in oidc.ca_pem: {err}"))
-        })?;
-        root_store.add(cert).map_err(|err| {
-            HubError::Tls(format!("rejected CA certificate in oidc.ca_pem: {err}"))
-        })?;
-        count += 1;
-    }
-    if count == 0 {
-        return Err(HubError::Tls(
-            "no certificates found in oidc.ca_pem bundle".to_owned(),
-        ));
-    }
-
+    let root_store = parse_pem_root_store(pem)?;
     let provider = Arc::new(rustls_pure::provider());
     let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

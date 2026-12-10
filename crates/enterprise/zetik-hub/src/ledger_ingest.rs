@@ -494,8 +494,12 @@ impl HubStore {
             )));
         }
 
-        let decompressed =
-            decompress_zstd_bounded(compressed_zstd, MAX_LEDGER_SEGMENT_DECOMPRESSED_BYTES)?;
+        let compressed_owned = compressed_zstd.to_vec();
+        let decompressed = tokio::task::spawn_blocking(move || {
+            decompress_zstd_bounded(&compressed_owned, MAX_LEDGER_SEGMENT_DECOMPRESSED_BYTES)
+        })
+        .await
+        .map_err(|err| HubError::Internal(format!("zstd decompression task failed: {err}")))??;
         let segment: LedgerSegmentPayload =
             serde_json::from_slice(&decompressed).map_err(|err| {
                 HubError::InvalidInput(format!("invalid ledger segment JSON payload: {err}"))

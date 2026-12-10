@@ -257,6 +257,7 @@ async fn ledger_ingest_outbox_recovery_and_siem_hook_end_to_end() {
     let db = EphemeralDb::create().await;
     let mut cfg = HubConfig::new(&db.db_url);
     cfg.pg_tls_mode = PgTlsMode::Prefer;
+    cfg.ca_master_key = Some([0x2F_u8; 32]);
 
     let hook = Arc::new(RecordingSiemHook::default());
     let base_store = HubStore::connect(&cfg)
@@ -503,6 +504,7 @@ async fn negative_security_tests_reject_1_byte_tamper_before_persistence() {
     let db = EphemeralDb::create().await;
     let mut cfg = HubConfig::new(&db.db_url);
     cfg.pg_tls_mode = PgTlsMode::Prefer;
+    cfg.ca_master_key = Some([0x2F_u8; 32]);
     let store = HubStore::connect(&cfg).await.expect("connect HubStore");
 
     let admin = store
@@ -655,6 +657,7 @@ async fn rest_ledger_inspection_and_verify_enforces_rbac_roles_and_scope() {
     let mut cfg = HubConfig::new(&db.db_url);
     cfg.bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
     cfg.pg_tls_mode = PgTlsMode::Prefer;
+    cfg.ca_master_key = Some([0x2F_u8; 32]);
 
     let store = HubStore::connect(&cfg).await.expect("connect HubStore");
     let handle: HubServerHandle = HubServer::bind(&cfg, store.clone())
@@ -822,5 +825,134 @@ async fn rest_ledger_inspection_and_verify_enforces_rbac_roles_and_scope() {
     }
 
     handle.shutdown().await;
+    db.drop_db().await;
+}
+
+#[tokio::test]
+async fn template_commit_creation_auto_enqueues_worm_snapshot_and_drains_to_s3() {
+    let db = EphemeralDb::create().await;
+    let mut cfg = HubConfig::new(&db.db_url);
+    cfg.pg_tls_mode = PgTlsMode::Prefer;
+    cfg.ca_master_key = Some([0x33_u8; 32]);
+
+    let store = HubStore::connect(&cfg).await.expect("connect HubStore");
+    let admin = store
+        .bootstrap_break_glass(&BreakGlassBootstrapRequest {
+            username: "tpl-worm-admin".to_owned(),
+            password: "StrongPassword!2026".to_owned(),
+        })
+        .await
+        .expect("bootstrap");
+    let tok = store
+        .login_break_glass(&BreakGlassLoginRequest {
+            username: admin.username,
+            password: "StrongPassword!2026".to_owned(),
+        })
+        .await
+        .expect("login");
+    let principal = store.authenticate_bearer(&tok.token).await.expect("auth");
+
+    let tenant = store
+        .create_tenant(
+            &principal,
+            &CreateTenantRequest {
+                slug: "worm-tpl-tenant".to_owned(),
+                name: "WORM Template Tenant".to_owned(),
+            },
+        )
+        .await
+        .expect("create tenant");
+    let site = store
+        .create_site(
+            &principal,
+            &tenant.id,
+            &CreateSiteRequest {
+                slug: "worm-site".to_owned(),
+                name: "WORM Site".to_owned(),
+                timezone: Some("UTC".to_owned()),
+            },
+        )
+        .await
+        .expect("create site");
+    let template = store
+        .create_template(
+            &tenant.id,
+            &zetik_hub::CreateTemplateRequest {
+                slug: "gs1-pallet".to_owned(),
+                name: "GS1 Pallet".to_owned(),
+                description: Some("GS1 Pallet WORM test".to_owned()),
+                site_id: Some(site.id.clone()),
+                line_id: None,
+            },
+        )
+        .await
+        .expect("create template");
+
+    let ir_json = r#"{"schema_version":1,"elements":[{"type":"text","value":"WORM"}]}"#;
+    let commit = store
+        .create_template_commit(
+            &principal,
+            &template.id,
+            &zetik_hub::CreateTemplateCommitRequest {
+                parent_commit_id: None,
+                ir_payload: ir_json.to_owned(),
+                commit_message: Some("initial WORM snapshot".to_owned()),
+            },
+        )
+        .await
+        .expect("create template commit");
+
+    let pending = store
+        .list_s3_outbox(Some(OutboxStatus::Pending), Some(&tenant.id), 50)
+        .await
+        .expect("list pending outbox");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        pending[0].artifact_kind,
+        OutboxArtifactKind::TemplateCommitSnapshot
+    );
+    assert_eq!(
+        pending[0].idempotency_key,
+        format!("template-commit-snapshot:{}", commit.id)
+    );
+
+    let fake_s3 = S3WormFakeHandle::start(
+        "eu-west-1",
+        "zetik-worm-snapshots",
+        "AKIAZETIKTPL",
+        "super-secret-tpl-key",
+    )
+    .await
+    .expect("start fake S3");
+    let s3_client = S3WormClient::new(S3WormConfig::production(
+        fake_s3.endpoint_url(),
+        "eu-west-1",
+        "zetik-worm-snapshots",
+        "AKIAZETIKTPL",
+        "super-secret-tpl-key",
+    ))
+    .expect("build S3WormClient");
+
+    let report = store
+        .drain_s3_outbox(&s3_client, 50)
+        .await
+        .expect("drain outbox");
+    assert_eq!(report.attempted, 1);
+    assert_eq!(report.archived, 1);
+    assert_eq!(report.failed, 0);
+
+    let archived = store
+        .list_s3_outbox(Some(OutboxStatus::Archived), Some(&tenant.id), 50)
+        .await
+        .expect("list archived outbox");
+    assert_eq!(archived.len(), 1);
+    let objects = fake_s3.list_objects();
+    let obj = objects
+        .iter()
+        .find(|o| o.key == archived[0].s3_object_key)
+        .expect("snapshot stored in fake S3");
+    assert_eq!(obj.size_bytes, ir_json.len());
+
+    fake_s3.shutdown().await;
     db.drop_db().await;
 }

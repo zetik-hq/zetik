@@ -147,6 +147,23 @@ async fn governance_mode_requires_explicit_non_production_profile() {
     fake.shutdown().await;
 }
 
+#[test]
+fn https_s3_endpoint_rejects_missing_ca_pem() {
+    let cfg = S3WormConfig::production(
+        "https://s3.eu-west-1.example.invalid",
+        "eu-west-1",
+        "zetik-worm-strict",
+        "AKIASTRICT",
+        "strict-secret",
+    );
+    let err = S3WormClient::new(cfg)
+        .expect_err("HTTPS S3 endpoint without ca_pem must fail closed with TLS error");
+    assert!(
+        matches!(err, HubError::Tls(_)),
+        "expected HubError::Tls, got {err:?}"
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires external MinIO instance with Object Lock enabled (ZETIK_MINIO_ENDPOINT)"]
 async fn minio_object_lock_compatibility() {

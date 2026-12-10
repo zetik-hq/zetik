@@ -16,7 +16,8 @@ pub use cnsa::CnsaEnvelopeCodec;
 #[doc(inline)]
 pub use credentials::{
     DEFAULT_RENEWAL_WINDOW_SECS, EdgeCredentials, EnrollOptions, MAX_CREDENTIALS_FILE_BYTES,
-    MAX_ENROLL_RESPONSE_BYTES, enroll_edge_node, parse_rfc3339_unix_secs,
+    MAX_ENROLL_RESPONSE_BYTES, enroll_edge_node, load_or_generate_signing_key,
+    parse_rfc3339_unix_secs, persist_confined_secret_file,
 };
 #[doc(inline)]
 pub use cursor_store::{CursorStore, MAX_CURSOR_FILE_BYTES, SyncCursorState};

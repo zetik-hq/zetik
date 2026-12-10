@@ -2,6 +2,7 @@
 
 // Rust guideline compliant 2026-10-09
 
+use std::fmt::{Debug, Formatter};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use serde::{Deserialize, Serialize};
@@ -93,7 +94,7 @@ impl HaTimerConfig {
 }
 
 /// Configuration for starting one Edge HA Cluster voter node.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct HaNodeConfig {
     /// Logical cluster name for diagnostics.
     pub cluster_name: String,
@@ -109,6 +110,28 @@ pub struct HaNodeConfig {
     pub timers: HaTimerConfig,
     /// Maximum byte length accepted for incoming and outgoing Raft RPC payloads.
     pub max_rpc_payload_bytes: usize,
+    /// Optional 32-byte HMAC-SHA256 shared secret authenticating `/raft/*` RPCs.
+    ///
+    /// Required whenever `raft_bind_addr` is non-loopback; redacted in `Debug`.
+    pub cluster_auth_secret: Option<[u8; 32]>,
+}
+
+impl Debug for HaNodeConfig {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HaNodeConfig")
+            .field("cluster_name", &self.cluster_name)
+            .field("node_id", &self.node_id)
+            .field("role", &self.role)
+            .field("raft_bind_addr", &self.raft_bind_addr)
+            .field("advertised_http_url", &self.advertised_http_url)
+            .field("timers", &self.timers)
+            .field("max_rpc_payload_bytes", &self.max_rpc_payload_bytes)
+            .field(
+                "cluster_auth_secret",
+                &self.cluster_auth_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 impl HaNodeConfig {
@@ -123,6 +146,7 @@ impl HaNodeConfig {
             advertised_http_url: None,
             timers: HaTimerConfig::default(),
             max_rpc_payload_bytes: MAX_RAFT_RPC_PAYLOAD_BYTES,
+            cluster_auth_secret: None,
         }
     }
 
@@ -137,6 +161,7 @@ impl HaNodeConfig {
             advertised_http_url: None,
             timers: HaTimerConfig::default(),
             max_rpc_payload_bytes: MAX_RAFT_RPC_PAYLOAD_BYTES,
+            cluster_auth_secret: None,
         }
     }
 
@@ -164,6 +189,11 @@ impl HaNodeConfig {
         if self.role == NodeRole::Witness && self.advertised_http_url.is_some() {
             return Err(HaError::InvalidConfig(
                 "witness node must not advertise a shop-floor HTTP URL".to_owned(),
+            ));
+        }
+        if !self.raft_bind_addr.ip().is_loopback() && self.cluster_auth_secret.is_none() {
+            return Err(HaError::InvalidConfig(
+                "cluster_auth_secret is required when raft_bind_addr is non-loopback".to_owned(),
             ));
         }
         self.timers.validate()

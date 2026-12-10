@@ -141,6 +141,7 @@ async fn hub_serves_embedded_spa_isolates_api_404s_and_exposes_auth_helpers() {
     let mut config = HubConfig::new(db.db_url.clone());
     config.bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
     config.pg_tls_mode = PgTlsMode::Disable;
+    config.ca_master_key = Some([0x2A_u8; 32]);
 
     let store = HubStore::connect(&config).await.expect("connect HubStore");
     let handle = HubServer::bind(&config, store)

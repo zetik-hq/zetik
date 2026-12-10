@@ -134,9 +134,9 @@ pub use pairing::{
 #[doc(inline)]
 pub use ports::{
     DomainMutation, DomainMutationHook, LeadershipGate, LeadershipState, LocalSerialPoolPolicy,
-    NoopDomainMutationHook, NoopSyncInstallPort, SerialPoolMode, SerialPoolPolicy,
-    StandaloneLeadershipGate, SyncInstallPort, SyncedFragmentInstall, SyncedRangeLeaseInstall,
-    SyncedTemplateInstall,
+    NoopDomainMutationHook, NoopSyncInstallPort, ReplicatedLedgerReceipt, ReplicatedWriteFuture,
+    ReplicatedWritePort, SerialPoolMode, SerialPoolPolicy, StandaloneLeadershipGate,
+    SyncInstallPort, SyncedFragmentInstall, SyncedRangeLeaseInstall, SyncedTemplateInstall,
 };
 #[doc(inline)]
 pub use render_pipeline::{

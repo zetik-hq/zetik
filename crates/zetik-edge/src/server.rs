@@ -73,8 +73,8 @@ use crate::pairing::{
     DEFAULT_PAIRING_KEY_TTL_MS, IssuedPairingKey, PairExchangeResponse, decode_pairing_key,
 };
 use crate::ports::{
-    LeadershipGate, LeadershipState, StandaloneLeadershipGate, SyncedFragmentInstall,
-    SyncedRangeLeaseInstall, SyncedTemplateInstall,
+    LeadershipGate, LeadershipState, ReplicatedWritePort, StandaloneLeadershipGate,
+    SyncedFragmentInstall, SyncedRangeLeaseInstall, SyncedTemplateInstall,
 };
 use crate::render_pipeline::{
     PreviewResponse, TemplateSchemaResponse, compile_label_stream, decode_label_document,
@@ -161,6 +161,8 @@ pub struct EdgeServerConfig {
     pub entitlement: Arc<dyn EntitlementProvider>,
     /// Neutral leadership gate rejecting mutating requests on passive followers.
     pub leadership_gate: Arc<dyn LeadershipGate>,
+    /// Optional consensus replication port for shop-floor write mutations (`None` in standalone).
+    pub replicated_write_port: Option<Arc<dyn ReplicatedWritePort>>,
     /// Local address shadow sinks listen on; all IPv4 interfaces by default.
     pub shadow_sink_bind_ip: IpAddr,
     /// Delay between the closing of a shadow campaign and the purge of its raw streams.
@@ -198,6 +200,7 @@ impl Default for EdgeServerConfig {
             rfid_lock_secret: None,
             entitlement: Arc::new(CommunityEntitlementProvider),
             leadership_gate: Arc::new(StandaloneLeadershipGate),
+            replicated_write_port: None,
             shadow_sink_bind_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             shadow_purge_delay: DEFAULT_SHADOW_PURGE_DELAY,
             shadow_maintenance_interval: DEFAULT_SHADOW_MAINTENANCE_INTERVAL,
@@ -2047,7 +2050,11 @@ async fn allocate_sscc_handler(
     let principal = server.authenticate(&headers)?;
     principal.require_scope(ApiKeyScope::Connector)?;
     let node_id = resolve_node_id(&server);
-    let response = server.inner.store.allocate_sscc(&req, &node_id)?;
+    let response = if let Some(port) = &server.inner.config.replicated_write_port {
+        port.allocate_serials(&req, &node_id).await?
+    } else {
+        server.inner.store.allocate_sscc(&req, &node_id)?
+    };
     Ok(Json(response))
 }
 
@@ -3181,6 +3188,28 @@ async fn dispatch_job_labels(
     }
 }
 
+async fn resolve_or_rebuild_spooler(
+    server: &EdgeServer,
+    pool_id: &str,
+) -> Result<PrinterPoolSpooler, EdgeError> {
+    if let Some(sp) = server.inner.spoolers.read().await.get(pool_id).cloned() {
+        return Ok(sp);
+    }
+    server.rebuild_pool_spooler(pool_id).await?;
+    server
+        .inner
+        .spoolers
+        .read()
+        .await
+        .get(pool_id)
+        .cloned()
+        .ok_or_else(|| {
+            EdgeError::NotFound(format!(
+                "printer pool `{pool_id}` has no registered printers"
+            ))
+        })
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "internal print pipeline coordinates idempotency, spooling, and ledger commit"
@@ -3198,24 +3227,21 @@ async fn dispatch_reserved_print_with_source(
     labels: JobLabels,
     reprint: ReprintMetadata,
 ) -> Result<(StatusCode, PrintJobResponse), EdgeError> {
-    let spooler = {
-        let guard = server.inner.spoolers.read().await;
-        guard.get(&pool_id).cloned()
-    };
-    let Some(spooler) = spooler else {
-        return Err(EdgeError::NotFound(format!(
-            "printer pool `{pool_id}` has no registered printers"
-        )));
-    };
+    let spooler = resolve_or_rebuild_spooler(server, &pool_id).await?;
 
-    let reservation = server.inner.store.reserve_print_job(ReservePrintJobInput {
+    let reserve_input = ReservePrintJobInput {
         idempotency_key: idem_key.clone(),
         payload_hash,
         template_commit_id: template_commit_id.clone(),
         pool_id: pool_id.clone(),
         quantity,
         source: source.to_owned(),
-    })?;
+    };
+    let reservation = if let Some(port) = &server.inner.config.replicated_write_port {
+        port.reserve_print_job(reserve_input).await?
+    } else {
+        server.inner.store.reserve_print_job(reserve_input)?
+    };
 
     let job = match reservation {
         IdempotencyReservation::Replay(existing) => {
@@ -3245,7 +3271,11 @@ async fn dispatch_reserved_print_with_source(
     let dispatched = match dispatch_job_labels(server, &spooler, &job.id, &pool_id, labels).await {
         Ok(dispatched) => dispatched,
         Err(err) => {
-            let _ = server.inner.store.fail_print_job(&job.id, &err.to_string());
+            if let Some(port) = &server.inner.config.replicated_write_port {
+                let _ = port.fail_print_job(&idem_key, &err.to_string()).await;
+            } else {
+                let _ = server.inner.store.fail_print_job(&job.id, &err.to_string());
+            }
             return Err(err);
         }
     };
@@ -3296,9 +3326,10 @@ async fn dispatch_reserved_print_with_source(
     ))
 }
 
-fn record_spool_alerts_to_ledger(
-    store: &EdgeStore,
+async fn record_spool_alerts_to_ledger(
+    server: &EdgeServer,
     job_id: &str,
+    idem_key: &str,
     pool_id: &str,
     report: &zetik_spool::BurstReport,
 ) -> Result<(), EdgeError> {
@@ -3322,13 +3353,20 @@ fn record_spool_alerts_to_ledger(
             "failover_latency_ms".to_owned(),
             CborValue::Unsigned(fo.failover_latency_ms),
         );
-        let _ = store.append_ledger_event(LedgerEventInput {
+        let input = LedgerEventInput {
             event_id: generate_id("evt")?,
             event_type: "FAILOVER_TRIGGERED".to_owned(),
             job_id: Some(job_id.to_owned()),
             actor_id: "system:zetik-spool".to_owned(),
             payload: fo_payload,
-        })?;
+        };
+        if let Some(port) = &server.inner.config.replicated_write_port {
+            let _ = port
+                .append_ledger_event(input, Some(idem_key.to_owned()))
+                .await?;
+        } else {
+            let _ = server.inner.store.append_ledger_event(input)?;
+        }
     }
 
     for alert in &report.wear_alerts {
@@ -3346,13 +3384,20 @@ fn record_spool_alerts_to_ledger(
             "head_limit_mm".to_owned(),
             CborValue::Integer(alert.head_limit_mm),
         );
-        let _ = store.append_ledger_event(LedgerEventInput {
+        let input = LedgerEventInput {
             event_id: generate_id("evt")?,
             event_type: "PRINTHEAD_WEAR_ALERT".to_owned(),
             job_id: Some(job_id.to_owned()),
             actor_id: "system:zetik-spool".to_owned(),
             payload: w_payload,
-        })?;
+        };
+        if let Some(port) = &server.inner.config.replicated_write_port {
+            let _ = port
+                .append_ledger_event(input, Some(idem_key.to_owned()))
+                .await?;
+        } else {
+            let _ = server.inner.store.append_ledger_event(input)?;
+        }
     }
     Ok(())
 }
@@ -3388,19 +3433,30 @@ enum JobEnd {
 }
 
 /// Moves the job to `COMPLETED` or `PAUSED` with its verified label count.
-fn end_print_job(
-    store: &EdgeStore,
+async fn end_print_job(
+    server: &EdgeServer,
     job_id: &str,
+    idem_key: &str,
     primary_printer: Option<&str>,
     printed: u32,
     end: &JobEnd,
 ) -> Result<(), EdgeError> {
     match end {
-        JobEnd::Completed => store.complete_print_job(job_id, primary_printer, printed),
+        JobEnd::Completed => {
+            if let Some(port) = &server.inner.config.replicated_write_port {
+                port.complete_print_job(idem_key, primary_printer, printed)
+                    .await
+            } else {
+                server
+                    .inner
+                    .store
+                    .complete_print_job(job_id, primary_printer, printed)
+            }
+        }
         JobEnd::Paused(reason) => {
             // The verified tags must still reach the ledger, so a failed status
             // update is logged rather than returned.
-            if let Err(err) = store.pause_print_job(job_id, reason, printed) {
+            if let Err(err) = server.inner.store.pause_print_job(job_id, reason, printed) {
                 event!(Level::WARN, job_id = %job_id, error = %err, "failed to mark print job paused");
             }
             Ok(())
@@ -3428,7 +3484,7 @@ async fn record_burst_ledger_and_telemetry(
     end: &JobEnd,
 ) -> Result<String, EdgeError> {
     let printed_labels = verified_label_count(report, void_count);
-    record_spool_alerts_to_ledger(&server.inner.store, job_id, pool_id, report)?;
+    record_spool_alerts_to_ledger(server, job_id, &idem_key, pool_id, report).await?;
 
     let snapshots = spooler.snapshots().await;
     for snap in &snapshots {
@@ -3454,17 +3510,14 @@ async fn record_burst_ledger_and_telemetry(
 
     let primary_printer = report.printed_by_printer.keys().next().map(String::as_str);
     let printed_u32 = u32::try_from(printed_labels).unwrap_or(u32::MAX);
-    end_print_job(
-        &server.inner.store,
-        job_id,
-        primary_printer,
-        printed_u32,
-        end,
-    )?;
+    end_print_job(server, job_id, &idem_key, primary_printer, printed_u32, end).await?;
 
     let mut print_payload = BTreeMap::new();
     print_payload.insert("pool_id".to_owned(), CborValue::Text(pool_id.to_owned()));
-    print_payload.insert("idempotency_key".to_owned(), CborValue::Text(idem_key));
+    print_payload.insert(
+        "idempotency_key".to_owned(),
+        CborValue::Text(idem_key.clone()),
+    );
     if let Some(cid) = template_commit_id {
         print_payload.insert("commit_id".to_owned(), CborValue::Text(cid));
     }
@@ -3497,14 +3550,22 @@ async fn record_burst_ledger_and_telemetry(
             CborValue::Array(rfid_tags.iter().map(RfidTagRecord::to_cbor).collect()),
         );
     }
-    let entry = server.inner.store.append_ledger_event(LedgerEventInput {
+    let ledger_input = LedgerEventInput {
         event_id: generate_id("evt")?,
         event_type,
         job_id: Some(job_id.to_owned()),
         actor_id: actor_id.to_owned(),
         payload: print_payload,
-    })?;
-    let ledger_ref = format!("sha512:{}", encode_hex(entry.entry_hash.as_bytes()));
+    };
+    let ledger_ref = if let Some(port) = &server.inner.config.replicated_write_port {
+        let receipt = port
+            .append_ledger_event(ledger_input, Some(idem_key))
+            .await?;
+        format!("sha512:{}", receipt.entry_hash_hex)
+    } else {
+        let entry = server.inner.store.append_ledger_event(ledger_input)?;
+        format!("sha512:{}", encode_hex(entry.entry_hash.as_bytes()))
+    };
 
     if matches!(end, JobEnd::Completed) {
         let _ = server.inner.events_tx.send(EdgeEvent::JobCompleted {

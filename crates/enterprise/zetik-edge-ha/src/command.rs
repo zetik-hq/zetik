@@ -36,6 +36,28 @@ pub enum ReplicatedCborValue {
 }
 
 impl ReplicatedCborValue {
+    /// Converts a `zetik-edge` deterministic [`CborValue`] into a replicated value.
+    #[must_use]
+    pub fn from_cbor_value(value: CborValue) -> Self {
+        match value {
+            CborValue::Unsigned(v) => Self::Unsigned(v),
+            CborValue::Integer(v) => Self::Integer(v),
+            CborValue::Text(v) => Self::Text(v),
+            CborValue::Bytes(v) => Self::Bytes(v),
+            CborValue::Bool(v) => Self::Bool(v),
+            CborValue::Null => Self::Null,
+            CborValue::Array(items) => {
+                Self::Array(items.into_iter().map(Self::from_cbor_value).collect())
+            }
+            CborValue::Map(entries) => Self::Map(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| (k, Self::from_cbor_value(v)))
+                    .collect(),
+            ),
+        }
+    }
+
     /// Converts this replicated value into a `zetik-edge` deterministic [`CborValue`].
     #[must_use]
     pub fn into_cbor_value(self) -> CborValue {

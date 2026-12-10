@@ -11,11 +11,18 @@
 // Rust guideline compliant 2026-10-09
 
 use std::fmt::Debug;
+use std::future::Future;
+use std::pin::Pin;
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::EdgeError;
-use crate::models::{FragmentRecord, LifecycleState, SerialLeaseRecord, TemplateRecord};
+use crate::ledger::LedgerEventInput;
+use crate::models::{
+    FragmentRecord, IdempotencyReservation, LifecycleState, ReservePrintJobInput,
+    SerialLeaseRecord, TemplateRecord,
+};
+use crate::sscc::{SsccAllocateRequest, SsccAllocateResponse};
 
 /// Cluster leadership state reported by a [`LeadershipGate`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -389,4 +396,59 @@ impl SyncInstallPort for NoopSyncInstallPort {
             status: "ACTIVE".to_owned(),
         })
     }
+}
+
+/// Boxed future type returned by [`ReplicatedWritePort`] operations.
+pub type ReplicatedWriteFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, EdgeError>> + Send + 'a>>;
+
+/// Summary receipt returned after appending a replicated `print_ledger` entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicatedLedgerReceipt {
+    /// Monotonic ledger sequence number assigned on commit.
+    pub seq_no: u64,
+    /// Lowercase hex encoding of the 64-byte `SHA-512` entry hash.
+    pub entry_hash_hex: String,
+}
+
+/// Neutral port routing shop-floor state mutations through consensus replication.
+///
+/// Standalone Community deployments leave `EdgeServerConfig::replicated_write_port`
+/// as `None` and commit directly to local SQLite. HA deployments install a
+/// Raft-backed implementation so HTTP mutations replicate before acknowledging.
+pub trait ReplicatedWritePort: Debug + Send + Sync {
+    /// Reserves a deduplicated print job in `DISPATCHING` state.
+    fn reserve_print_job(
+        &self,
+        input: ReservePrintJobInput,
+    ) -> ReplicatedWriteFuture<'_, IdempotencyReservation>;
+
+    /// Marks a reserved print job as `COMPLETED` by its `idempotency_key`.
+    fn complete_print_job<'a>(
+        &'a self,
+        idempotency_key: &'a str,
+        printer_endpoint_id: Option<&'a str>,
+        printed_count: u32,
+    ) -> ReplicatedWriteFuture<'a, ()>;
+
+    /// Marks a reserved print job as `FAILED` by its `idempotency_key`.
+    fn fail_print_job<'a>(
+        &'a self,
+        idempotency_key: &'a str,
+        error_message: &'a str,
+    ) -> ReplicatedWriteFuture<'a, ()>;
+
+    /// Appends one chained entry to `print_ledger`.
+    fn append_ledger_event(
+        &self,
+        input: LedgerEventInput,
+        job_idempotency_key: Option<String>,
+    ) -> ReplicatedWriteFuture<'_, ReplicatedLedgerReceipt>;
+
+    /// Deterministically allocates SSCC-18 serials from `serial_leases`.
+    fn allocate_serials<'a>(
+        &'a self,
+        request: &'a SsccAllocateRequest,
+        edge_node_id: &'a str,
+    ) -> ReplicatedWriteFuture<'a, SsccAllocateResponse>;
 }

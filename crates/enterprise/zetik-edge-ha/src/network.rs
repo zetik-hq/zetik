@@ -3,12 +3,14 @@
 // Rust guideline compliant 2026-10-09
 
 use std::collections::BTreeSet;
+use std::fmt::{Debug, Formatter, Write as _};
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
@@ -26,12 +28,16 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use zetik_crypto::{compute_hmac_sha256, verify_hmac_sha256};
 
 use crate::error::HaError;
 use crate::raft_types::{HaRaft, HaRaftNode, HaSnapshotData, HaTypeConfig};
 
 /// Custom HTTP header identifying the sending Raft node for partition enforcement.
 const HEADER_RAFT_SENDER: &str = "x-zetik-raft-sender";
+
+/// Custom HTTP header carrying the hex-encoded HMAC-SHA256 tag over `path || body`.
+const HEADER_RAFT_AUTH: &str = "x-zetik-raft-auth";
 
 /// Shared bidirectional peer partition filter for deterministic network-split tests.
 #[derive(Debug, Default, Clone)]
@@ -71,6 +77,7 @@ struct FullSnapshotWireRequest {
 struct RpcServerState {
     raft: HaRaft,
     partition: PeerPartitionFilter,
+    cluster_auth_secret: Option<[u8; 32]>,
 }
 
 /// Running inter-node Raft RPC server handle.
@@ -105,6 +112,7 @@ pub(crate) async fn spawn_raft_rpc_server(
     raft: HaRaft,
     partition: PeerPartitionFilter,
     max_payload_bytes: usize,
+    cluster_auth_secret: Option<[u8; 32]>,
 ) -> Result<RaftRpcServerHandle, HaError> {
     let listener = TcpListener::bind(bind_addr).await.map_err(|err| {
         HaError::Transport(format!(
@@ -115,7 +123,11 @@ pub(crate) async fn spawn_raft_rpc_server(
         HaError::Transport(format!("failed to inspect Raft RPC local addr: {err}"))
     })?;
 
-    let state = RpcServerState { raft, partition };
+    let state = RpcServerState {
+        raft,
+        partition,
+        cluster_auth_secret,
+    };
     let app = Router::new()
         .route("/raft/append", post(handle_append_entries))
         .route("/raft/vote", post(handle_vote))
@@ -139,6 +151,55 @@ pub(crate) async fn spawn_raft_rpc_server(
     })
 }
 
+fn encode_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn decode_hex_32(raw: &str) -> Option<[u8; 32]> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 64 {
+        return None;
+    }
+    let mut out = [0_u8; 32];
+    for (idx, pair) in trimmed.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let s = std::str::from_utf8(pair).ok()?;
+        out[idx] = u8::from_str_radix(s, 16).ok()?;
+    }
+    Some(out)
+}
+
+fn build_mac_message(path: &str, body: &[u8]) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(path.len().saturating_add(body.len()));
+    msg.extend_from_slice(path.as_bytes());
+    msg.extend_from_slice(body);
+    msg
+}
+
+fn check_raft_auth(
+    headers: &HeaderMap,
+    path: &str,
+    body: &[u8],
+    cluster_auth_secret: Option<&[u8; 32]>,
+) -> Result<(), StatusCode> {
+    let Some(secret) = cluster_auth_secret else {
+        return Ok(());
+    };
+    let raw_mac = headers
+        .get(HEADER_RAFT_AUTH)
+        .and_then(|v| v.to_str().ok())
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let expected_tag = decode_hex_32(raw_mac).ok_or(StatusCode::UNAUTHORIZED)?;
+    let msg = build_mac_message(path, body);
+    if !verify_hmac_sha256(secret, &msg, &expected_tag) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(())
+}
+
 fn check_sender_allowed(
     headers: &HeaderMap,
     partition: &PeerPartitionFilter,
@@ -157,9 +218,17 @@ fn check_sender_allowed(
 async fn handle_append_entries(
     State(state): State<RpcServerState>,
     headers: HeaderMap,
-    Json(req): Json<AppendEntriesRequest<HaTypeConfig>>,
+    body: Bytes,
 ) -> Result<Json<StreamAppendResult<HaTypeConfig>>, StatusCode> {
+    check_raft_auth(
+        &headers,
+        "/raft/append",
+        &body,
+        state.cluster_auth_secret.as_ref(),
+    )?;
     check_sender_allowed(&headers, &state.partition)?;
+    let req: AppendEntriesRequest<HaTypeConfig> =
+        serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
     let result = state
         .raft
         .append_entries(req)
@@ -171,9 +240,17 @@ async fn handle_append_entries(
 async fn handle_vote(
     State(state): State<RpcServerState>,
     headers: HeaderMap,
-    Json(req): Json<VoteRequest<HaTypeConfig>>,
+    body: Bytes,
 ) -> Result<Json<VoteResponse<HaTypeConfig>>, StatusCode> {
+    check_raft_auth(
+        &headers,
+        "/raft/vote",
+        &body,
+        state.cluster_auth_secret.as_ref(),
+    )?;
     check_sender_allowed(&headers, &state.partition)?;
+    let req: VoteRequest<HaTypeConfig> =
+        serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
     let resp = state
         .raft
         .vote(req)
@@ -185,9 +262,17 @@ async fn handle_vote(
 async fn handle_pre_vote(
     State(state): State<RpcServerState>,
     headers: HeaderMap,
-    Json(req): Json<VoteRequest<HaTypeConfig>>,
+    body: Bytes,
 ) -> Result<Json<VoteResponse<HaTypeConfig>>, StatusCode> {
+    check_raft_auth(
+        &headers,
+        "/raft/pre-vote",
+        &body,
+        state.cluster_auth_secret.as_ref(),
+    )?;
     check_sender_allowed(&headers, &state.partition)?;
+    let req: VoteRequest<HaTypeConfig> =
+        serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
     let resp = state
         .raft
         .pre_vote(req)
@@ -199,9 +284,17 @@ async fn handle_pre_vote(
 async fn handle_full_snapshot(
     State(state): State<RpcServerState>,
     headers: HeaderMap,
-    Json(req): Json<FullSnapshotWireRequest>,
+    body: Bytes,
 ) -> Result<Json<SnapshotResponse<HaTypeConfig>>, StatusCode> {
+    check_raft_auth(
+        &headers,
+        "/raft/snapshot",
+        &body,
+        state.cluster_auth_secret.as_ref(),
+    )?;
     check_sender_allowed(&headers, &state.partition)?;
+    let req: FullSnapshotWireRequest =
+        serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
     let snapshot = SnapshotOf::<HaTypeConfig, HaSnapshotData> {
         meta: req.meta,
         snapshot: HaSnapshotData::new(req.data),
@@ -215,11 +308,25 @@ async fn handle_full_snapshot(
 }
 
 /// Factory creating bounded HTTP/1.1 JSON Raft RPC clients to cluster peers.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct HaNetworkFactory {
     local_node_id: u64,
     partition: PeerPartitionFilter,
     max_payload_bytes: usize,
+    cluster_auth_secret: Option<[u8; 32]>,
+}
+
+impl Debug for HaNetworkFactory {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HaNetworkFactory")
+            .field("local_node_id", &self.local_node_id)
+            .field("max_payload_bytes", &self.max_payload_bytes)
+            .field(
+                "cluster_auth_secret",
+                &self.cluster_auth_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl HaNetworkFactory {
@@ -227,23 +334,41 @@ impl HaNetworkFactory {
         local_node_id: u64,
         partition: PeerPartitionFilter,
         max_payload_bytes: usize,
+        cluster_auth_secret: Option<[u8; 32]>,
     ) -> Self {
         Self {
             local_node_id,
             partition,
             max_payload_bytes,
+            cluster_auth_secret,
         }
     }
 }
 
 /// Per-target HTTP/1.1 JSON Raft RPC client.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct HaNetworkClient {
     local_node_id: u64,
     target_id: u64,
     target_addr: String,
     partition: PeerPartitionFilter,
     max_payload_bytes: usize,
+    cluster_auth_secret: Option<[u8; 32]>,
+}
+
+impl Debug for HaNetworkClient {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HaNetworkClient")
+            .field("local_node_id", &self.local_node_id)
+            .field("target_id", &self.target_id)
+            .field("target_addr", &self.target_addr)
+            .field("max_payload_bytes", &self.max_payload_bytes)
+            .field(
+                "cluster_auth_secret",
+                &self.cluster_auth_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl RaftNetworkFactory<HaTypeConfig> for HaNetworkFactory {
@@ -260,6 +385,7 @@ impl RaftNetworkFactory<HaTypeConfig> for HaNetworkFactory {
             target_addr: node.raft_addr.clone(),
             partition: self.partition.clone(),
             max_payload_bytes: self.max_payload_bytes,
+            cluster_auth_secret: self.cluster_auth_secret,
         })
     }
 }
@@ -299,13 +425,19 @@ impl HaNetworkClient {
         let target_addr = self.target_addr.clone();
         let sender_id = self.local_node_id;
         let path_owned = path.to_owned();
+        let auth_header = self.cluster_auth_secret.map(|secret| {
+            let msg = build_mac_message(path, &body);
+            let tag = compute_hmac_sha256(&secret, &msg);
+            format!("{HEADER_RAFT_AUTH}: {}\r\n", encode_hex(&tag))
+        });
 
         let fut = async move {
             let mut stream = TcpStream::connect(&target_addr).await?;
             let _ = stream.set_nodelay(true);
 
+            let auth_line = auth_header.as_deref().unwrap_or("");
             let request_head = format!(
-                "POST {path_owned} HTTP/1.1\r\nHost: {target_addr}\r\nContent-Type: application/json\r\n{HEADER_RAFT_SENDER}: {sender_id}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "POST {path_owned} HTTP/1.1\r\nHost: {target_addr}\r\nContent-Type: application/json\r\n{HEADER_RAFT_SENDER}: {sender_id}\r\n{auth_line}Content-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
             stream.write_all(request_head.as_bytes()).await?;

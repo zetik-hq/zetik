@@ -42,9 +42,9 @@ pub(crate) async fn initialize_pki_state(
     client: &mut Client,
     config: &HubConfig,
 ) -> Result<Arc<RwLock<PkiRuntimeState>>, HubError> {
-    let master_key_bytes = config
-        .ca_master_key
-        .unwrap_or_else(|| compute_sha256(b"zetik-hub-default-ca-master-key-v1"));
+    let master_key_bytes = config.ca_master_key.ok_or_else(|| {
+        HubError::InvalidInput("ca_master_key is required to initialize Hub PKI".to_owned())
+    })?;
     let master_key = SymmetricKey::from_bytes(master_key_bytes);
 
     let tx = client

@@ -324,6 +324,39 @@ impl LedgerSealer for StandaloneLedgerSealer {
     }
 }
 
+/// Snapshot of local Raft consensus health reported in Hub sync heartbeats.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RaftHealthSnapshot {
+    pub(crate) role: String,
+    pub(crate) term: u64,
+    pub(crate) leader_id: u64,
+    pub(crate) voter_count: u32,
+}
+
+impl Default for RaftHealthSnapshot {
+    fn default() -> Self {
+        Self {
+            role: "STANDALONE".to_owned(),
+            term: 0,
+            leader_id: 0,
+            voter_count: 1,
+        }
+    }
+}
+
+/// Internal provider supplying live Raft consensus health for Hub heartbeats.
+pub(crate) trait RaftHealthProvider: Send + Sync {
+    fn snapshot(&self) -> RaftHealthSnapshot;
+}
+
+struct StandaloneRaftHealthProvider;
+
+impl RaftHealthProvider for StandaloneRaftHealthProvider {
+    fn snapshot(&self) -> RaftHealthSnapshot {
+        RaftHealthSnapshot::default()
+    }
+}
+
 impl HubSyncSession {
     /// Starts a [`HubSyncSession`] targeting a standalone [`EdgeStore`].
     ///
@@ -358,11 +391,13 @@ impl HubSyncSession {
         let ledger_sealer: Arc<dyn LedgerSealer> = Arc::new(StandaloneLedgerSealer {
             store: store.clone(),
         });
+        let raft_health: Arc<dyn RaftHealthProvider> = Arc::new(StandaloneRaftHealthProvider);
         Self::start_with_ports(
             config,
             store,
             install_port,
             ledger_sealer,
+            raft_health,
             pool_policy,
             mutation_hook,
         )
@@ -373,6 +408,7 @@ impl HubSyncSession {
         store: EdgeStore,
         install_port: Arc<dyn SyncInstallPort>,
         ledger_sealer: Arc<dyn LedgerSealer>,
+        raft_health: Arc<dyn RaftHealthProvider>,
         pool_policy: EnterpriseSerialPoolPolicy,
         mutation_hook: EnterpriseMutationHook,
     ) -> Result<HubSyncHandle, EdgeEnterpriseError> {
@@ -425,6 +461,7 @@ impl HubSyncSession {
                 store,
                 install_port,
                 ledger_sealer,
+                raft_health,
                 pool_policy,
                 hook_clone,
                 status_tx,
@@ -458,6 +495,7 @@ async fn run_sync_supervisor(
     store: EdgeStore,
     install_port: Arc<dyn SyncInstallPort>,
     ledger_sealer: Arc<dyn LedgerSealer>,
+    raft_health: Arc<dyn RaftHealthProvider>,
     pool_policy: EnterpriseSerialPoolPolicy,
     mutation_hook: EnterpriseMutationHook,
     status_tx: watch::Sender<SyncStatusSnapshot>,
@@ -517,6 +555,7 @@ async fn run_sync_supervisor(
             &store,
             &install_port,
             &ledger_sealer,
+            &raft_health,
             &pool_policy,
             &mutation_hook,
             &status_tx,
@@ -623,6 +662,7 @@ async fn run_single_connection(
     store: &EdgeStore,
     install_port: &Arc<dyn SyncInstallPort>,
     ledger_sealer: &Arc<dyn LedgerSealer>,
+    raft_health: &Arc<dyn RaftHealthProvider>,
     pool_policy: &EnterpriseSerialPoolPolicy,
     mutation_hook: &EnterpriseMutationHook,
     status_tx: &watch::Sender<SyncStatusSnapshot>,
@@ -758,7 +798,7 @@ async fn run_single_connection(
 
     if server_hello_msg.server_ledger_seq_no > cursor_state.ledger_acked_seq_no {
         cursor_state.ledger_acked_seq_no = server_hello_msg.server_ledger_seq_no;
-        let _ = cursor_store.save(cursor_state);
+        save_cursor_blocking(cursor_store, cursor_state).await;
     }
 
     let negotiated_kx = negotiated_kx_holder
@@ -866,7 +906,7 @@ async fn run_single_connection(
                         }
                         if bundle.sync_seq > cursor_state.template_cursor {
                             cursor_state.template_cursor = bundle.sync_seq;
-                            let _ = cursor_store.save(cursor_state);
+                            save_cursor_blocking(cursor_store, cursor_state).await;
                         }
                         send_cursor_ack(cursor_state, cnsa_codec, &mut outbound_seq, &out_tx).await;
                         update_status(
@@ -885,7 +925,7 @@ async fn run_single_connection(
                         }
                         if lease.sync_seq > cursor_state.lease_cursor {
                             cursor_state.lease_cursor = lease.sync_seq;
-                            let _ = cursor_store.save(cursor_state);
+                            save_cursor_blocking(cursor_store, cursor_state).await;
                         }
                         send_cursor_ack(cursor_state, cnsa_codec, &mut outbound_seq, &out_tx).await;
                         update_status(
@@ -899,7 +939,12 @@ async fn run_single_connection(
                         );
                     }
                     ServerSyncPayload::MigrationAck(ack) => {
-                        let _ = store.retire_standalone_leases_for_migration(&ack.pool_id);
+                        let retire_store = store.clone();
+                        let retire_pool_id = ack.pool_id.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            retire_store.retire_standalone_leases_for_migration(&retire_pool_id)
+                        })
+                        .await;
                         if let Some(lease) = ack.initial_lease {
                             if let Err(err) = apply_range_lease(install_port.as_ref(), pool_policy, mutation_hook, &lease) {
                                 return ConnectionOutcome::Disconnected(err.to_string());
@@ -909,7 +954,7 @@ async fn run_single_connection(
                             }
                         }
                         cursor_state.migrated_pools.insert(ack.pool_id);
-                        let _ = cursor_store.save(cursor_state);
+                        save_cursor_blocking(cursor_store, cursor_state).await;
                         send_cursor_ack(cursor_state, cnsa_codec, &mut outbound_seq, &out_tx).await;
                         update_status(
                             status_tx,
@@ -924,7 +969,7 @@ async fn run_single_connection(
                     ServerSyncPayload::LedgerSegmentAck(ack) => {
                         if ack.last_seq_no > cursor_state.ledger_acked_seq_no {
                             cursor_state.ledger_acked_seq_no = ack.last_seq_no;
-                            let _ = cursor_store.save(cursor_state);
+                            save_cursor_blocking(cursor_store, cursor_state).await;
                             update_status(
                                 status_tx,
                                 SyncSessionState::Connected,
@@ -1007,6 +1052,7 @@ async fn run_single_connection(
             }
             _ = heartbeat_tick.tick() => {
                 let now = current_unix_secs(config);
+                let health = raft_health.snapshot();
                 let hb = SyncClientMessage {
                     payload: Some(ClientSyncPayload::Heartbeat(HeartbeatMsg {
                         edge_node_id: creds.edge_node_id.clone(),
@@ -1014,6 +1060,10 @@ async fn run_single_connection(
                         active_lease_count: 0,
                         exhausted_pools: Vec::new(),
                         timestamp_unix_secs: u64::try_from(now).unwrap_or(0),
+                        raft_role: health.role,
+                        raft_term: health.term,
+                        raft_leader_id: health.leader_id,
+                        raft_voter_count: health.voter_count,
                     })),
                 };
                 if let Ok(frame) = encode_client_msg(&hb, cnsa_codec, &mut outbound_seq)
@@ -1136,6 +1186,12 @@ async fn send_cursor_ack(
     }
 }
 
+async fn save_cursor_blocking(cursor_store: &CursorStore, cursor_state: &SyncCursorState) {
+    let cs = cursor_store.clone();
+    let state = cursor_state.clone();
+    let _ = tokio::task::spawn_blocking(move || cs.save(&state)).await;
+}
+
 async fn upload_pending_ledger_segments(
     store: &EdgeStore,
     ledger_sealer: &dyn LedgerSealer,
@@ -1146,7 +1202,12 @@ async fn upload_pending_ledger_segments(
     out_tx: &mpsc::Sender<WireFrame>,
 ) -> Result<(), EdgeEnterpriseError> {
     let from_seq = ledger_acked_seq_no.saturating_add(1);
-    let mut entries = store.read_ledger_entries(from_seq, LEDGER_UPLOAD_BATCH_SIZE)?;
+    let read_store = store.clone();
+    let mut entries = tokio::task::spawn_blocking(move || {
+        read_store.read_ledger_entries(from_seq, LEDGER_UPLOAD_BATCH_SIZE)
+    })
+    .await
+    .map_err(|err| EdgeEnterpriseError::Grpc(format!("read ledger task failed: {err}")))??;
     if entries.is_empty() {
         return Ok(());
     }
@@ -1159,7 +1220,14 @@ async fn upload_pending_ledger_segments(
             entries.truncate(last_sealed_pos.saturating_add(1));
         } else {
             ledger_sealer.seal_ledger().await?;
-            entries = store.read_ledger_entries(from_seq, LEDGER_UPLOAD_BATCH_SIZE + 1)?;
+            let reread_store = store.clone();
+            entries = tokio::task::spawn_blocking(move || {
+                reread_store.read_ledger_entries(from_seq, LEDGER_UPLOAD_BATCH_SIZE + 1)
+            })
+            .await
+            .map_err(|err| {
+                EdgeEnterpriseError::Grpc(format!("re-read ledger task failed: {err}"))
+            })??;
             let Some(last_sealed_pos) = entries.iter().rposition(|e| e.seal.is_some()) else {
                 return Ok(());
             };
@@ -1177,7 +1245,9 @@ async fn upload_pending_ledger_segments(
     };
     let raw_json = serde_json::to_vec(&payload)
         .map_err(|err| EdgeEnterpriseError::Grpc(format!("serialize ledger segment: {err}")))?;
-    let zstd_payload = compress_ledger_segment_zstd(&raw_json)
+    let zstd_payload = tokio::task::spawn_blocking(move || compress_ledger_segment_zstd(&raw_json))
+        .await
+        .map_err(|err| EdgeEnterpriseError::Grpc(format!("compress ledger task failed: {err}")))?
         .map_err(|err| EdgeEnterpriseError::Grpc(format!("compress ledger segment: {err}")))?;
 
     let msg = SyncClientMessage {

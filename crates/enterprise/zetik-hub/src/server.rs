@@ -13,6 +13,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -29,7 +31,7 @@ use crate::models::{
     PublicAuthDiscoveryResponse, TransitionTemplateCommitRequest, UpdateEdgeNodeRequest,
     UpdateLineRequest, UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest,
 };
-use crate::outbox::OutboxStatus;
+use crate::outbox::{EnqueueRenderedPreviewRequest, OutboxStatus};
 use crate::pki::{
     AddByoCaRequest, EnrollEdgeRequest, MintEnrollmentTokenRequest, RevokeEdgeNodeRequest,
 };
@@ -210,6 +212,10 @@ fn build_router(state: HubAppState, max_body_bytes: usize) -> Router {
             post(handle_create_edge_node).get(handle_list_edge_nodes),
         )
         .route(
+            "/api/v1/sites/{site_id}/edge-sync-status",
+            get(handle_list_site_edge_sync_status),
+        )
+        .route(
             "/api/v1/edge-nodes/{id}",
             get(handle_get_edge_node).patch(handle_update_edge_node),
         )
@@ -253,6 +259,10 @@ fn audit_and_ledger_routes() -> Router<HubAppState> {
     Router::new()
         .route("/api/v1/audit/ledger", get(handle_list_audit_ledger))
         .route("/api/v1/audit/outbox", get(handle_list_s3_outbox))
+        .route(
+            "/api/v1/audit/rendered-previews",
+            post(handle_enqueue_rendered_preview),
+        )
         .route(
             "/api/v1/ledger/edge-nodes/{edge_node_id}/entries",
             get(handle_list_edge_ledger_entries),
@@ -861,6 +871,23 @@ async fn handle_create_edge_node(
     Ok((StatusCode::CREATED, Json(node)))
 }
 
+async fn handle_list_site_edge_sync_status(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Path(site_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let site = state.store.get_site(&site_id).await?;
+    let target = ScopeTarget {
+        tenant_id: Some(site.tenant_id.clone()),
+        site_id: Some(site.id.clone()),
+        line_id: None,
+    };
+    require_rbac(&principal, RbacAction::ReadOrg, &target)?;
+    let statuses = state.store.list_site_edge_sync_status(&site.id).await?;
+    Ok(Json(statuses))
+}
+
 async fn handle_list_edge_nodes(
     State(state): State<HubAppState>,
     headers: HeaderMap,
@@ -1230,6 +1257,50 @@ async fn handle_verify_edge_ledger(
     require_rbac(&principal, RbacAction::ReadAuditLedger, &target)?;
     let report = state.store.verify_edge_ledger_chain(&edge_node_id).await?;
     Ok(Json(report))
+}
+
+#[derive(Deserialize)]
+struct EnqueueRenderedPreviewHttpRequest {
+    tenant_id: String,
+    site_id: Option<String>,
+    edge_node_id: Option<String>,
+    preview_ref: String,
+    content_type: String,
+    payload_base64: String,
+}
+
+async fn handle_enqueue_rendered_preview(
+    State(state): State<HubAppState>,
+    headers: HeaderMap,
+    Json(req): Json<EnqueueRenderedPreviewHttpRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = authenticate(&state, &headers).await?;
+    let target = ScopeTarget {
+        tenant_id: Some(req.tenant_id.clone()),
+        site_id: req.site_id.clone(),
+        line_id: None,
+    };
+    require_rbac(&principal, RbacAction::ManageOrg, &target)?;
+
+    let payload = BASE64_STANDARD
+        .decode(req.payload_base64.trim())
+        .map_err(|err| {
+            ApiError(HubError::InvalidInput(format!(
+                "invalid base64 payload_base64: {err}"
+            )))
+        })?;
+    let record = state
+        .store
+        .enqueue_rendered_preview_archive(&EnqueueRenderedPreviewRequest {
+            tenant_id: req.tenant_id,
+            site_id: req.site_id,
+            edge_node_id: req.edge_node_id,
+            preview_ref: req.preview_ref,
+            content_type: req.content_type,
+            payload,
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(record)))
 }
 
 async fn handle_list_s3_outbox(

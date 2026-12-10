@@ -18,12 +18,12 @@ serde_json = { workspace = true, features = ["std"] }
 thiserror = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tracing = { workspace = true, features = ["std"] }
+zetik-crypto = { workspace = true }
 zetik-edge = { workspace = true }
 zetik-spool = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
-zetik-crypto = { workspace = true }
 
 [lints]
 workspace = true

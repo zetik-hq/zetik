@@ -15,6 +15,7 @@ use crate::models::{
     UpdateEdgeNodeRequest, UpdateLineRequest, UpdatePrinterPoolRequest, UpdateSiteRequest,
     UpdateTenantRequest,
 };
+use crate::outbox::{OutboxArtifactKind, OutboxInsertParams, enqueue_outbox_in_tx};
 use crate::rbac::ScopeTarget;
 use crate::store::{
     AuthenticatedPrincipal, HubStore, HubSyncEvent, append_audit_in_tx, encode_hex, generate_id,
@@ -1079,36 +1080,76 @@ impl HubStore {
         let payload_bytes = req.ir_payload.as_bytes();
         let content_hash = compute_content_hash(payload_bytes);
         let hash_slice: &[u8] = content_hash.as_bytes();
+        let content_hash_hex = encode_hex(content_hash.as_bytes());
         let id = generate_id("tcm")?;
         let commit_message = req.commit_message.as_deref().unwrap_or("");
         let now = now_rfc3339();
 
-        let client = self.get_client().await?;
-        client
-            .execute(
-                "INSERT INTO template_commits (
-                    id, template_id, parent_commit_id, content_hash, ir_payload,
-                    lifecycle_state, author_id, commit_message, created_at
-                 ) VALUES ($1, $2, $3, $4, $5, 'DRAFT', $6, $7, $8)",
-                &[
-                    &id,
-                    &template_id,
-                    &req.parent_commit_id,
-                    &hash_slice,
-                    &payload_bytes,
-                    &actor.user_id,
-                    &commit_message,
-                    &now,
-                ],
+        let mut client = self.get_client().await?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|err| HubError::Database(format!("begin create_template_commit tx: {err}")))?;
+
+        let tpl_row = tx
+            .query_opt(
+                "SELECT tenant_id, site_id FROM templates WHERE id = $1",
+                &[&template_id],
             )
             .await
-            .map_err(map_pg_err)?;
+            .map_err(map_pg_err)?
+            .ok_or_else(|| HubError::NotFound(format!("template not found: {template_id}")))?;
+        let tenant_id: String = tpl_row.get(0);
+        let site_id: Option<String> = tpl_row.get(1);
+
+        tx.execute(
+            "INSERT INTO template_commits (
+                id, template_id, parent_commit_id, content_hash, ir_payload,
+                lifecycle_state, author_id, commit_message, created_at
+             ) VALUES ($1, $2, $3, $4, $5, 'DRAFT', $6, $7, $8)",
+            &[
+                &id,
+                &template_id,
+                &req.parent_commit_id,
+                &hash_slice,
+                &payload_bytes,
+                &actor.user_id,
+                &commit_message,
+                &now,
+            ],
+        )
+        .await
+        .map_err(map_pg_err)?;
+
+        let idempotency_key = format!("template-commit-snapshot:{id}");
+        let s3_object_key = format!(
+            "tenants/{tenant_id}/templates/{template_id}/commits/{id}-{content_hash_hex}.json"
+        );
+        enqueue_outbox_in_tx(
+            &tx,
+            &OutboxInsertParams {
+                idempotency_key: &idempotency_key,
+                artifact_kind: OutboxArtifactKind::TemplateCommitSnapshot,
+                tenant_id: &tenant_id,
+                site_id: site_id.as_deref(),
+                edge_node_id: None,
+                reference_id: &id,
+                s3_object_key: &s3_object_key,
+                content_type: "application/json",
+                payload: payload_bytes,
+            },
+        )
+        .await?;
+
+        tx.commit().await.map_err(|err| {
+            HubError::Database(format!("commit create_template_commit tx: {err}"))
+        })?;
 
         Ok(TemplateCommitRecord {
             id,
             template_id: template_id.to_owned(),
             parent_commit_id: req.parent_commit_id.clone(),
-            content_hash_hex: encode_hex(content_hash.as_bytes()),
+            content_hash_hex,
             lifecycle_state: LifecycleState::Draft,
             author_id: actor.user_id.clone(),
             commit_message: commit_message.to_owned(),
@@ -1282,6 +1323,35 @@ impl HubStore {
                 .map_err(map_pg_err)?;
             let sync_seq_i64: i64 = sync_row.get(0);
             approved_sync_seq = Some(u64::try_from(sync_seq_i64).unwrap_or(0));
+
+            let payload_row = tx
+                .query_one(
+                    "SELECT ir_payload FROM template_commits WHERE id = $1",
+                    &[&commit_id],
+                )
+                .await
+                .map_err(map_pg_err)?;
+            let ir_payload: Vec<u8> = payload_row.get(0);
+            let idempotency_key = format!("template-commit-snapshot:{commit_id}");
+            let s3_object_key = format!(
+                "tenants/{tenant_id}/templates/{}/commits/{commit_id}-{}.json",
+                current.template_id, current.content_hash_hex
+            );
+            enqueue_outbox_in_tx(
+                &tx,
+                &OutboxInsertParams {
+                    idempotency_key: &idempotency_key,
+                    artifact_kind: OutboxArtifactKind::TemplateCommitSnapshot,
+                    tenant_id,
+                    site_id: scope.site_id.as_deref(),
+                    edge_node_id: None,
+                    reference_id: commit_id,
+                    s3_object_key: &s3_object_key,
+                    content_type: "application/json",
+                    payload: &ir_payload,
+                },
+            )
+            .await?;
         } else {
             tx.execute(
                 "UPDATE templates SET lifecycle_state = $2, updated_at = $3 WHERE id = $1",

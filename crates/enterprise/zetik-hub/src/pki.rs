@@ -905,21 +905,47 @@ enum ParsedMtlsRequest {
     Closed,
 }
 
+enum BoundedLine {
+    Eof,
+    Line(String),
+    TooLong,
+}
+
+async fn read_line_bounded<R>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<BoundedLine, std::io::Error>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    let limit = u64::try_from(max_bytes.saturating_add(1)).unwrap_or(u64::MAX);
+    let mut line = String::new();
+    let n = tokio::io::AsyncReadExt::take(reader, limit)
+        .read_line(&mut line)
+        .await?;
+    if n == 0 {
+        return Ok(BoundedLine::Eof);
+    }
+    if n > max_bytes {
+        return Ok(BoundedLine::TooLong);
+    }
+    Ok(BoundedLine::Line(line))
+}
+
 async fn read_mtls_http_request(
     reader: &mut BufReader<tokio_rustls::server::TlsStream<TcpStream>>,
 ) -> ParsedMtlsRequest {
-    let mut request_line = String::new();
-    match reader.read_line(&mut request_line).await {
-        Ok(0) | Err(_) => return ParsedMtlsRequest::Closed,
-        Ok(n) if n > MAX_MTLS_HEADER_BYTES => {
+    let request_line = match read_line_bounded(reader, MAX_MTLS_HEADER_BYTES).await {
+        Ok(BoundedLine::Line(line)) => line,
+        Ok(BoundedLine::TooLong) => {
             return ParsedMtlsRequest::Error {
                 status: 400,
                 reason: "Bad Request",
                 body: r#"{"error":"request line too large"}"#,
             };
         }
-        Ok(_) => {}
-    }
+        Ok(BoundedLine::Eof) | Err(_) => return ParsedMtlsRequest::Closed,
+    };
 
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or_default().to_owned();
@@ -932,30 +958,29 @@ async fn read_mtls_http_request(
     let mut close = false;
     let mut total_header_bytes = request_line.len();
     loop {
-        let mut line = String::new();
-        match reader.read_line(&mut line).await {
-            Ok(0) | Err(_) => return ParsedMtlsRequest::Closed,
-            Ok(n) => {
-                total_header_bytes = total_header_bytes.saturating_add(n);
-                if total_header_bytes > MAX_MTLS_HEADER_BYTES {
-                    return ParsedMtlsRequest::Error {
-                        status: 400,
-                        reason: "Bad Request",
-                        body: r#"{"error":"headers too large"}"#,
-                    };
-                }
-                if line == "\r\n" || line == "\n" {
-                    break;
-                }
-                if let Some((name, val)) = line.split_once(':') {
-                    if name.eq_ignore_ascii_case("content-length") {
-                        content_length = val.trim().parse::<usize>().unwrap_or(usize::MAX);
-                    } else if name.eq_ignore_ascii_case("connection")
-                        && val.trim().eq_ignore_ascii_case("close")
-                    {
-                        close = true;
-                    }
-                }
+        let remaining = MAX_MTLS_HEADER_BYTES.saturating_sub(total_header_bytes);
+        let line = match read_line_bounded(reader, remaining).await {
+            Ok(BoundedLine::Line(line)) => line,
+            Ok(BoundedLine::TooLong) => {
+                return ParsedMtlsRequest::Error {
+                    status: 400,
+                    reason: "Bad Request",
+                    body: r#"{"error":"headers too large"}"#,
+                };
+            }
+            Ok(BoundedLine::Eof) | Err(_) => return ParsedMtlsRequest::Closed,
+        };
+        total_header_bytes = total_header_bytes.saturating_add(line.len());
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+        if let Some((name, val)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                content_length = val.trim().parse::<usize>().unwrap_or(usize::MAX);
+            } else if name.eq_ignore_ascii_case("connection")
+                && val.trim().eq_ignore_ascii_case("close")
+            {
+                close = true;
             }
         }
     }
@@ -1306,15 +1331,20 @@ impl HubMtlsClientConnection {
             .await
             .map_err(|err| HubError::Io(format!("flush mTLS request: {err}")))?;
 
-        let mut status_line = String::new();
-        let read_n = self
-            .stream
-            .read_line(&mut status_line)
+        let status_line = match read_line_bounded(&mut self.stream, MAX_MTLS_HEADER_BYTES)
             .await
-            .map_err(|err| HubError::Tls(format!("read mTLS response status: {err}")))?;
-        if read_n == 0 {
-            return Err(HubError::Io("mTLS connection closed by peer".to_owned()));
-        }
+            .map_err(|err| HubError::Tls(format!("read mTLS response status: {err}")))?
+        {
+            BoundedLine::Line(line) => line,
+            BoundedLine::TooLong => {
+                return Err(HubError::Io(
+                    "mTLS response status line exceeds limit".to_owned(),
+                ));
+            }
+            BoundedLine::Eof => {
+                return Err(HubError::Io("mTLS connection closed by peer".to_owned()));
+            }
+        };
 
         let status_code: u16 = status_line
             .split_whitespace()
@@ -1324,14 +1354,23 @@ impl HubMtlsClientConnection {
             .map_err(|_| HubError::Io("non-numeric HTTP status code".to_owned()))?;
 
         let mut content_length: usize = 0;
+        let mut total_header_bytes = status_line.len();
         loop {
-            let mut line = String::new();
-            let n = self
-                .stream
-                .read_line(&mut line)
+            let remaining = MAX_MTLS_HEADER_BYTES.saturating_sub(total_header_bytes);
+            let line = match read_line_bounded(&mut self.stream, remaining)
                 .await
-                .map_err(|err| HubError::Io(format!("read mTLS response header: {err}")))?;
-            if n == 0 || line == "\r\n" || line == "\n" {
+                .map_err(|err| HubError::Io(format!("read mTLS response header: {err}")))?
+            {
+                BoundedLine::Line(line) => line,
+                BoundedLine::TooLong => {
+                    return Err(HubError::Io(
+                        "mTLS response headers exceed limit".to_owned(),
+                    ));
+                }
+                BoundedLine::Eof => break,
+            };
+            total_header_bytes = total_header_bytes.saturating_add(line.len());
+            if line == "\r\n" || line == "\n" {
                 break;
             }
             if let Some((name, val)) = line.split_once(':')

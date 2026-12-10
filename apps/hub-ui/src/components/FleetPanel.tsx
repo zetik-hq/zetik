@@ -11,6 +11,7 @@ import { HubApiError, type HubApiClient } from "../api.js";
 import { formatRbacDenialHint } from "../rbac.js";
 import type {
   EdgeNodeRecord,
+  EdgeSyncCursorRecord,
   IssuedEnrollmentToken,
   LineRecord,
   PrinterPoolRecord,
@@ -27,12 +28,6 @@ export interface FleetPanelProps {
   lines: LineRecord[];
   edgeNodes: EdgeNodeRecord[];
   onFleetChanged: () => Promise<void>;
-}
-
-interface NodeSyncInfo {
-  lastCursor: number;
-  segmentCount: number;
-  verified: boolean;
 }
 
 export function FleetPanel({
@@ -54,7 +49,7 @@ export function FleetPanel({
 
   const [revokedNodes, setRevokedNodes] = useState<RevokedNodeRecord[]>([]);
   const [printerPools, setPrinterPools] = useState<PrinterPoolRecord[]>([]);
-  const [syncMap, setSyncMap] = useState<Record<string, NodeSyncInfo>>({});
+  const [syncMap, setSyncMap] = useState<Record<string, EdgeSyncCursorRecord>>({});
   const [revokeReason, setRevokeReason] = useState("Compromised appliance — rotated out");
   const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(
     null,
@@ -80,27 +75,17 @@ export function FleetPanel({
       setPrinterPools([]);
     }
 
-    const nextSync: Record<string, NodeSyncInfo> = {};
-    await Promise.all(
-      edgeNodes.map(async (node) => {
-        try {
-          const segments = await api.listEdgeLedgerSegments(node.id, 50);
-          const lastCursor = segments.reduce(
-            (max, seg) => (seg.last_seq_no > max ? seg.last_seq_no : max),
-            0,
-          );
-          nextSync[node.id] = {
-            lastCursor,
-            segmentCount: segments.length,
-            verified: segments.length > 0,
-          };
-        } catch {
-          nextSync[node.id] = { lastCursor: 0, segmentCount: 0, verified: false };
-        }
-      }),
-    );
-    setSyncMap(nextSync);
-  }, [api, selectedSiteId, edgeNodes]);
+    try {
+      const statuses = await api.listSiteEdgeSyncStatus(selectedSiteId);
+      const nextSync: Record<string, EdgeSyncCursorRecord> = {};
+      for (const status of statuses) {
+        nextSync[status.edge_node_id] = status;
+      }
+      setSyncMap(nextSync);
+    } catch {
+      setSyncMap({});
+    }
+  }, [api, selectedSiteId]);
 
   useEffect(() => {
     void loadTelemetry();
@@ -193,16 +178,28 @@ export function FleetPanel({
     }
   }
 
-  const activeNodes = edgeNodes.filter((n) => n.status !== "REVOKED");
-  const quorumSize = activeNodes.length >= 3 ? 3 : activeNodes.length;
+  const activeSyncRecords = edgeNodes
+    .filter((n) => n.status !== "REVOKED")
+    .map((n) => syncMap[n.id])
+    .filter((rec): rec is EdgeSyncCursorRecord => rec !== undefined);
+  const reportedLeader = activeSyncRecords.find((r) => r.raft_role === "RAFT_LEADER");
+  const leaderNode = reportedLeader
+    ? edgeNodes.find((n) => n.id === reportedLeader.edge_node_id)
+    : undefined;
+  const activeVotersCount =
+    reportedLeader?.raft_voter_count ?? activeSyncRecords[0]?.raft_voter_count ?? 0;
+  const hasHealthyQuorum =
+    reportedLeader !== undefined && reportedLeader.raft_voter_count >= 3;
   const haStatus =
-    activeNodes.length >= 3
-      ? "QUORUM HEALTHY (3-VOTER RAFT)"
-      : activeNodes.length === 2
-        ? "WITNESS RECOMMENDED (2 NODES)"
-        : activeNodes.length === 1
-          ? "STANDALONE EDGE"
-          : "NO ACTIVE NODES";
+    reportedLeader !== undefined
+      ? hasHealthyQuorum
+        ? `QUORUM HEALTHY (${reportedLeader.raft_voter_count}-VOTER RAFT · TERM ${reportedLeader.raft_term})`
+        : `RAFT LEADER (${reportedLeader.raft_voter_count} VOTERS · TERM ${reportedLeader.raft_term})`
+      : activeSyncRecords.some((r) => r.raft_role === "STANDALONE")
+        ? "STANDALONE EDGE"
+        : edgeNodes.length === 0
+          ? "NO ACTIVE NODES"
+          : "AWAITING HEARTBEAT TELEMETRY";
 
   return (
     <div className="space-y-6">
@@ -236,7 +233,7 @@ export function FleetPanel({
               ))}
             </select>
           </label>
-          <Badge variant={activeNodes.length >= 3 ? "optical" : "amber"}>
+          <Badge variant={hasHealthyQuorum ? "optical" : "amber"}>
             {haStatus}
           </Badge>
         </div>
@@ -313,13 +310,13 @@ export function FleetPanel({
             <div className="rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--surface-0)] p-2.5">
               <div className="text-[var(--text-secondary)]">Active Voters</div>
               <div className="mt-1 font-mono text-base font-semibold text-[var(--text-primary)]">
-                {quorumSize}
+                {activeVotersCount}
               </div>
             </div>
             <div className="rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--surface-0)] p-2.5">
               <div className="text-[var(--text-secondary)]">Raft Leader</div>
               <div className="mt-1 truncate font-mono text-sm font-semibold text-[var(--text-primary)]">
-                {activeNodes[0]?.hostname ?? "None"}
+                {leaderNode?.hostname ?? reportedLeader?.edge_node_id ?? "None"}
               </div>
             </div>
             <div className="rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--surface-0)] p-2.5">
@@ -397,7 +394,7 @@ export function FleetPanel({
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
-              {edgeNodes.map((node, index) => {
+              {edgeNodes.map((node) => {
                 const sync = syncMap[node.id];
                 const isRevoked =
                   node.status === "REVOKED" ||
@@ -426,14 +423,27 @@ export function FleetPanel({
                       </Badge>
                     </td>
                     <td className="px-3 py-2 font-mono">
-                      {isRevoked
-                        ? "EXCLUDED"
-                        : index === 0
-                          ? "RAFT_LEADER"
-                          : "RAFT_FOLLOWER"}
+                      {isRevoked ? (
+                        "EXCLUDED"
+                      ) : sync ? (
+                        <div>
+                          <div>{sync.raft_role}</div>
+                          <div className="text-[11px] text-[var(--text-secondary)]">
+                            term {sync.raft_term}
+                            {sync.raft_leader_id !== null
+                              ? ` · leader #${sync.raft_leader_id}`
+                              : ""}
+                            {` · ${sync.raft_voter_count} voters`}
+                          </div>
+                        </div>
+                      ) : (
+                        "AWAITING_HEARTBEAT"
+                      )}
                     </td>
                     <td className="px-3 py-2 font-mono text-[var(--text-secondary)]">
-                      cursor #{sync?.lastCursor ?? 0} ({sync?.segmentCount ?? 0} segments)
+                      {sync
+                        ? `tpl #${sync.last_template_cursor} · lease #${sync.last_lease_cursor} · ledger #${sync.last_ledger_seq_no}`
+                        : "No sync heartbeat yet"}
                     </td>
                     <td className="px-3 py-2 font-mono text-[11px] text-[var(--text-secondary)]">
                       {node.cert_fingerprint_sha256

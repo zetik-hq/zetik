@@ -631,6 +631,17 @@ CREATE TABLE lease_sync_log (
 CREATE INDEX idx_lease_sync_log_edge_seq ON lease_sync_log(edge_node_id, sync_seq);
 ";
 
+/// Migration v9: Edge HA Raft role/term/leader/quorum health and queue metrics on sync cursors.
+const MIGRATION_009_EDGE_RAFT_HEALTH: &str = r"
+ALTER TABLE edge_sync_cursors
+    ADD COLUMN raft_role TEXT NOT NULL DEFAULT 'STANDALONE',
+    ADD COLUMN raft_term BIGINT NOT NULL DEFAULT 0 CHECK (raft_term >= 0),
+    ADD COLUMN raft_leader_id BIGINT,
+    ADD COLUMN raft_voter_count INTEGER NOT NULL DEFAULT 1 CHECK (raft_voter_count >= 0),
+    ADD COLUMN queued_jobs INTEGER NOT NULL DEFAULT 0 CHECK (queued_jobs >= 0),
+    ADD COLUMN active_lease_count INTEGER NOT NULL DEFAULT 0 CHECK (active_lease_count >= 0);
+";
+
 /// Ordered list of embedded PostgreSQL 17+ migrations applied on `zetik-hub` startup.
 pub const HUB_MIGRATIONS: &[HubMigration] = &[
     HubMigration {
@@ -672,6 +683,11 @@ pub const HUB_MIGRATIONS: &[HubMigration] = &[
         version: 8,
         name: "008_edge_sync_cursors",
         sql: MIGRATION_008_EDGE_SYNC_CURSORS,
+    },
+    HubMigration {
+        version: 9,
+        name: "009_edge_raft_health",
+        sql: MIGRATION_009_EDGE_RAFT_HEALTH,
     },
 ];
 

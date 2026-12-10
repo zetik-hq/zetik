@@ -41,6 +41,57 @@ pub fn verify_pure_rust_tls_provider() -> Result<PureRustTlsSummary, HubError> {
     })
 }
 
+/// Parses one or more PEM-encoded X.509 certificates into a `rustls::RootCertStore`.
+///
+/// # Errors
+///
+/// Returns [`HubError::Tls`] if the PEM bundle is malformed, contains a rejected certificate,
+/// or yields zero certificates.
+pub(crate) fn parse_pem_root_store(pem: &str) -> Result<RootCertStore, HubError> {
+    let mut root_store = RootCertStore::empty();
+    let mut reader = Cursor::new(pem.as_bytes());
+    let mut parsed_count = 0_usize;
+    for cert_res in rustls_pki_types::pem::PemObject::pem_reader_iter(&mut reader) {
+        let cert: CertificateDer<'static> =
+            cert_res.map_err(|err| HubError::Tls(format!("invalid PEM CA certificate: {err}")))?;
+        root_store
+            .add(cert)
+            .map_err(|err| HubError::Tls(format!("rejected CA certificate: {err}")))?;
+        parsed_count += 1;
+    }
+    if parsed_count == 0 {
+        return Err(HubError::Tls(
+            "no certificates found in CA PEM bundle".to_owned(),
+        ));
+    }
+    Ok(root_store)
+}
+
+/// Builds a strict pure-Rust `rustls::ClientConfig` that always verifies server certificates.
+///
+/// Never disables certificate verification: returns [`HubError::Tls`] if `ca_pem` is `None`.
+///
+/// # Errors
+///
+/// Returns [`HubError::Tls`] if `ca_pem` is `None`, contains no valid PEM certificates, or if
+/// `rustls` rejects the client configuration.
+pub(crate) fn build_strict_https_client_config(
+    ca_pem: Option<&str>,
+) -> Result<ClientConfig, HubError> {
+    let pem = ca_pem.ok_or_else(|| {
+        HubError::Tls(
+            "strict HTTPS verification over rustls-pure requires a configured ca_pem trust anchor"
+                .to_owned(),
+        )
+    })?;
+    let root_store = parse_pem_root_store(pem)?;
+    let provider = Arc::new(rustls_pure::provider());
+    ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|err| HubError::Tls(format!("rustls protocol version error: {err}")))
+        .map(|b| b.with_root_certificates(root_store).with_no_client_auth())
+}
+
 /// Builds a `tokio-postgres-rustls` connector backed exclusively by `rustls-pure`.
 ///
 /// When `ca_pem` is provided, server certificates are verified against those trust anchors.
@@ -52,43 +103,10 @@ pub fn verify_pure_rust_tls_provider() -> Result<PureRustTlsSummary, HubError> {
 /// Returns [`HubError::Tls`] if `ca_pem` contains no valid PEM certificates or if `rustls`
 /// rejects the client configuration.
 pub(crate) fn build_pg_tls_connector(ca_pem: Option<&str>) -> Result<MakeRustlsConnect, HubError> {
-    let client_config = build_rustls_client_config(ca_pem)?;
-    Ok(MakeRustlsConnect::new(client_config))
-}
-
-/// Builds a pure-Rust `rustls::ClientConfig` backed exclusively by `rustls-pure`.
-///
-/// # Errors
-///
-/// Returns [`HubError::Tls`] if `ca_pem` contains no valid PEM certificates or if `rustls`
-/// rejects the client configuration.
-pub(crate) fn build_rustls_client_config(ca_pem: Option<&str>) -> Result<ClientConfig, HubError> {
-    let provider = Arc::new(rustls_pure::provider());
-
     let client_config = if let Some(pem) = ca_pem {
-        let mut root_store = RootCertStore::empty();
-        let mut reader = Cursor::new(pem.as_bytes());
-        let mut parsed_count = 0_usize;
-        for cert_res in rustls_pki_types::pem::PemObject::pem_reader_iter(&mut reader) {
-            let cert: CertificateDer<'static> = cert_res
-                .map_err(|err| HubError::Tls(format!("invalid PEM CA certificate: {err}")))?;
-            root_store
-                .add(cert)
-                .map_err(|err| HubError::Tls(format!("rejected CA certificate: {err}")))?;
-            parsed_count += 1;
-        }
-        if parsed_count == 0 {
-            return Err(HubError::Tls(
-                "no certificates found in CA PEM bundle".to_owned(),
-            ));
-        }
-
-        ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|err| HubError::Tls(format!("rustls protocol version error: {err}")))?
-            .with_root_certificates(root_store)
-            .with_no_client_auth()
+        build_strict_https_client_config(Some(pem))?
     } else {
+        let provider = Arc::new(rustls_pure::provider());
         ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
             .map_err(|err| HubError::Tls(format!("rustls protocol version error: {err}")))?
@@ -100,8 +118,7 @@ pub(crate) fn build_rustls_client_config(ca_pem: Option<&str>) -> Result<ClientC
             }))
             .with_no_client_auth()
     };
-
-    Ok(client_config)
+    Ok(MakeRustlsConnect::new(client_config))
 }
 
 /// Verifier used for PostgreSQL `prefer`/`require` modes when no CA PEM is configured.

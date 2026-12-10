@@ -350,9 +350,9 @@ impl HubStore {
         let site_id: Option<String> = row.get(5);
         let hash_hex = encode_hex(&content_hash);
 
-        let idempotency_key = format!("template_commit:{commit_id}:{hash_hex}");
+        let idempotency_key = format!("template-commit-snapshot:{commit_id}");
         let s3_object_key = format!(
-            "tenants/{tenant_id}/templates/{template_id}/commits/{commit_id}-{hash_hex}.ir"
+            "tenants/{tenant_id}/templates/{template_id}/commits/{commit_id}-{hash_hex}.json"
         );
 
         let record = enqueue_outbox_in_tx(

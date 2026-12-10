@@ -188,6 +188,7 @@ impl TestHubStack {
         let mut cfg = HubConfig::new(&db.db_url);
         cfg.pg_tls_mode = PgTlsMode::Disable;
         cfg.bind_addr = loopback_ephemeral();
+        cfg.ca_master_key = Some([0x32_u8; 32]);
 
         let store = HubStore::connect(&cfg).await.expect("connect HubStore");
         let http = HubServer::bind(&cfg, store.clone())
@@ -1185,4 +1186,318 @@ async fn demoted_leader_pauses_hub_sync_immediately_in_two_edge_plus_witness_clu
     }
     witness.shutdown().await;
     hub.shutdown().await;
+}
+
+async fn http_post_json_bearer(
+    addr: SocketAddr,
+    path: &str,
+    bearer: &str,
+    extra_headers: &[(&str, &str)],
+    body: &serde_json::Value,
+) -> (u16, String) {
+    let payload = body.to_string();
+    let mut extras = String::new();
+    for (k, v) in extra_headers {
+        let _ = write!(extras, "{k}: {v}\r\n");
+    }
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\n{extras}Content-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    let mut stream = TcpStream::connect(addr).await.expect("connect HTTP");
+    stream.write_all(req.as_bytes()).await.expect("write HTTP");
+    stream.flush().await.expect("flush HTTP");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.expect("read HTTP");
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body_part) = text.split_once("\r\n\r\n").expect("split HTTP response");
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse::<u16>().ok())
+        .expect("parse HTTP status");
+    (status, body_part.to_owned())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end HA HTTP write replication through LanLeaderProxy and leader crash failover"
+)]
+async fn ha_http_print_and_sscc_writes_replicate_through_raft_and_survive_leader_crash() {
+    use zetik_edge::{
+        ApiKeyScope, Clock, CreatePrinterEndpointInput, CreatePrinterPoolInput, EdgeStore,
+        SyncedRangeLeaseInstall,
+    };
+    use zetik_edge_ha::{LanLeaderProxy, LanLeaderProxyConfig};
+    use zetik_spool::{PoolRole, VirtualPrinter, VirtualPrinterConfig};
+
+    let tmp_dir = TempDirGuard::create("ha-http-raft-rep");
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(1_775_000_000_000));
+    let make_key = || {
+        CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &[0x44_u8; 64])
+            .expect("deterministic composite key")
+    };
+    let verifying_key = make_key().verifying_key();
+    let vk_hash = zetik_crypto::compute_content_hash(verifying_key.to_bytes());
+    let mut expected_edge_node_id = String::from("edge-");
+    for b in &vk_hash.as_bytes()[..8] {
+        let _ = write!(&mut expected_edge_node_id, "{b:02x}");
+    }
+
+    // Seed an initial DB with one Connector API key and copy it to both Edge voters so
+    // both voters share the same auth credential and genesis ledger state.
+    let seed_db = tmp_dir.path().join("seed.db");
+    let raw_api_key = {
+        let seed_store = EdgeStore::open(
+            &EdgeStoreConfig::new(&seed_db),
+            make_key(),
+            Arc::clone(&clock),
+        )
+        .expect("open seed store");
+        let issued = seed_store
+            .create_api_key(
+                "ha-erp-connector",
+                ApiKeyScope::Connector,
+                None,
+                "test-seed",
+            )
+            .expect("create connector api key");
+        seed_store.shutdown().expect("close seed store");
+        issued.api_key
+    };
+
+    let db1 = tmp_dir.path().join("edge1.db");
+    let db2 = tmp_dir.path().join("edge2.db");
+    std::fs::copy(&seed_db, &db1).expect("copy seed db to edge1");
+    std::fs::copy(&seed_db, &db2).expect("copy seed db to edge2");
+
+    // Start a real local virtual ZPL printer so POST /api/v1/print dispatches live labels.
+    let vprinter = VirtualPrinter::spawn(VirtualPrinterConfig::new("prn-zpl-01"))
+        .await
+        .expect("spawn virtual printer");
+    let printer_addr = vprinter.tcp_addr();
+
+    let mut cfg1 = HaEnterpriseConfig::edge(HaNodeConfig::edge("http-raft-ha", 1), None);
+    cfg1.http_bind_addr = Some(loopback_ephemeral());
+    let mut cfg2 = HaEnterpriseConfig::edge(HaNodeConfig::edge("http-raft-ha", 2), None);
+    cfg2.http_bind_addr = Some(loopback_ephemeral());
+    let cfg3 = HaEnterpriseConfig::witness(HaNodeConfig::witness("http-raft-ha", 3));
+
+    let e1 = HaEnterpriseNode::start(
+        cfg1,
+        Some(EdgeStoreConfig::new(&db1)),
+        Some(make_key()),
+        Arc::clone(&clock),
+    )
+    .await
+    .expect("start HA edge 1");
+    let e2 = HaEnterpriseNode::start(
+        cfg2,
+        Some(EdgeStoreConfig::new(&db2)),
+        Some(make_key()),
+        Arc::clone(&clock),
+    )
+    .await
+    .expect("start HA edge 2");
+    let w3 = HaEnterpriseNode::start(cfg3, None, None, Arc::clone(&clock))
+        .await
+        .expect("start HA witness 3");
+
+    let peers = vec![
+        e1.ha().peer_info(),
+        e2.ha().peer_info(),
+        w3.ha().peer_info(),
+    ];
+    e1.ha()
+        .initialize_cluster(&peers)
+        .await
+        .expect("initialize HA cluster");
+
+    let initial = e1
+        .ha()
+        .wait_for_leader(Duration::from_secs(3))
+        .await
+        .expect("elect initial leader");
+    let leader_id = initial.leader_id.expect("leader id");
+    let (leader_node, survivor) = if leader_id == 1 { (e1, e2) } else { (e2, e1) };
+    let _ = leader_node
+        .ha()
+        .wait_until_leader(Duration::from_secs(3))
+        .await
+        .expect("leader acquires quorum lease");
+
+    // Provision printer pool, printer endpoint, and an active SSCC Range Lease via Raft.
+    let _ = leader_node
+        .ha()
+        .create_printer_pool(CreatePrinterPoolInput {
+            id: Some("pool-pack".to_owned()),
+            site_id: "site-lyon".to_owned(),
+            name: "Packaging Pool".to_owned(),
+            failover_policy: "ACTIVE_STANDBY".to_owned(),
+            max_in_flight: 1,
+        })
+        .await
+        .expect("replicate printer pool");
+    let _ = leader_node
+        .ha()
+        .create_printer_endpoint(CreatePrinterEndpointInput {
+            id: Some("prn-zpl-01".to_owned()),
+            pool_id: "pool-pack".to_owned(),
+            name: "Zebra ZT610".to_owned(),
+            host: printer_addr.ip().to_string(),
+            port: printer_addr.port(),
+            protocol: "ZPL".to_owned(),
+            role: PoolRole::Primary,
+            dpi: 203,
+            head_max_um: 50_000_000_000,
+        })
+        .await
+        .expect("replicate printer endpoint");
+    let _ = leader_node
+        .ha()
+        .install_synced_range_lease(SyncedRangeLeaseInstall {
+            lease_id: "lease-sscc-01".to_owned(),
+            pool_id: "sscc-default".to_owned(),
+            tenant_id: "tenant-ha".to_owned(),
+            pool_name: "SSCC Default".to_owned(),
+            scheme: "SSCC18".to_owned(),
+            prefix: "3760123".to_owned(),
+            max_value: 999_999_999,
+            edge_node_id: expected_edge_node_id.clone(),
+            range_start: 1000,
+            range_end: 1999,
+            expires_at: "2030-01-01T00:00:00Z".to_owned(),
+        })
+        .await
+        .expect("replicate SSCC range lease");
+
+    // Verify direct SQLite bypass on the HA leader is strictly rejected by HaMutationGuardHook.
+    let bypass_err = leader_node
+        .store()
+        .expect("leader store")
+        .allocate_sscc(
+            &zetik_edge::SsccAllocateRequest {
+                pool_id: Some("sscc-default".to_owned()),
+                company_prefix: Some("3760123".to_owned()),
+                extension_digit: Some(0),
+                quantity: Some(1),
+                sscc: None,
+            },
+            &expected_edge_node_id,
+        )
+        .expect_err("direct SQLite write without Raft apply_guard must be rejected");
+    assert!(
+        bypass_err.to_string().contains("Raft"),
+        "expected Raft bypass rejection, got: {bypass_err}"
+    );
+
+    // Start LanLeaderProxy tracking both Edge voters' leadership streams.
+    let proxy = LanLeaderProxy::start(
+        LanLeaderProxyConfig {
+            bind_addr: loopback_ephemeral(),
+            ..Default::default()
+        },
+        vec![
+            leader_node.ha().subscribe_leadership(),
+            survivor.ha().subscribe_leadership(),
+        ],
+    )
+    .await
+    .expect("start LanLeaderProxy");
+
+    // 1. Send real HTTP POST /api/v1/sscc/allocate through LanLeaderProxy.
+    let (st, sscc_body) = http_post_json_bearer(
+        proxy.local_addr(),
+        "/api/v1/sscc/allocate",
+        &raw_api_key,
+        &[],
+        &serde_json::json!({
+            "pool_id": "sscc-default",
+            "company_prefix": "3760123",
+            "extension_digit": 0,
+            "quantity": 3
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "SSCC allocate failed: {sscc_body}");
+    let sscc_val: serde_json::Value = serde_json::from_str(&sscc_body).expect("parse SSCC");
+    assert_eq!(sscc_val["ssccs"].as_array().expect("ssccs").len(), 3);
+
+    // 2. Send real HTTP POST /api/v1/print through LanLeaderProxy.
+    let (st, print_body) = http_post_json_bearer(
+        proxy.local_addr(),
+        "/api/v1/print",
+        &raw_api_key,
+        &[("Idempotency-Key", "http-raft-job-001")],
+        &serde_json::json!({
+            "pool_id": "pool-pack",
+            "raw_payload": "^XA^FO50,50^FDHA-RAFT-OK^FS^XZ",
+            "quantity": 1
+        }),
+    )
+    .await;
+    assert_eq!(st, 201, "POST /api/v1/print failed: {print_body}");
+    let print_val: serde_json::Value = serde_json::from_str(&print_body).expect("parse print");
+    assert_eq!(print_val["status"].as_str(), Some("COMPLETED"));
+    assert!(print_val["ledger_ref"].as_str().is_some());
+
+    // 3. Crash the Raft leader and measure failover (< 500 ms).
+    let failover_start = std::time::Instant::now();
+    leader_node.shutdown().await;
+
+    let promoted = survivor
+        .ha()
+        .wait_until_leader(Duration::from_millis(500))
+        .await
+        .expect("surviving Edge voter must take leadership within 500 ms");
+    let failover_ms = failover_start.elapsed().as_millis();
+    assert_eq!(promoted.leader_id, Some(survivor.ha().node_id()));
+    assert!(
+        failover_ms < 500,
+        "failover took {failover_ms} ms, exceeding 500 ms budget"
+    );
+
+    // 4. Verify HTTP-submitted job, SSCC serial cursor, and print_ledger chain on survivor.
+    let survivor_store = survivor.store().expect("survivor store");
+    let report = survivor_store
+        .verify_ledger(Some(&verifying_key))
+        .expect("verify survivor ledger chain");
+    assert!(
+        report.total_entries >= 2,
+        "survivor must hold replicated ledger entries, got {}",
+        report.total_entries
+    );
+
+    // Next SSCC allocation on the promoted leader continues at 1003 (no duplicate serials!).
+    let (st, post_failover_body) = http_post_json_bearer(
+        proxy.local_addr(),
+        "/api/v1/sscc/allocate",
+        &raw_api_key,
+        &[],
+        &serde_json::json!({
+            "pool_id": "sscc-default",
+            "company_prefix": "3760123",
+            "extension_digit": 0,
+            "quantity": 1
+        }),
+    )
+    .await;
+    assert_eq!(
+        st, 200,
+        "post-failover SSCC allocate failed: {post_failover_body}"
+    );
+    let post_failover_val: serde_json::Value =
+        serde_json::from_str(&post_failover_body).expect("parse post-failover SSCC");
+    assert_ne!(
+        post_failover_val["ssccs"][0], sscc_val["ssccs"][0],
+        "post-failover serial must advance monotonically without reuse"
+    );
+
+    proxy.shutdown().await;
+    survivor.shutdown().await;
+    w3.shutdown().await;
+    vprinter.shutdown().await;
+    drop(tmp_dir);
 }

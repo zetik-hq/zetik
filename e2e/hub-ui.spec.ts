@@ -40,6 +40,8 @@ async function startLiveHubHarnessOnce(): Promise<LiveHubHarness> {
   const proc = spawnDrained(HUB_BIN, [], {
     ...process.env,
     ZETIK_HUB_DATABASE_URL: db.dbUrl,
+    ZETIK_HUB_CA_MASTER_KEY:
+      "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a",
     ZETIK_HUB_BIND_ADDR: `127.0.0.1:${port}`,
     ZETIK_HUB_PG_TLS_MODE: "disable",
   });
@@ -147,6 +149,9 @@ test.describe("Zetik Hub embedded hub-ui Control Plane (Air-Gapped E2E)", () => 
     await page.getByLabel("Edge Node Display Name").fill("Lyon Edge 01");
     await page.getByRole("button", { name: /Register Node/i }).click();
     await expect(page.getByText('Edge node "Lyon Edge 01" registered.')).toBeVisible();
+    await expect(
+      page.locator("tr", { hasText: "edge-lyon-01" }).getByText("AWAITING_HEARTBEAT"),
+    ).toBeVisible();
 
     await page.getByLabel("Edge Node Hostname").fill("edge-lyon-02");
     await page.getByLabel("Edge Node Display Name").fill("Lyon Edge 02");

@@ -123,6 +123,7 @@ impl TestHub {
         let mut cfg = HubConfig::new(&db.db_url);
         cfg.bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
         cfg.pg_tls_mode = PgTlsMode::Prefer;
+        cfg.ca_master_key = Some([0x2C_u8; 32]);
         let store = HubStore::connect(&cfg)
             .await
             .expect("HubStore should connect and apply embedded PG17 migrations");

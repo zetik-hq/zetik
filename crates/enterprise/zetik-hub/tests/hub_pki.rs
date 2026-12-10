@@ -460,6 +460,20 @@ async fn internal_hub_ca_persists_encrypted_across_restarts_and_rejects_wrong_ke
     assert_eq!(reloaded_info.ca_cert_pem, ca_pem_1);
     assert_eq!(reloaded_info.ca_fingerprint_sha256, fp_1);
 
+    // Connecting without a CA master key must fail closed rather than using a fallback key.
+    let mut cfg_missing = HubConfig::new(&hub.db.db_url);
+    cfg_missing.pg_tls_mode = PgTlsMode::Prefer;
+    cfg_missing.ca_master_key = None;
+    let missing_err = HubStore::connect(&cfg_missing)
+        .await
+        .expect_err("missing ca_master_key must fail HubStore::connect");
+    assert!(
+        missing_err
+            .to_string()
+            .contains("ca_master_key is required"),
+        "unexpected error for missing ca_master_key: {missing_err}"
+    );
+
     // Reconnecting with a wrong master key must fail AEAD decryption of the persisted CA key.
     let mut cfg_wrong = HubConfig::new(&hub.db.db_url);
     cfg_wrong.pg_tls_mode = PgTlsMode::Prefer;
@@ -961,6 +975,107 @@ async fn byo_ca_accepts_corporate_client_cert_and_enforces_revocation_denylist()
     )
     .await;
     assert_eq!(st, 204);
+
+    mtls_handle.shutdown().await;
+    hub.shutdown().await;
+}
+
+#[tokio::test]
+async fn mtls_server_rejects_oversized_request_line_without_newline_before_allocation() {
+    let hub = TestHub::start().await;
+    let admin_tok = bootstrap_and_login(hub.addr()).await;
+    let (tenant_id, site_id, line_id) = create_org_hierarchy(hub.addr(), &admin_tok).await;
+
+    let (st, token_val) = http_json(
+        hub.addr(),
+        "POST",
+        "/api/v1/pki/enrollment-tokens",
+        Some(&admin_tok),
+        Some(&json!({
+            "tenant_id": tenant_id,
+            "site_id": site_id,
+            "line_id": line_id,
+            "ttl_secs": 3600
+        })),
+    )
+    .await;
+    assert_eq!(st, 201);
+    let raw_token = token_val["token"].as_str().expect("raw enrollment token");
+
+    let (st, enroll_val) = http_json(
+        hub.addr(),
+        "POST",
+        "/api/v1/pki/enroll",
+        None,
+        Some(&json!({
+            "enrollment_token": raw_token,
+            "hostname": "edge-bounded-line",
+            "display_name": "Edge Bounded Line"
+        })),
+    )
+    .await;
+    assert_eq!(st, 201);
+    let client_cert_pem = enroll_val["cert_pem"].as_str().expect("client cert");
+    let client_key_pem = enroll_val["private_key_pem"].as_str().expect("client key");
+    let ca_cert_pem = enroll_val["ca_cert_pem"].as_str().expect("ca cert");
+
+    let mtls_handle = HubMtlsServer::bind(
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        hub.store.clone(),
+    )
+    .await
+    .expect("bind mTLS server");
+    let mtls_addr = mtls_handle.local_addr();
+
+    // Connect with a raw rustls-pure mTLS client so we can send > 8 KiB without any '\n'.
+    let mut ca_reader = std::io::Cursor::new(ca_cert_pem.as_bytes());
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_pki_types::pem::PemObject::pem_reader_iter(&mut ca_reader) {
+        roots
+            .add(cert.expect("parse hub CA cert"))
+            .expect("add hub CA cert");
+    }
+    let mut leaf_reader = std::io::Cursor::new(client_cert_pem.as_bytes());
+    let leaf_certs: Vec<rustls::pki_types::CertificateDer<'static>> =
+        rustls_pki_types::pem::PemObject::pem_reader_iter(&mut leaf_reader)
+            .map(|c| c.expect("parse leaf cert"))
+            .collect();
+    let mut key_reader = std::io::Cursor::new(client_key_pem.as_bytes());
+    let key_der: rustls::pki_types::PrivateKeyDer<'static> =
+        rustls_pki_types::pem::PemObject::from_pem_reader(&mut key_reader)
+            .expect("parse client key PEM");
+
+    let tls_cfg =
+        rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls_pure::provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("TLS 1.3")
+            .with_root_certificates(roots)
+            .with_client_auth_cert(leaf_certs, key_der)
+            .expect("client auth cert");
+
+    let tcp = TcpStream::connect(mtls_addr).await.expect("connect mTLS");
+    let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(tls_cfg));
+    let server_name = rustls::pki_types::ServerName::try_from("localhost").expect("server name");
+    let mut tls = connector
+        .connect(server_name, tcp)
+        .await
+        .expect("mTLS handshake");
+
+    // Send 8 KiB + 64 bytes with zero '\n' characters.
+    let oversized = vec![b'A'; 8 * 1024 + 64];
+    tls.write_all(&oversized).await.expect("write oversized");
+    tls.flush().await.expect("flush oversized");
+
+    let mut resp_buf = vec![0_u8; 1024];
+    let n = tokio::time::timeout(Duration::from_secs(5), tls.read(&mut resp_buf))
+        .await
+        .expect("server must reject oversized line promptly without waiting for newline")
+        .expect("read response");
+    let resp = String::from_utf8_lossy(&resp_buf[..n]);
+    assert!(
+        resp.starts_with("HTTP/1.1 400 Bad Request") && resp.contains("request line too large"),
+        "expected 400 request line too large, got: {resp}"
+    );
 
     mtls_handle.shutdown().await;
     hub.shutdown().await;

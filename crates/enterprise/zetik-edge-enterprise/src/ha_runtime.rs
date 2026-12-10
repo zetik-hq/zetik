@@ -18,12 +18,15 @@ use zetik_edge::{
 };
 use zetik_edge_ha::{
     FailoverRecoveryReport, HaMutationGuardHook, HaNode, HaNodeConfig, HaNodeHandle,
-    HaSyncInstallPort, NodeRole, ReplicatedSealReason, resume_pending_jobs,
+    HaReplicatedWritePort, HaSyncInstallPort, NodeRole, ReplicatedSealReason, resume_pending_jobs,
 };
 
 use crate::entitlement::EnterpriseEntitlementProvider;
 use crate::error::EdgeEnterpriseError;
-use crate::hub_sync::{HubSyncConfig, HubSyncHandle, HubSyncSession, LedgerSealer};
+use crate::hub_sync::{
+    HubSyncConfig, HubSyncHandle, HubSyncSession, LedgerSealer, RaftHealthProvider,
+    RaftHealthSnapshot,
+};
 use crate::lease_manager::{EnterpriseMutationHook, EnterpriseSerialPoolPolicy};
 
 /// Default TCP timeout when resuming pending print jobs after leader failover.
@@ -153,6 +156,31 @@ impl HaEnterpriseConfig {
     }
 }
 
+struct HaRaftHealthProvider {
+    ha: HaNodeHandle,
+}
+
+impl RaftHealthProvider for HaRaftHealthProvider {
+    fn snapshot(&self) -> RaftHealthSnapshot {
+        let st = self.ha.status();
+        let raft_role = if st.role == NodeRole::Witness {
+            "WITNESS"
+        } else {
+            match st.leadership {
+                LeadershipState::Leader => "RAFT_LEADER",
+                LeadershipState::Follower { .. } => "RAFT_FOLLOWER",
+                _ => "RAFT_UNAVAILABLE",
+            }
+        };
+        RaftHealthSnapshot {
+            role: raft_role.to_owned(),
+            term: st.term,
+            leader_id: st.leader_id.unwrap_or(0),
+            voter_count: st.voter_count,
+        }
+    }
+}
+
 struct HaLedgerSealer {
     ha: HaNodeHandle,
 }
@@ -185,6 +213,10 @@ impl HaEnterpriseNode {
     ///
     /// Returns [`EdgeEnterpriseError`] if configuration validation, SQLite opening,
     /// Raft startup, HTTP binding, or Hub sync initialization fails.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "HA enterprise startup composes SQLite, HTTP server, Raft, Hub sync, and leadership coordinator"
+    )]
     pub async fn start(
         mut config: HaEnterpriseConfig,
         store_config: Option<EdgeStoreConfig>,
@@ -225,10 +257,13 @@ impl HaEnterpriseNode {
 
         let store = EdgeStore::open(&store_cfg, key, Arc::clone(&clock))?;
 
+        let write_port = Arc::new(HaReplicatedWritePort::unbound());
+
         let (edge_server, edge_server_addr) = if let Some(bind_addr) = config.http_bind_addr {
             let server_cfg = EdgeServerConfig {
                 entitlement: Arc::new(EnterpriseEntitlementProvider),
                 leadership_gate: Arc::clone(&leadership_gate),
+                replicated_write_port: Some(write_port.clone()),
                 ..Default::default()
             };
             let server = EdgeServer::new(store.clone(), clock, server_cfg)?;
@@ -252,6 +287,7 @@ impl HaEnterpriseNode {
                 return Err(EdgeEnterpriseError::Ha(err));
             }
         };
+        write_port.attach(ha.clone());
 
         let hub_sync = if let Some(mut sync_cfg) = config.hub_sync {
             // Always start paused in HA mode; the leadership coordinator resumes Hub
@@ -260,11 +296,14 @@ impl HaEnterpriseNode {
             let install_port: Arc<dyn SyncInstallPort> =
                 Arc::new(HaSyncInstallPort::new(ha.clone()));
             let ledger_sealer: Arc<dyn LedgerSealer> = Arc::new(HaLedgerSealer { ha: ha.clone() });
+            let raft_health: Arc<dyn RaftHealthProvider> =
+                Arc::new(HaRaftHealthProvider { ha: ha.clone() });
             match HubSyncSession::start_with_ports(
                 sync_cfg,
                 store.clone(),
                 install_port,
                 ledger_sealer,
+                raft_health,
                 pool_policy,
                 enterprise_hook,
             ) {

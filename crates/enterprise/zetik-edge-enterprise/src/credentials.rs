@@ -13,6 +13,7 @@ use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
+use zetik_crypto::{CompositeSigningKey, SuiteId};
 use zetik_hub::{EnrollEdgeRequest, EnrollEdgeResponse};
 
 use crate::error::EdgeEnterpriseError;
@@ -313,13 +314,7 @@ pub(crate) fn resolve_confined_path(
     let canon_root = fs::canonicalize(confined_root)
         .map_err(|err| EdgeEnterpriseError::Io(format!("canonicalize root dir: {err}")))?;
 
-    let candidate = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        canon_root.join(path)
-    };
-
-    for comp in candidate.components() {
+    for comp in path.components() {
         if matches!(comp, Component::ParentDir) {
             return Err(EdgeEnterpriseError::InvalidInput(
                 "path must not contain `..` parent traversal".to_owned(),
@@ -327,14 +322,73 @@ pub(crate) fn resolve_confined_path(
         }
     }
 
-    let parent = candidate.parent().ok_or_else(|| {
-        EdgeEnterpriseError::InvalidInput("target path must have a parent directory".to_owned())
-    })?;
-    if !parent.exists() {
-        fs::create_dir_all(parent)
-            .map_err(|err| EdgeEnterpriseError::Io(format!("create parent dir: {err}")))?;
+    let relative = if path.is_absolute() {
+        if let Ok(rel) = path.strip_prefix(&canon_root) {
+            rel.to_path_buf()
+        } else if let Ok(rel) = path.strip_prefix(confined_root) {
+            rel.to_path_buf()
+        } else {
+            return Err(EdgeEnterpriseError::InvalidInput(format!(
+                "path `{}` escapes confined root `{}`",
+                path.display(),
+                canon_root.display()
+            )));
+        }
+    } else {
+        path.to_path_buf()
+    };
+
+    let normal_parts: Vec<_> = relative
+        .components()
+        .filter_map(|comp| match comp {
+            Component::Normal(part) => Some(part.to_os_string()),
+            Component::CurDir
+            | Component::ParentDir
+            | Component::RootDir
+            | Component::Prefix(_) => None,
+        })
+        .collect();
+
+    if normal_parts.is_empty() {
+        return Err(EdgeEnterpriseError::InvalidInput(
+            "target path must name a file".to_owned(),
+        ));
     }
-    let canon_parent = fs::canonicalize(parent)
+
+    let (dir_parts, file_name) = normal_parts.split_at(normal_parts.len() - 1);
+    let mut current = canon_root.clone();
+    for part in dir_parts {
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(EdgeEnterpriseError::InvalidInput(format!(
+                        "ancestor path `{}` must not be a symlink",
+                        current.display()
+                    )));
+                }
+                if !meta.is_dir() {
+                    return Err(EdgeEnterpriseError::InvalidInput(format!(
+                        "ancestor path `{}` is not a directory",
+                        current.display()
+                    )));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&current).map_err(|create_err| {
+                    EdgeEnterpriseError::Io(format!("create parent dir: {create_err}"))
+                })?;
+            }
+            Err(err) => {
+                return Err(EdgeEnterpriseError::Io(format!(
+                    "inspect parent dir `{}`: {err}",
+                    current.display()
+                )));
+            }
+        }
+    }
+
+    let canon_parent = fs::canonicalize(&current)
         .map_err(|err| EdgeEnterpriseError::Io(format!("canonicalize parent dir: {err}")))?;
     if !canon_parent.starts_with(&canon_root) {
         return Err(EdgeEnterpriseError::InvalidInput(format!(
@@ -343,10 +397,8 @@ pub(crate) fn resolve_confined_path(
             canon_root.display()
         )));
     }
-    let file_name = candidate.file_name().ok_or_else(|| {
-        EdgeEnterpriseError::InvalidInput("target path must name a file".to_owned())
-    })?;
-    let resolved = canon_parent.join(file_name);
+
+    let resolved = canon_parent.join(&file_name[0]);
     if let Ok(meta) = fs::symlink_metadata(&resolved)
         && meta.file_type().is_symlink()
     {
@@ -357,16 +409,98 @@ pub(crate) fn resolve_confined_path(
     Ok(resolved)
 }
 
+/// Atomically writes `data` to `path` confined under `confined_root` with mode `0600`.
+///
+/// # Errors
+///
+/// Returns [`EdgeEnterpriseError::InvalidInput`] if `path` escapes `confined_root` or
+/// traverses a symlink, or [`EdgeEnterpriseError::Io`] on filesystem failure.
+pub fn persist_confined_secret_file(
+    confined_root: &Path,
+    path: &Path,
+    data: &[u8],
+) -> Result<PathBuf, EdgeEnterpriseError> {
+    let resolved = resolve_confined_path(confined_root, path)?;
+    write_atomic_secret_file(&resolved, data)?;
+    Ok(resolved)
+}
+
+/// Loads or generates and atomically persists `<db_path>.key` under `confined_root`.
+///
+/// Ensures composite PQC ledger signing key continuity across Edge process restarts
+/// with mode `0600` confinement and symlink rejection.
+///
+/// # Errors
+///
+/// Returns [`EdgeEnterpriseError::InvalidInput`] if the derived key path escapes
+/// `confined_root` or contains invalid seed bytes, or [`EdgeEnterpriseError::Io`] /
+/// [`EdgeEnterpriseError::Crypto`] on filesystem or key derivation failure.
+pub fn load_or_generate_signing_key(
+    confined_root: &Path,
+    db_path: &Path,
+) -> Result<CompositeSigningKey, EdgeEnterpriseError> {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push(".key");
+    let key_path = PathBuf::from(os);
+    let resolved = resolve_confined_path(confined_root, &key_path)?;
+
+    if resolved.exists() {
+        let bytes = fs::read(&resolved)
+            .map_err(|err| EdgeEnterpriseError::Io(format!("read signing key: {err}")))?;
+        let seed: [u8; 64] = bytes.try_into().map_err(|_| {
+            EdgeEnterpriseError::InvalidInput(
+                "signing key seed file must be exactly 64 bytes".to_owned(),
+            )
+        })?;
+        return CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &seed)
+            .map_err(|err| EdgeEnterpriseError::Crypto(err.to_string()));
+    }
+
+    let mut seed = [0_u8; 64];
+    getrandom::fill(&mut seed)
+        .map_err(|err| EdgeEnterpriseError::Crypto(format!("generate signing key seed: {err}")))?;
+    let key = CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &seed)
+        .map_err(|err| EdgeEnterpriseError::Crypto(err.to_string()))?;
+    write_atomic_secret_file(&resolved, &seed)?;
+    Ok(key)
+}
+
 pub(crate) fn write_atomic_secret_file(
     path: &Path,
     data: &[u8],
 ) -> Result<(), EdgeEnterpriseError> {
-    let mut tmp_name = path.as_os_str().to_os_string();
-    tmp_name.push(".tmp");
-    let tmp_path = PathBuf::from(tmp_name);
+    static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(EdgeEnterpriseError::InvalidInput(
+            "target file must not be a symlink".to_owned(),
+        ));
+    }
+
+    let parent = path.parent().ok_or_else(|| {
+        EdgeEnterpriseError::InvalidInput("target path must have a parent directory".to_owned())
+    })?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("secret");
+
+    let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    let tmp_path = parent.join(format!(".{file_name}.{pid}.{seq}.tmp"));
+
+    if let Ok(meta) = fs::symlink_metadata(&tmp_path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(EdgeEnterpriseError::InvalidInput(
+            "temporary file path must not be a symlink".to_owned(),
+        ));
+    }
 
     let mut opts = OpenOptions::new();
-    opts.create(true).write(true).truncate(true);
+    opts.create_new(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -376,13 +510,19 @@ pub(crate) fn write_atomic_secret_file(
     let mut file = opts
         .open(&tmp_path)
         .map_err(|err| EdgeEnterpriseError::Io(format!("open temp file: {err}")))?;
-    file.write_all(data)
-        .map_err(|err| EdgeEnterpriseError::Io(format!("write temp file: {err}")))?;
-    file.sync_all()
-        .map_err(|err| EdgeEnterpriseError::Io(format!("fsync temp file: {err}")))?;
+    let write_res = file
+        .write_all(data)
+        .and_then(|()| file.sync_all())
+        .map_err(|err| EdgeEnterpriseError::Io(format!("write/fsync temp file: {err}")));
     drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
 
-    fs::rename(&tmp_path, path)
-        .map_err(|err| EdgeEnterpriseError::Io(format!("rename temp file: {err}")))?;
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(EdgeEnterpriseError::Io(format!("rename temp file: {err}")));
+    }
     Ok(())
 }

@@ -7,12 +7,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use zetik_crypto::{CompositeSigningKey, SuiteId};
 use zetik_edge::{EdgeServer, EdgeServerConfig, EdgeStore, EdgeStoreConfig, SystemClock};
 use zetik_edge_enterprise::{
     EnrollOptions, EnterpriseEntitlementProvider, EnterpriseMutationHook,
     EnterpriseSerialPoolPolicy, HaEnterpriseConfig, HaEnterpriseNode, HubSyncConfig,
-    HubSyncSession, enroll_edge_node,
+    HubSyncSession, enroll_edge_node, load_or_generate_signing_key,
 };
 use zetik_edge_ha::{HaNodeConfig, LanLeaderProxy, LanLeaderProxyConfig, NodeRole, PeerInfo};
 
@@ -37,6 +36,7 @@ struct HaCliOptions {
     peers: Vec<PeerInfo>,
     bootstrap: bool,
     proxy_bind_addr: Option<SocketAddr>,
+    cluster_auth_secret: Option<[u8; 32]>,
 }
 
 struct ServeCliOptions {
@@ -180,6 +180,9 @@ where
     let mut ha_peers: Vec<PeerInfo> = Vec::new();
     let mut ha_bootstrap = false;
     let mut ha_proxy_bind: Option<SocketAddr> = None;
+    let mut ha_cluster_secret_hex: Option<String> = std::env::var("ZETIK_HA_CLUSTER_SECRET")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
 
     while let Some(flag) = iter.next() {
         match flag.as_str() {
@@ -266,6 +269,12 @@ where
                         .map_err(|err| format!("invalid --ha-proxy-bind `{raw}`: {err}"))?,
                 );
             }
+            "--ha-cluster-secret-hex" => {
+                ha_cluster_secret_hex = Some(
+                    iter.next()
+                        .ok_or("--ha-cluster-secret-hex requires a 64-char hex value")?,
+                );
+            }
             other => return Err(format!("unknown serve flag `{other}`")),
         }
     }
@@ -278,6 +287,16 @@ where
         if role == NodeRole::Witness && ha_proxy_bind.is_some() {
             return Err("--ha-proxy-bind cannot be used with --ha-role witness".to_owned());
         }
+        let cluster_auth_secret = match ha_cluster_secret_hex {
+            Some(hex_str) => {
+                let bytes = decode_hex_bytes(&hex_str)?;
+                let arr: [u8; 32] = bytes.try_into().map_err(|_| {
+                    "HA cluster secret must be exactly 32 bytes (64 hex chars)".to_owned()
+                })?;
+                Some(arr)
+            }
+            None => None,
+        };
         Some(HaCliOptions {
             role,
             cluster_name: ha_cluster,
@@ -287,6 +306,7 @@ where
             peers: ha_peers,
             bootstrap: ha_bootstrap,
             proxy_bind_addr: ha_proxy_bind,
+            cluster_auth_secret,
         })
     } else {
         if hub_grpc_addr.is_none() {
@@ -307,25 +327,6 @@ where
         hub_kem_ek_hex,
         ha,
     })))
-}
-
-fn load_or_generate_signing_key(db_path: &Path) -> Result<CompositeSigningKey, String> {
-    let mut os = db_path.as_os_str().to_os_string();
-    os.push(".key");
-    let key_path = PathBuf::from(os);
-    if key_path.exists() {
-        let bytes = std::fs::read(&key_path)
-            .map_err(|err| format!("read signing key `{}`: {err}", key_path.display()))?;
-        let seed: [u8; 64] = bytes
-            .try_into()
-            .map_err(|_| "signing key seed file must be exactly 64 bytes".to_owned())?;
-        CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &seed)
-            .map_err(|err| format!("derive composite signing key: {err}"))
-    } else {
-        let key = CompositeSigningKey::generate(SuiteId::Ed25519MlDsa65)
-            .map_err(|err| format!("generate composite signing key: {err}"))?;
-        Ok(key)
-    }
 }
 
 fn decode_hex_bytes(hex: &str) -> Result<Vec<u8>, String> {
@@ -388,11 +389,12 @@ async fn run_ha_serve(opts: ServeCliOptions, ha_opts: HaCliOptions) -> ExitCode 
     };
     ha_cfg.raft_bind_addr = ha_opts.raft_bind_addr;
     ha_cfg.advertised_http_url = ha_opts.advertised_http_url;
+    ha_cfg.cluster_auth_secret = ha_opts.cluster_auth_secret;
 
     let (enterprise_cfg, store_cfg, signing_key) = match ha_opts.role {
         NodeRole::Witness => (HaEnterpriseConfig::witness(ha_cfg), None, None),
         NodeRole::Edge => {
-            let key = match load_or_generate_signing_key(&opts.db_path) {
+            let key = match load_or_generate_signing_key(&opts.root_dir, &opts.db_path) {
                 Ok(k) => k,
                 Err(err) => {
                     eprintln!("error loading signing key: {err}");
@@ -561,7 +563,7 @@ async fn main() -> ExitCode {
                 eprintln!("error: --hub-grpc is required in standalone serve mode");
                 return ExitCode::from(2);
             };
-            let signing_key = match load_or_generate_signing_key(&db_path) {
+            let signing_key = match load_or_generate_signing_key(&root_dir, &db_path) {
                 Ok(k) => k,
                 Err(err) => {
                     eprintln!("error loading signing key: {err}");

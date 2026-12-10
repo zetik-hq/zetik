@@ -27,7 +27,7 @@ use zetik_crypto::{compute_hmac_sha256, compute_sha256, verify_hmac_sha256};
 
 use crate::error::HubError;
 use crate::migrations::format_unix_secs_rfc3339;
-use crate::tls::build_rustls_client_config;
+use crate::tls::build_strict_https_client_config;
 
 /// Default WORM retention period in days (10 years).
 ///
@@ -338,6 +338,9 @@ impl S3WormClient {
     pub fn new(config: S3WormConfig) -> Result<Self, HubError> {
         config.validate()?;
         let endpoint = parse_endpoint(&config.endpoint)?;
+        if endpoint.is_https {
+            let _ = build_strict_https_client_config(config.ca_pem.as_deref())?;
+        }
         Ok(Self { config, endpoint })
     }
 
@@ -690,7 +693,7 @@ impl S3WormClient {
             })?;
 
         if self.endpoint.is_https {
-            let tls_cfg = build_rustls_client_config(self.config.ca_pem.as_deref())?;
+            let tls_cfg = build_strict_https_client_config(self.config.ca_pem.as_deref())?;
             let connector = TlsConnector::from(Arc::new(tls_cfg));
             let server_name = rustls_pki_types::ServerName::try_from(self.endpoint.host.clone())
                 .map_err(|err| HubError::Tls(format!("invalid S3 TLS server name: {err}")))?;
@@ -905,7 +908,6 @@ struct FakeStoredObject {
     retain_until: String,
 }
 
-#[derive(Debug)]
 struct FakeS3State {
     region: String,
     bucket: String,
@@ -914,6 +916,23 @@ struct FakeS3State {
     objects: BTreeMap<String, FakeStoredObject>,
     remaining_transient_put_failures: usize,
     put_request_count: usize,
+}
+
+impl Debug for FakeS3State {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeS3State")
+            .field("region", &self.region)
+            .field("bucket", &self.bucket)
+            .field("access_key_id", &self.access_key_id)
+            .field("secret_access_key", &"[REDACTED]")
+            .field("object_count", &self.objects.len())
+            .field(
+                "remaining_transient_put_failures",
+                &self.remaining_transient_put_failures,
+            )
+            .field("put_request_count", &self.put_request_count)
+            .finish()
+    }
 }
 
 /// Snapshot of an object stored inside [`S3WormFakeHandle`].

@@ -8,6 +8,7 @@ import type {
   EdgeLedgerSegmentRecord,
   EdgeLedgerVerificationReport,
   EdgeNodeRecord,
+  EdgeSyncCursorRecord,
   HealthResponse,
   HubCaInfo,
   IdpGroupMappingRecord,
@@ -110,6 +111,7 @@ export interface HubApiClient {
   listLines: (siteId: string) => Promise<LineRecord[]>;
   createLine: (siteId: string, slug: string, name: string) => Promise<LineRecord>;
   listEdgeNodes: (siteId: string) => Promise<EdgeNodeRecord[]>;
+  listSiteEdgeSyncStatus: (siteId: string) => Promise<EdgeSyncCursorRecord[]>;
   createEdgeNode: (
     siteId: string,
     hostname: string,
@@ -404,6 +406,10 @@ export function createHubApiClient(baseUrl = ""): HubApiClient {
       }),
     listEdgeNodes: (siteId) =>
       request<EdgeNodeRecord[]>(`/api/v1/sites/${encodeURIComponent(siteId)}/edge-nodes`),
+    listSiteEdgeSyncStatus: (siteId) =>
+      request<EdgeSyncCursorRecord[]>(
+        `/api/v1/sites/${encodeURIComponent(siteId)}/edge-sync-status`,
+      ),
     createEdgeNode: (siteId, hostname, displayName, lineId) =>
       request<EdgeNodeRecord>(`/api/v1/sites/${encodeURIComponent(siteId)}/edge-nodes`, {
         method: "POST",

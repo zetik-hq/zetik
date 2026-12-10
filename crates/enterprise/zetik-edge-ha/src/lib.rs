@@ -29,7 +29,7 @@ pub use error::HaError;
 #[doc(inline)]
 pub use node::{
     HaClusterStatus, HaLeadershipGate, HaMutationGuardHook, HaNode, HaNodeHandle, HaPrewiredPorts,
-    HaSyncInstallPort,
+    HaReplicatedWritePort, HaSyncInstallPort,
 };
 #[doc(inline)]
 pub use proxy::{

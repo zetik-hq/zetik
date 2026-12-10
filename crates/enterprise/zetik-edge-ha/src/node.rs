@@ -4,8 +4,8 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use openraft::async_runtime::WatchReceiver as _;
@@ -15,15 +15,16 @@ use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
 use zetik_edge::{
     CreatePrinterEndpointInput, CreatePrinterPoolInput, DomainMutation, DomainMutationHook,
-    EdgeError, EdgeStore, FragmentRecord, LeadershipGate, LeadershipState, PrinterEndpointRecord,
-    PrinterPoolRecord, ReservePrintJobInput, SerialLeaseRecord, SsccAllocateRequest,
-    SsccAllocateResponse, SyncInstallPort, SyncedFragmentInstall, SyncedRangeLeaseInstall,
-    SyncedTemplateInstall, TemplateRecord,
+    EdgeError, EdgeStore, FragmentRecord, IdempotencyReservation, LeadershipGate, LeadershipState,
+    LedgerEventInput, PrinterEndpointRecord, PrinterPoolRecord, ReplicatedLedgerReceipt,
+    ReplicatedWriteFuture, ReplicatedWritePort, ReservePrintJobInput, SerialLeaseRecord,
+    SsccAllocateRequest, SsccAllocateResponse, SyncInstallPort, SyncedFragmentInstall,
+    SyncedRangeLeaseInstall, SyncedTemplateInstall, TemplateRecord,
 };
 
 use crate::command::{
-    PendingPrintJob, ReplicatedCommand, ReplicatedLedgerEvent, ReplicatedResponse,
-    ReplicatedSealReason,
+    PendingPrintJob, ReplicatedCborValue, ReplicatedCommand, ReplicatedLedgerEvent,
+    ReplicatedResponse, ReplicatedSealReason,
 };
 use crate::config::{HaNodeConfig, LeadershipEvent, LeadershipSubscription, NodeRole, PeerInfo};
 use crate::error::HaError;
@@ -51,6 +52,8 @@ pub struct HaClusterStatus {
     pub leader_http_url: Option<String>,
     /// Last Raft log index applied to the local state machine.
     pub last_applied_index: u64,
+    /// Number of voting members currently in the Raft cluster membership.
+    pub voter_count: u32,
 }
 
 /// Neutral [`LeadershipGate`] implementation driven by live Raft leadership state.
@@ -79,18 +82,14 @@ impl LeadershipGate for HaLeadershipGate {
 /// the active Raft leader, rejecting stray follower writes before SQLite commit.
 #[derive(Debug, Clone)]
 pub struct HaMutationGuardHook {
-    leadership: HaLeadershipGate,
     apply_guard: Arc<AtomicBool>,
 }
 
 impl HaMutationGuardHook {
     /// Creates a mutation guard paired with an internal Raft apply flag.
     #[must_use]
-    pub(crate) fn new(leadership: HaLeadershipGate, apply_guard: Arc<AtomicBool>) -> Self {
-        Self {
-            leadership,
-            apply_guard,
-        }
+    pub(crate) fn new(apply_guard: Arc<AtomicBool>) -> Self {
+        Self { apply_guard }
     }
 
     /// Creates a standalone mutation guard before `HaNode::start` using a shared apply flag.
@@ -107,8 +106,7 @@ impl HaMutationGuardHook {
         let (tx, rx) = watch::channel(initial);
         let apply_guard = Arc::new(AtomicBool::new(false));
         let gate = HaLeadershipGate { rx: rx.clone() };
-        let hook: Arc<dyn DomainMutationHook> =
-            Arc::new(Self::new(gate.clone(), apply_guard.clone()));
+        let hook: Arc<dyn DomainMutationHook> = Arc::new(Self::new(apply_guard.clone()));
         let prewired = HaPrewiredPorts {
             leadership_tx: tx,
             leadership_rx: rx,
@@ -124,7 +122,9 @@ impl DomainMutationHook for HaMutationGuardHook {
         if self.apply_guard.load(Ordering::SeqCst) {
             return Ok(());
         }
-        self.leadership.require_leader()
+        Err(EdgeError::ServiceUnavailable(
+            "direct SQLite mutation rejected on HA node; route writes through Raft".to_owned(),
+        ))
     }
 }
 
@@ -292,6 +292,7 @@ impl HaNode {
             config.node_id,
             partition.clone(),
             config.max_rpc_payload_bytes,
+            config.cluster_auth_secret,
         );
         let log_store = HaLogStore::new();
         let (state_machine, inspector) =
@@ -312,6 +313,7 @@ impl HaNode {
             raft.clone(),
             partition.clone(),
             config.max_rpc_payload_bytes,
+            config.cluster_auth_secret,
         )
         .await?;
         let raft_addr = rpc_server.local_addr;
@@ -538,6 +540,8 @@ impl HaNodeHandle {
             .last_applied
             .map_or(0, |id| id.index())
             .max(sm_applied);
+        let voter_count = u32::try_from(metrics.membership_config.membership().voter_ids().count())
+            .unwrap_or(u32::MAX);
         HaClusterStatus {
             node_id: self.inner.node_id,
             role: self.inner.role,
@@ -546,6 +550,7 @@ impl HaNodeHandle {
             leader_id: event.leader_id,
             leader_http_url: event.leader_http_url,
             last_applied_index,
+            voter_count,
         }
     }
 
@@ -979,5 +984,197 @@ impl HaNodeHandle {
             .shutdown()
             .await
             .map_err(|err| HaError::Raft(format!("raft shutdown failed: {err}")))
+    }
+
+    /// Replicates a print job failure transition across the quorum.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HaError::NotLeader`] on a follower or [`HaError::Edge`] if unknown.
+    pub async fn fail_print_job(
+        &self,
+        idempotency_key: impl Into<String>,
+        error_message: impl Into<String>,
+    ) -> Result<u64, HaError> {
+        let (idx, resp) = self
+            .propose(ReplicatedCommand::FailPrintJob {
+                idempotency_key: idempotency_key.into(),
+                error_message: error_message.into(),
+            })
+            .await?;
+        match resp {
+            ReplicatedResponse::PrintJobUpdated => Ok(idx),
+            ReplicatedResponse::DomainError { message } => {
+                Err(HaError::Edge(EdgeError::NotFound(message)))
+            }
+            other => Err(HaError::Raft(format!("unexpected response: {other:?}"))),
+        }
+    }
+}
+
+/// Neutral [`ReplicatedWritePort`] routing `EdgeServer` writes through Raft consensus.
+#[derive(Debug, Clone)]
+pub struct HaReplicatedWritePort {
+    ha: Arc<OnceLock<HaNodeHandle>>,
+}
+
+impl HaReplicatedWritePort {
+    /// Creates a write replication port attached to an active [`HaNodeHandle`].
+    #[must_use]
+    pub fn new(ha: HaNodeHandle) -> Self {
+        let cell = OnceLock::new();
+        let _ = cell.set(ha);
+        Self { ha: Arc::new(cell) }
+    }
+
+    /// Creates an unbound write port attached immediately after [`HaNode::start_with_ports`].
+    #[must_use]
+    pub fn unbound() -> Self {
+        Self {
+            ha: Arc::new(OnceLock::new()),
+        }
+    }
+
+    /// Attaches the active [`HaNodeHandle`] to an unbound port (idempotent).
+    pub fn attach(&self, ha: HaNodeHandle) {
+        let _ = self.ha.set(ha);
+    }
+
+    fn require_ha(&self) -> Result<HaNodeHandle, EdgeError> {
+        self.ha.get().cloned().ok_or_else(|| {
+            EdgeError::ServiceUnavailable("HA Raft node is still initializing".to_owned())
+        })
+    }
+}
+
+fn map_ha_err_to_edge(err: HaError) -> EdgeError {
+    match err {
+        HaError::Edge(edge_err) => edge_err,
+        HaError::NotLeader {
+            leader_http_url, ..
+        } => {
+            let detail = leader_http_url.map_or_else(
+                || "node is a passive follower; writes must go to the cluster leader".to_owned(),
+                |url| format!("node is a passive follower; retry against leader `{url}`"),
+            );
+            EdgeError::ServiceUnavailable(detail)
+        }
+        HaError::NoQuorum(reason) => {
+            EdgeError::ServiceUnavailable(format!("cluster quorum unavailable: {reason}"))
+        }
+        other => EdgeError::Storage(other.to_string()),
+    }
+}
+
+impl ReplicatedWritePort for HaReplicatedWritePort {
+    fn reserve_print_job(
+        &self,
+        input: ReservePrintJobInput,
+    ) -> ReplicatedWriteFuture<'_, IdempotencyReservation> {
+        let ha_res = self.require_ha();
+        Box::pin(async move {
+            let ha = ha_res?;
+            let (_, resp) = ha
+                .reserve_print_job(input, None, Vec::new())
+                .await
+                .map_err(map_ha_err_to_edge)?;
+            match resp {
+                ReplicatedResponse::PrintJobCreated(rec) => {
+                    Ok(IdempotencyReservation::Created(rec))
+                }
+                ReplicatedResponse::PrintJobReplayed(rec) => {
+                    Ok(IdempotencyReservation::Replay(rec))
+                }
+                ReplicatedResponse::PrintJobConflict { existing_job_id } => {
+                    Ok(IdempotencyReservation::Conflict { existing_job_id })
+                }
+                ReplicatedResponse::DomainError { message } => Err(EdgeError::BadRequest(message)),
+                other => Err(EdgeError::Storage(format!(
+                    "unexpected reserve_print_job response: {other:?}"
+                ))),
+            }
+        })
+    }
+
+    fn complete_print_job<'a>(
+        &'a self,
+        idempotency_key: &'a str,
+        printer_endpoint_id: Option<&'a str>,
+        printed_count: u32,
+    ) -> ReplicatedWriteFuture<'a, ()> {
+        let ha_res = self.require_ha();
+        let key = idempotency_key.to_owned();
+        let endpoint = printer_endpoint_id.map(str::to_owned);
+        Box::pin(async move {
+            let ha = ha_res?;
+            ha.complete_print_job(key, endpoint, printed_count)
+                .await
+                .map_err(map_ha_err_to_edge)?;
+            Ok(())
+        })
+    }
+
+    fn fail_print_job<'a>(
+        &'a self,
+        idempotency_key: &'a str,
+        error_message: &'a str,
+    ) -> ReplicatedWriteFuture<'a, ()> {
+        let ha_res = self.require_ha();
+        let key = idempotency_key.to_owned();
+        let msg = error_message.to_owned();
+        Box::pin(async move {
+            let ha = ha_res?;
+            ha.fail_print_job(key, msg)
+                .await
+                .map_err(map_ha_err_to_edge)?;
+            Ok(())
+        })
+    }
+
+    fn append_ledger_event(
+        &self,
+        input: LedgerEventInput,
+        job_idempotency_key: Option<String>,
+    ) -> ReplicatedWriteFuture<'_, ReplicatedLedgerReceipt> {
+        let ha_res = self.require_ha();
+        Box::pin(async move {
+            let ha = ha_res?;
+            let event = ReplicatedLedgerEvent {
+                event_id: input.event_id,
+                event_type: input.event_type,
+                job_id: input.job_id,
+                job_idempotency_key,
+                actor_id: input.actor_id,
+                payload: input
+                    .payload
+                    .into_iter()
+                    .map(|(k, v)| (k, ReplicatedCborValue::from_cbor_value(v)))
+                    .collect(),
+            };
+            let (_, seq_no, entry_hash_hex) = ha
+                .append_ledger_event(event)
+                .await
+                .map_err(map_ha_err_to_edge)?;
+            Ok(ReplicatedLedgerReceipt {
+                seq_no,
+                entry_hash_hex,
+            })
+        })
+    }
+
+    fn allocate_serials<'a>(
+        &'a self,
+        request: &'a SsccAllocateRequest,
+        edge_node_id: &'a str,
+    ) -> ReplicatedWriteFuture<'a, SsccAllocateResponse> {
+        let ha_res = self.require_ha();
+        let req_owned = request.clone();
+        let node_id_owned = edge_node_id.to_owned();
+        Box::pin(async move {
+            let ha = ha_res?;
+            ha.allocate_serials(req_owned, node_id_owned)
+                .await
+                .map_err(map_ha_err_to_edge)
+        })
     }
 }

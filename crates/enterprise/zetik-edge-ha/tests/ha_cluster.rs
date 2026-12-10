@@ -27,8 +27,8 @@ use zetik_edge::{
 };
 use zetik_edge_ha::{
     FailoverRecoveryReport, HaClusterStatus, HaError, HaLeadershipGate, HaMutationGuardHook,
-    HaNode, HaNodeConfig, HaNodeHandle, HaPrewiredPorts, HaSyncInstallPort, HaTimerConfig,
-    LanLeaderProxy, LanLeaderProxyConfig, LanLeaderProxyHandle, LeadershipEvent,
+    HaNode, HaNodeConfig, HaNodeHandle, HaPrewiredPorts, HaReplicatedWritePort, HaSyncInstallPort,
+    HaTimerConfig, LanLeaderProxy, LanLeaderProxyConfig, LanLeaderProxyHandle, LeadershipEvent,
     LeadershipSubscription, NodeRole, PeerInfo, PendingPrintJob, ReplicatedCborValue,
     ReplicatedCommand, ReplicatedLedgerEvent, ReplicatedPrintJobInput, ReplicatedResponse,
     ReplicatedSealReason, resume_pending_jobs,
@@ -60,6 +60,7 @@ fn public_types_are_send_and_sync() {
     assert_send_sync::<HaLeadershipGate>();
     assert_send_sync::<HaMutationGuardHook>();
     assert_send_sync::<HaPrewiredPorts>();
+    assert_send_sync::<HaReplicatedWritePort>();
     assert_send_sync::<HaSyncInstallPort>();
     assert_send_sync::<HaNode>();
     assert_send_sync::<HaNodeHandle>();
