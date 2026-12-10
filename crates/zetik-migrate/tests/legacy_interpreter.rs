@@ -264,3 +264,88 @@ fn same_bytes_always_give_the_same_reference_raster() {
     assert_eq!(first, second);
     assert_eq!(first.elements.len(), 3);
 }
+
+#[test]
+fn printer_setup_commands_draw_nothing_and_leave_the_label_complete() {
+    let render = run("^XA^MMT^MNW^MTT^PON^PMN^JMA^PR2,2^MD10^JUS^LRN^LS0\
+                      ^PW20^LL20^FO0,0^GB4,4,4^FS^XZ");
+
+    assert_eq!(render.raster.black_dot_count(), 16);
+    assert_eq!(render.skipped, []);
+    assert!(!render.incomplete);
+}
+
+#[test]
+fn setup_commands_that_change_the_printed_image_are_reported() {
+    // Mirror image, half resolution and a label shift all move dots on the label.
+    for setup in ["^PMY", "^JMB", "^LS12"] {
+        let render = run(&format!("^XA{setup}^PW20^LL20^FO0,0^GB4,4,4^FS^XZ"));
+
+        assert!(render.incomplete, "{setup}");
+        assert_eq!(render.skipped[0].name, &setup[..3]);
+        assert_eq!(render.skipped[0].reason, SkipReason::UnsupportedParameters);
+    }
+}
+
+#[test]
+fn format_without_any_field_only_sets_printer_state_for_the_next_one() {
+    let render = run("^XA^MMT^PW20^LL20^XZ^XA^FO0,0^GB4,4,4^FS^XZ");
+
+    assert_eq!(render.raster.width_dots(), 20);
+    assert_eq!(render.raster.height_dots(), 20);
+    assert_eq!(render.raster.black_dot_count(), 16);
+    assert_eq!(render.skipped, []);
+    assert!(!render.incomplete);
+}
+
+#[test]
+fn format_that_only_deletes_a_stored_graphic_after_the_label_is_not_reported() {
+    // One row of 8 dots, all black.
+    let render = run(
+        "~DGR:DOT.GRF,1,1,FF^XA^PW20^LL20^FO2,3^XGR:DOT.GRF,1,1^FS^XZ\
+                      ^XA^IDR:DOT.GRF^FS^XZ",
+    );
+
+    assert_eq!(render.raster.black_dot_count(), 8);
+    assert_eq!(render.skipped, []);
+    assert!(!render.incomplete);
+}
+
+#[test]
+fn deleted_graphic_can_no_longer_be_recalled() {
+    let render = run("~DGR:DOT.GRF,1,1,FF^XA^PW20^LL20^IDR:DOT.GRF^FS\
+                      ^FO2,3^XGR:DOT.GRF,1,1^FS^XZ");
+
+    assert_eq!(render.raster.black_dot_count(), 0);
+    assert!(render.incomplete);
+    assert_eq!(render.skipped[0].name, "^XG");
+}
+
+#[test]
+fn inverted_orientation_turns_the_label_half_a_turn() {
+    // Two rows of 8 dots: `80` is the leftmost dot, `C0` the two leftmost dots.
+    let render = run("~DGR:L.GRF,2,1,80C0^XA^POI^PW20^LL10^FO2,1^GB4,2,2^FS\
+                      ^FO0,5^XGR:L.GRF,1,1^FS^XZ");
+
+    // The box 4 x 2 at (2, 1) lands at (20 - 2 - 4, 10 - 1 - 2).
+    assert_eq!(render.elements[0].bounds, DotRect::new(14, 7, 4, 2));
+    // The graphic 8 x 2 at (0, 5) lands at (12, 3), its rows and columns reversed.
+    assert_eq!(render.elements[1].bounds, DotRect::new(12, 3, 8, 2));
+    assert!(render.raster.get_dot(18, 3));
+    assert!(render.raster.get_dot(19, 3));
+    assert!(render.raster.get_dot(19, 4));
+    assert!(!render.raster.get_dot(18, 4));
+    assert_eq!(render.raster.black_dot_count(), 8 + 3);
+    assert!(!render.incomplete);
+}
+
+#[test]
+fn label_reverse_print_reverses_every_field_until_it_is_switched_off() {
+    let render = run("^XA^PW20^LL20^FO0,0^GB8,8,8^FS^LRY^FO2,2^GB4,4,4^FS^LRN\
+                      ^FO10,10^GB2,2,2^FS^XZ");
+
+    // 64 dots minus the reversed 4 x 4, plus the plain 2 x 2.
+    assert_eq!(render.raster.black_dot_count(), 64 - 16 + 4);
+    assert!(!render.raster.get_dot(3, 3));
+    assert!(!render.incomplete);
+}

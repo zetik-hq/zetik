@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use zetik_backends::decode_zpl_gfa;
+use zetik_ir::Orientation;
 use zetik_render::{
     Bitmap1Bit, DotRect, EmbeddedFontFamily, FontWeight, ThermalHeadProfile, encode_code128_raw,
     rasterize_glyph,
@@ -414,6 +415,10 @@ struct Resolver<'a> {
     width_dots: Option<i64>,
     height_dots: Option<i64>,
     home: (i64, i64),
+    /// `^POI` command when the label prints turned half a turn.
+    inverted: Option<&'a LegacyCommand>,
+    /// `^LRY`: every field is reversed.
+    label_reverse: bool,
     default_font_height: Option<i64>,
     module_dots: i64,
     bar_height_dots: i64,
@@ -455,6 +460,8 @@ pub(crate) fn resolve_observed(
         width_dots: None,
         height_dots: None,
         home: (0, 0),
+        inverted: None,
+        label_reverse: false,
         default_font_height: None,
         module_dots: DEFAULT_MODULE_DOTS,
         bar_height_dots: DEFAULT_BAR_HEIGHT_DOTS,
@@ -466,9 +473,11 @@ pub(crate) fn resolve_observed(
         skipped: Vec::new(),
     };
     let mut ended = false;
-    for cmd in &stream.commands {
+    // Elements and skipped commands when the current format started.
+    let mut format_start = (0, 0);
+    for (index, cmd) in stream.commands.iter().enumerate() {
         if ended {
-            if cmd.support != SupportLevel::Ignored {
+            if cmd.support != SupportLevel::Ignored && !in_setup_format(&stream.commands, index) {
                 resolver.skip(
                     cmd,
                     SkipReason::OutsideFormat,
@@ -490,7 +499,10 @@ pub(crate) fn resolve_observed(
             SupportLevel::Native => {
                 if cmd.name == "^XZ" {
                     resolver.close_field();
-                    ended = true;
+                    // A format without any field prints no label: it only sets state.
+                    let now = (resolver.elements.len(), resolver.skipped.len());
+                    ended = now != format_start || !in_setup_format(&stream.commands, index);
+                    format_start = now;
                 } else {
                     resolver.apply(cmd);
                 }
@@ -498,6 +510,7 @@ pub(crate) fn resolve_observed(
         }
     }
     resolver.close_field();
+    resolver.invert_label();
     resolver.skipped.sort_by_key(|s| s.offset);
     Resolved {
         width_dots: resolver.width_dots,
@@ -532,7 +545,7 @@ impl<'a> Resolver<'a> {
         self.field.get_or_insert(OpenField {
             x: home.0,
             y: home.1,
-            reverse: false,
+            reverse: self.label_reverse,
             poisoned,
             font_height: None,
             content: None,
@@ -600,8 +613,91 @@ impl<'a> Resolver<'a> {
             "^GF" => self.apply_graphic_field(cmd),
             "~DG" => self.apply_download_graphic(cmd),
             "^XG" => self.apply_recall_graphic(cmd, &parts),
+            "^ID" => {
+                let name = graphic_name(parts.first().copied().unwrap_or_default());
+                self.graphics.remove(&name);
+            }
+            "^PO" => match setup_flag(&parts, 'I') {
+                Some(inverted) => self.inverted = inverted.then_some(cmd),
+                None => self.skip(
+                    cmd,
+                    SkipReason::UnsupportedParameters,
+                    "invalid print orientation",
+                ),
+            },
+            "^LR" => match setup_flag(&parts, 'Y') {
+                Some(reverse) => self.label_reverse = reverse,
+                None => self.skip(
+                    cmd,
+                    SkipReason::UnsupportedParameters,
+                    "invalid label reverse setting",
+                ),
+            },
+            "^PM" if setup_flag(&parts, 'Y') != Some(false) => self.skip(
+                cmd,
+                SkipReason::UnsupportedParameters,
+                "mirrored labels are not supported",
+            ),
+            "^JM" if setup_flag(&parts, 'B') != Some(false) => self.skip(
+                cmd,
+                SkipReason::UnsupportedParameters,
+                "only the resolution of the print head is supported",
+            ),
+            "^LS" if !matches!(int_at(&parts, 0), Ok(None | Some(0))) => self.skip(
+                cmd,
+                SkipReason::UnsupportedParameters,
+                "a label shift is not supported",
+            ),
             _ => {}
         }
+    }
+
+    /// Turns the resolved label half a turn when `^POI` is set.
+    ///
+    /// The turn is made around the center of the label, declared or inferred. Boxes and
+    /// graphics are turned. A text or a barcode is left out and `^PO` is reported, because
+    /// glyphs and bars would have to be laid out again.
+    fn invert_label(&mut self) {
+        let Some(orientation) = self.inverted else {
+            return;
+        };
+        let mut right = 0_i64;
+        let mut bottom = 0_i64;
+        for element in &self.elements {
+            let bounds = element.bounds();
+            right = right.max(bounds.x + bounds.width);
+            bottom = bottom.max(bounds.y + bounds.height);
+        }
+        let width = self.width_dots.unwrap_or(right);
+        let height = self.height_dots.unwrap_or(bottom);
+        let total = self.elements.len();
+        let mut kept = Vec::with_capacity(total);
+        for mut element in std::mem::take(&mut self.elements) {
+            let bounds = element.bounds();
+            let turned_x = width - bounds.x - bounds.width;
+            let turned_y = height - bounds.y - bounds.height;
+            match &mut element.shape {
+                Shape::Rect { rect, .. } => {
+                    rect.x = turned_x;
+                    rect.y = turned_y;
+                }
+                Shape::Graphic { x, y, bitmap, .. } => {
+                    *x = turned_x;
+                    *y = turned_y;
+                    *bitmap = bitmap.rotated(Orientation::Deg180);
+                }
+                Shape::Text { .. } | Shape::Barcode { .. } => continue,
+            }
+            kept.push(element);
+        }
+        if kept.len() < total {
+            self.skip(
+                orientation,
+                SkipReason::UnsupportedParameters,
+                "text and barcodes on an inverted label are not supported",
+            );
+        }
+        self.elements = kept;
     }
 
     fn apply_default_font(&mut self, cmd: &LegacyCommand, parts: &[&str]) {
@@ -1248,6 +1344,44 @@ fn is_plain_subset_b(text: &str, modules: &[bool]) -> bool {
 }
 
 /// Reads the integer at `idx`: `Ok(None)` when absent or empty, `Err` when malformed.
+/// Commands a format may hold without printing a label: they set or clear printer state.
+const ZPL_SETUP_COMMANDS: [&str; 15] = [
+    "^XA", "^XZ", "^FS", "^ID", "^PW", "^LL", "^LH", "^CF", "^BY", "~DG", "^PO", "^LR", "^PM",
+    "^JM", "^LS",
+];
+
+/// True when the format around `commands[index]` holds only setup commands.
+///
+/// The format runs from the command after the previous `^XZ` to the next `^XZ`, or to the
+/// end of the stream.
+fn in_setup_format(commands: &[LegacyCommand], index: usize) -> bool {
+    let start = commands[..index]
+        .iter()
+        .rposition(|cmd| cmd.name == "^XZ")
+        .map_or(0, |end| end + 1);
+    let end = commands[index..]
+        .iter()
+        .position(|cmd| cmd.name == "^XZ")
+        .map_or(commands.len(), |end| index + end + 1);
+    commands[start..end].iter().all(|cmd| {
+        cmd.support == SupportLevel::Ignored || ZPL_SETUP_COMMANDS.contains(&cmd.name.as_str())
+    })
+}
+
+/// Reads a one-letter setting: `Some(true)` for `on`, `Some(false)` for any other letter
+/// or no parameter, `None` when the parameter is not one letter.
+fn setup_flag(parts: &[&str], on: char) -> Option<bool> {
+    let raw = parts.first().copied().unwrap_or_default();
+    let mut chars = raw.chars();
+    match (chars.next(), chars.next()) {
+        (None, _) => Some(false),
+        (Some(letter), None) if letter.is_ascii_alphabetic() => {
+            Some(letter.eq_ignore_ascii_case(&on))
+        }
+        _ => None,
+    }
+}
+
 fn int_at(parts: &[&str], idx: usize) -> Result<Option<i64>, ()> {
     match parts.get(idx) {
         None | Some(&"") => Ok(None),

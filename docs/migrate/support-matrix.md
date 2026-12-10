@@ -1,6 +1,6 @@
 # Legacy import support matrix
 
-Version 1.1.1. Generated from the `zetik-migrate` parser table; do not edit by hand.
+Version 1.2.0. Generated from the `zetik-migrate` parser table; do not edit by hand.
 
 - `native`: the command is interpreted. Its element becomes native layers when the document model can express it exactly; otherwise that one element becomes a raster layer covering only its own area (a raster fallback), listed in the import report.
 - `ignored`: the command is dropped without a report entry. The importer and the reference interpreter both leave it out, so it cannot change a verdict. On a real printer it can still change the print: see the coverage column.
@@ -33,6 +33,18 @@ Variable fields (`^FN`, `^SN`, `^SF`) never fall back to raster. No other field 
 | ZPL | `^FX` | ignored | Comment. |
 | ZPL | `^PQ` | ignored | Print quantity: one label is imported. |
 | ZPL | `^CI` | ignored | Character set selection: field data is always read as UTF-8. A printer set to another character set prints bytes outside ASCII differently, and the verdict does not show it. |
+| ZPL | `^PO` | native | Print orientation. `I` turns the whole label half a turn; text and barcodes on such a label are not imported. |
+| ZPL | `^LR` | native | Label reverse print: every later field is reversed, as with `^FR`. |
+| ZPL | `^ID` | native | Deletes a graphic stored by `~DG`. |
+| ZPL | `^PM` | native | Mirror image. Only `N` (off) is supported. |
+| ZPL | `^JM` | native | Dots per millimeter. Only `A` (the resolution of the print head) is supported. |
+| ZPL | `^LS` | native | Label shift. Only a shift of 0 is supported. |
+| ZPL | `^MM` | ignored | Print mode after the label. |
+| ZPL | `^MN` | ignored | Media tracking. |
+| ZPL | `^MT` | ignored | Media type. |
+| ZPL | `^MD` | ignored | Print darkness. |
+| ZPL | `^PR` | ignored | Print speed. |
+| ZPL | `^JU` | ignored | Configuration update. |
 | TSPL | `SIZE` | native | Label width and length, in inches, millimeters or dots. |
 | TSPL | `REFERENCE` | native | Reference point offset. |
 | TSPL | `DIRECTION` | native | Print direction 0 or 1 without mirroring; the label is imported upright. |

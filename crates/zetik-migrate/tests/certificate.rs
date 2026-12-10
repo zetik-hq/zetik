@@ -6,7 +6,8 @@
 
 use zetik_migrate::{
     Certificate, CertificateCapture, CertificateOutcome, CertificateScope, CertificateSink,
-    Equivalence, LegacyLanguage, Tolerances, build_certificate, parse_tspl, parse_zpl,
+    Equivalence, LegacyLanguage, SUPPORT_MATRIX_VERSION, Tolerances, build_certificate, parse_tspl,
+    parse_zpl,
 };
 
 fn scope() -> CertificateScope {
@@ -102,7 +103,7 @@ fn header_carries_versions_densities_tolerances_and_the_text_rule() {
 
     assert_eq!(certificate.scope, scope());
     assert_eq!(certificate.engine_version, env!("CARGO_PKG_VERSION"));
-    assert_eq!(certificate.support_matrix_version, "1.1.1");
+    assert_eq!(certificate.support_matrix_version, SUPPORT_MATRIX_VERSION);
     assert_eq!(certificate.dpi, [203, 300]);
     assert_eq!(
         (

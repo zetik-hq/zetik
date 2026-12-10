@@ -14,7 +14,7 @@ use crate::parser::{LegacyCommand, LegacyStream, SupportLevel};
 /// ZPL II command that ends a label format and prints it.
 const ZPL_FORMAT_END: &str = "^XZ";
 /// ZPL II commands whose effect lasts beyond the label format that holds them.
-const ZPL_STATE_COMMANDS: [&str; 6] = ["^PW", "^LL", "^LH", "^CF", "^BY", "~DG"];
+const ZPL_STATE_COMMANDS: [&str; 8] = ["^PW", "^LL", "^LH", "^CF", "^BY", "~DG", "^PO", "^LR"];
 /// TSPL command that prints the image buffer.
 const TSPL_PRINT: &str = "PRINT";
 /// TSPL command that clears the image buffer.

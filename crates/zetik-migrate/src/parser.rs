@@ -68,7 +68,7 @@ impl LegacyStream {
 /// command that gains support, major for a command that loses it. The committed document
 /// `docs/migrate/support-matrix.md` carries the same version and is checked against
 /// [`support_matrix_markdown`] by the test suite.
-pub const SUPPORT_MATRIX_VERSION: &str = "1.1.1";
+pub const SUPPORT_MATRIX_VERSION: &str = "1.2.0";
 
 /// One row of the support matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -193,6 +193,43 @@ const SUPPORT_MATRIX: &[SupportEntry] = &[
          another character set prints bytes outside ASCII differently, and the verdict \
          does not show it.",
     ),
+    zpl(
+        "^PO",
+        SupportLevel::Native,
+        "Print orientation. `I` turns the whole label half a turn; text and barcodes on \
+         such a label are not imported.",
+    ),
+    zpl(
+        "^LR",
+        SupportLevel::Native,
+        "Label reverse print: every later field is reversed, as with `^FR`.",
+    ),
+    zpl(
+        "^ID",
+        SupportLevel::Native,
+        "Deletes a graphic stored by `~DG`.",
+    ),
+    zpl(
+        "^PM",
+        SupportLevel::Native,
+        "Mirror image. Only `N` (off) is supported.",
+    ),
+    zpl(
+        "^JM",
+        SupportLevel::Native,
+        "Dots per millimeter. Only `A` (the resolution of the print head) is supported.",
+    ),
+    zpl(
+        "^LS",
+        SupportLevel::Native,
+        "Label shift. Only a shift of 0 is supported.",
+    ),
+    zpl("^MM", SupportLevel::Ignored, "Print mode after the label."),
+    zpl("^MN", SupportLevel::Ignored, "Media tracking."),
+    zpl("^MT", SupportLevel::Ignored, "Media type."),
+    zpl("^MD", SupportLevel::Ignored, "Print darkness."),
+    zpl("^PR", SupportLevel::Ignored, "Print speed."),
+    zpl("^JU", SupportLevel::Ignored, "Configuration update."),
     tspl(
         "SIZE",
         SupportLevel::Native,
