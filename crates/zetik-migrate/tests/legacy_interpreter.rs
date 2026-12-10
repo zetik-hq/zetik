@@ -408,6 +408,6 @@ fn start_c_with_fnc1_refuses_data_that_is_not_a_gs1_element_string() {
     let render = run("^XA^PW400^LL120^BY2^FO50,10^BCN,80,N,N,N,N\
                       ^FD>;>800002012345000000011^FS^XZ");
 
-    assert!(render.elements.is_empty());
+    assert_eq!(kinds(&render), []);
     assert!(render.incomplete);
 }
