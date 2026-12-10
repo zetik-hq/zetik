@@ -41,7 +41,9 @@ use crate::serial_leases::{
 use crate::sso::{
     CreateIdpGroupMappingRequest, CreateSsoProviderRequest, UpdateSsoProviderRequest,
 };
+use crate::sso_ldap::LdapLoginRequest;
 use crate::sso_oidc::{OidcAuthorizeRequest, OidcCallbackRequest};
+use crate::sso_saml::{SamlAcsRequest, SamlAuthnInitRequest};
 use crate::store::{AuthenticatedPrincipal, HubStore};
 
 /// Shared Axum router state.
@@ -309,6 +311,18 @@ fn sso_routes() -> Router<HubAppState> {
         .route(
             "/api/v1/auth/sso/oidc/{provider_id}/callback",
             post(handle_oidc_callback),
+        )
+        .route(
+            "/api/v1/auth/sso/saml/{provider_id}/authorize",
+            post(handle_saml_authorize),
+        )
+        .route(
+            "/api/v1/auth/sso/saml/{provider_id}/acs",
+            post(handle_saml_acs),
+        )
+        .route(
+            "/api/v1/auth/sso/ldap/{provider_id}/login",
+            post(handle_ldap_login),
         )
 }
 
@@ -1558,6 +1572,37 @@ async fn handle_oidc_callback(
         .store
         .complete_oidc_callback(&provider_id, &req)
         .await?;
+    Ok(Json(login))
+}
+
+async fn handle_saml_authorize(
+    State(state): State<HubAppState>,
+    Path(provider_id): Path<String>,
+    body: Option<Json<SamlAuthnInitRequest>>,
+) -> Result<impl IntoResponse, ApiError> {
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let resp = state
+        .store
+        .begin_saml_authn_request(&provider_id, &req)
+        .await?;
+    Ok(Json(resp))
+}
+
+async fn handle_saml_acs(
+    State(state): State<HubAppState>,
+    Path(provider_id): Path<String>,
+    Json(req): Json<SamlAcsRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let login = state.store.complete_saml_acs(&provider_id, &req).await?;
+    Ok(Json(login))
+}
+
+async fn handle_ldap_login(
+    State(state): State<HubAppState>,
+    Path(provider_id): Path<String>,
+    Json(req): Json<LdapLoginRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let login = state.store.authenticate_ldap(&provider_id, &req).await?;
     Ok(Json(login))
 }
 

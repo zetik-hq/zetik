@@ -3419,6 +3419,7 @@ dependencies = [
  "hyper-util",
  "prost",
  "rcgen",
+ "roxmltree",
  "rustls",
  "rustls-pki-types",
  "rustls-pure",

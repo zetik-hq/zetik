@@ -17,17 +17,19 @@ use zetik_hub::{
     HeartbeatMsg, HubCaInfo, HubConfig, HubError, HubGrpcSyncConfig, HubGrpcSyncHandle,
     HubGrpcSyncServer, HubMigration, HubMtlsClientConfig, HubMtlsClientConnection, HubMtlsServer,
     HubMtlsServerHandle, HubServer, HubServerHandle, HubStore, IngestLedgerSegmentResult,
-    IssuedEnrollmentToken, LedgerIngestionEvent, LedgerSegmentAckMsg, LedgerSegmentPayload,
-    LifecycleState, LineRecord, MigrateStandalonePoolMsg, MigrateStandalonePoolRequest,
-    MigrateStandalonePoolResponse, MigrationAckMsg, MintEnrollmentTokenRequest, ObjectLockMode,
-    OutboxArtifactKind, OutboxDispatchReport, OutboxStatus, PgTlsMode, PrinterPoolRecord,
-    PureRustTlsSummary, PushRangeLeaseMsg, PushTemplateBundleMsg, PutObjectResult, RbacAction,
-    RbacAssignmentRecord, RenewCertificateMsg, RenewCertificateRequest, RenewCertificateResponse,
-    RenewedCertificateMsg, RequestRangeLeaseMsg, RevokeEdgeNodeRequest, RevokedNodeRecord, Role,
-    S3ArchiveOutboxRecord, S3WormClient, S3WormConfig, S3WormFakeHandle, ScopeTarget, ScopeType,
-    SerialLeaseRecord, SerialLeaseStatus, SerialPoolMigrationRecord, SerialPoolRecord,
-    SerialScheme, ServerHelloMsg, ServerSyncPayload, SiteRecord, SyncClientMessage, SyncErrorMsg,
-    SyncServerMessage, TemplateCommitRecord, TemplateRecord, TenantRecord,
+    IssuedEnrollmentToken, LdapLoginRequest, LdapProviderConfig, LdapTlsMode, LedgerIngestionEvent,
+    LedgerSegmentAckMsg, LedgerSegmentPayload, LifecycleState, LineRecord,
+    MigrateStandalonePoolMsg, MigrateStandalonePoolRequest, MigrateStandalonePoolResponse,
+    MigrationAckMsg, MintEnrollmentTokenRequest, ObjectLockMode, OutboxArtifactKind,
+    OutboxDispatchReport, OutboxStatus, PgTlsMode, PrinterPoolRecord, PureRustTlsSummary,
+    PushRangeLeaseMsg, PushTemplateBundleMsg, PutObjectResult, RbacAction, RbacAssignmentRecord,
+    RenewCertificateMsg, RenewCertificateRequest, RenewCertificateResponse, RenewedCertificateMsg,
+    RequestRangeLeaseMsg, RevokeEdgeNodeRequest, RevokedNodeRecord, Role, S3ArchiveOutboxRecord,
+    S3WormClient, S3WormConfig, S3WormFakeHandle, Saml2ProviderConfig, SamlAcsRequest,
+    SamlAuthnInitRequest, SamlAuthnInitResponse, ScopeTarget, ScopeType, SerialLeaseRecord,
+    SerialLeaseStatus, SerialPoolMigrationRecord, SerialPoolRecord, SerialScheme, ServerHelloMsg,
+    ServerSyncPayload, SiteRecord, SyncClientMessage, SyncErrorMsg, SyncServerMessage,
+    TemplateCommitRecord, TemplateRecord, TenantRecord,
     TransitionTemplateCommitRequest, UpdateEdgeNodeRequest, UpdateLineRequest,
     UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest, UploadLedgerSegmentMsg,
     UserRecord, WireFrame, WormDeploymentProfile, is_authorized, verify_pure_rust_tls_provider,
@@ -89,6 +91,9 @@ fn public_types_are_send_and_sync() {
     assert_send_sync::<HubStore>();
     assert_send_sync::<IngestLedgerSegmentResult>();
     assert_send_sync::<IssuedEnrollmentToken>();
+    assert_send_sync::<LdapLoginRequest>();
+    assert_send_sync::<LdapProviderConfig>();
+    assert_send_sync::<LdapTlsMode>();
     assert_send_sync::<LedgerIngestionEvent>();
     assert_send_sync::<LedgerSegmentPayload>();
     assert_send_sync::<LifecycleState>();
@@ -115,6 +120,10 @@ fn public_types_are_send_and_sync() {
     assert_send_sync::<S3WormClient>();
     assert_send_sync::<S3WormConfig>();
     assert_send_sync::<S3WormFakeHandle>();
+    assert_send_sync::<Saml2ProviderConfig>();
+    assert_send_sync::<SamlAcsRequest>();
+    assert_send_sync::<SamlAuthnInitRequest>();
+    assert_send_sync::<SamlAuthnInitResponse>();
     assert_send_sync::<ScopeTarget>();
     assert_send_sync::<ScopeType>();
     assert_send_sync::<SerialLeaseRecord>();
@@ -298,6 +307,22 @@ fn pki_secret_types_redact_debug_output() {
     let renewed_msg_dbg = format!("{renewed_msg:?}");
     assert!(!renewed_msg_dbg.contains("synthetic-grpc-renew-secret-key"));
     assert!(renewed_msg_dbg.contains("[REDACTED]"));
+
+    let saml_acs = SamlAcsRequest {
+        saml_response: "sensitive-saml-assertion-payload-123".to_owned(),
+        relay_state: Some("relay-ok".to_owned()),
+    };
+    let saml_acs_dbg = format!("{saml_acs:?}");
+    assert!(!saml_acs_dbg.contains("sensitive-saml-assertion-payload-123"));
+    assert!(saml_acs_dbg.contains("[REDACTED]"));
+
+    let ldap_login = LdapLoginRequest {
+        username: "jdoe".to_owned(),
+        password: "super-secret-ad-password-456".to_owned(),
+    };
+    let ldap_login_dbg = format!("{ldap_login:?}");
+    assert!(!ldap_login_dbg.contains("super-secret-ad-password-456"));
+    assert!(ldap_login_dbg.contains("[REDACTED]"));
 }
 
 #[test]

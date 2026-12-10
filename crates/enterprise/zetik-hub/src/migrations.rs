@@ -562,8 +562,35 @@ CREATE TABLE byo_ca_anchors (
 );
 ";
 
-/// Migration v7: Edge sync cursors, transitive fragment dependencies, and monotonic sync logs.
-const MIGRATION_007_EDGE_SYNC_CURSORS: &str = r"
+/// Migration v7: SAML 2.0 in-flight `AuthnRequests` and assertion replay-protection ledger.
+const MIGRATION_007_SSO_SAML_AND_LDAP: &str = "
+CREATE TABLE saml_authn_requests (
+    request_id TEXT PRIMARY KEY,
+    provider_id TEXT NOT NULL REFERENCES sso_providers(id) ON DELETE CASCADE,
+    acs_url TEXT NOT NULL,
+    relay_state TEXT,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    consumed_at TEXT
+);
+
+CREATE INDEX idx_saml_authn_requests_provider_expires
+    ON saml_authn_requests(provider_id, expires_at);
+
+CREATE TABLE saml_consumed_assertions (
+    provider_id TEXT NOT NULL REFERENCES sso_providers(id) ON DELETE CASCADE,
+    assertion_id TEXT NOT NULL,
+    consumed_at TEXT NOT NULL,
+    not_on_or_after TEXT NOT NULL,
+    PRIMARY KEY (provider_id, assertion_id)
+);
+
+CREATE INDEX idx_saml_consumed_assertions_expiry
+    ON saml_consumed_assertions(not_on_or_after);
+";
+
+/// Migration v8: Edge sync cursors, transitive fragment dependencies, and monotonic sync logs.
+const MIGRATION_008_EDGE_SYNC_CURSORS: &str = r"
 CREATE TABLE edge_sync_cursors (
     edge_node_id TEXT PRIMARY KEY REFERENCES edge_nodes(id) ON DELETE CASCADE,
     last_template_cursor BIGINT NOT NULL DEFAULT 0 CHECK (last_template_cursor >= 0),
@@ -638,8 +665,13 @@ pub const HUB_MIGRATIONS: &[HubMigration] = &[
     },
     HubMigration {
         version: 7,
-        name: "007_edge_sync_cursors",
-        sql: MIGRATION_007_EDGE_SYNC_CURSORS,
+        name: "007_sso_saml_and_ldap",
+        sql: MIGRATION_007_SSO_SAML_AND_LDAP,
+    },
+    HubMigration {
+        version: 8,
+        name: "008_edge_sync_cursors",
+        sql: MIGRATION_008_EDGE_SYNC_CURSORS,
     },
 ];
 
