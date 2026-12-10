@@ -1,37 +1,45 @@
 //! Compile-time `Send + Sync`, redacted `Debug`, pure-Rust TLS, and RBAC matrix tests.
 
 use zetik_hub::{
-    AuditLedgerEntry, AuthSessionToken, AuthenticatedPrincipal, BreakGlassBootstrapRequest,
-    BreakGlassLoginRequest, BreakGlassRotateRequest, CreateEdgeNodeRequest, CreateLineRequest,
-    CreatePrinterPoolRequest, CreateRbacAssignmentRequest, CreateSiteRequest,
-    CreateTemplateCommitRequest, CreateTemplateRequest, CreateTenantRequest, CreateUserRequest,
-    EdgeLedgerEntryDto, EdgeLedgerEntryRecord, EdgeLedgerSealDto, EdgeLedgerSegmentRecord,
-    EdgeLedgerVerificationReport, EdgeNodeRecord, EnqueueRenderedPreviewRequest,
-    FakeWormObjectInfo, GetObjectResult, HealthResponse, HubConfig, HubError, HubMigration,
-    HubServer, HubServerHandle, HubStore, IngestLedgerSegmentResult, LedgerIngestionEvent,
-    LedgerSegmentPayload, LifecycleState, LineRecord, ObjectLockMode, OutboxArtifactKind,
-    OutboxDispatchReport, OutboxStatus, PgTlsMode, PrinterPoolRecord, PureRustTlsSummary,
-    PutObjectResult, RbacAction, RbacAssignmentRecord, Role, S3ArchiveOutboxRecord, S3WormClient,
-    S3WormConfig, S3WormFakeHandle, ScopeTarget, ScopeType, SiteRecord, TemplateCommitRecord,
-    TemplateRecord, TenantRecord, TransitionTemplateCommitRequest, UpdateEdgeNodeRequest,
-    UpdateLineRequest, UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest,
-    UserRecord, WormDeploymentProfile, is_authorized, verify_pure_rust_tls_provider,
+    AllocateSerialLeaseRequest, AuditLedgerEntry, AuthSessionToken, AuthenticatedPrincipal,
+    BreakGlassBootstrapRequest, BreakGlassLoginRequest, BreakGlassRotateRequest,
+    CloseLeaseDisposition, CloseSerialLeaseRequest, CreateEdgeNodeRequest, CreateLineRequest,
+    CreatePrinterPoolRequest, CreateRbacAssignmentRequest, CreateSerialPoolRequest,
+    CreateSiteRequest, CreateTemplateCommitRequest, CreateTemplateRequest, CreateTenantRequest,
+    CreateUserRequest, EdgeLedgerEntryDto, EdgeLedgerEntryRecord, EdgeLedgerSealDto,
+    EdgeLedgerSegmentRecord, EdgeLedgerVerificationReport, EdgeNodeRecord,
+    EnqueueRenderedPreviewRequest, FakeWormObjectInfo, GetObjectResult, HealthResponse, HubConfig,
+    HubError, HubMigration, HubServer, HubServerHandle, HubStore, IngestLedgerSegmentResult,
+    LedgerIngestionEvent, LedgerSegmentPayload, LifecycleState, LineRecord,
+    MigrateStandalonePoolRequest, MigrateStandalonePoolResponse, ObjectLockMode,
+    OutboxArtifactKind, OutboxDispatchReport, OutboxStatus, PgTlsMode, PrinterPoolRecord,
+    PureRustTlsSummary, PutObjectResult, RbacAction, RbacAssignmentRecord, Role,
+    S3ArchiveOutboxRecord, S3WormClient, S3WormConfig, S3WormFakeHandle, ScopeTarget, ScopeType,
+    SerialLeaseRecord, SerialLeaseStatus, SerialPoolMigrationRecord, SerialPoolRecord,
+    SerialScheme, SiteRecord, TemplateCommitRecord, TemplateRecord, TenantRecord,
+    TransitionTemplateCommitRequest, UpdateEdgeNodeRequest, UpdateLineRequest,
+    UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest, UserRecord,
+    WormDeploymentProfile, is_authorized, verify_pure_rust_tls_provider,
 };
 
 fn assert_send_sync<T: Send + Sync>() {}
 
 #[test]
 fn public_types_are_send_and_sync() {
+    assert_send_sync::<AllocateSerialLeaseRequest>();
     assert_send_sync::<AuditLedgerEntry>();
     assert_send_sync::<AuthSessionToken>();
     assert_send_sync::<AuthenticatedPrincipal>();
     assert_send_sync::<BreakGlassBootstrapRequest>();
     assert_send_sync::<BreakGlassLoginRequest>();
     assert_send_sync::<BreakGlassRotateRequest>();
+    assert_send_sync::<CloseLeaseDisposition>();
+    assert_send_sync::<CloseSerialLeaseRequest>();
     assert_send_sync::<CreateEdgeNodeRequest>();
     assert_send_sync::<CreateLineRequest>();
     assert_send_sync::<CreatePrinterPoolRequest>();
     assert_send_sync::<CreateRbacAssignmentRequest>();
+    assert_send_sync::<CreateSerialPoolRequest>();
     assert_send_sync::<CreateSiteRequest>();
     assert_send_sync::<CreateTemplateCommitRequest>();
     assert_send_sync::<CreateTemplateRequest>();
@@ -58,6 +66,8 @@ fn public_types_are_send_and_sync() {
     assert_send_sync::<LedgerSegmentPayload>();
     assert_send_sync::<LifecycleState>();
     assert_send_sync::<LineRecord>();
+    assert_send_sync::<MigrateStandalonePoolRequest>();
+    assert_send_sync::<MigrateStandalonePoolResponse>();
     assert_send_sync::<ObjectLockMode>();
     assert_send_sync::<OutboxArtifactKind>();
     assert_send_sync::<OutboxDispatchReport>();
@@ -75,6 +85,11 @@ fn public_types_are_send_and_sync() {
     assert_send_sync::<S3WormFakeHandle>();
     assert_send_sync::<ScopeTarget>();
     assert_send_sync::<ScopeType>();
+    assert_send_sync::<SerialLeaseRecord>();
+    assert_send_sync::<SerialLeaseStatus>();
+    assert_send_sync::<SerialPoolMigrationRecord>();
+    assert_send_sync::<SerialPoolRecord>();
+    assert_send_sync::<SerialScheme>();
     assert_send_sync::<SiteRecord>();
     assert_send_sync::<TemplateCommitRecord>();
     assert_send_sync::<TemplateRecord>();

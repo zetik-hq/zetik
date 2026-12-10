@@ -274,7 +274,7 @@ async fn hub_bootstrap_migrations_healthz_and_append_only_ledger() {
     assert_eq!(status, 200);
     let health: HealthResponse = serde_json::from_value(body).expect("parse healthz");
     assert_eq!(health.status, "ok");
-    assert!(health.migrations.starts_with(&[1, 2, 3]));
+    assert_eq!(health.migrations, vec![1, 2, 3, 4]);
 
     let _tok = bootstrap_and_login(
         hub.addr(),

@@ -10,6 +10,7 @@ mod models;
 mod outbox;
 mod rbac;
 mod s3_worm;
+mod serial_leases;
 mod server;
 mod store;
 mod store_org;
@@ -54,6 +55,14 @@ pub use s3_worm::{
     DEFAULT_WORM_RETENTION_DAYS, FakeWormObjectInfo, GetObjectResult, MAX_S3_RESPONSE_BODY_BYTES,
     ObjectLockMode, PutObjectResult, S3WormClient, S3WormConfig, S3WormFakeHandle,
     WormDeploymentProfile,
+};
+#[doc(inline)]
+pub use serial_leases::{
+    AllocateSerialLeaseRequest, CloseLeaseDisposition, CloseSerialLeaseRequest,
+    CreateSerialPoolRequest, DEFAULT_LEASE_ADVISORY_TTL_SECS, DEFAULT_SLICE_SIZE,
+    DEFAULT_WATERMARK_PCT, MAX_CLOSE_REASON_LEN, MAX_SERIAL_POOL_NAME_LEN, MAX_SERIAL_PREFIX_LEN,
+    MigrateStandalonePoolRequest, MigrateStandalonePoolResponse, SerialLeaseRecord,
+    SerialLeaseStatus, SerialPoolMigrationRecord, SerialPoolRecord, SerialScheme,
 };
 #[doc(inline)]
 pub use server::{HubServer, HubServerHandle};
