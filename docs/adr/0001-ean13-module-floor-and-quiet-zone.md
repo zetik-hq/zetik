@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # EAN-13 module floor at 0.249 mm with a 12X quiet zone
