@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use zetik_ir::{
     AllergenEmphasis, Barcode1dLayer, Barcode1dSymbology, Barcode2dLayer, Barcode2dSymbology,
     Canvas, DiffEntry, DiffKind, DiffSection, DitherMode, DocumentDiff, DocumentId,
-    DynamicTableLayer, FragmentInclusion, FragmentRef, Gs1Element, IncoFormatterConfig, IrVersion,
-    LabelDocument, Layer, LineLayer, MediaType, MonochromeGraphicLayer, Orientation, RfidConfig,
-    RfidScheme, RichTextLayer, ShapeBoxLayer, TableColumn, TextAlign, VariableSpec,
+    DynamicTableLayer, FragmentInclusion, FragmentRef, Gs1Element, IncoFormatterConfig, InkChannel,
+    IrVersion, LabelDocument, Layer, LineLayer, MediaType, MonochromeGraphicLayer, Orientation,
+    RfidConfig, RfidScheme, RichTextLayer, ShapeBoxLayer, TableColumn, TextAlign, VariableSpec,
     structural_diff,
 };
 
@@ -73,6 +73,7 @@ fn rich_text_layer(id: &str, x_um: i64, text: &str) -> Layer {
         }),
         rotation: Orientation::Deg0,
         reverse: false,
+        ink_channel: InkChannel::Black,
     })
 }
 
@@ -533,10 +534,8 @@ fn translation_changes_are_detected() {
     );
 }
 
-#[test]
-fn layers_add_remove_reorder_and_single_micrometer_shift_are_detected() {
-    let mut old = base_document();
-    old.layers = vec![
+fn title_frame_and_divider_layers() -> Vec<Layer> {
+    vec![
         rich_text_layer("title", 5_000, "product_name"),
         Layer::ShapeBox(ShapeBoxLayer {
             layer_id: "frame".to_owned(),
@@ -547,6 +546,7 @@ fn layers_add_remove_reorder_and_single_micrometer_shift_are_detected() {
             stroke_um: 300,
             corner_radius_um: 1_000,
             filled: false,
+            ink_channel: InkChannel::Black,
         }),
         Layer::Line(LineLayer {
             layer_id: "divider".to_owned(),
@@ -555,8 +555,15 @@ fn layers_add_remove_reorder_and_single_micrometer_shift_are_detected() {
             x2_um: 95_000,
             y2_um: 40_000,
             stroke_um: 250,
+            ink_channel: InkChannel::Black,
         }),
-    ];
+    ]
+}
+
+#[test]
+fn layers_add_remove_reorder_and_single_micrometer_shift_are_detected() {
+    let mut old = base_document();
+    old.layers = title_frame_and_divider_layers();
 
     let mut new = old.clone();
     let mut moved_title = rich_text_layer("title", 5_001, "product_name");
@@ -578,6 +585,7 @@ fn layers_add_remove_reorder_and_single_micrometer_shift_are_detected() {
             asset_ref: "sha512:abc".to_owned(),
             dither_mode: DitherMode::Atkinson,
             rotation: Orientation::Deg0,
+            ink_channel: InkChannel::Black,
         }),
     ];
 
@@ -714,6 +722,7 @@ fn multi_variant_layers() -> Vec<Layer> {
             x2_um: 10_000,
             y2_um: 0,
             stroke_um: 100,
+            ink_channel: InkChannel::Black,
         }),
     ]
 }
@@ -749,6 +758,7 @@ fn barcode_table_and_variant_replacement_diffs_are_detected() {
         stroke_um: 100,
         corner_radius_um: 0,
         filled: true,
+        ink_channel: InkChannel::Black,
     });
 
     let diff = structural_diff(&old, &new);

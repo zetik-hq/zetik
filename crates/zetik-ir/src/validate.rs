@@ -10,7 +10,7 @@ use crate::canvas::{Canvas, Orientation};
 use crate::document::LabelDocument;
 use crate::layer::{
     Barcode1dLayer, Barcode2dLayer, DynamicTableLayer, Layer, LineLayer, MonochromeGraphicLayer,
-    RichTextLayer, ShapeBoxLayer,
+    PolygonLayer, RichTextLayer, ShapeBoxLayer,
 };
 
 /// Standard EU Regulation 1169/2011 Art. 13(2) minimum x-height (`1.2 mm = 1200 µm`).
@@ -89,6 +89,8 @@ pub enum ValidationCode {
     InvisibleShapeBox,
     /// A 2D barcode's `digital_link_domain` was empty or malformed.
     InvalidDigitalLinkDomain,
+    /// A polygon had fewer than 3 points, or neither a stroke nor a fill.
+    InvalidPolygon,
 }
 
 /// Single geometric or regulatory diagnostic produced during document validation.
@@ -629,6 +631,59 @@ impl Validator {
         }
     }
 
+    fn validate_polygon(&mut self, layer: &PolygonLayer, layer_id: Option<&str>, layer_path: &str) {
+        if layer.points.len() < 3 {
+            self.push_error(
+                ValidationCode::InvalidPolygon,
+                layer_id,
+                format!("{layer_path}.points"),
+                format!(
+                    "polygon needs at least 3 points, got {}",
+                    layer.points.len()
+                ),
+            );
+        }
+
+        if layer.stroke_um < 0 {
+            self.push_error(
+                ValidationCode::NegativeDimension,
+                layer_id,
+                format!("{layer_path}.stroke_um"),
+                format!(
+                    "polygon stroke_um must be non-negative, got {}",
+                    layer.stroke_um
+                ),
+            );
+        } else if layer.stroke_um == 0 && !layer.filled {
+            self.push_error(
+                ValidationCode::InvalidPolygon,
+                layer_id,
+                format!("{layer_path}.stroke_um"),
+                "polygon with zero stroke_um must be filled to be visible".to_owned(),
+            );
+        }
+
+        if let Some((canvas_w, canvas_h)) = self.canvas_bounds {
+            for (index, point) in layer.points.iter().enumerate() {
+                if point.x_um < 0
+                    || point.x_um > canvas_w
+                    || point.y_um < 0
+                    || point.y_um > canvas_h
+                {
+                    self.push_error(
+                        ValidationCode::OutOfBounds,
+                        layer_id,
+                        format!("{layer_path}.points.{index}"),
+                        format!(
+                            "polygon point ({}, {}) exceeds canvas bounds [0..{canvas_w}, 0..{canvas_h}]",
+                            point.x_um, point.y_um
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
     fn validate_graphic(
         &mut self,
         layer: &MonochromeGraphicLayer,
@@ -917,6 +972,7 @@ pub(crate) fn validate_document(
             Layer::DynamicTable(tbl) => {
                 validator.validate_dynamic_table(tbl, layer_id_opt, &layer_path);
             }
+            Layer::Polygon(poly) => validator.validate_polygon(poly, layer_id_opt, &layer_path),
         }
     }
 

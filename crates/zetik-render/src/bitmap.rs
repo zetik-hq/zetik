@@ -17,6 +17,9 @@ pub const MAX_BITMAP_DOTS: u64 = 64_000_000;
 /// Default RGBA ink color for heated (black) thermal dots.
 pub const DEFAULT_INK_RGBA: [u8; 4] = [0x00, 0x00, 0x00, 0xFF];
 
+/// RGBA preview color of spot-red ink dots (`#D62828`).
+pub const SPOT_RED_RGBA: [u8; 4] = [0xD6, 0x28, 0x28, 0xFF];
+
 /// Default RGBA media color for unheated (white) thermal label stock.
 pub const DEFAULT_MEDIA_RGBA: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
 

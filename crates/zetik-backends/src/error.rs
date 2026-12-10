@@ -41,6 +41,19 @@ pub enum BackendError {
         feature: &'static str,
     },
 
+    /// A spot-red layer does not land on a slot declared by the preprinted stock.
+    ///
+    /// Raised under [`BicolorMode::PreprintedStock`](crate::BicolorMode::PreprintedStock):
+    /// the red ink is already printed on the media, so a red element that the stock
+    /// does not carry at that exact position would silently vanish from the label.
+    #[error("spot-red layer '{layer_id}' does not match the preprinted stock: {reason}")]
+    PreprintedStockMismatch {
+        /// Source IR `layer_id` of the misaligned spot-red layer.
+        layer_id: String,
+        /// Human-readable explanation.
+        reason: String,
+    },
+
     /// Underlying `zetik-render` rasterization or dot conversion failed.
     #[error("render failure during backend compilation: {0}")]
     Render(#[from] RenderError),
