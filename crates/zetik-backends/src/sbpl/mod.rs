@@ -128,6 +128,9 @@ fn emit_layer(out: &mut Vec<u8>, layer: &QuantizedLayer) -> Result<(), BackendEr
         QuantizedLayer::MonochromeGraphic(graphic) => {
             emit_binary_graphic(out, graphic.bounds.x, graphic.bounds.y, &graphic.bitmap)
         }
+        QuantizedLayer::Polygon(polygon) => {
+            emit_binary_graphic(out, polygon.bounds.x, polygon.bounds.y, &polygon.raster)
+        }
         QuantizedLayer::Barcode1d(barcode) => {
             emit_barcode_1d(out, barcode);
             Ok(())

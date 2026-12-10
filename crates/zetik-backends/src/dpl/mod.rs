@@ -218,6 +218,17 @@ fn emit_layer(
             );
             Ok(())
         }
+        QuantizedLayer::Polygon(polygon) => {
+            queue_image_recall(
+                body,
+                images,
+                coords,
+                polygon.bounds.x,
+                polygon.bounds.y,
+                &polygon.raster,
+            );
+            Ok(())
+        }
         QuantizedLayer::Barcode1d(barcode) => {
             emit_barcode_1d(body, coords, barcode);
             Ok(())

@@ -27,6 +27,8 @@ pub enum OverlayKind {
     Graphic,
     /// Quantized dynamic table cell or region.
     Table,
+    /// Quantized closed polygon bounding box.
+    Polygon,
 }
 
 /// Structured dot-space bounding box emitted alongside a [`QuantizedLabel`](crate::QuantizedLabel).

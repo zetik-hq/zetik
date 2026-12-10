@@ -19,6 +19,7 @@ mod font;
 mod geometry;
 mod overlay;
 mod pipeline;
+mod polygon;
 mod profile;
 mod quantized;
 mod rfid;
@@ -35,7 +36,9 @@ pub use barcode::{
     encode_gs1_digital_link_qr, encode_itf14, encode_qr_raw, snap_barcode_module_dots,
 };
 #[doc(inline)]
-pub use bitmap::{Bitmap1Bit, DEFAULT_INK_RGBA, DEFAULT_MEDIA_RGBA, MAX_BITMAP_DOTS};
+pub use bitmap::{
+    Bitmap1Bit, DEFAULT_INK_RGBA, DEFAULT_MEDIA_RGBA, MAX_BITMAP_DOTS, SPOT_RED_RGBA,
+};
 #[doc(inline)]
 pub use dither::{dither_grayscale, quantize_asset_to_bitmap, resize_grayscale};
 #[doc(inline)]
@@ -49,7 +52,9 @@ pub use geometry::{
 #[doc(inline)]
 pub use overlay::{OverlayBox, OverlayKind};
 #[doc(inline)]
-pub use pipeline::{evaluate_document_context, prepare_label, rasterize};
+pub use pipeline::{
+    InkPlanes, evaluate_document_context, prepare_label, rasterize, rasterize_planes,
+};
 #[doc(inline)]
 pub use profile::{
     NM_PER_INCH, NM_PER_UM, PITCH_203_DPI_NM, PITCH_300_DPI_NM, PITCH_600_DPI_NM,
@@ -58,9 +63,9 @@ pub use profile::{
 #[doc(inline)]
 pub use quantized::{
     QuantizedBarcode1d, QuantizedBarcode2d, QuantizedDynamicTable, QuantizedLabel, QuantizedLayer,
-    QuantizedLine, QuantizedMonochromeGraphic, QuantizedRichText, QuantizedShapeBox,
-    QuantizedTableColumn, RenderDiagnostic, RenderDiagnosticCode, RenderDiagnosticSeverity,
-    StyledTextSpan,
+    QuantizedLine, QuantizedMonochromeGraphic, QuantizedPolygon, QuantizedRichText,
+    QuantizedShapeBox, QuantizedTableColumn, RenderDiagnostic, RenderDiagnosticCode,
+    RenderDiagnosticSeverity, StyledTextSpan,
 };
 #[doc(inline)]
 pub use rfid::{ResolvedEpc, RfidEpcError, resolve_rfid_epc};

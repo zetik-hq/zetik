@@ -132,6 +132,7 @@ pub(crate) fn quantize_rich_text(
         spans,
         raster,
         reverse: layer.reverse,
+        ink_channel: layer.ink_channel,
     };
 
     Ok((quantized, diagnostic))

@@ -191,6 +191,45 @@ impl SheetLayout {
     }
 }
 
+/// Rectangle of red ink already printed on preprinted label stock, in micrometers.
+///
+/// Coordinates use the label origin of the IR canvas, before orientation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreprintedSlot {
+    /// Left edge of the preprinted red frame in micrometers.
+    pub x_um: i64,
+    /// Top edge of the preprinted red frame in micrometers.
+    pub y_um: i64,
+    /// Width of the preprinted red frame in micrometers (`> 0`).
+    pub width_um: i64,
+    /// Height of the preprinted red frame in micrometers (`> 0`).
+    pub height_um: i64,
+}
+
+/// How a thermal target prints labels that carry spot-red ink.
+///
+/// Thermal printers have one black ribbon, so red needs either a second print
+/// head or media with the red already printed. The PDF/A-2b target always prints
+/// red in color and ignores this setting.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "mode")]
+#[non_exhaustive]
+pub enum BicolorMode {
+    /// Single black head: a spot-red layer fails with
+    /// [`BackendError::UnsupportedFeature`] instead of printing in black.
+    #[default]
+    Monochrome,
+    /// Two synchronized heads: the stream carries the black plane, then the red plane.
+    DualHead,
+    /// Red ink is preprinted on the stock: only the black plane is printed, after
+    /// every spot-red layer is checked against the declared slots.
+    PreprintedStock {
+        /// Red frames printed on the stock.
+        slots: Vec<PreprintedSlot>,
+    },
+}
+
 /// Hardware execution parameters kept separate from printer-agnostic [`zetik_ir::LabelDocument`].
 ///
 /// Passed to [`compile`](crate::compile) to control copy counts, print speed, burn darkness,
@@ -220,6 +259,17 @@ pub struct PrintJobConfig {
     /// Optional RFID encode job for the tag inlaid in this label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rfid: Option<RfidEncodeJob>,
+    /// How a thermal target prints spot-red layers (defaults to monochrome).
+    #[serde(default, skip_serializing_if = "BicolorMode::is_monochrome")]
+    pub bicolor: BicolorMode,
+}
+
+impl BicolorMode {
+    /// Whether this is the default single-head mode.
+    #[must_use]
+    pub const fn is_monochrome(&self) -> bool {
+        matches!(self, Self::Monochrome)
+    }
 }
 
 impl Default for PrintJobConfig {
@@ -233,6 +283,7 @@ impl Default for PrintJobConfig {
             force_full_raster: false,
             sheet_layout: None,
             rfid: None,
+            bicolor: BicolorMode::Monochrome,
         }
     }
 }
@@ -276,6 +327,21 @@ impl PrintJobConfig {
                         "an rfid job encodes one tag, so copies must be 1, got {}",
                         self.copies
                     ),
+                });
+            }
+        }
+        if let BicolorMode::PreprintedStock { slots } = &self.bicolor {
+            if slots.is_empty() {
+                return Err(BackendError::InvalidJobConfig {
+                    reason: "preprinted stock must declare at least one red slot".to_owned(),
+                });
+            }
+            if slots
+                .iter()
+                .any(|slot| slot.width_um <= 0 || slot.height_um <= 0)
+            {
+                return Err(BackendError::InvalidJobConfig {
+                    reason: "preprinted slot width_um and height_um must be positive".to_owned(),
                 });
             }
         }

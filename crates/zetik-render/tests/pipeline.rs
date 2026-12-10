@@ -9,8 +9,8 @@ use std::str::FromStr;
 
 use zetik_expr::EvalContext;
 use zetik_ir::{
-    Canvas, DocumentId, IrVersion, LabelDocument, Layer, LineLayer, MediaType, Orientation,
-    ShapeBoxLayer,
+    Canvas, DocumentId, InkChannel, IrVersion, LabelDocument, Layer, LineLayer, MediaType,
+    Orientation, ShapeBoxLayer,
 };
 use zetik_render::{
     DotRect, EmptyAssetResolver, OverlayKind, QuantizedLayer, RenderError, ThermalHeadProfile,
@@ -51,6 +51,7 @@ fn sample_geometry_document(orientation: Orientation) -> LabelDocument {
                 stroke_um: 250, // 2 dots @ 203 dpi
                 corner_radius_um: 1_000,
                 filled: false,
+                ink_channel: InkChannel::Black,
             }),
             Layer::ShapeBox(ShapeBoxLayer {
                 layer_id: "badge_fill".to_owned(),
@@ -61,6 +62,7 @@ fn sample_geometry_document(orientation: Orientation) -> LabelDocument {
                 stroke_um: 0,
                 corner_radius_um: 500,
                 filled: true,
+                ink_channel: InkChannel::Black,
             }),
             Layer::Line(LineLayer {
                 layer_id: "divider".to_owned(),
@@ -69,6 +71,7 @@ fn sample_geometry_document(orientation: Orientation) -> LabelDocument {
                 x2_um: 44_000,
                 y2_um: 15_000,
                 stroke_um: 375, // 3 dots @ 203 dpi (odd -> symmetric under all rotations)
+                ink_channel: InkChannel::Black,
             }),
         ],
     }

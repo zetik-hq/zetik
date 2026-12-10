@@ -6,20 +6,22 @@ use std::collections::BTreeMap;
 
 use zetik_expr::{EvalContext, ExprError, Expression};
 use zetik_ir::{
-    LabelDocument, Layer, LineLayer, MonochromeGraphicLayer, Orientation, ShapeBoxLayer,
+    InkChannel, LabelDocument, Layer, LineLayer, MonochromeGraphicLayer, Orientation, ShapeBoxLayer,
 };
 
 use crate::asset::{AssetResolver, ResolvedAsset};
 use crate::barcode::{
     quantize_barcode_1d, quantize_barcode_2d, rasterize_barcode_1d, rasterize_barcode_2d,
 };
-use crate::bitmap::Bitmap1Bit;
+use crate::bitmap::{Bitmap1Bit, SPOT_RED_RGBA};
 use crate::dither::quantize_asset_to_bitmap;
 use crate::error::RenderError;
 use crate::geometry::{
-    DotPoint, DotRect, compose_orientations, oriented_dimensions, rotate_point, rotate_rect,
+    DotPoint, DotRect, compose_orientations, line_bounding_rect, oriented_dimensions, rotate_point,
+    rotate_rect,
 };
 use crate::overlay::{OverlayBox, OverlayKind};
+use crate::polygon::quantize_polygon;
 use crate::profile::ThermalHeadProfile;
 use crate::quantized::{
     QuantizedDynamicTable, QuantizedLabel, QuantizedLayer, QuantizedLine,
@@ -334,7 +336,25 @@ fn prepare_layer(
                 label,
             ))
         }
+        Layer::Polygon(polygon) => prepare_polygon(polygon, profile, raw_w, raw_h, orientation),
     }
+}
+
+fn prepare_polygon(
+    polygon: &zetik_ir::PolygonLayer,
+    profile: ThermalHeadProfile,
+    raw_w: i64,
+    raw_h: i64,
+    orientation: Orientation,
+) -> Result<PreparedEntry, RenderError> {
+    let quantized = quantize_polygon(polygon, profile, raw_w, raw_h, orientation)?;
+    let bounds = quantized.bounds;
+    Ok(PreparedEntry::static_box(
+        QuantizedLayer::Polygon(quantized),
+        OverlayKind::Polygon,
+        bounds,
+        None,
+    ))
 }
 
 #[expect(
@@ -394,14 +414,78 @@ fn assemble_pages(
     Ok(output_pages)
 }
 
-/// Rasterizes a [`QuantizedLabel`] into a deterministic 1-bit monochrome [`Bitmap1Bit`].
+/// Deterministic 1-bit ink planes of one rasterized [`QuantizedLabel`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InkPlanes {
+    /// Black thermal plane (every [`InkChannel::Black`] layer).
+    pub black: Bitmap1Bit,
+    /// Spot red plane, present only when at least one layer prints on
+    /// [`InkChannel::SpotRed`]. Same dimensions as `black`.
+    pub spot_red: Option<Bitmap1Bit>,
+}
+
+impl InkPlanes {
+    /// Composites both planes into an RGBA8888 preview buffer.
+    ///
+    /// Black dots use `ink`, spot-red dots use [`SPOT_RED_RGBA`] and are drawn over
+    /// black, and every other dot uses `media`.
+    #[must_use]
+    pub fn to_rgba_with_colors(&self, ink: [u8; 4], media: [u8; 4]) -> Vec<u8> {
+        let mut rgba = self.black.to_rgba_with_colors(ink, media);
+        if let Some(red) = &self.spot_red {
+            let width = i64::from(red.width_dots());
+            let mut pixels = rgba.as_chunks_mut::<4>().0.iter_mut();
+            for y in 0..i64::from(red.height_dots()) {
+                for x in 0..width {
+                    let Some(pixel) = pixels.next() else {
+                        return rgba;
+                    };
+                    if red.get_dot(x, y) {
+                        *pixel = SPOT_RED_RGBA;
+                    }
+                }
+            }
+        }
+        rgba
+    }
+}
+
+/// Rasterizes the black plane of a [`QuantizedLabel`] into a deterministic 1-bit [`Bitmap1Bit`].
+///
+/// Layers on [`InkChannel::SpotRed`] are left out; use [`rasterize_planes`] to get them.
 ///
 /// # Errors
 /// Returns [`RenderError::InvalidBitmapDimensions`] if the quantized label dimensions are
 /// invalid or exceed [`MAX_BITMAP_DOTS`](crate::MAX_BITMAP_DOTS).
 pub fn rasterize(label: &QuantizedLabel) -> Result<Bitmap1Bit, RenderError> {
+    rasterize_channel(label, InkChannel::Black)
+}
+
+/// Rasterizes a [`QuantizedLabel`] into its black plane and optional spot red plane.
+///
+/// Both planes share the label dimensions, so a dual-head printer can lay them over
+/// each other dot for dot. `spot_red` is `None` when no layer uses
+/// [`InkChannel::SpotRed`].
+///
+/// # Errors
+/// Returns [`RenderError::InvalidBitmapDimensions`] if the quantized label dimensions are
+/// invalid or exceed [`MAX_BITMAP_DOTS`](crate::MAX_BITMAP_DOTS).
+pub fn rasterize_planes(label: &QuantizedLabel) -> Result<InkPlanes, RenderError> {
+    let black = rasterize_channel(label, InkChannel::Black)?;
+    let spot_red = if label.has_spot_red() {
+        Some(rasterize_channel(label, InkChannel::SpotRed)?)
+    } else {
+        None
+    };
+    Ok(InkPlanes { black, spot_red })
+}
+
+fn rasterize_channel(
+    label: &QuantizedLabel,
+    channel: InkChannel,
+) -> Result<Bitmap1Bit, RenderError> {
     let mut bitmap = Bitmap1Bit::new(label.width_dots, label.height_dots)?;
-    for layer in &label.layers {
+    for layer in label.layers.iter().filter(|l| l.ink_channel() == channel) {
         match layer {
             QuantizedLayer::ShapeBox(shape) => {
                 bitmap.draw_shape_box(
@@ -431,6 +515,9 @@ pub fn rasterize(label: &QuantizedLabel) -> Result<Bitmap1Bit, RenderError> {
             }
             QuantizedLayer::MonochromeGraphic(graphic) => {
                 bitmap.blit(&graphic.bitmap, graphic.bounds.x, graphic.bounds.y);
+            }
+            QuantizedLayer::Polygon(polygon) => {
+                bitmap.blit(&polygon.raster, polygon.bounds.x, polygon.bounds.y);
             }
         }
     }
@@ -489,6 +576,7 @@ fn quantize_shape_box(
         stroke_dots,
         corner_radius_dots,
         filled: shape.filled,
+        ink_channel: shape.ink_channel,
     })
 }
 
@@ -524,6 +612,7 @@ fn quantize_line(
         start,
         end,
         stroke_dots,
+        ink_channel: line.ink_channel,
     })
 }
 
@@ -588,20 +677,6 @@ fn quantize_monochrome_graphic(
         dither_mode: graphic.dither_mode,
         orientation: total_orientation,
         bitmap,
+        ink_channel: graphic.ink_channel,
     })
-}
-
-fn line_bounding_rect(start: DotPoint, end: DotPoint, stroke_dots: i64) -> DotRect {
-    let half = stroke_dots.max(1) / 2;
-    let expand = stroke_dots.max(1) - 1 - half;
-    let min_x = start.x.min(end.x).saturating_sub(half);
-    let min_y = start.y.min(end.y).saturating_sub(half);
-    let max_x = start.x.max(end.x).saturating_add(expand);
-    let max_y = start.y.max(end.y).saturating_add(expand);
-    DotRect::new(
-        min_x,
-        min_y,
-        max_x.saturating_sub(min_x).saturating_add(1),
-        max_y.saturating_sub(min_y).saturating_add(1),
-    )
 }

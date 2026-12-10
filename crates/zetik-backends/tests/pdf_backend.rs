@@ -14,9 +14,9 @@ use zetik_backends::{BackendTarget, PrintJobConfig, SheetLayout, compile};
 use zetik_expr::EvalContext;
 use zetik_ir::{
     AllergenEmphasis, Barcode1dLayer, Barcode1dSymbology, Barcode2dLayer, Barcode2dSymbology,
-    Canvas, DitherMode, DocumentId, DynamicTableLayer, Gs1Element, IncoFormatterConfig, IrVersion,
-    LabelDocument, Layer, LineLayer, MediaType, MonochromeGraphicLayer, Orientation, RichTextLayer,
-    ShapeBoxLayer, TableColumn, TextAlign,
+    Canvas, DitherMode, DocumentId, DynamicTableLayer, Gs1Element, IncoFormatterConfig, InkChannel,
+    IrVersion, LabelDocument, Layer, LineLayer, MediaType, MonochromeGraphicLayer, Orientation,
+    RichTextLayer, ShapeBoxLayer, TableColumn, TextAlign,
 };
 use zetik_render::{
     BUILTIN_B3_STENCIL_URI, BuiltinAssetResolver, EmptyAssetResolver, ThermalHeadProfile,
@@ -177,6 +177,7 @@ fn compile_pdf_a2b_emits_vector_operators_for_shapes_lines_and_barcodes_across_r
                 stroke_um: 500,
                 corner_radius_um: 3_000,
                 filled: false,
+                ink_channel: InkChannel::Black,
             }),
             Layer::ShapeBox(ShapeBoxLayer {
                 layer_id: "solid_badge".to_owned(),
@@ -187,6 +188,7 @@ fn compile_pdf_a2b_emits_vector_operators_for_shapes_lines_and_barcodes_across_r
                 stroke_um: 0,
                 corner_radius_um: 0,
                 filled: true,
+                ink_channel: InkChannel::Black,
             }),
             Layer::Line(LineLayer {
                 layer_id: "divider".to_owned(),
@@ -195,6 +197,7 @@ fn compile_pdf_a2b_emits_vector_operators_for_shapes_lines_and_barcodes_across_r
                 x2_um: 95_000,
                 y2_um: 15_000,
                 stroke_um: 400,
+                ink_channel: InkChannel::Black,
             }),
             Layer::Barcode1d(Barcode1dLayer {
                 layer_id: "gs1_128".to_owned(),
@@ -314,6 +317,7 @@ fn compile_pdf_a2b_emits_vector_glyphs_for_rich_text_and_paginated_tables() {
             }),
             rotation: Orientation::Deg0,
             reverse: false,
+            ink_channel: InkChannel::Black,
         }),
         Layer::DynamicTable(DynamicTableLayer {
             layer_id: "items".to_owned(),
@@ -404,6 +408,7 @@ fn compile_pdf_a2b_embeds_1bit_image_mask_xobject_for_monochrome_graphic() {
         asset_ref: BUILTIN_B3_STENCIL_URI.to_owned(),
         dither_mode: DitherMode::Threshold,
         rotation: Orientation::Deg0,
+        ink_channel: InkChannel::Black,
     })];
 
     let labels = prepare_label(
@@ -455,6 +460,7 @@ fn compile_pdf_a2b_a4_sheet_layout_imposes_multi_up_slots_and_paginates_sheets()
         stroke_um: 500,
         corner_radius_um: 0,
         filled: false,
+        ink_channel: InkChannel::Black,
     })];
 
     let labels = prepare_label(
@@ -540,6 +546,7 @@ fn compile_pdf_a2b_single_label_honors_copies_and_registration_offsets() {
         stroke_um: 0,
         corner_radius_um: 0,
         filled: true,
+        ink_channel: InkChannel::Black,
     })];
 
     let labels = prepare_label(
@@ -586,6 +593,7 @@ fn compile_pdf_a2b_force_full_raster_emits_single_1bit_image_mask_per_label() {
             stroke_um: 500,
             corner_radius_um: 0,
             filled: false,
+            ink_channel: InkChannel::Black,
         }),
         Layer::Barcode1d(Barcode1dLayer {
             layer_id: "code128".to_owned(),

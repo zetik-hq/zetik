@@ -8,9 +8,9 @@ use std::str::FromStr as _;
 use zetik_ir::{
     AllergenEmphasis, Barcode1dLayer, Barcode1dSymbology, Barcode2dLayer, Barcode2dSymbology,
     Canvas, CommitId, DitherMode, DocumentId, DynamicTableLayer, FragmentInclusion, FragmentRef,
-    Gs1Element, IR_VERSION_V1_0, IncoFormatterConfig, IrError, IrVersion, LabelDocument, Layer,
-    LineLayer, MediaType, MonochromeGraphicLayer, Orientation, RfidConfig, RfidScheme,
-    RichTextLayer, ShapeBoxLayer, TableColumn, TextAlign, VariableSpec,
+    Gs1Element, IR_VERSION_V1_0, IncoFormatterConfig, InkChannel, IrError, IrVersion,
+    LabelDocument, Layer, LineLayer, MediaType, MonochromeGraphicLayer, Orientation, RfidConfig,
+    RfidScheme, RichTextLayer, ShapeBoxLayer, TableColumn, TextAlign, VariableSpec,
 };
 
 const SAMPLE_UUID: &str = "0194f1a2-7b3c-7def-8012-3456789abcde";
@@ -341,6 +341,7 @@ fn sample_text_and_barcode_layers() -> Vec<Layer> {
             }),
             rotation: Orientation::Deg0,
             reverse: false,
+            ink_channel: InkChannel::Black,
         }),
         Layer::Barcode1d(Barcode1dLayer {
             layer_id: "gs1_128_lot".to_owned(),
@@ -396,6 +397,7 @@ fn sample_shape_graphic_and_table_layers() -> Vec<Layer> {
             stroke_um: 400,
             corner_radius_um: 1_000,
             filled: false,
+            ink_channel: InkChannel::Black,
         }),
         Layer::Line(LineLayer {
             layer_id: "header_divider".to_owned(),
@@ -404,6 +406,7 @@ fn sample_shape_graphic_and_table_layers() -> Vec<Layer> {
             x2_um: 98_000,
             y2_um: 36_000,
             stroke_um: 300,
+            ink_channel: InkChannel::Black,
         }),
         Layer::MonochromeGraphic(MonochromeGraphicLayer {
             layer_id: "ce_mark".to_owned(),
@@ -414,6 +417,7 @@ fn sample_shape_graphic_and_table_layers() -> Vec<Layer> {
             asset_ref: "sha512:ce_mark_v1".to_owned(),
             dither_mode: DitherMode::Atkinson,
             rotation: Orientation::Deg0,
+            ink_channel: InkChannel::Black,
         }),
         Layer::DynamicTable(DynamicTableLayer {
             layer_id: "pallet_manifest".to_owned(),

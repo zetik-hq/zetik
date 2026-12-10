@@ -319,6 +319,7 @@ fn graphic_doc(
             asset_ref: asset_ref.to_owned(),
             dither_mode,
             rotation: layer_rotation,
+            ink_channel: zetik_ir::InkChannel::Black,
         })],
     }
 }

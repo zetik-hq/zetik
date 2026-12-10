@@ -85,7 +85,7 @@ impl LabelDocument {
                 });
             }
         }
-        Ok(())
+        crate::layer::check_layers_for_version(self.ir_version, &self.layers)
     }
 
     /// Serializes this document to compact, key-sorted canonical UTF-8 JSON.
