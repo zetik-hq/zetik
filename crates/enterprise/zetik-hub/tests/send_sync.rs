@@ -1,0 +1,171 @@
+//! Compile-time `Send + Sync`, redacted `Debug`, pure-Rust TLS, and RBAC matrix tests.
+
+use zetik_hub::{
+    AuditLedgerEntry, AuthSessionToken, AuthenticatedPrincipal, BreakGlassBootstrapRequest,
+    BreakGlassLoginRequest, BreakGlassRotateRequest, CreateEdgeNodeRequest, CreateLineRequest,
+    CreatePrinterPoolRequest, CreateRbacAssignmentRequest, CreateSiteRequest,
+    CreateTemplateCommitRequest, CreateTemplateRequest, CreateTenantRequest, CreateUserRequest,
+    EdgeNodeRecord, HealthResponse, HubConfig, HubError, HubMigration, HubServer, HubServerHandle,
+    HubStore, LifecycleState, LineRecord, PgTlsMode, PrinterPoolRecord, PureRustTlsSummary,
+    RbacAction, RbacAssignmentRecord, Role, ScopeTarget, ScopeType, SiteRecord,
+    TemplateCommitRecord, TemplateRecord, TenantRecord, TransitionTemplateCommitRequest,
+    UpdateEdgeNodeRequest, UpdateLineRequest, UpdatePrinterPoolRequest, UpdateSiteRequest,
+    UpdateTenantRequest, UserRecord, is_authorized, verify_pure_rust_tls_provider,
+};
+
+fn assert_send_sync<T: Send + Sync>() {}
+
+#[test]
+fn public_types_are_send_and_sync() {
+    assert_send_sync::<AuditLedgerEntry>();
+    assert_send_sync::<AuthSessionToken>();
+    assert_send_sync::<AuthenticatedPrincipal>();
+    assert_send_sync::<BreakGlassBootstrapRequest>();
+    assert_send_sync::<BreakGlassLoginRequest>();
+    assert_send_sync::<BreakGlassRotateRequest>();
+    assert_send_sync::<CreateEdgeNodeRequest>();
+    assert_send_sync::<CreateLineRequest>();
+    assert_send_sync::<CreatePrinterPoolRequest>();
+    assert_send_sync::<CreateRbacAssignmentRequest>();
+    assert_send_sync::<CreateSiteRequest>();
+    assert_send_sync::<CreateTemplateCommitRequest>();
+    assert_send_sync::<CreateTemplateRequest>();
+    assert_send_sync::<CreateTenantRequest>();
+    assert_send_sync::<CreateUserRequest>();
+    assert_send_sync::<EdgeNodeRecord>();
+    assert_send_sync::<HealthResponse>();
+    assert_send_sync::<HubConfig>();
+    assert_send_sync::<HubError>();
+    assert_send_sync::<HubMigration>();
+    assert_send_sync::<HubServer>();
+    assert_send_sync::<HubServerHandle>();
+    assert_send_sync::<HubStore>();
+    assert_send_sync::<LifecycleState>();
+    assert_send_sync::<LineRecord>();
+    assert_send_sync::<PgTlsMode>();
+    assert_send_sync::<PrinterPoolRecord>();
+    assert_send_sync::<PureRustTlsSummary>();
+    assert_send_sync::<RbacAction>();
+    assert_send_sync::<RbacAssignmentRecord>();
+    assert_send_sync::<Role>();
+    assert_send_sync::<ScopeTarget>();
+    assert_send_sync::<ScopeType>();
+    assert_send_sync::<SiteRecord>();
+    assert_send_sync::<TemplateCommitRecord>();
+    assert_send_sync::<TemplateRecord>();
+    assert_send_sync::<TenantRecord>();
+    assert_send_sync::<TransitionTemplateCommitRequest>();
+    assert_send_sync::<UpdateEdgeNodeRequest>();
+    assert_send_sync::<UpdateLineRequest>();
+    assert_send_sync::<UpdatePrinterPoolRequest>();
+    assert_send_sync::<UpdateSiteRequest>();
+    assert_send_sync::<UpdateTenantRequest>();
+    assert_send_sync::<UserRecord>();
+}
+
+#[test]
+fn secret_types_redact_debug_output() {
+    let config = HubConfig::new("postgres://zetik:super-secret-db-pass@127.0.0.1:55432/zetik");
+    let config_dbg = format!("{config:?}");
+    assert!(!config_dbg.contains("super-secret-db-pass"));
+    assert!(config_dbg.contains("[REDACTED]"));
+
+    let bootstrap = BreakGlassBootstrapRequest {
+        username: "admin".to_owned(),
+        password: "bootstrap-secret-password-99".to_owned(),
+    };
+    let bootstrap_dbg = format!("{bootstrap:?}");
+    assert!(!bootstrap_dbg.contains("bootstrap-secret-password-99"));
+    assert!(bootstrap_dbg.contains("[REDACTED]"));
+
+    let login = BreakGlassLoginRequest {
+        username: "admin".to_owned(),
+        password: "login-secret-password-88".to_owned(),
+    };
+    let login_dbg = format!("{login:?}");
+    assert!(!login_dbg.contains("login-secret-password-88"));
+    assert!(login_dbg.contains("[REDACTED]"));
+
+    let rotate = BreakGlassRotateRequest {
+        current_password: "old-secret-password-77".to_owned(),
+        new_password: "new-secret-password-66".to_owned(),
+    };
+    let rotate_dbg = format!("{rotate:?}");
+    assert!(!rotate_dbg.contains("old-secret-password-77"));
+    assert!(!rotate_dbg.contains("new-secret-password-66"));
+    assert!(rotate_dbg.contains("[REDACTED]"));
+
+    let token = AuthSessionToken {
+        token: "zhub_secret_bearer_token_value".to_owned(),
+        user_id: "usr_1".to_owned(),
+        is_break_glass: true,
+        expires_at: "2026-12-10T20:00:00Z".to_owned(),
+    };
+    let token_dbg = format!("{token:?}");
+    assert!(!token_dbg.contains("zhub_secret_bearer_token_value"));
+    assert!(token_dbg.contains("[REDACTED]"));
+}
+
+#[test]
+fn pure_rust_tls_provider_initializes_without_openssl() {
+    let Ok(summary) = verify_pure_rust_tls_provider() else {
+        panic!("rustls-pure provider should initialize");
+    };
+    assert_eq!(summary.provider_name, "rustls-pure");
+    assert!(summary.cipher_suite_count > 0);
+    assert!(summary.kx_group_count > 0);
+}
+
+#[test]
+fn rbac_matrix_enforces_downward_inheritance_and_quality_approver_only() {
+    let line_a1 = ScopeTarget::line("ten_1", "sit_a", "lin_a1");
+    let line_a2 = ScopeTarget::line("ten_1", "sit_a", "lin_a2");
+    let site_b = ScopeTarget::site("ten_1", "sit_b");
+
+    // Tenant-scoped QUALITY_APPROVER inherits downward to site and line in same tenant.
+    let tenant_qa = vec![(Role::QualityApprover, ScopeType::Tenant, "ten_1".to_owned())];
+    assert!(is_authorized(
+        &tenant_qa,
+        RbacAction::ApproveTemplate,
+        &line_a1
+    ));
+    assert!(is_authorized(
+        &tenant_qa,
+        RbacAction::ApproveTemplate,
+        &site_b
+    ));
+    assert!(!is_authorized(
+        &tenant_qa,
+        RbacAction::ApproveTemplate,
+        &ScopeTarget::tenant("ten_2")
+    ));
+
+    // Only QUALITY_APPROVER can approve templates; all other 6 roles are denied even at GLOBAL scope.
+    for role in [
+        Role::SuperAdmin,
+        Role::SiteAdmin,
+        Role::Designer,
+        Role::Supervisor,
+        Role::Operator,
+        Role::Auditor,
+    ] {
+        let global_grant = vec![(role, ScopeType::Global, "*".to_owned())];
+        assert!(
+            !is_authorized(&global_grant, RbacAction::ApproveTemplate, &line_a1),
+            "role {role} must never be allowed to approve templates"
+        );
+    }
+
+    // Line-scoped DESIGNER cannot access sibling line.
+    let line_designer = vec![(Role::Designer, ScopeType::Line, "lin_a1".to_owned())];
+    assert!(is_authorized(
+        &line_designer,
+        RbacAction::ManageTemplates,
+        &line_a1
+    ));
+    assert!(!is_authorized(
+        &line_designer,
+        RbacAction::ManageTemplates,
+        &line_a2
+    ));
+}
