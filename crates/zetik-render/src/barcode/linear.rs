@@ -518,7 +518,7 @@ fn code128_codewords_to_modules(codewords: &[u8]) -> Vec<bool> {
     modules
 }
 
-/// Encodes a Code 128 barcode held in Subset B, one symbol character per data byte.
+/// Encodes a Code 128 barcode held in Subset B, one symbol per data byte.
 ///
 /// Legacy label streams often keep the printer in Subset B. Their symbols are wider than
 /// the ones [`encode_code128_raw`] draws wherever the data holds a run of digits.
