@@ -1,0 +1,10 @@
+{
+  "language": "tspl",
+  "dpi": 300,
+  "torture": true,
+  "locked": false,
+  "provenance": {
+    "origin": "hand-written",
+    "note": "Stands in for design-tool output: the BarTender EULA (3.2(g)) and the NiceLabel EULA (2(a)(x), 2(b)(i)) forbid producing this case with the tools. Written from the TSPL manual. Data Matrix and dense text in four bitmap fonts. All data invented."
+  }
+}
