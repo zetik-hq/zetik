@@ -134,8 +134,9 @@ binds.
 | Seagull-made Zebra and TSC drivers | The same agreement: its definition of the software includes drivers. The separate driver agreement could not be found | 3.2(g) and 3.2(e) apply | Not used |
 | NiceLabel Designer | [NiceLabel End User License Agreement](https://www.loftware.com/about-us/legal/end-user-license-agreement), revised February 2023 | 2(b)(i) forbids using a single-user license to generate printer language files for a print system that is not NiceLabel. 2(a)(x) forbids using the software for competitive analysis or to develop a competing product | Not used. Cases written by hand |
 | Loftware-made TSC driver | No license shown before the download | Unknown | Not used |
-| Zebra ZDesigner driver | [End User License Agreement (Unrestricted Software)](https://www.zebra.com/us/en/support-downloads/eula/unrestricted-eula.html), undated. That this agreement covers the driver is inferred from where Zebra publishes the driver documentation | No clause on the output, on benchmarks or on competing products. 1(A) limits software provided with Zebra hardware to internal business purposes in support of that hardware | Used. Confirm against the license the installer shows |
-| TSC's own driver | No license text found on tscprinters.com | Unknown | Used only if the license the installer shows allows it; otherwise its cases are written by hand |
+| CUPS Zebra ZPL driver (`rastertolabel`) | Apache License 2.0, as shipped with CUPS 2.4 | No condition on the output | Used for the 8 ZPL driver cases |
+| Zebra ZDesigner driver | [End User License Agreement (Unrestricted Software)](https://www.zebra.com/us/en/support-downloads/eula/unrestricted-eula.html), undated. That this agreement covers the driver is inferred from where Zebra publishes the driver documentation | No clause on the output, on benchmarks or on competing products. 1(A) limits software provided with Zebra hardware to internal business purposes in support of that hardware | Not used: it needs Windows, and the CUPS driver has clearer terms |
+| TSC's own driver | No license text found on tscprinters.com | Unknown | Not used yet. Read the license of the Linux driver before the 5 TSPL driver cases are captured; if it forbids this use, they are written by hand |
 
 Zetik imports labels designed with these tools, so it is a competing product in the sense
 of the BarTender and NiceLabel clauses. Their cases are therefore written by hand from
@@ -189,5 +190,5 @@ Plan for the remaining 56 cases:
    fallback for images.
 
 Each case is added locked, by the steps of "Add a case". The 25 torture cases are tracked
-separately in [TORTURE.md](TORTURE.md): 13 need the printer drivers on a Windows machine
-and are captured by the maintainers.
+separately in [TORTURE.md](TORTURE.md): 13 are printer driver output, captured on Linux
+through CUPS.
