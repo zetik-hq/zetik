@@ -68,7 +68,7 @@ impl LegacyStream {
 /// command that gains support, major for a command that loses it. The committed document
 /// `docs/migrate/support-matrix.md` carries the same version and is checked against
 /// [`support_matrix_markdown`] by the test suite.
-pub const SUPPORT_MATRIX_VERSION: &str = "1.12.0";
+pub const SUPPORT_MATRIX_VERSION: &str = "1.13.0";
 
 /// One row of the support matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -165,8 +165,9 @@ const SUPPORT_MATRIX: &[SupportEntry] = &[
     zpl(
         "^BC",
         SupportLevel::Native,
-        "Upright Code 128 without interpretation line, subset modes N and A. Data that opens \
-         with Start C and FNC1 (`>;>8`) becomes a GS1-128 barcode.",
+        "Upright Code 128 without interpretation line, subset modes N and A. Mode N \
+         keeps subset B over runs of digits. Data that opens with Start C and FNC1 (`>;>8`) \
+         becomes a GS1-128 barcode.",
     ),
     zpl(
         "^BX",
@@ -292,7 +293,8 @@ const SUPPORT_MATRIX: &[SupportEntry] = &[
     tspl(
         "BARCODE",
         SupportLevel::Native,
-        "Upright Code 128 with automatic subsets. The human-readable line is written \
+        "Upright Code 128 with automatic subsets (`128`), or held in subset B by a lone \
+         `!104` (`128M`). The human-readable line is written \
          centered in a 2.5 mm band under the bars, whatever its alignment.",
     ),
     tspl(

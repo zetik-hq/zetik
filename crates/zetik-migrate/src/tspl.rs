@@ -15,7 +15,9 @@
 use std::collections::BTreeMap;
 
 use zetik_ir::{Barcode1dSymbology, Barcode2dSymbology, Orientation};
-use zetik_render::{Bitmap1Bit, DotRect, ThermalHeadProfile, encode_code128_raw, encode_qr_raw};
+use zetik_render::{
+    Bitmap1Bit, DotRect, ThermalHeadProfile, encode_code128_b, encode_code128_raw, encode_qr_raw,
+};
 
 use crate::bmp::decode_bmp;
 use crate::field::{
@@ -32,6 +34,8 @@ const BITMAP: &str = "BITMAP";
 const DOWNLOAD: &str = "DOWNLOAD";
 const PUTBMP: &str = "PUTBMP";
 const CODEPAGE: &str = "CODEPAGE";
+/// Start B code of a `"128M"` barcode: the data picks the Code 128 subsets itself.
+const CODE128M_START_B: &str = "!104";
 /// Commas before the raw bytes of a `BITMAP` command (`x,y,width,height,mode,`).
 const BITMAP_HEADER_COMMAS: usize = 5;
 /// Digits the raw bytes of a `BITMAP` command are kept as in its parameters.
@@ -759,10 +763,16 @@ impl Resolver<'_> {
         if alignment.is_some_and(|arg| !matches!(arg.int(), Some(0 | 1))) {
             return Err("only left-aligned barcodes are supported");
         }
-        // Type "128" packs subsets A, B and C automatically, like the Zetik encoder.
-        if symbology != "128" {
-            return Err("only Code 128 with automatic subsets (\"128\") is supported");
-        }
+        // Type "128" packs subsets A, B and C automatically, like the Zetik encoder. Type
+        // "128M" takes them from `!` codes in the data: only a lone Start B is read.
+        let (symbology, data) = match symbology {
+            "128" => (Barcode1dSymbology::Code128Raw, data),
+            "128M" => match data.strip_prefix(CODE128M_START_B) {
+                Some(rest) if !rest.contains('!') => (Barcode1dSymbology::Code128B, rest),
+                _ => return Err("only a \"128M\" symbol held in subset B (`!104`) is supported"),
+            },
+            _ => return Err("only Code 128 (\"128\", \"128M\") is supported"),
+        };
         // Readable 1, 2 and 3 align the line left, center and right; Zetik centers it.
         if !(0..=3).contains(&readable) {
             return Err("unknown human-readable line setting");
@@ -777,8 +787,11 @@ impl Resolver<'_> {
         if data.is_empty() || !data.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
             return Err("barcode data must be printable ASCII");
         }
-        let symbol =
-            encode_code128_raw("legacy", data).map_err(|_| "barcode data cannot be encoded")?;
+        let symbol = match symbology {
+            Barcode1dSymbology::Code128B => encode_code128_b("legacy", data),
+            _ => encode_code128_raw("legacy", data),
+        }
+        .map_err(|_| "barcode data cannot be encoded")?;
         let bars = (module_count(&symbol.modules) * narrow, height);
         let hri = if readable == 0 {
             None
@@ -797,7 +810,7 @@ impl Resolver<'_> {
                 y,
                 module_dots: narrow,
                 height_dots: height,
-                symbology: Barcode1dSymbology::Code128Raw,
+                symbology,
                 data: data.to_owned(),
                 gs1: Vec::new(),
                 modules: symbol.modules,

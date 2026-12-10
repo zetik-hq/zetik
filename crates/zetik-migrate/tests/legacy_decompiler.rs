@@ -403,3 +403,23 @@ fn bx_with_fnc1_becomes_a_gs1_datamatrix_layer() {
     let zetik = render_ir(&out, profile).expect("renders");
     assert_eq!(legacy.raster, zetik.raster);
 }
+
+#[test]
+fn code128_mode_n_with_a_digit_run_becomes_a_subset_b_layer() {
+    let zpl = "^XA^PW600^LL120^BY2^FO50,10^BCN,80,N,N,N,N^FDSN000501^FS^XZ";
+    let out = import(zpl);
+
+    let Layer::Barcode1d(barcode) = only_layer(&out.document) else {
+        panic!("expected a barcode, got {:?}", out.document.layers);
+    };
+    assert_eq!(barcode.symbology, Barcode1dSymbology::Code128B);
+    assert_eq!(barcode.data_expr.as_deref(), Some("\"SN000501\""));
+    assert_eq!(out.report.raster_fallbacks.len(), 0);
+
+    // Start B + 8 data + check = 110 modules, stop = 13: 123 modules of 2 dots.
+    let reference =
+        interpret(&parse_zpl(zpl.as_bytes()), ThermalHeadProfile::Dpi203).expect("interprets");
+    assert_eq!(reference.elements[0].bounds.width, 246);
+    let zetik = render_ir(&out, ThermalHeadProfile::Dpi203).expect("renders");
+    assert!(zetik.raster == reference.raster, "rasters differ");
+}

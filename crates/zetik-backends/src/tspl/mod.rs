@@ -268,6 +268,8 @@ fn emit_barcode_1d(out: &mut Vec<u8>, barcode: &QuantizedBarcode1d) {
     let (code_type, wide) = match barcode.symbology {
         Barcode1dSymbology::Gs1128 => ("EAN128", narrow.saturating_mul(2)),
         Barcode1dSymbology::Code128Raw => ("128", narrow.saturating_mul(2)),
+        // "128M" takes the subsets from the data: `!104` is Start B.
+        Barcode1dSymbology::Code128B => ("128M", narrow.saturating_mul(2)),
         Barcode1dSymbology::Ean13 => ("EAN13", narrow.saturating_mul(2)),
         Barcode1dSymbology::Itf14 => ("25", narrow.saturating_mul(5).saturating_add(1) / 2),
     };
@@ -286,6 +288,9 @@ fn emit_barcode_1d(out: &mut Vec<u8>, barcode: &QuantizedBarcode1d) {
             write_tspl_escaped,
         );
     } else {
+        if barcode.symbology == Barcode1dSymbology::Code128B {
+            cmd.push_str("!104");
+        }
         write_tspl_escaped(&mut cmd, &barcode.payload);
     }
     cmd.push_str("\"\r\n");

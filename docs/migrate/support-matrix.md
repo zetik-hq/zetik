@@ -1,6 +1,6 @@
 # Legacy import support matrix
 
-Version 1.12.0. Generated from the `zetik-migrate` parser table; do not edit by hand.
+Version 1.13.0. Generated from the `zetik-migrate` parser table; do not edit by hand.
 
 - `native`: the command is interpreted. Its element becomes native layers when the document model can express it exactly; otherwise that one element becomes a raster layer covering only its own area (a raster fallback), listed in the import report.
 - `ignored`: the command is dropped without a report entry. The importer and the reference interpreter both leave it out, so it cannot change a verdict. On a real printer it can still change the print: see the coverage column.
@@ -26,7 +26,7 @@ Variable fields (`^FN`, `^SN`, `^SF`) never fall back to raster. No other field 
 | ZPL | `^CF` | native | Default font: scalable font 0 with equal height and width. |
 | ZPL | `^GB` | native | Black box or line with square corners. |
 | ZPL | `^BY` | native | Barcode module width and height defaults. |
-| ZPL | `^BC` | native | Upright Code 128 without interpretation line, subset modes N and A. Data that opens with Start C and FNC1 (`>;>8`) becomes a GS1-128 barcode. |
+| ZPL | `^BC` | native | Upright Code 128 without interpretation line, subset modes N and A. Mode N keeps subset B over runs of digits. Data that opens with Start C and FNC1 (`>;>8`) becomes a GS1-128 barcode. |
 | ZPL | `^BX` | native | Upright square ECC 200 Data Matrix with an explicit escape character. Data that opens with FNC1 becomes a GS1 Data Matrix barcode. |
 | ZPL | `^GF` | native | Embedded graphic in ASCII hexadecimal (format A), imported as a graphic layer. |
 | ZPL | `~DG` | native | Graphic download in ASCII hexadecimal, kept for a later ^XG of the same stream. |
@@ -58,7 +58,7 @@ Variable fields (`^FN`, `^SN`, `^SF`) never fall back to raster. No other field 
 | TSPL | `BOX` | native | Box outline with square corners. |
 | TSPL | `REVERSE` | native | Reversed area. Native over blank media and over boxes; otherwise a raster fallback. |
 | TSPL | `TEXT` | native | Scalable font "0" and bitmap fonts "1" to "5" with equal multipliers, at 0, 90, 180 or 270 degrees. Every font is drawn with a substitute face, bitmap fonts at their cell height. |
-| TSPL | `BARCODE` | native | Upright Code 128 with automatic subsets. The human-readable line is written centered in a 2.5 mm band under the bars, whatever its alignment. |
+| TSPL | `BARCODE` | native | Upright Code 128 with automatic subsets (`128`), or held in subset B by a lone `!104` (`128M`). The human-readable line is written centered in a 2.5 mm band under the bars, whatever its alignment. |
 | TSPL | `BITMAP` | native | Embedded image, imported as a graphic layer. Modes 0 (OVERWRITE), 1 (OR) and 2 (XOR). In mode 0 the boxes below lose the area of the image. |
 | TSPL | `DOWNLOAD` | native | Stores a file sent with its size. Only BMP files placed by PUTBMP are used. |
 | TSPL | `PUTBMP` | native | Draws the black dots of a stored uncompressed 1-bit BMP file, as a graphic layer. The optional color depth and contrast are not supported. |

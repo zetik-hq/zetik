@@ -317,7 +317,7 @@ fn emit_barcode_1d(out: &mut Vec<u8>, barcode: &QuantizedBarcode1d) {
                 |dst, chunk| write_sbpl_sanitized(dst, chunk, true),
             );
         }
-        Barcode1dSymbology::Code128Raw => {
+        Barcode1dSymbology::Code128Raw | Barcode1dSymbology::Code128B => {
             // >G selects Start B for general alphanumeric Code 128 payloads.
             let _ = write!(cmd, "\x1BBG{narrow:02}{height:03}>G");
             write_sbpl_sanitized(&mut cmd, &barcode.payload, true);

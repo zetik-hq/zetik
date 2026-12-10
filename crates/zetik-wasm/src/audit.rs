@@ -379,6 +379,7 @@ const fn symbology_1d_name(symbology: Barcode1dSymbology) -> &'static str {
         Barcode1dSymbology::Itf14 => "itf14",
         Barcode1dSymbology::Ean13 => "ean13",
         Barcode1dSymbology::Code128Raw => "code128_raw",
+        Barcode1dSymbology::Code128B => "code128_b",
     }
 }
 

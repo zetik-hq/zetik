@@ -771,3 +771,43 @@ fn rotated_text_turns_clockwise_around_its_position() {
         assert_within_two_dots(ink_bounds(&zetik, whole(&zetik)), expected);
     }
 }
+
+#[test]
+fn code128m_held_in_subset_b_round_trips_as_a_subset_b_layer() {
+    let tspl =
+        b"SIZE 75 mm,7.5 mm\nCLS\nBARCODE 60,10,\"128M\",40,0,0,2,4,\"!104BX2291024\"\nPRINT 1\n";
+    let raster = assert_dot_exact(tspl, ThermalHeadProfile::Dpi203);
+
+    // Start B, nine data characters and the check at 11 modules, stop at 13: 134 modules
+    // of 2 dots. Automatic subsets would pack the digits and draw a narrower symbol.
+    assert_eq!(
+        ink_bounds(&raster, whole(&raster)),
+        DotRect::new(60, 10, 268, 40)
+    );
+
+    let (reference, import) = import(tspl, ThermalHeadProfile::Dpi203);
+    let barcode = reference.elements[0]
+        .barcode
+        .as_ref()
+        .expect("barcode facts");
+    assert_eq!(barcode.symbology, Barcode1dSymbology::Code128B);
+    assert_eq!(barcode.data, "BX2291024");
+    let [Layer::Barcode1d(layer)] = import.document.layers.as_slice() else {
+        panic!("expected one barcode layer: {:?}", import.document.layers);
+    };
+    assert_eq!(layer.symbology, Barcode1dSymbology::Code128B);
+    assert_eq!(layer.data_expr.as_deref(), Some("\"BX2291024\""));
+}
+
+#[test]
+fn code128m_with_other_subset_codes_is_reported() {
+    for data in ["!105123456", "!104AB!09912", "AB12"] {
+        let tspl = format!(
+            "SIZE 75 mm,7.5 mm\nCLS\nBARCODE 60,10,\"128M\",40,0,0,2,4,\"{data}\"\nPRINT 1\n"
+        );
+        let reference = interpret(&parse_tspl(tspl.as_bytes()), ThermalHeadProfile::Dpi203)
+            .expect("interprets");
+        assert_eq!(reference.elements.len(), 0, "{data}");
+        assert_eq!(reference.skipped[0].name, "BARCODE", "{data}");
+    }
+}

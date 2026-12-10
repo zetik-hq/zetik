@@ -384,6 +384,7 @@ fn barcode_1d_enforces_normative_module_and_quiet_zone_floors() {
         (Barcode1dSymbology::Itf14, 495_i64, 10_u32),
         (Barcode1dSymbology::Ean13, 264_i64, 11_u32),
         (Barcode1dSymbology::Code128Raw, 190_i64, 10_u32),
+        (Barcode1dSymbology::Code128B, 190_i64, 10_u32),
     ];
 
     for (symbology, min_module, min_quiet) in cases {

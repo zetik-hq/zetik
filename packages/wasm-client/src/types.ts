@@ -104,7 +104,7 @@ export interface Gs1ElementExpr {
   expr: string;
 }
 
-export type Barcode1DSymbology = "gs1_128" | "itf14" | "ean13" | "code128_raw";
+export type Barcode1DSymbology = "gs1_128" | "itf14" | "ean13" | "code128_raw" | "code128_b";
 export type Barcode2DSymbology = "gs1_datamatrix" | "gs1_digital_link_qr" | "qr_raw";
 export type BarcodeSymbology = Barcode1DSymbology | Barcode2DSymbology;
 

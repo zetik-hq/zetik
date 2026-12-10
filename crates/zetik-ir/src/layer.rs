@@ -126,6 +126,12 @@ pub enum Barcode1dSymbology {
     /// Unstructured raw Code 128 barcode (`code128_raw`).
     #[serde(rename = "code128_raw")]
     Code128Raw,
+    /// Code 128 barcode held in subset B from start to end (`code128_b`).
+    ///
+    /// One symbol character per data character: digit runs are not packed into subset C.
+    /// The data is limited to printable ASCII.
+    #[serde(rename = "code128_b")]
+    Code128B,
 }
 
 impl Barcode1dSymbology {
@@ -137,6 +143,7 @@ impl Barcode1dSymbology {
             Self::Itf14 => "itf14",
             Self::Ean13 => "ean13",
             Self::Code128Raw => "code128_raw",
+            Self::Code128B => "code128_b",
         }
     }
 
@@ -151,7 +158,7 @@ impl Barcode1dSymbology {
             // GS1 General Specifications 80% magnification floor for EAN-13 (0.264 mm).
             Self::Ean13 => 264,
             // ISO/IEC 15417 industrial thermal minimum X-dimension for raw Code 128 (0.190 mm).
-            Self::Code128Raw => 190,
+            Self::Code128Raw | Self::Code128B => 190,
         }
     }
 
@@ -160,7 +167,7 @@ impl Barcode1dSymbology {
     pub const fn min_quiet_zone_modules(self) -> u32 {
         match self {
             // ISO/IEC 15417 and ISO/IEC 16390 require at least 10X quiet zones on each side.
-            Self::Gs1128 | Self::Itf14 | Self::Code128Raw => 10,
+            Self::Gs1128 | Self::Itf14 | Self::Code128Raw | Self::Code128B => 10,
             // ISO/IEC 15420 requires 11X left and 7X right; 11X guarantees both sides comply.
             Self::Ean13 => 11,
         }
@@ -435,7 +442,7 @@ pub struct DynamicTableLayer {
 pub enum Layer {
     /// Rich text with optional auto-shrink and EU INCO allergen formatting.
     RichText(RichTextLayer),
-    /// 1D linear barcode (`gs1_128`, `itf14`, `ean13`, `code128_raw`).
+    /// 1D linear barcode (`gs1_128`, `itf14`, `ean13`, `code128_raw`, `code128_b`).
     #[serde(rename = "barcode_1d")]
     Barcode1d(Barcode1dLayer),
     /// 2D matrix barcode (`gs1_datamatrix`, `gs1_digital_link_qr`, `qr_raw`).

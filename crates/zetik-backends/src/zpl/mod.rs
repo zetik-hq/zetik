@@ -272,9 +272,10 @@ fn emit_barcode_1d(out: &mut String, barcode: &QuantizedBarcode1d) {
     let module_w = barcode.module_dots.clamp(1, ZPL_MAX_BARCODE_MAGNIFICATION);
     let ratio = match barcode.symbology {
         Barcode1dSymbology::Itf14 => "2.5",
-        Barcode1dSymbology::Gs1128 | Barcode1dSymbology::Code128Raw | Barcode1dSymbology::Ean13 => {
-            "2"
-        }
+        Barcode1dSymbology::Gs1128
+        | Barcode1dSymbology::Code128Raw
+        | Barcode1dSymbology::Code128B
+        | Barcode1dSymbology::Ean13 => "2",
     };
 
     let x = barcode.symbol_bounds.x.max(0);
@@ -294,6 +295,15 @@ fn emit_barcode_1d(out: &mut String, barcode: &QuantizedBarcode1d) {
             let _ = write!(
                 out,
                 "^FO{x},{y}^BC{orient},{bar_height},{hri},N,N,A^FH\\^FD"
+            );
+            write_zpl_escaped(out, &barcode.payload, true, false);
+            out.push_str("^FS\n");
+        }
+        Barcode1dSymbology::Code128B => {
+            // Mode N keeps the printer in subset B: no automatic switch to subset C.
+            let _ = write!(
+                out,
+                "^FO{x},{y}^BC{orient},{bar_height},{hri},N,N,N^FH\\^FD"
             );
             write_zpl_escaped(out, &barcode.payload, true, false);
             out.push_str("^FS\n");

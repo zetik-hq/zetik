@@ -391,9 +391,10 @@ fn emit_barcode_1d(body: &mut String, coords: DplCoords, barcode: &QuantizedBarc
     let narrow = barcode.module_dots.clamp(1, 35);
     let wide = match barcode.symbology {
         Barcode1dSymbology::Itf14 => narrow.saturating_mul(5).saturating_add(1) / 2,
-        Barcode1dSymbology::Gs1128 | Barcode1dSymbology::Code128Raw | Barcode1dSymbology::Ean13 => {
-            narrow.saturating_mul(2)
-        }
+        Barcode1dSymbology::Gs1128
+        | Barcode1dSymbology::Code128Raw
+        | Barcode1dSymbology::Code128B
+        | Barcode1dSymbology::Ean13 => narrow.saturating_mul(2),
     }
     .clamp(1, 35);
 
@@ -402,8 +403,18 @@ fn emit_barcode_1d(body: &mut String, coords: DplCoords, barcode: &QuantizedBarc
     let (row, col) = coords.rotated_barcode_anchor(barcode.symbol_bounds, barcode.rotation);
 
     let code_id = match (barcode.symbology, barcode.show_human_readable) {
-        (Barcode1dSymbology::Gs1128 | Barcode1dSymbology::Code128Raw, true) => 'E',
-        (Barcode1dSymbology::Gs1128 | Barcode1dSymbology::Code128Raw, false) => 'e',
+        (
+            Barcode1dSymbology::Gs1128
+            | Barcode1dSymbology::Code128Raw
+            | Barcode1dSymbology::Code128B,
+            true,
+        ) => 'E',
+        (
+            Barcode1dSymbology::Gs1128
+            | Barcode1dSymbology::Code128Raw
+            | Barcode1dSymbology::Code128B,
+            false,
+        ) => 'e',
         (Barcode1dSymbology::Ean13, true) => 'F',
         (Barcode1dSymbology::Ean13, false) => 'f',
         (Barcode1dSymbology::Itf14, true) => 'C',
@@ -426,7 +437,7 @@ fn emit_barcode_1d(body: &mut String, coords: DplCoords, barcode: &QuantizedBarc
                 |dst, chunk| write_dpl_sanitized(dst, chunk, true),
             );
         }
-        Barcode1dSymbology::Code128Raw => {
+        Barcode1dSymbology::Code128Raw | Barcode1dSymbology::Code128B => {
             write_dpl_sanitized(body, &barcode.payload, true);
         }
         Barcode1dSymbology::Ean13 | Barcode1dSymbology::Itf14 => {

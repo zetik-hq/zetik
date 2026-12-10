@@ -15,8 +15,8 @@ use zetik_backends::decode_zpl_gfa;
 use zetik_gs1::{EncodedGs1, audit_gs1};
 use zetik_ir::{Barcode1dSymbology, Barcode2dSymbology, Orientation};
 use zetik_render::{
-    Bitmap1Bit, DotRect, EmbeddedFontFamily, FontWeight, ThermalHeadProfile, encode_code128_raw,
-    encode_gs1_128, encode_gs1_datamatrix, rasterize_glyph,
+    Bitmap1Bit, DotRect, EmbeddedFontFamily, FontWeight, ThermalHeadProfile, encode_code128_b,
+    encode_code128_raw, encode_gs1_128, encode_gs1_datamatrix, rasterize_glyph,
 };
 
 use crate::error::MigrateError;
@@ -1481,16 +1481,20 @@ impl<'a> Resolver<'a> {
             );
             return;
         }
-        let Ok(symbol) = encode_code128_raw("legacy", text) else {
+        let Ok(mut symbol) = encode_code128_raw("legacy", text) else {
             reject(self, "barcode data cannot be encoded");
             return;
         };
+        let mut symbology = Barcode1dSymbology::Code128Raw;
+        // Mode N keeps subset B. Where the raw encoder would pack digits into subset C,
+        // the layer asks for subset B by name.
         if mode == SubsetMode::PlainB && !is_plain_subset_b(text, &symbol.modules) {
-            reject(
-                self,
-                "mode N keeps subset B, which the Zetik encoder would compact differently",
-            );
-            return;
+            let Ok(plain) = encode_code128_b("legacy", text) else {
+                reject(self, "barcode data cannot be encoded");
+                return;
+            };
+            symbol = plain;
+            symbology = Barcode1dSymbology::Code128B;
         }
         self.elements.push(Element {
             kind: ElementKind::Barcode,
@@ -1503,7 +1507,7 @@ impl<'a> Resolver<'a> {
                 y: field.y,
                 module_dots: self.module_dots,
                 height_dots: height,
-                symbology: Barcode1dSymbology::Code128Raw,
+                symbology,
                 data: text.to_owned(),
                 gs1: Vec::new(),
                 modules: symbol.modules,

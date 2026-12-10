@@ -825,3 +825,40 @@ fn representative_gs1_inco_label_compiles_under_2ms_budget() {
         "debug-mode compile + rasterize took {elapsed_us} us"
     );
 }
+
+fn code128_b_document() -> LabelDocument {
+    let mut doc = empty_document(100_000, 40_000, Orientation::Deg0);
+    doc.layers = vec![Layer::Barcode1d(Barcode1dLayer {
+        layer_id: "serial".to_owned(),
+        x_um: 4_000,
+        y_um: 4_000,
+        width_um: 92_000,
+        height_um: 18_000,
+        symbology: Barcode1dSymbology::Code128B,
+        target_module_um: 250,
+        quiet_zone_modules: 10,
+        show_human_readable: false,
+        data_expr: Some("\"SN000501\"".to_owned()),
+        gs1_elements: Vec::new(),
+        rotation: Orientation::Deg0,
+    })];
+    doc
+}
+
+#[test]
+fn code128_b_is_emitted_in_bc_mode_n_so_the_printer_stays_in_subset_b() {
+    let labels = prepare_label(
+        &code128_b_document(),
+        &EvalContext::new(),
+        ThermalHeadProfile::Dpi203,
+        &EmptyAssetResolver,
+    )
+    .expect("prepare label");
+
+    let zpl = String::from_utf8(
+        compile(&labels, BackendTarget::Zpl2, &PrintJobConfig::default()).expect("compile"),
+    )
+    .expect("utf8");
+
+    assert!(zpl.contains(",N,N,N,N^FH\\^FDSN000501^FS"), "{zpl}");
+}

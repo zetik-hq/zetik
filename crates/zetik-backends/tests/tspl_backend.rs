@@ -766,3 +766,41 @@ fn tspl2_dmatrix_and_1d_barcodes_emit_exact_rotation_params_and_rotated_anchors(
         );
     }
 }
+
+fn code128_b_document() -> LabelDocument {
+    let mut doc = empty_document(100_000, 40_000, Orientation::Deg0);
+    doc.layers = vec![Layer::Barcode1d(Barcode1dLayer {
+        layer_id: "serial".to_owned(),
+        x_um: 4_000,
+        y_um: 4_000,
+        width_um: 92_000,
+        height_um: 18_000,
+        symbology: Barcode1dSymbology::Code128B,
+        target_module_um: 250,
+        quiet_zone_modules: 10,
+        show_human_readable: false,
+        data_expr: Some("\"SN000501\"".to_owned()),
+        gs1_elements: Vec::new(),
+        rotation: Orientation::Deg0,
+    })];
+    doc
+}
+
+#[test]
+fn code128_b_is_emitted_as_128m_with_an_explicit_start_b() {
+    let labels = prepare_label(
+        &code128_b_document(),
+        &EvalContext::new(),
+        ThermalHeadProfile::Dpi203,
+        &EmptyAssetResolver,
+    )
+    .expect("prepare label");
+
+    let tspl = String::from_utf8(
+        compile(&labels, BackendTarget::Tspl2, &PrintJobConfig::default()).expect("compile"),
+    )
+    .expect("utf8");
+
+    assert!(tspl.contains(",\"128M\","), "{tspl}");
+    assert!(tspl.contains(",\"!104SN000501\"\r\n"), "{tspl}");
+}
