@@ -8,7 +8,7 @@
 // Rust guideline compliant 2026-10-09
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::Path;
 
@@ -32,6 +32,25 @@ pub const TORTURE_THRESHOLD: usize = 23;
 /// cases are committed first, and the run reports the shortfall without failing. Set it
 /// to `true` in the change that reaches 23 of 25, so a later regression fails the run.
 pub const TORTURE_THRESHOLD_ENFORCED: bool = false;
+
+/// Torture cases under the threshold: how many pass, out of how many.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TortureShortfall {
+    /// Torture cases that pass.
+    pub passing: usize,
+    /// Torture cases of the run.
+    pub total: usize,
+}
+
+impl fmt::Display for TortureShortfall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} of {} torture cases pass; at least {TORTURE_THRESHOLD} must",
+            self.passing, self.total
+        )
+    }
+}
 
 /// Document identifier given to every imported case. Its value does not affect a verdict.
 const DOCUMENT_ID: DocumentId = DocumentId::from_bytes([0x96; 16]);
@@ -397,32 +416,41 @@ impl CorpusReport {
 
     /// Reasons the run fails; empty when it holds.
     ///
-    /// The run fails when a locked case fails. It also fails on a
-    /// [`torture_shortfall`](Self::torture_shortfall) when
-    /// [`TORTURE_THRESHOLD_ENFORCED`] is set.
+    /// Applies the torture threshold as [`TORTURE_THRESHOLD_ENFORCED`] says; see
+    /// [`failures_when`](Self::failures_when).
     pub fn failures(&self) -> Vec<String> {
+        self.failures_when(TORTURE_THRESHOLD_ENFORCED)
+    }
+
+    /// Reasons the run fails, with the torture threshold enforced or not.
+    ///
+    /// The run fails when a locked case fails. With `threshold_enforced` it also fails on
+    /// a [`torture_shortfall`](Self::torture_shortfall).
+    pub fn failures_when(&self, threshold_enforced: bool) -> Vec<String> {
         let mut failures: Vec<String> = self
             .outcomes
             .iter()
             .filter(|outcome| outcome.locked && !outcome.passed)
             .map(|outcome| format!("locked case {} failed: {}", outcome.name, outcome.reason))
             .collect();
-        if TORTURE_THRESHOLD_ENFORCED {
-            failures.extend(self.torture_shortfall());
+        if threshold_enforced {
+            failures.extend(
+                self.torture_shortfall()
+                    .map(|shortfall| shortfall.to_string()),
+            );
         }
         failures
     }
 
-    /// Says how far the torture cases are under the threshold; `None` when they hold.
+    /// Counts of the torture cases when they are under the threshold; `None` when they hold.
     ///
     /// There is a shortfall when fewer than [`TORTURE_THRESHOLD`] torture cases pass once
     /// [`TORTURE_CASES`] are present. Below that count the threshold does not apply.
-    pub fn torture_shortfall(&self) -> Option<String> {
-        let torture = self.count(|outcome| outcome.torture);
+    pub fn torture_shortfall(&self) -> Option<TortureShortfall> {
+        let total = self.count(|outcome| outcome.torture);
         let passing = self.count(|outcome| outcome.torture && outcome.passed);
-        (torture >= TORTURE_CASES && passing < TORTURE_THRESHOLD).then(|| {
-            format!("{passing} of {torture} torture cases pass; at least {TORTURE_THRESHOLD} must")
-        })
+        (total >= TORTURE_CASES && passing < TORTURE_THRESHOLD)
+            .then_some(TortureShortfall { passing, total })
     }
 
     /// Markdown summary: passing counts, per-layer rate, failing cases and run failures.
@@ -454,7 +482,7 @@ impl CorpusReport {
                  {TORTURE_CASES} torture cases; the corpus has {torture}."
             );
         }
-        if let (false, Some(shortfall)) = (TORTURE_THRESHOLD_ENFORCED, self.torture_shortfall()) {
+        if !TORTURE_THRESHOLD_ENFORCED && let Some(shortfall) = self.torture_shortfall() {
             let _ = writeln!(text, "\nTorture threshold not enforced yet: {shortfall}.");
         }
 

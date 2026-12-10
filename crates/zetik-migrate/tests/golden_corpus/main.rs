@@ -20,7 +20,7 @@ mod harness;
 
 use std::path::{Path, PathBuf};
 
-use harness::{Case, CaseRecord, CorpusReport, TORTURE_THRESHOLD_ENFORCED, load_cases, run};
+use harness::{Case, CaseRecord, CorpusReport, TortureShortfall, load_cases, run};
 
 /// A frame, a text and a Code 128: imports completely and is equivalent.
 const GOOD_ZPL: &str = "^XA^PW600^LL200\
@@ -271,10 +271,12 @@ fn failing_locked_case_fails_the_run_and_is_named() {
 
 #[test]
 fn shortfall_under_23_passing_torture_cases_out_of_25() {
-    let shortfall = torture_run(22, 3).torture_shortfall();
-    assert!(
-        shortfall.as_deref().is_some_and(|text| text.contains("22")),
-        "{shortfall:?}"
+    assert_eq!(
+        torture_run(22, 3).torture_shortfall(),
+        Some(TortureShortfall {
+            passing: 22,
+            total: 25
+        })
     );
 }
 
@@ -289,15 +291,32 @@ fn torture_threshold_is_inert_below_25_torture_cases() {
 }
 
 #[test]
-fn shortfall_fails_the_run_only_when_the_threshold_is_enforced() {
-    let report = torture_run(22, 3);
+fn enforced_threshold_fails_the_run_under_23_of_25() {
     assert_eq!(
-        report.failures().len(),
-        usize::from(TORTURE_THRESHOLD_ENFORCED)
+        torture_run(22, 3).failures_when(true),
+        ["22 of 25 torture cases pass; at least 23 must"]
     );
+}
+
+#[test]
+fn enforced_threshold_holds_at_23_of_25() {
+    assert_eq!(torture_run(23, 2).failures_when(true), Vec::<String>::new());
+}
+
+#[test]
+fn threshold_not_enforced_never_fails_the_run() {
     assert_eq!(
-        report.summary().contains("not enforced yet"),
-        !TORTURE_THRESHOLD_ENFORCED
+        torture_run(0, 25).failures_when(false),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn summary_reports_a_shortfall_whether_enforced_or_not() {
+    let summary = torture_run(22, 3).summary();
+    assert!(
+        summary.contains("22 of 25 torture cases pass; at least 23 must"),
+        "{summary}"
     );
 }
 

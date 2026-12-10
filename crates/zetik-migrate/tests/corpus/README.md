@@ -5,10 +5,11 @@ printers. Each case is a legacy stream. The runner imports it in strict mode, re
 imported document with Zetik, and compares the result with the reference raster of the
 stream.
 
-The complete corpus has 100 cases: 25 torture cases and 75 cases written by hand. A
-torture case is real printer driver output, or a stream written by hand in its place where
-the license of a tool forbids its use; see "License terms". No case contains customer data. Every name, address, lot and
-serial number in this directory is invented.
+The complete corpus has 100 cases: 25 torture cases and 75 ordinary cases. An
+ordinary case is written by hand. A torture case is real printer driver output, or a
+stream written by hand in its place where a tool could not be used; see "License terms".
+No case contains customer data. Every name, address, lot and serial number in this
+directory is invented.
 
 ## Run it
 
@@ -59,7 +60,7 @@ The record of a torture case:
 | --- | --- | --- |
 | `language` | `zpl`, `tspl` | Language of the stream |
 | `dpi` | `203`, `300`, `600` | Resolution the stream was produced for. The stream does not declare it |
-| `torture` | `true`, `false` | `true` for one of the 25 torture cases |
+| `torture` | `true`, `false` | `true` for a torture case; [TORTURE.md](TORTURE.md) lists them |
 | `locked` | `true`, `false` | `true` once the case has passed. From then on a failure fails the run |
 | `provenance.origin` | `hand-written`, `authoring-tool` | Where the bytes come from |
 | `provenance.tool` | text | Authoring tool. Required for `authoring-tool` |
@@ -104,7 +105,7 @@ its reason, and the per-layer rate shows how close it is.
 
 1. Put the stream in `cases/` under a new name. Use the prefix `hw-` for a hand-written
    case and `torture-` for a torture case, then the language, a number and a short slug:
-   `hw-zpl-014-pallet`, `torture-tspl-004-nicelabel-carton`.
+   `hw-zpl-014-pallet`, `torture-tspl-002-hw-carton`.
 2. Write `<name>.json` next to it with `"locked": false`.
 3. Run the corpus. If the case uses a command outside the support matrix, add the command
    to the engine first: the command scope is driven by the corpus.

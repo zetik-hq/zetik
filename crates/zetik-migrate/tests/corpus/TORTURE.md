@@ -89,8 +89,8 @@ the only source of the `dpi` field.
    A failing torture case is expected at this stage and does not fail the run. Set
    `"locked": true` only for a case that passes.
 
-`.gitattributes` marks `cases/*.prn` as binary, so Git keeps the bytes of the driver on
-every platform.
+`.gitattributes` marks `cases/*.prn` as binary and turns off line-end conversion for
+`cases/*.zpl` and `cases/*.tspl`, so Git keeps the bytes of every stream on every platform.
 
 ### The 8 driver cases
 
@@ -109,17 +109,16 @@ whatever the label shows.
 | `torture-zpl-007-cups-table` | 203 | 4 x 4 in | Packing list as a grid of 4 columns by 6 rows; items `PL-001` to `PL-005` with quantities | Many thin lines in the image |
 | `torture-zpl-008-cups-micro-600dpi` | 600 | 1 x 0.5 in | Part `R-0402-10K`; Code 128 `R040210K`; one frame one dot thick | 600 dpi, one-dot strokes |
 
-A case the
-driver cannot produce as written keeps its name and its purpose: change the row in the
-same pull request and say what changed.
+A case the driver cannot produce as written keeps its name and its purpose: change the
+row in the same pull request and say what changed.
 
 ## Hand-written cases
 
-These 17 cases stand in for tool output: 12 for BarTender and NiceLabel, 5 for the TSC
-driver. Write each stream from the
-Zebra and TSC programming manuals, with the commands and the structure a design tool
-relies on: a setup preamble, fields placed by their baseline, text blocks, escapes, stored
-objects. Do not look at a stream BarTender or NiceLabel produced while writing one.
+These 17 cases stand in for tool output: 12 for design-tool output and 5 for the TSC
+driver. The 12 stand in for design tools in general, not for BarTender or NiceLabel one by
+one. Write each stream from the Zebra and TSC programming manuals, with the commands and
+the structure a design tool relies on: a setup preamble, fields placed by their baseline,
+text blocks, escapes, stored objects. Do not look at a stream BarTender or NiceLabel produced while writing one.
 
 Name the file `<name>.zpl` or `<name>.tspl`. The record says why the case is hand-written:
 
@@ -141,14 +140,14 @@ license text was found for the driver, so it was not used.
 
 | Name | dpi | Label | Content | Stresses |
 | --- | --- | --- | --- | --- |
-| `torture-zpl-009-hw-sscc-pallet` | 203 | 4 x 6 in | GS1-128 with SSCC `(00)002012345000000018`; text "PALLET 1 OF 4", gross weight `412.5 kg`, lot `L-7741` | GS1-128 function characters, subset C digits, `^FT` placement |
+| `torture-zpl-009-hw-sscc-pallet` | 203 | 4 x 6 in | GS1-128 with SSCC `(00)002012345000000018`; text "PALLET 1 OF 4", gross weight `412.5 kg`, lot `L-7741`; sender line "Halvard Freight, 12 Quarry Lane, Eastmere" | GS1-128 function characters, subset C digits, `^FT` placement |
 | `torture-zpl-010-hw-food-allergens` | 300 | 3 x 4 in | "Seeded rye loaf 800 g"; ingredients paragraph of 40 words with "WHEAT, RYE, SESAME" in capitals; best before `2027-03-14`; lot `B-2291` | Text block with wrapping (`^FB`) |
 | `torture-zpl-011-hw-gs1-datamatrix` | 300 | 2 x 2 in | GS1 Data Matrix `(01)02012345000018(17)270314(10)KP7741`; the same values as text | Data Matrix (`^BX`), FNC1, `^FH` escapes |
 | `torture-zpl-012-hw-serialized` | 203 | 3 x 1 in | Serial `SN000501` as a printer-side counter, increment 1; Code 128 of the same serial | `^SN` and `^SF` inside a tool-style format |
-| `torture-zpl-013-hw-stored-logo` | 203 | 4 x 3 in | A black circle 200 dots wide, downloaded once and recalled twice; text "Halvard Freight" | `~DG` and `^XG` |
+| `torture-zpl-013-hw-stored-logo` | 203 | 4 x 3 in | A black circle 200 dots wide, downloaded once and recalled twice; text "Halvard Freight" and "12 Quarry Lane, Eastmere" | `~DG` and `^XG` |
 | `torture-zpl-014-hw-reverse-table` | 203 | 4 x 4 in | Grid of 4 columns by 6 rows; header row reversed; items `PL-001` to `PL-005` | `^FR` over boxes and text, `^LR` |
 | `torture-zpl-015-hw-jewelry-600dpi` | 600 | 2 x 0.5 in | SKU `JW-55021`; price `149.00`; Code 128 `JW55021` with a module of 2 dots | 600 dpi, narrow barcode module, setup preamble (`^MM`, `^PR`, `^MD`) |
-| `torture-tspl-001-hw-shipping` | 203 | 100 x 150 mm | Same content as `torture-zpl-001` | Full setup preamble, every `SET` line, scalable font at five sizes |
+| `torture-tspl-001-hw-shipping` | 203 | 100 x 150 mm | Same content as `torture-zpl-001`, plus "ROUTE E-07" | Full setup preamble, every `SET` line, scalable font at five sizes |
 | `torture-tspl-002-hw-carton` | 203 | 100 x 100 mm | "CARTON 3 OF 12"; item `BX-2291`; quantity `24`; Code 128 `BX2291024`; frame of 8 dots | Thick frame, `128M` with a manual start code |
 | `torture-tspl-003-hw-price` | 203 | 60 x 40 mm | Price `12.90`; product "Walnut oil 500 ml"; EAN-13 `2112345000015` | Small label, `COUNTRY`, check digit left to the printer |
 | `torture-tspl-004-hw-accents` | 203 | 100 x 50 mm | Same text as `torture-zpl-006` | Windows-1252 bytes under `CODEPAGE 1252` |
