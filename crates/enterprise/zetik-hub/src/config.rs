@@ -29,6 +29,15 @@ pub const DEFAULT_MAX_POOL_SIZE: usize = 16;
 /// Matches one industrial shift before requiring re-authentication.
 pub const DEFAULT_SESSION_TTL_SECS: u64 = 8 * 3600;
 
+/// Default single-use enrollment token time-to-live in seconds (15 minutes).
+pub const DEFAULT_ENROLLMENT_TOKEN_TTL_SECS: u64 = 15 * 60;
+
+/// Default validity duration in days for issued Edge mTLS leaf certificates.
+pub const DEFAULT_LEAF_CERT_VALIDITY_DAYS: u32 = 90;
+
+/// Default remaining-lifetime window in days when Edge nodes auto-renew certificates.
+pub const DEFAULT_RENEWAL_WINDOW_DAYS: u32 = 30;
+
 /// TLS mode for PostgreSQL connections using pure-Rust `rustls-pure`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PgTlsMode {
@@ -58,6 +67,14 @@ pub struct HubConfig {
     pub max_request_body_bytes: usize,
     /// Session token lifetime in seconds.
     pub session_ttl_secs: u64,
+    /// Optional 256-bit master key encrypting the internal Hub CA key at rest.
+    pub ca_master_key: Option<[u8; 32]>,
+    /// Default lifetime in seconds for single-use enrollment tokens.
+    pub default_enrollment_token_ttl_secs: u64,
+    /// Validity duration in days for issued Edge mTLS client certificates.
+    pub leaf_cert_validity_days: u32,
+    /// Remaining-lifetime window in days during which automatic renewal is eligible.
+    pub renewal_window_days: u32,
 }
 
 impl HubConfig {
@@ -72,6 +89,10 @@ impl HubConfig {
             max_pool_size: DEFAULT_MAX_POOL_SIZE,
             max_request_body_bytes: DEFAULT_MAX_REQUEST_BODY_BYTES,
             session_ttl_secs: DEFAULT_SESSION_TTL_SECS,
+            ca_master_key: None,
+            default_enrollment_token_ttl_secs: DEFAULT_ENROLLMENT_TOKEN_TTL_SECS,
+            leaf_cert_validity_days: DEFAULT_LEAF_CERT_VALIDITY_DAYS,
+            renewal_window_days: DEFAULT_RENEWAL_WINDOW_DAYS,
         }
     }
 }
@@ -86,6 +107,16 @@ impl Debug for HubConfig {
             .field("max_pool_size", &self.max_pool_size)
             .field("max_request_body_bytes", &self.max_request_body_bytes)
             .field("session_ttl_secs", &self.session_ttl_secs)
+            .field(
+                "ca_master_key",
+                &self.ca_master_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "default_enrollment_token_ttl_secs",
+                &self.default_enrollment_token_ttl_secs,
+            )
+            .field("leaf_cert_validity_days", &self.leaf_cert_validity_days)
+            .field("renewal_window_days", &self.renewal_window_days)
             .finish()
     }
 }

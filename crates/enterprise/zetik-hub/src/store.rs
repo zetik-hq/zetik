@@ -4,6 +4,8 @@
 
 use std::fmt::{Debug, Formatter};
 use std::str::FromStr as _;
+use std::sync::atomic::AtomicI64;
+use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
@@ -22,6 +24,8 @@ use crate::models::{
     BreakGlassRotateRequest, CreateRbacAssignmentRequest, CreateUserRequest, RbacAssignmentRecord,
     UserRecord,
 };
+use crate::pki::PkiRuntimeState;
+use crate::pki_store::initialize_pki_state;
 use crate::rbac::{Role, ScopeType};
 use crate::tls::build_pg_tls_connector;
 
@@ -57,6 +61,11 @@ pub struct HubStore {
     pub(crate) pool: Pool,
     applied_migrations: Vec<u32>,
     session_ttl_secs: u64,
+    pub(crate) pki_state: Arc<RwLock<PkiRuntimeState>>,
+    pub(crate) clock_offset_secs: Arc<AtomicI64>,
+    pub(crate) default_enrollment_token_ttl_secs: u64,
+    pub(crate) leaf_cert_validity_days: u32,
+    pub(crate) renewal_window_days: u32,
 }
 
 impl Debug for HubStore {
@@ -113,11 +122,17 @@ impl HubStore {
             .map_err(|err| HubError::Database(format!("connect to postgres: {err}")))?;
 
         let applied_migrations = run_migrations(&mut client).await?;
+        let pki_state = initialize_pki_state(&mut client, config).await?;
 
         Ok(Self {
             pool,
             applied_migrations,
             session_ttl_secs: config.session_ttl_secs,
+            pki_state,
+            clock_offset_secs: Arc::new(AtomicI64::new(0)),
+            default_enrollment_token_ttl_secs: config.default_enrollment_token_ttl_secs,
+            leaf_cert_validity_days: config.leaf_cert_validity_days,
+            renewal_window_days: config.renewal_window_days,
         })
     }
 

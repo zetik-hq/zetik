@@ -1,28 +1,36 @@
 //! Compile-time `Send + Sync`, redacted `Debug`, pure-Rust TLS, and RBAC matrix tests.
 
+use zetik_crypto::SymmetricKey;
 use zetik_hub::{
-    AuditLedgerEntry, AuthSessionToken, AuthenticatedPrincipal, BreakGlassBootstrapRequest,
-    BreakGlassLoginRequest, BreakGlassRotateRequest, CreateEdgeNodeRequest, CreateLineRequest,
-    CreatePrinterPoolRequest, CreateRbacAssignmentRequest, CreateSiteRequest,
-    CreateTemplateCommitRequest, CreateTemplateRequest, CreateTenantRequest, CreateUserRequest,
-    EdgeNodeRecord, HealthResponse, HubConfig, HubError, HubMigration, HubServer, HubServerHandle,
-    HubStore, LifecycleState, LineRecord, PgTlsMode, PrinterPoolRecord, PureRustTlsSummary,
-    RbacAction, RbacAssignmentRecord, Role, ScopeTarget, ScopeType, SiteRecord,
-    TemplateCommitRecord, TemplateRecord, TenantRecord, TransitionTemplateCommitRequest,
-    UpdateEdgeNodeRequest, UpdateLineRequest, UpdatePrinterPoolRequest, UpdateSiteRequest,
-    UpdateTenantRequest, UserRecord, is_authorized, verify_pure_rust_tls_provider,
+    AddByoCaRequest, AuditLedgerEntry, AuthSessionToken, AuthenticatedPrincipal,
+    BreakGlassBootstrapRequest, BreakGlassLoginRequest, BreakGlassRotateRequest, ByoCaAnchorRecord,
+    CreateEdgeNodeRequest, CreateLineRequest, CreatePrinterPoolRequest,
+    CreateRbacAssignmentRequest, CreateSiteRequest, CreateTemplateCommitRequest,
+    CreateTemplateRequest, CreateTenantRequest, CreateUserRequest, EdgeClientIdentity,
+    EdgeNodeRecord, EncryptedEd25519CaSigner, EnrollEdgeRequest, EnrollEdgeResponse,
+    HealthResponse, HubCaInfo, HubConfig, HubError, HubMigration, HubMtlsClientConfig,
+    HubMtlsClientConnection, HubMtlsServer, HubMtlsServerHandle, HubServer, HubServerHandle,
+    HubStore, IssuedEnrollmentToken, LifecycleState, LineRecord, MintEnrollmentTokenRequest,
+    PgTlsMode, PrinterPoolRecord, PureRustTlsSummary, RbacAction, RbacAssignmentRecord,
+    RenewCertificateRequest, RenewCertificateResponse, RevokeEdgeNodeRequest, RevokedNodeRecord,
+    Role, ScopeTarget, ScopeType, SiteRecord, TemplateCommitRecord, TemplateRecord, TenantRecord,
+    TransitionTemplateCommitRequest, UpdateEdgeNodeRequest, UpdateLineRequest,
+    UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest, UserRecord, is_authorized,
+    verify_pure_rust_tls_provider,
 };
 
 fn assert_send_sync<T: Send + Sync>() {}
 
 #[test]
 fn public_types_are_send_and_sync() {
+    assert_send_sync::<AddByoCaRequest>();
     assert_send_sync::<AuditLedgerEntry>();
     assert_send_sync::<AuthSessionToken>();
     assert_send_sync::<AuthenticatedPrincipal>();
     assert_send_sync::<BreakGlassBootstrapRequest>();
     assert_send_sync::<BreakGlassLoginRequest>();
     assert_send_sync::<BreakGlassRotateRequest>();
+    assert_send_sync::<ByoCaAnchorRecord>();
     assert_send_sync::<CreateEdgeNodeRequest>();
     assert_send_sync::<CreateLineRequest>();
     assert_send_sync::<CreatePrinterPoolRequest>();
@@ -32,21 +40,36 @@ fn public_types_are_send_and_sync() {
     assert_send_sync::<CreateTemplateRequest>();
     assert_send_sync::<CreateTenantRequest>();
     assert_send_sync::<CreateUserRequest>();
+    assert_send_sync::<EdgeClientIdentity>();
     assert_send_sync::<EdgeNodeRecord>();
+    assert_send_sync::<EncryptedEd25519CaSigner>();
+    assert_send_sync::<EnrollEdgeRequest>();
+    assert_send_sync::<EnrollEdgeResponse>();
     assert_send_sync::<HealthResponse>();
+    assert_send_sync::<HubCaInfo>();
     assert_send_sync::<HubConfig>();
     assert_send_sync::<HubError>();
     assert_send_sync::<HubMigration>();
+    assert_send_sync::<HubMtlsClientConfig>();
+    assert_send_sync::<HubMtlsClientConnection>();
+    assert_send_sync::<HubMtlsServer>();
+    assert_send_sync::<HubMtlsServerHandle>();
     assert_send_sync::<HubServer>();
     assert_send_sync::<HubServerHandle>();
     assert_send_sync::<HubStore>();
+    assert_send_sync::<IssuedEnrollmentToken>();
     assert_send_sync::<LifecycleState>();
     assert_send_sync::<LineRecord>();
+    assert_send_sync::<MintEnrollmentTokenRequest>();
     assert_send_sync::<PgTlsMode>();
     assert_send_sync::<PrinterPoolRecord>();
     assert_send_sync::<PureRustTlsSummary>();
     assert_send_sync::<RbacAction>();
     assert_send_sync::<RbacAssignmentRecord>();
+    assert_send_sync::<RenewCertificateRequest>();
+    assert_send_sync::<RenewCertificateResponse>();
+    assert_send_sync::<RevokeEdgeNodeRequest>();
+    assert_send_sync::<RevokedNodeRecord>();
     assert_send_sync::<Role>();
     assert_send_sync::<ScopeTarget>();
     assert_send_sync::<ScopeType>();
@@ -104,6 +127,71 @@ fn secret_types_redact_debug_output() {
     let token_dbg = format!("{token:?}");
     assert!(!token_dbg.contains("zhub_secret_bearer_token_value"));
     assert!(token_dbg.contains("[REDACTED]"));
+
+    let mut cfg_with_key = HubConfig::new("postgres://zetik:pass@127.0.0.1:55432/zetik");
+    cfg_with_key.ca_master_key = Some([0x7E_u8; 32]);
+    let cfg_key_dbg = format!("{cfg_with_key:?}");
+    assert!(!cfg_key_dbg.contains("126, 126, 126"));
+    assert!(cfg_key_dbg.contains("[REDACTED]"));
+
+    let master_key = SymmetricKey::from_bytes([0x55_u8; 32]);
+    let Ok(ca_signer) = EncryptedEd25519CaSigner::generate(&master_key) else {
+        panic!("CA signer generation should succeed");
+    };
+    let signer_dbg = format!("{ca_signer:?}");
+    assert!(signer_dbg.contains("EncryptedEd25519CaSigner"));
+    assert!(signer_dbg.contains("[REDACTED]"));
+
+    let issued_tok = IssuedEnrollmentToken {
+        id: "enr_1".to_owned(),
+        token: "zenr_super_secret_enrollment_token".to_owned(),
+        tenant_id: "ten_1".to_owned(),
+        site_id: "sit_1".to_owned(),
+        line_id: Some("lin_1".to_owned()),
+        expires_at: "2026-12-10T20:00:00Z".to_owned(),
+        created_at: "2026-12-10T19:45:00Z".to_owned(),
+    };
+    let issued_tok_dbg = format!("{issued_tok:?}");
+    assert!(!issued_tok_dbg.contains("zenr_super_secret_enrollment_token"));
+    assert!(issued_tok_dbg.contains("[REDACTED]"));
+
+    let enroll_req = EnrollEdgeRequest {
+        enrollment_token: "zenr_secret_redeem_token".to_owned(),
+        hostname: "edge-01".to_owned(),
+        display_name: "Edge 01".to_owned(),
+    };
+    let enroll_req_dbg = format!("{enroll_req:?}");
+    assert!(!enroll_req_dbg.contains("zenr_secret_redeem_token"));
+    assert!(enroll_req_dbg.contains("[REDACTED]"));
+
+    let enroll_resp = EnrollEdgeResponse {
+        edge_node_id: "edg_1".to_owned(),
+        tenant_id: "ten_1".to_owned(),
+        site_id: "sit_1".to_owned(),
+        line_id: None,
+        cert_fingerprint_sha256: "abcd".to_owned(),
+        cert_pem: "synthetic-cert-pem".to_owned(),
+        private_key_pem: "synthetic-enroll-secret-key-material".to_owned(),
+        ca_cert_pem: "synthetic-ca-cert-pem".to_owned(),
+        not_before: "2026-12-10T19:45:00Z".to_owned(),
+        not_after: "2027-03-10T19:45:00Z".to_owned(),
+    };
+    let enroll_resp_dbg = format!("{enroll_resp:?}");
+    assert!(!enroll_resp_dbg.contains("synthetic-enroll-secret-key-material"));
+    assert!(enroll_resp_dbg.contains("[REDACTED]"));
+
+    let renew_resp = RenewCertificateResponse {
+        edge_node_id: "edg_1".to_owned(),
+        cert_fingerprint_sha256: "ef01".to_owned(),
+        cert_pem: "synthetic-renewed-cert-pem".to_owned(),
+        private_key_pem: "synthetic-renew-secret-key-material".to_owned(),
+        ca_cert_pem: "synthetic-ca-cert-pem".to_owned(),
+        not_before: "2027-02-10T19:45:00Z".to_owned(),
+        not_after: "2027-05-11T19:45:00Z".to_owned(),
+    };
+    let renew_resp_dbg = format!("{renew_resp:?}");
+    assert!(!renew_resp_dbg.contains("synthetic-renew-secret-key-material"));
+    assert!(renew_resp_dbg.contains("[REDACTED]"));
 }
 
 #[test]

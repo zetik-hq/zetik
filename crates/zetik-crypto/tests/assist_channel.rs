@@ -294,3 +294,22 @@ fn password_hashing_verifies_and_rejects_one_bit_tamper() {
         &tampered
     ));
 }
+
+#[test]
+fn ed25519_tls_key_pkcs8_roundtrip_and_rejects_malformed_der() {
+    let seed = [0xA5_u8; 32];
+    let key = Ed25519TlsKey::from_seed(seed);
+    let pkcs8 = key.to_pkcs8_der();
+    let restored = Ed25519TlsKey::from_pkcs8_der(pkcs8.as_bytes()).expect("valid PKCS#8 DER");
+
+    assert_eq!(key.public_key_bytes(), restored.public_key_bytes());
+    assert_eq!(
+        key.sign_raw(b"zetik-pki-test"),
+        restored.sign_raw(b"zetik-pki-test")
+    );
+
+    assert!(Ed25519TlsKey::from_pkcs8_der(&pkcs8.as_bytes()[..47]).is_err());
+    let mut bad_prefix = pkcs8.as_bytes().to_vec();
+    bad_prefix[0] ^= 0x01;
+    assert!(Ed25519TlsKey::from_pkcs8_der(&bad_prefix).is_err());
+}
