@@ -4,7 +4,7 @@
 
 use zetik_crypto::{CryptoError, SuiteId};
 
-/// Failure raised by approval manifests, structural diffs, and report composition.
+/// Failure raised by approval manifests, structural diffs, report composition, and SBOMs.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ComplianceError {
@@ -23,6 +23,9 @@ pub enum ComplianceError {
     /// A compliance report could not be composed or its seal is malformed.
     #[error("invalid compliance report: {0}")]
     InvalidReport(String),
+    /// A lockfile, `CycloneDX` SBOM, or SBOM signature envelope is malformed.
+    #[error("invalid SBOM: {0}")]
+    InvalidSbom(String),
     /// Signing or verification failed inside `zetik-crypto`.
     #[error(transparent)]
     Crypto(#[from] CryptoError),
