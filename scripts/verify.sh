@@ -7,8 +7,8 @@ set -euo pipefail
 #
 #   --rust-only     Skip the frontend pnpm and Playwright steps (Rust-only worktrees).
 #   --from <step>   Skip every step before <step> and resume there. <step> is a step
-#                   number (1-12) or its short name (fmt, clippy, test, doctest, deny,
-#                   policy, cross, frontend, e2e, odoo, guards, corpus).
+#                   number (1-12) or its short name (fmt, policy, clippy, test, doctest,
+#                   deny, cross, frontend, e2e, odoo, guards, corpus).
 #                   VERIFY_FROM=<step> in the environment does the same.
 #   --only <step>   Run this one step and stop. Use it to check a fix before a complete
 #                   run: bash scripts/verify.sh --only clippy
@@ -23,15 +23,15 @@ set -euo pipefail
 # <git-dir>/verify-pass. Read it with: cat "$(git rev-parse --git-dir)/verify-pass"
 
 STEP_COUNT=12
-STEP_SLUGS=(_ fmt clippy test doctest deny policy cross frontend e2e odoo guards corpus)
+STEP_SLUGS=(_ fmt policy clippy test doctest deny cross frontend e2e odoo guards corpus)
 STEP_TITLES=(
   _
   "Rust formatting"
+  "Open Core boundary, no-float, M-TYPES-SEND & test hygiene guards"
   "Clippy (zero warnings)"
   "Unit & integration tests"
   "Doc tests"
   "cargo-deny (advisories, bans, licenses, sources)"
-  "Open Core boundary, no-float, M-TYPES-SEND & test hygiene guards"
   "Cross-compile targets (musl x86_64/aarch64 + wasm32)"
   "Frontend wasm build, lint, typecheck, tests & build (pnpm)"
   "Full-stack Air-Gap Playwright E2E suite (Studio, Web Portal, Edge UI, Zetik Station)"
@@ -154,26 +154,27 @@ if step 1; then
   cargo fmt --all -- --check
 fi
 
+# The policy scripts take about a second, so they run before the first cargo build.
 if step 2; then
-  cargo clippy --workspace --all-targets --all-features -- -D warnings
-fi
-
-if step 3; then
-  cargo test --workspace --all-features
-fi
-
-if step 4; then
-  cargo test --doc --workspace
-fi
-
-if step 5; then
-  cargo deny check advisories bans licenses sources
-fi
-
-if step 6; then
   bash scripts/check-open-core-boundary.sh
   bash scripts/check-types-send.sh
   bash scripts/check-test-hygiene.sh
+fi
+
+if step 3; then
+  cargo clippy --workspace --all-targets --all-features -- -D warnings
+fi
+
+if step 4; then
+  cargo test --workspace --all-features
+fi
+
+if step 5; then
+  cargo test --doc --workspace
+fi
+
+if step 6; then
+  cargo deny check advisories bans licenses sources
 fi
 
 configure_musl_cc() {
