@@ -812,6 +812,77 @@ fn code128m_with_other_subset_codes_is_reported() {
     }
 }
 
+/// A 60 mm x 20 mm label with one 2-dot `EAN13` barcode holding `data`.
+fn ean13_label(readable: u8, data: &str) -> Vec<u8> {
+    format!(
+        "SIZE 60 mm,20 mm\nCLS\nBARCODE 100,10,\"EAN13\",110,{readable},0,2,2,\"{data}\"\nPRINT 1\n"
+    )
+    .into_bytes()
+}
+
+#[test]
+fn ean13_of_twelve_digits_round_trips_with_its_computed_check_digit() {
+    let tspl = ean13_label(0, "211234500001");
+    let raster = assert_dot_exact(&tspl, ThermalHeadProfile::Dpi203);
+
+    // An EAN-13 symbol is 95 modules wide: 190 dots at 2 dots a module.
+    assert_eq!(
+        ink_bounds(&raster, whole(&raster)),
+        DotRect::new(100, 10, 190, 110)
+    );
+
+    let (reference, import) = import(&tspl, ThermalHeadProfile::Dpi203);
+    let barcode = reference.elements[0]
+        .barcode
+        .as_ref()
+        .expect("barcode facts");
+    assert_eq!(barcode.symbology, Barcode1dSymbology::Ean13);
+    // Odd positions weigh 1 and even positions 3: the sum is 35, so the check is 5.
+    assert_eq!(barcode.data, "2112345000015");
+    let [Layer::Barcode1d(layer)] = import.document.layers.as_slice() else {
+        panic!("expected one barcode layer: {:?}", import.document.layers);
+    };
+    assert_eq!(layer.symbology, Barcode1dSymbology::Ean13);
+    assert_eq!(layer.data_expr.as_deref(), Some("\"2112345000015\""));
+    assert_eq!(layer.quiet_zone_modules, 12);
+}
+
+#[test]
+fn ean13_of_thirteen_digits_writes_them_under_the_bars() {
+    // Thirteen digits carry their own check digit.
+    let tspl = ean13_label(2, "2112345000015");
+    let (reference, zetik) = both_rasters(&tspl, ThermalHeadProfile::Dpi203);
+
+    // 110 dots of bars, a gap of one module (2 dots), then the 2.5 mm band (20 dots).
+    assert_eq!(
+        reference.elements[0].bounds,
+        DotRect::new(100, 10, 190, 132)
+    );
+    for raster in [&reference.raster, &zetik] {
+        assert!(raster.get_dot(100, 10) && raster.get_dot(100, 119));
+        let line = ink_bounds(raster, DotRect::new(0, 120, 480, 40));
+        assert!(line.y >= 122 && line.y + line.height <= 142, "{line:?}");
+        assert!(line.x >= 100 && line.x + line.width <= 290, "{line:?}");
+    }
+}
+
+#[test]
+fn ean13_with_bad_content_is_reported() {
+    // A wrong check digit, a letter, and lengths other than 12 or 13.
+    for data in [
+        "2112345000010",
+        "21123450000A",
+        "21123450000",
+        "21123450000155",
+    ] {
+        let tspl = ean13_label(0, data);
+        let reference =
+            interpret(&parse_tspl(&tspl), ThermalHeadProfile::Dpi203).expect("interprets");
+        assert_eq!(reference.elements.len(), 0, "{data}");
+        assert_eq!(reference.skipped[0].name, "BARCODE", "{data}");
+    }
+}
+
 /// A 50 mm x 30 mm label with one `DMATRIX` whose options and content are `tail`.
 fn dmatrix_label(tail: &str) -> Vec<u8> {
     format!("SIZE 50 mm,30 mm\nCLS\nDMATRIX 24,40,220,220,{tail}\nPRINT 1\n").into_bytes()

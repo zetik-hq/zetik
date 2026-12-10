@@ -28,10 +28,10 @@ pub const TORTURE_CASES: usize = 25;
 pub const TORTURE_THRESHOLD: usize = 23;
 /// Whether a shortfall under [`TORTURE_THRESHOLD`] fails the run.
 ///
-/// `false` until the support matrix reaches the threshold (issue #100): the 25 torture
-/// cases are committed first, and the run reports the shortfall without failing. Set it
-/// to `true` in the change that reaches 23 of 25, so a later regression fails the run.
-pub const TORTURE_THRESHOLD_ENFORCED: bool = false;
+/// `true` since the support matrix reached 23 of 25 (issue #100), so a regression under
+/// the threshold fails the run. With `false` the run reports the shortfall in its
+/// summary without failing.
+pub const TORTURE_THRESHOLD_ENFORCED: bool = true;
 
 /// Torture cases under the threshold: how many pass, out of how many.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -12,12 +12,14 @@
 
 // Rust guideline compliant 2026-10-09
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use zetik_gs1::compute_mod10_check_digit;
 use zetik_ir::{Barcode1dSymbology, Barcode2dSymbology, Orientation};
 use zetik_render::{
     Bitmap1Bit, DotRect, ThermalHeadProfile, encode_code128_b, encode_code128_raw,
-    encode_datamatrix_raw, encode_qr_raw,
+    encode_datamatrix_raw, encode_ean13, encode_qr_raw,
 };
 
 use crate::bmp::decode_bmp;
@@ -37,6 +39,26 @@ const PUTBMP: &str = "PUTBMP";
 const CODEPAGE: &str = "CODEPAGE";
 /// Start B code of a `"128M"` barcode: the data picks the Code 128 subsets itself.
 const CODE128M_START_B: &str = "!104";
+
+/// Returns the 13 digits of an `"EAN13"` barcode whose content is `data`.
+///
+/// The printer computes the check digit of a 12-digit content. A 13-digit content
+/// carries its own, which the encoder verifies.
+///
+/// # Errors
+///
+/// Returns the skip detail when `data` is not 12 or 13 ASCII digits.
+fn ean13_digits(data: &str) -> Result<Cow<'_, str>, &'static str> {
+    const SHAPE: &str = "an \"EAN13\" barcode takes 12 or 13 digits";
+    match data.len() {
+        12 => {
+            let check = compute_mod10_check_digit(data).map_err(|_| SHAPE)?;
+            Ok(Cow::Owned(format!("{data}{check}")))
+        }
+        13 if data.bytes().all(|b| b.is_ascii_digit()) => Ok(Cow::Borrowed(data)),
+        _ => Err(SHAPE),
+    }
+}
 /// Commas before the raw bytes of a `BITMAP` command (`x,y,width,height,mode,`).
 const BITMAP_HEADER_COMMAS: usize = 5;
 /// Digits the raw bytes of a `BITMAP` command are kept as in its parameters.
@@ -767,14 +789,19 @@ impl Resolver<'_> {
         }
         // Type "128" packs subsets A, B and C automatically, like the Zetik encoder. Type
         // "128M" takes them from `!` codes in the data: only a lone Start B is read.
+        // "EAN13" takes 12 digits and computes the check digit, or 13 digits with it.
         let (symbology, data) = match symbology {
-            "128" => (Barcode1dSymbology::Code128Raw, data),
+            "128" => (Barcode1dSymbology::Code128Raw, Cow::Borrowed(data)),
             "128M" => match data.strip_prefix(CODE128M_START_B) {
-                Some(rest) if !rest.contains('!') => (Barcode1dSymbology::Code128B, rest),
+                Some(rest) if !rest.contains('!') => {
+                    (Barcode1dSymbology::Code128B, Cow::Borrowed(rest))
+                }
                 _ => return Err("only a \"128M\" symbol held in subset B (`!104`) is supported"),
             },
-            _ => return Err("only Code 128 (\"128\", \"128M\") is supported"),
+            "EAN13" => (Barcode1dSymbology::Ean13, ean13_digits(data)?),
+            _ => return Err("only Code 128 (\"128\", \"128M\") and \"EAN13\" are supported"),
         };
+        let data = data.as_ref();
         // Readable 1, 2 and 3 align the line left, center and right; Zetik centers it.
         if !(0..=3).contains(&readable) {
             return Err("unknown human-readable line setting");
@@ -791,6 +818,7 @@ impl Resolver<'_> {
         }
         let symbol = match symbology {
             Barcode1dSymbology::Code128B => encode_code128_b("legacy", data),
+            Barcode1dSymbology::Ean13 => encode_ean13("legacy", data),
             _ => encode_code128_raw("legacy", data),
         }
         .map_err(|_| "barcode data cannot be encoded")?;

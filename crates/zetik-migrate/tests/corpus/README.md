@@ -93,9 +93,8 @@ and the reason names the command and its line.
 ## When the run fails
 
 - A locked case fails.
-- Fewer than 23 of the 25 torture cases pass, once the threshold is enforced. It is not
-  enforced yet: `TORTURE_THRESHOLD_ENFORCED` in the harness is `false` until the support
-  matrix reaches 23 of 25, and the summary reports the shortfall without failing the run.
+- Fewer than 23 of the 25 torture cases pass. `TORTURE_THRESHOLD_ENFORCED` in the harness
+  switches this rule; it has been `true` since the support matrix reached 23 of 25.
 - The corpus cannot be loaded: missing or invalid record, missing stream.
 
 A failing case that is not locked does not fail the run. It is listed in the summary with
