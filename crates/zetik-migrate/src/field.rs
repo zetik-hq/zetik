@@ -175,6 +175,64 @@ pub(crate) struct PlacedGlyph {
     pub(crate) bitmap: Bitmap1Bit,
 }
 
+/// Human-readable line written under the bars of a linear barcode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HriLine {
+    /// Blank dots between the bars and the band of the line.
+    pub(crate) gap_dots: i64,
+    /// Height of the band the line is written in.
+    pub(crate) height_dots: i64,
+    /// Distance from the left edge of the bars to the pen origin of the line.
+    pub(crate) dx: i64,
+    /// Glyphs of the line, placed relative to the top-left corner of the band.
+    pub(crate) glyphs: Vec<PlacedGlyph>,
+}
+
+/// Nominal height of the human-readable band in micrometers, as the Zetik renderer.
+const HRI_BAND_UM: i64 = 2_500;
+/// Smallest height of the human-readable band in dots, as the Zetik renderer.
+const MIN_HRI_BAND_DOTS: i64 = 8;
+
+/// Lays out the human-readable line of a linear barcode the way Zetik prints it.
+///
+/// The band is 2.5 mm high and sits one module under the bars; the line is centered
+/// in it. Zetik gives the band at most a third of the symbol height, so shorter bars
+/// are refused. The line is drawn with the substitute face.
+///
+/// # Errors
+///
+/// Returns the skip detail: the bars are too short, or the line cannot be drawn.
+pub(crate) fn hri_line(
+    text: &str,
+    module_dots: i64,
+    bars: (i64, i64),
+    profile: ThermalHeadProfile,
+    budget_dots: &mut i64,
+) -> Result<HriLine, &'static str> {
+    let (bars_width, bars_height) = bars;
+    let gap_dots = module_dots.max(1);
+    let height_dots = profile
+        .um_to_dots_round(HRI_BAND_UM)
+        .map_err(|_| UNDRAWABLE_TEXT_DETAIL)?
+        .max(MIN_HRI_BAND_DOTS);
+    if height_dots > (bars_height + gap_dots + height_dots) / 3 {
+        return Err("the bars are too short for the human-readable line");
+    }
+    // Three quarters of the band leave room for descenders.
+    let mut font = (height_dots * 3 / 4).max(1);
+    let (mut glyphs, mut advance) = shape_text(text, font, profile, budget_dots)?;
+    if advance > bars_width {
+        font = (font * bars_width / advance).max(1);
+        (glyphs, advance) = shape_text(text, font, profile, budget_dots)?;
+    }
+    Ok(HriLine {
+        gap_dots,
+        height_dots,
+        dx: ((bars_width - advance) / 2).max(0),
+        glyphs,
+    })
+}
+
 /// Geometry of a resolved element in dot coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Shape {
@@ -192,8 +250,10 @@ pub(crate) enum Shape {
     /// Linear barcode bars whose top-left corner is `(x, y)`.
     ///
     /// `data` is the encoded payload. `gs1` lists the `(AI, value)` pairs of a GS1-128
-    /// symbol in encoding order and is empty for the other symbologies.
+    /// symbol in encoding order and is empty for the other symbologies. `hri` is the
+    /// human-readable line under the bars, when the command asks for one.
     Barcode {
+        hri: Option<HriLine>,
         x: i64,
         y: i64,
         module_dots: i64,
@@ -259,8 +319,19 @@ impl Element {
                 module_dots,
                 height_dots,
                 modules,
+                hri,
                 ..
-            } => DotRect::new(*x, *y, module_count(modules) * module_dots, *height_dots),
+            } => {
+                let band = hri
+                    .as_ref()
+                    .map_or(0, |line| line.gap_dots + line.height_dots);
+                DotRect::new(
+                    *x,
+                    *y,
+                    module_count(modules) * module_dots,
+                    *height_dots + band,
+                )
+            }
             Shape::Matrix {
                 x,
                 y,
@@ -403,7 +474,7 @@ pub(crate) fn text_descender_dots(font_size_um: i64, profile: ThermalHeadProfile
     font_units_to_dots(TEXT_DESCENDER_UNITS, font_size_um, profile).max(0)
 }
 
-fn module_count(modules: &[bool]) -> i64 {
+pub(crate) fn module_count(modules: &[bool]) -> i64 {
     i64::try_from(modules.len()).unwrap_or(i64::MAX)
 }
 
@@ -1348,6 +1419,7 @@ impl<'a> Resolver<'a> {
                     offset: cmd.offset,
                     line: cmd.line,
                     shape: Shape::Barcode {
+                        hri: None,
                         x: field.x,
                         y: field.y,
                         module_dots: self.module_dots,
@@ -1392,6 +1464,7 @@ impl<'a> Resolver<'a> {
             offset: cmd.offset,
             line: cmd.line,
             shape: Shape::Barcode {
+                hri: None,
                 x: field.x,
                 y: field.y,
                 module_dots: self.module_dots,

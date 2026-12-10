@@ -169,8 +169,22 @@ pub(crate) fn draw<'a>(
                 module_dots,
                 height_dots,
                 modules,
+                hri,
                 ..
             } => {
+                if let Some(line) = hri {
+                    let top = y + height_dots + line.gap_dots;
+                    for glyph in &line.glyphs {
+                        let left = x + line.dx + glyph.dx;
+                        paint_bitmap(
+                            &mut raster,
+                            &glyph.bitmap,
+                            left,
+                            top + glyph.dy,
+                            element.reverse,
+                        );
+                    }
+                }
                 let mut left = *x;
                 for module in modules {
                     if *module {

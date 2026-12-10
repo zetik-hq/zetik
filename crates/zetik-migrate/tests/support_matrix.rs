@@ -32,8 +32,8 @@ fn published_document_matches_the_parser_table() {
 fn published_document_carries_the_matrix_version_and_every_command() {
     let document = support_matrix_markdown();
 
-    assert_eq!(SUPPORT_MATRIX_VERSION, "1.7.0");
-    assert!(document.contains("Version 1.7.0."));
+    assert_eq!(SUPPORT_MATRIX_VERSION, "1.8.0");
+    assert!(document.contains("Version 1.8.0."));
     assert!(document.contains("| ZPL | `^GF` | native |"));
     assert!(document.contains("| ZPL | `^PQ` | ignored |"));
     assert!(document.contains("| TSPL | `BITMAP` | native |"));
@@ -106,5 +106,5 @@ fn import_report_names_the_matrix_version() {
     let out = decompile(&parse_zpl(b"^XA^PW40^LL30^FO5,4^GB10,6,3^FS^XZ"), &options)
         .expect("stream decompiles");
 
-    assert_eq!(out.report.support_matrix_version, "1.7.0");
+    assert_eq!(out.report.support_matrix_version, "1.8.0");
 }

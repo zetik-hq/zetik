@@ -543,6 +543,8 @@ enum Body {
         symbology: Barcode1dSymbology,
         data: String,
         gs1: Vec<(String, String)>,
+        /// Whether the layer writes the human-readable line under the bars.
+        readable: bool,
     },
     /// Matrix barcode whose layer box `frame` includes the quiet zone on all four sides.
     Matrix {
@@ -792,6 +794,7 @@ impl Builder {
                 symbology,
                 data,
                 gs1,
+                hri,
                 ..
             } => {
                 let symbology = *symbology;
@@ -816,6 +819,7 @@ impl Builder {
                     symbology,
                     data: data.clone(),
                     gs1: gs1.clone(),
+                    readable: hri.is_some(),
                 })
             }
             Shape::Matrix {
@@ -1107,6 +1111,7 @@ impl Scale {
                 symbology,
                 data,
                 gs1,
+                readable,
             } => {
                 let symbology = *symbology;
                 // A GS1-128 layer takes its data from the elements, the others from one
@@ -1129,7 +1134,7 @@ impl Scale {
                     symbology,
                     target_module_um: self.um(*module_dots)?,
                     quiet_zone_modules: symbology.min_quiet_zone_modules(),
-                    show_human_readable: false,
+                    show_human_readable: *readable,
                     data_expr,
                     gs1_elements,
                     rotation: Orientation::Deg0,

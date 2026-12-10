@@ -513,3 +513,48 @@ fn stream_that_draws_nothing_and_declares_no_size_is_an_error() {
         Err(MigrateError::EmptyLabel)
     );
 }
+
+#[test]
+fn barcode_human_readable_line_becomes_the_native_interpretation_band() {
+    let tspl = b"SIZE 600 dot,140 dot\r\nCLS\r\n\
+        BARCODE 60,10,\"128\",80,2,0,2,4,\"Ab12\"\r\nPRINT 1\r\n";
+    let (reference, zetik) = both_rasters(tspl, ThermalHeadProfile::Dpi203);
+
+    // 80 dots of bars, a gap of one module (2 dots), then the nominal 2.5 mm band (20 dots).
+    assert_eq!(reference.elements[0].bounds, DotRect::new(60, 10, 158, 102));
+    let layer = match import(tspl, ThermalHeadProfile::Dpi203)
+        .1
+        .document
+        .layers
+        .as_slice()
+    {
+        [zetik_ir::Layer::Barcode1d(layer)] => layer.clone(),
+        other => panic!("expected one barcode layer, got {other:?}"),
+    };
+    assert!(layer.show_human_readable);
+
+    // Both sides keep the bars at their height, leave the gap blank and write under it.
+    for raster in [&reference.raster, &zetik] {
+        assert!(raster.get_dot(60, 10) && raster.get_dot(60, 89));
+        assert!(!(60..218).any(|x| raster.get_dot(x, 90) || raster.get_dot(x, 91)));
+        let line = ink_bounds(raster, DotRect::new(0, 92, 600, 48));
+        assert!(line.y >= 92 && line.y + line.height <= 112, "{line:?}");
+        assert!(line.x >= 60 && line.x + line.width <= 218, "{line:?}");
+    }
+}
+
+#[test]
+fn barcode_too_short_for_its_human_readable_line_is_reported() {
+    // The native band takes at most a third of the symbol height: 20 dots need 40 above.
+    let (reference, _) = import(
+        b"SIZE 600 dot,140 dot\r\nCLS\r\nBAR 0,0,4,4\r\n\
+          BARCODE 60,10,\"128\",30,2,0,2,4,\"Ab12\"\r\nPRINT 1\r\n",
+        ThermalHeadProfile::Dpi203,
+    );
+    assert_eq!(reference.elements.len(), 1);
+    assert_eq!(reference.skipped[0].name, "BARCODE");
+    assert_eq!(
+        reference.skipped[0].reason,
+        SkipReason::UnsupportedParameters
+    );
+}

@@ -1,6 +1,6 @@
 # Legacy import support matrix
 
-Version 1.7.0. Generated from the `zetik-migrate` parser table; do not edit by hand.
+Version 1.8.0. Generated from the `zetik-migrate` parser table; do not edit by hand.
 
 - `native`: the command is interpreted. Its element becomes native layers when the document model can express it exactly; otherwise that one element becomes a raster layer covering only its own area (a raster fallback), listed in the import report.
 - `ignored`: the command is dropped without a report entry. The importer and the reference interpreter both leave it out, so it cannot change a verdict. On a real printer it can still change the print: see the coverage column.
@@ -58,7 +58,7 @@ Variable fields (`^FN`, `^SN`, `^SF`) never fall back to raster. No other field 
 | TSPL | `BOX` | native | Box outline with square corners. |
 | TSPL | `REVERSE` | native | Reversed area. Native over blank media and over boxes; otherwise a raster fallback. |
 | TSPL | `TEXT` | native | Upright scalable text with equal height and width, drawn with a substitute face. |
-| TSPL | `BARCODE` | native | Upright Code 128 without human-readable line. |
+| TSPL | `BARCODE` | native | Upright Code 128 with automatic subsets. The human-readable line is written centered in a 2.5 mm band under the bars, whatever its alignment. |
 | TSPL | `BITMAP` | native | Embedded image, imported as a graphic layer. Modes 1 (OR) and 2 (XOR); mode 0 (OVERWRITE) only where nothing was drawn before. |
 | TSPL | `GAP` | ignored | Gap between labels. |
 | TSPL | `BLINE` | ignored | Black mark between labels. |

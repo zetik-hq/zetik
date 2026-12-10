@@ -68,7 +68,7 @@ impl LegacyStream {
 /// command that gains support, major for a command that loses it. The committed document
 /// `docs/migrate/support-matrix.md` carries the same version and is checked against
 /// [`support_matrix_markdown`] by the test suite.
-pub const SUPPORT_MATRIX_VERSION: &str = "1.7.0";
+pub const SUPPORT_MATRIX_VERSION: &str = "1.8.0";
 
 /// One row of the support matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -290,7 +290,8 @@ const SUPPORT_MATRIX: &[SupportEntry] = &[
     tspl(
         "BARCODE",
         SupportLevel::Native,
-        "Upright Code 128 without human-readable line.",
+        "Upright Code 128 with automatic subsets. The human-readable line is written \
+         centered in a 2.5 mm band under the bars, whatever its alignment.",
     ),
     tspl(
         "BITMAP",

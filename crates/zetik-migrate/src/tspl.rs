@@ -19,7 +19,7 @@ use zetik_render::{Bitmap1Bit, DotRect, ThermalHeadProfile, encode_code128_raw};
 
 use crate::field::{
     Binding, Element, ElementKind, MAX_DOTS, MAX_MODULE_DOTS, MAX_RASTER_AREA_DOTS, Resolved,
-    Shape, SkipReason, SkippedCommand, in_range, rect_kind, shape_text,
+    Shape, SkipReason, SkippedCommand, hri_line, in_range, module_count, rect_kind, shape_text,
 };
 use crate::language::LegacyLanguage;
 use crate::parser::{LegacyCommand, LegacyStream, SupportLevel, matrix_level};
@@ -676,8 +676,9 @@ impl Resolver<'_> {
         if symbology != "128" {
             return Err("only Code 128 with automatic subsets (\"128\") is supported");
         }
-        if readable != 0 {
-            return Err("the human-readable line is not supported");
+        // Readable 1, 2 and 3 align the line left, center and right; Zetik centers it.
+        if !(0..=3).contains(&readable) {
+            return Err("unknown human-readable line setting");
         }
         if rotation != 0 {
             return Err("rotated barcodes are not supported");
@@ -691,12 +692,20 @@ impl Resolver<'_> {
         }
         let symbol =
             encode_code128_raw("legacy", data).map_err(|_| "barcode data cannot be encoded")?;
+        let bars = (module_count(&symbol.modules) * narrow, height);
+        let hri = if readable == 0 {
+            None
+        } else {
+            let budget = &mut self.raster_budget_dots;
+            Some(hri_line(data, narrow, bars, self.profile, budget)?)
+        };
         self.elements.push(Element {
             kind: ElementKind::Barcode,
             reverse: false,
             offset: cmd.offset,
             line: cmd.line,
             shape: Shape::Barcode {
+                hri,
                 x,
                 y,
                 module_dots: narrow,
