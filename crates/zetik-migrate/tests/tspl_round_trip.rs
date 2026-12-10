@@ -811,3 +811,48 @@ fn code128m_with_other_subset_codes_is_reported() {
         assert_eq!(reference.skipped[0].name, "BARCODE", "{data}");
     }
 }
+
+/// A 50 mm x 30 mm label with one `DMATRIX` whose options and content are `tail`.
+fn dmatrix_label(tail: &str) -> Vec<u8> {
+    format!("SIZE 50 mm,30 mm\nCLS\nDMATRIX 24,40,220,220,{tail}\nPRINT 1\n").into_bytes()
+}
+
+#[test]
+fn dmatrix_round_trips_dot_exact_as_a_raw_data_matrix_layer() {
+    let tspl = dmatrix_label("x6,\"KP7741-2703\"");
+    let raster = assert_dot_exact(&tspl, ThermalHeadProfile::Dpi203);
+
+    // 7 codewords take the 14 x 14 symbol: 84 dots a side at 6 dots a module.
+    assert_eq!(
+        ink_bounds(&raster, whole(&raster)),
+        DotRect::new(24, 40, 84, 84)
+    );
+    // The finder is a solid left column and bottom row; the top row alternates.
+    assert!(raster.get_dot(24, 40) && raster.get_dot(24, 123) && raster.get_dot(107, 123));
+    assert!(!raster.get_dot(30, 40) && raster.get_dot(36, 40));
+
+    let (reference, import) = import(&tspl, ThermalHeadProfile::Dpi203);
+    assert_eq!(reference.elements[0].kind, ElementKind::Matrix);
+    assert_eq!(import.report.raster_fallbacks.len(), 0);
+    let [Layer::Barcode2d(layer)] = import.document.layers.as_slice() else {
+        panic!("expected one matrix layer: {:?}", import.document.layers);
+    };
+    assert_eq!(layer.symbology, Barcode2dSymbology::DataMatrixRaw);
+    assert_eq!(layer.data_expr.as_deref(), Some("\"KP7741-2703\""));
+}
+
+#[test]
+fn dmatrix_settings_the_zetik_encoder_cannot_reproduce_are_reported() {
+    // No module size, a quarter turn, a fixed symbol size, and a control sequence.
+    for tail in [
+        "\"KP7741-2703\"",
+        "x6,r90,\"KP7741-2703\"",
+        "x6,row16,col16,\"KP7741-2703\"",
+        "x6,\"~1010950600013435\"",
+    ] {
+        let stream = parse_tspl(&dmatrix_label(tail));
+        let reference = interpret(&stream, ThermalHeadProfile::Dpi203).expect("interprets");
+        assert_eq!(reference.elements.len(), 0, "{tail}");
+        assert_eq!(reference.skipped[0].name, "DMATRIX", "{tail}");
+    }
+}

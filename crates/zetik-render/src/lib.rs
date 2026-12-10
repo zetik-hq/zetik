@@ -31,7 +31,7 @@ pub use asset::{AssetResolver, EmptyAssetResolver, GrayImage, ResolvedAsset};
 #[doc(inline)]
 pub use barcode::{
     LinearBarcodeSymbol, MatrixBarcodeSymbol, ModuleSnapResult, encode_code128_b,
-    encode_code128_raw, encode_ean13, encode_gs1_128, encode_gs1_datamatrix,
+    encode_code128_raw, encode_datamatrix_raw, encode_ean13, encode_gs1_128, encode_gs1_datamatrix,
     encode_gs1_digital_link_qr, encode_itf14, encode_qr_raw, snap_barcode_module_dots,
 };
 #[doc(inline)]

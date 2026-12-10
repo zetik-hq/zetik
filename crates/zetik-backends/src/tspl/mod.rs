@@ -321,6 +321,24 @@ fn emit_barcode_2d(out: &mut Vec<u8>, barcode: &QuantizedBarcode2d) {
             );
             cmd.push_str("\"\r\n");
         }
+        Barcode2dSymbology::DataMatrixRaw => {
+            let _ = write!(
+                cmd,
+                "DMATRIX {x},{y},{w},{h},x{module},r{rot},row{},col{},\"",
+                barcode.rows, barcode.cols
+            );
+            // `~` opens a DMATRIX control sequence: a literal one is sent by its code.
+            for chunk in barcode.payload.split_inclusive('~') {
+                match chunk.strip_suffix('~') {
+                    Some(head) => {
+                        write_tspl_escaped(&mut cmd, head);
+                        cmd.push_str("~d126");
+                    }
+                    None => write_tspl_escaped(&mut cmd, chunk),
+                }
+            }
+            cmd.push_str("\"\r\n");
+        }
         Barcode2dSymbology::Gs1DigitalLinkQr | Barcode2dSymbology::QrRaw => {
             let cell = module.clamp(1, 10);
             let _ = write!(cmd, "QRCODE {x},{y},M,{cell},A,{rot},M2,\"");

@@ -326,7 +326,7 @@ fn audit_quantized_barcode(
                     let opts = dl_gs1_opts.with_format(Gs1InputFormat::DigitalLink);
                     Some(audit_gs1_with_options(&b.payload, &opts))
                 }
-                Barcode2dSymbology::QrRaw => None,
+                Barcode2dSymbology::QrRaw | Barcode2dSymbology::DataMatrixRaw => None,
             };
 
             let iso_grade =
@@ -388,5 +388,6 @@ const fn symbology_2d_name(symbology: Barcode2dSymbology) -> &'static str {
         Barcode2dSymbology::Gs1DataMatrix => "gs1_datamatrix",
         Barcode2dSymbology::Gs1DigitalLinkQr => "gs1_digital_link_qr",
         Barcode2dSymbology::QrRaw => "qr_raw",
+        Barcode2dSymbology::DataMatrixRaw => "datamatrix_raw",
     }
 }

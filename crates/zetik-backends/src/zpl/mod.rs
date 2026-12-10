@@ -337,6 +337,15 @@ fn emit_barcode_2d(out: &mut String, barcode: &QuantizedBarcode2d) {
             write_gs1_datamatrix_payload(out, barcode);
             out.push_str("^FS\n");
         }
+        Barcode2dSymbology::DataMatrixRaw => {
+            let _ = write!(
+                out,
+                "^FO{x},{y}^BX{orient},{module_dots},200,{},{},6,_^FH\\^FD",
+                barcode.cols, barcode.rows
+            );
+            write_zpl_escaped(out, &barcode.payload, false, true);
+            out.push_str("^FS\n");
+        }
         Barcode2dSymbology::Gs1DigitalLinkQr | Barcode2dSymbology::QrRaw => {
             let mag = module_dots.clamp(1, ZPL_MAX_BARCODE_MAGNIFICATION);
             let _ = write!(out, "^FO{x},{y}^BQ{orient},2,{mag}^FH\\^FDMA,");

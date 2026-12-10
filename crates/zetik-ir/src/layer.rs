@@ -186,6 +186,9 @@ pub enum Barcode2dSymbology {
     /// Unstructured raw QR Code (`qr_raw`).
     #[serde(rename = "qr_raw")]
     QrRaw,
+    /// Unstructured raw `DataMatrix` ECC 200 symbol, without `FNC1` (`datamatrix_raw`).
+    #[serde(rename = "datamatrix_raw")]
+    DataMatrixRaw,
 }
 
 impl Barcode2dSymbology {
@@ -196,6 +199,7 @@ impl Barcode2dSymbology {
             Self::Gs1DataMatrix => "gs1_datamatrix",
             Self::Gs1DigitalLinkQr => "gs1_digital_link_qr",
             Self::QrRaw => "qr_raw",
+            Self::DataMatrixRaw => "datamatrix_raw",
         }
     }
 
@@ -208,7 +212,8 @@ impl Barcode2dSymbology {
             // GS1 General Specifications minimum X-dimension for GS1 QR / Digital Link (0.375 mm).
             Self::Gs1DigitalLinkQr => 375,
             // ISO/IEC 18004 industrial thermal minimum module size for raw QR Code (0.250 mm).
-            Self::QrRaw => 250,
+            // ISO/IEC 16022 sets no absolute minimum: raw Data Matrix shares that floor.
+            Self::QrRaw | Self::DataMatrixRaw => 250,
         }
     }
 
@@ -217,7 +222,7 @@ impl Barcode2dSymbology {
     pub const fn min_quiet_zone_modules(self) -> u32 {
         match self {
             // ISO/IEC 16022 requires at least 1X quiet zone around all four sides.
-            Self::Gs1DataMatrix => 1,
+            Self::Gs1DataMatrix | Self::DataMatrixRaw => 1,
             // ISO/IEC 18004 requires at least 4X quiet zone around all four sides.
             Self::Gs1DigitalLinkQr | Self::QrRaw => 4,
         }
@@ -291,7 +296,7 @@ pub struct Barcode2dLayer {
     /// Optional GS1 Digital Link resolver domain (for example `"https://id.gs1.org"` or `"id.gs1.org"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digital_link_domain: Option<String>,
-    /// Optional raw data expression for `qr_raw` or direct URI payloads.
+    /// Optional raw data expression for `qr_raw`, `datamatrix_raw` or direct URI payloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_expr: Option<String>,
     /// Ordered GS1 Application Identifier elements for GS1 `DataMatrix` or Digital Link QR.
@@ -445,7 +450,7 @@ pub enum Layer {
     /// 1D linear barcode (`gs1_128`, `itf14`, `ean13`, `code128_raw`, `code128_b`).
     #[serde(rename = "barcode_1d")]
     Barcode1d(Barcode1dLayer),
-    /// 2D matrix barcode (`gs1_datamatrix`, `gs1_digital_link_qr`, `qr_raw`).
+    /// 2D matrix barcode (`gs1_datamatrix`, `gs1_digital_link_qr`, `qr_raw`, `datamatrix_raw`).
     #[serde(rename = "barcode_2d")]
     Barcode2d(Barcode2dLayer),
     /// Rectangular frame or filled box.

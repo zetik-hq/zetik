@@ -16,7 +16,8 @@ use std::collections::BTreeMap;
 
 use zetik_ir::{Barcode1dSymbology, Barcode2dSymbology, Orientation};
 use zetik_render::{
-    Bitmap1Bit, DotRect, ThermalHeadProfile, encode_code128_b, encode_code128_raw, encode_qr_raw,
+    Bitmap1Bit, DotRect, ThermalHeadProfile, encode_code128_b, encode_code128_raw,
+    encode_datamatrix_raw, encode_qr_raw,
 };
 
 use crate::bmp::decode_bmp;
@@ -569,6 +570,7 @@ impl Resolver<'_> {
             DOWNLOAD => self.apply_download(&args),
             PUTBMP => self.apply_putbmp(cmd, &args),
             "QRCODE" => self.apply_qrcode(cmd, &args),
+            "DMATRIX" => self.apply_dmatrix(cmd, &args),
             _ => Ok(()),
         };
         if let Err(detail) = outcome {
@@ -883,6 +885,67 @@ impl Resolver<'_> {
                 module_dots: cell,
                 cols: i64::from(symbol.cols),
                 symbology: Barcode2dSymbology::QrRaw,
+                data: data.clone(),
+                gs1: Vec::new(),
+                modules: symbol.modules,
+            },
+            binding: None,
+        });
+        Ok(())
+    }
+
+    /// `DMATRIX x,y,width,height,x<module>[,r0],"content"`, as a raw Data Matrix.
+    ///
+    /// The Zetik encoder draws the smallest square ECC 200 symbol, as the printer does
+    /// when the command fixes neither rows nor columns. The command must give the module
+    /// size: without it the printer fits the symbol to the expected area. That area is
+    /// not read otherwise, since the symbol starts at its top left corner.
+    fn apply_dmatrix(&mut self, cmd: &LegacyCommand, args: &[Arg]) -> Result<(), &'static str> {
+        const SHAPE: &str = "expected x,y,width,height,x<module>,\"content\"";
+        let [x, y, width, height, options @ .., Arg::Quoted(data)] = args else {
+            return Err(SHAPE);
+        };
+        let (Some(x), Some(y), Some(_), Some(_)) = (x.int(), y.int(), width.int(), height.int())
+        else {
+            return Err(SHAPE);
+        };
+        let mut module = None;
+        for option in options {
+            match option.bare() {
+                Some("r0") => {}
+                Some(size) if size.starts_with('x') && module.is_none() => {
+                    module = Some(size[1..].parse::<i64>().map_err(|_| SHAPE)?);
+                }
+                Some(turn) if turn.starts_with('r') => {
+                    return Err("rotated barcodes are not supported");
+                }
+                _ => return Err("only the module size (x) option is supported"),
+            }
+        }
+        let Some(module) = module else {
+            return Err("a symbol sized by its expected area is not supported");
+        };
+        if !(1..=MAX_MODULE_DOTS).contains(&module) {
+            return Err("barcode dimensions out of range");
+        }
+        let (x, y) = self.origin(x, y)?;
+        // `~` opens a control sequence (FNC1, a character by its code) inside the data.
+        if data.is_empty() || !data.bytes().all(|b| (0x20..=0x7D).contains(&b)) {
+            return Err("barcode data must be printable ASCII without `~`");
+        }
+        let symbol =
+            encode_datamatrix_raw("legacy", data).map_err(|_| "barcode data cannot be encoded")?;
+        self.elements.push(Element {
+            kind: ElementKind::Matrix,
+            reverse: false,
+            offset: cmd.offset,
+            line: cmd.line,
+            shape: Shape::Matrix {
+                x,
+                y,
+                module_dots: module,
+                cols: i64::from(symbol.cols),
+                symbology: Barcode2dSymbology::DataMatrixRaw,
                 data: data.clone(),
                 gs1: Vec::new(),
                 modules: symbol.modules,

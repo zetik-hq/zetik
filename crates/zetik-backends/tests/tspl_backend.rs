@@ -804,3 +804,42 @@ fn code128_b_is_emitted_as_128m_with_an_explicit_start_b() {
     assert!(tspl.contains(",\"128M\","), "{tspl}");
     assert!(tspl.contains(",\"!104SN000501\"\r\n"), "{tspl}");
 }
+
+fn raw_datamatrix_document(data_expr: &str) -> LabelDocument {
+    let mut doc = empty_document(100_000, 40_000, Orientation::Deg0);
+    doc.layers = vec![Layer::Barcode2d(Barcode2dLayer {
+        layer_id: "lot".to_owned(),
+        x_um: 4_000,
+        y_um: 4_000,
+        width_um: 20_000,
+        height_um: 20_000,
+        symbology: Barcode2dSymbology::DataMatrixRaw,
+        target_module_um: 750,
+        quiet_zone_modules: 1,
+        digital_link_domain: None,
+        data_expr: Some(data_expr.to_owned()),
+        gs1_elements: Vec::new(),
+        rotation: Orientation::Deg0,
+    })];
+    doc
+}
+
+#[test]
+fn raw_datamatrix_is_emitted_without_fnc1_and_with_tildes_sent_by_code() {
+    let labels = prepare_label(
+        &raw_datamatrix_document("\"KP~7741\""),
+        &EvalContext::new(),
+        ThermalHeadProfile::Dpi203,
+        &EmptyAssetResolver,
+    )
+    .expect("prepare label");
+
+    let tspl = String::from_utf8(
+        compile(&labels, BackendTarget::Tspl2, &PrintJobConfig::default()).expect("compile"),
+    )
+    .expect("utf8");
+
+    assert!(tspl.contains("DMATRIX "), "{tspl}");
+    assert!(tspl.contains(",x6,r0,"), "{tspl}");
+    assert!(tspl.contains(",\"KP~d1267741\"\r\n"), "{tspl}");
+}

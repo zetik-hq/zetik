@@ -370,6 +370,15 @@ fn emit_barcode_2d(out: &mut Vec<u8>, barcode: &QuantizedBarcode2d) {
                 |dst, chunk| write_sbpl_sanitized(dst, chunk, false),
             );
         }
+        Barcode2dSymbology::DataMatrixRaw => {
+            let _ = write!(
+                cmd,
+                "\x1BBX0120{cell:02}{cell:02}{:03}{:03}000\x1BDC",
+                barcode.cols.min(999),
+                barcode.rows.min(999),
+            );
+            write_sbpl_sanitized(&mut cmd, &barcode.payload, false);
+        }
         Barcode2dSymbology::Gs1DigitalLinkQr | Barcode2dSymbology::QrRaw => {
             let mut clean = String::with_capacity(barcode.payload.len());
             write_sbpl_sanitized(&mut clean, &barcode.payload, false);

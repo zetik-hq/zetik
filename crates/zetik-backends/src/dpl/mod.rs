@@ -469,6 +469,16 @@ fn emit_barcode_2d(body: &mut String, coords: DplCoords, barcode: &QuantizedBarc
             );
             body.push('\r');
         }
+        Barcode2dSymbology::DataMatrixRaw => {
+            let _ = write!(
+                body,
+                "{rot}W1c{mul}{mul}000{row:04}{col:04}200{:03}{:03}",
+                barcode.cols.min(999),
+                barcode.rows.min(999),
+            );
+            write_dpl_sanitized(body, &barcode.payload, false);
+            body.push('\r');
+        }
         Barcode2dSymbology::Gs1DigitalLinkQr | Barcode2dSymbology::QrRaw => {
             let _ = write!(body, "{rot}W1d{mul}{mul}000{row:04}{col:04}2M,");
             write_dpl_sanitized(body, &barcode.payload, false);

@@ -862,3 +862,40 @@ fn code128_b_is_emitted_in_bc_mode_n_so_the_printer_stays_in_subset_b() {
 
     assert!(zpl.contains(",N,N,N,N^FH\\^FDSN000501^FS"), "{zpl}");
 }
+
+#[test]
+fn raw_datamatrix_is_emitted_as_bx_without_fnc1() {
+    let mut doc = empty_document(100_000, 40_000, Orientation::Deg0);
+    doc.layers = vec![Layer::Barcode2d(Barcode2dLayer {
+        layer_id: "lot".to_owned(),
+        x_um: 4_000,
+        y_um: 4_000,
+        width_um: 20_000,
+        height_um: 20_000,
+        symbology: Barcode2dSymbology::DataMatrixRaw,
+        target_module_um: 750,
+        quiet_zone_modules: 1,
+        digital_link_domain: None,
+        data_expr: Some("\"KP_7741\"".to_owned()),
+        gs1_elements: Vec::new(),
+        rotation: Orientation::Deg0,
+    })];
+    let labels = prepare_label(
+        &doc,
+        &EvalContext::new(),
+        ThermalHeadProfile::Dpi203,
+        &EmptyAssetResolver,
+    )
+    .expect("prepare label");
+
+    let zpl = String::from_utf8(
+        compile(&labels, BackendTarget::Zpl2, &PrintJobConfig::default()).expect("compile"),
+    )
+    .expect("utf8");
+
+    // `_` is the ^BX escape character: a literal one is doubled, and no `_1` (FNC1) leads.
+    assert!(
+        zpl.contains("^BXN,6,200,12,12,6,_^FH\\^FDKP__7741^FS"),
+        "{zpl}"
+    );
+}

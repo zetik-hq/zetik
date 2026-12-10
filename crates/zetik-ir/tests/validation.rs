@@ -449,6 +449,7 @@ fn barcode_2d_enforces_normative_module_and_quiet_zone_floors() {
         (Barcode2dSymbology::Gs1DataMatrix, 255_i64, 1_u32),
         (Barcode2dSymbology::Gs1DigitalLinkQr, 375_i64, 4_u32),
         (Barcode2dSymbology::QrRaw, 250_i64, 4_u32),
+        (Barcode2dSymbology::DataMatrixRaw, 250_i64, 1_u32),
     ];
 
     for (symbology, min_module, min_quiet) in cases {

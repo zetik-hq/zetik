@@ -68,7 +68,7 @@ impl LegacyStream {
 /// command that gains support, major for a command that loses it. The committed document
 /// `docs/migrate/support-matrix.md` carries the same version and is checked against
 /// [`support_matrix_markdown`] by the test suite.
-pub const SUPPORT_MATRIX_VERSION: &str = "1.13.0";
+pub const SUPPORT_MATRIX_VERSION: &str = "1.14.0";
 
 /// One row of the support matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -319,6 +319,12 @@ const SUPPORT_MATRIX: &[SupportEntry] = &[
         SupportLevel::Native,
         "QR Code model 2 (M2) at error correction M in automatic mode, upright, with \
          printable ASCII data, as a raw QR Code layer. The Zetik encoder picks the mask.",
+    ),
+    tspl(
+        "DMATRIX",
+        SupportLevel::Native,
+        "Upright square Data Matrix ECC 200 with a given module size (`x`) and printable \
+         ASCII data without `~` sequences, as a raw Data Matrix layer.",
     ),
     tspl("GAP", SupportLevel::Ignored, "Gap between labels."),
     tspl("BLINE", SupportLevel::Ignored, "Black mark between labels."),
