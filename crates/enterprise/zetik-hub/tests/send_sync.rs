@@ -181,7 +181,10 @@ fn secret_types_redact_debug_output() {
     assert!(!s3_dbg.contains("s3-super-secret-key-999"));
     assert!(!s3_dbg.contains("SECRET_CA"));
     assert!(s3_dbg.contains("[REDACTED]"));
+}
 
+#[test]
+fn pki_secret_types_redact_debug_output() {
     let mut cfg_with_key = HubConfig::new("postgres://zetik:pass@127.0.0.1:55432/zetik");
     cfg_with_key.ca_master_key = Some([0x7E_u8; 32]);
     let cfg_key_dbg = format!("{cfg_with_key:?}");
