@@ -14,12 +14,13 @@
 
 use std::collections::BTreeMap;
 
-use zetik_ir::Barcode1dSymbology;
+use zetik_ir::{Barcode1dSymbology, Orientation};
 use zetik_render::{Bitmap1Bit, DotRect, ThermalHeadProfile, encode_code128_raw};
 
 use crate::field::{
     Binding, Element, ElementKind, MAX_DOTS, MAX_MODULE_DOTS, MAX_RASTER_AREA_DOTS, Resolved,
     Shape, SkipReason, SkippedCommand, hri_line, in_range, module_count, rect_kind, shape_text,
+    turn_glyphs,
 };
 use crate::language::LegacyLanguage;
 use crate::parser::{LegacyCommand, LegacyStream, SupportLevel, matrix_level};
@@ -388,6 +389,12 @@ fn length_dots(text: &str, profile: ThermalHeadProfile) -> Option<i64> {
     i64::try_from(dots).ok().filter(|dots| *dots > 0)
 }
 
+/// Cell heights in dots of the fixed bitmap fonts, by font name (TSPL manual, `TEXT`).
+const BITMAP_FONT_CELL_DOTS: [(&str, i64); 5] =
+    [("1", 12), ("2", 20), ("3", 24), ("4", 32), ("5", 48)];
+/// Largest multiplier `TEXT` accepts for a bitmap font.
+const MAX_FONT_MULTIPLIER: i64 = 10;
+
 /// Converts a font size in typographic points to the nearest dot count.
 fn points_to_dots(points: i64, profile: ThermalHeadProfile) -> i64 {
     let dpi = i64::from(profile.dpi());
@@ -618,10 +625,26 @@ impl Resolver<'_> {
         if alignment.is_some_and(|arg| !matches!(arg.int(), Some(0 | 1))) {
             return Err("only left-aligned text is supported");
         }
-        if font != "0" || rotation != 0 || x_size != y_size {
-            return Err("only upright scalable font \"0\" with equal sizes is supported");
+        if x_size != y_size {
+            return Err("a font stretched in one direction is not supported");
         }
-        let height = points_to_dots(y_size, self.profile);
+        let rotation = match rotation {
+            0 => Orientation::Deg0,
+            90 => Orientation::Deg90,
+            180 => Orientation::Deg180,
+            270 => Orientation::Deg270,
+            _ => return Err("invalid text rotation"),
+        };
+        // Font "0" is scalable and sized in points. Fonts "1" to "5" are fixed bitmap
+        // faces sized in dots: the substitute face is drawn at their cell height.
+        let height = match font {
+            "0" => points_to_dots(y_size, self.profile),
+            _ => match BITMAP_FONT_CELL_DOTS.iter().find(|(name, _)| *name == font) {
+                Some((_, cell)) if (1..=MAX_FONT_MULTIPLIER).contains(&y_size) => cell * y_size,
+                Some(_) => return Err("font multiplier out of range"),
+                None => return Err("only fonts \"0\" to \"5\" are supported"),
+            },
+        };
         if y_size < 1 || !(1..=MAX_DOTS).contains(&height) {
             return Err("font size out of range");
         }
@@ -631,12 +654,14 @@ impl Resolver<'_> {
         }
         let (glyphs, advance_dots) =
             shape_text(text, height, self.profile, &mut self.raster_budget_dots)?;
+        let glyphs = turn_glyphs(glyphs, rotation);
         self.elements.push(Element {
             kind: ElementKind::Text,
             reverse: false,
             offset: cmd.offset,
             line: cmd.line,
             shape: Shape::Text {
+                rotation,
                 x,
                 y,
                 height_dots: height,

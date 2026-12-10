@@ -233,13 +233,42 @@ pub(crate) fn hri_line(
     })
 }
 
+/// Turns upright `glyphs` clockwise by `rotation` around the origin of their text.
+pub(crate) fn turn_glyphs(glyphs: Vec<PlacedGlyph>, rotation: Orientation) -> Vec<PlacedGlyph> {
+    if rotation == Orientation::Deg0 {
+        return glyphs;
+    }
+    glyphs
+        .into_iter()
+        .map(|glyph| {
+            let width = i64::from(glyph.bitmap.width_dots());
+            let height = i64::from(glyph.bitmap.height_dots());
+            let (dx, dy) = match rotation {
+                Orientation::Deg0 => (glyph.dx, glyph.dy),
+                Orientation::Deg90 => (-(glyph.dy + height), glyph.dx),
+                Orientation::Deg180 => (-(glyph.dx + width), -(glyph.dy + height)),
+                Orientation::Deg270 => (glyph.dy, -(glyph.dx + width)),
+            };
+            PlacedGlyph {
+                dx,
+                dy,
+                bitmap: glyph.bitmap.rotated(rotation),
+            }
+        })
+        .collect()
+}
+
 /// Geometry of a resolved element in dot coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Shape {
     /// `^GB` box: outer rectangle and border thickness.
     Rect { rect: DotRect, thickness: i64 },
     /// Single-line text whose character cell starts at `(x, y)`.
+    ///
+    /// `rotation` turns the text clockwise around `(x, y)`; the glyphs are stored
+    /// already turned, at their final place relative to that point.
     Text {
+        rotation: Orientation,
         x: i64,
         y: i64,
         height_dots: i64,
@@ -1574,6 +1603,7 @@ impl<'a> Resolver<'a> {
                     &mut self.raster_budget_dots,
                 )?;
                 shapes.push(Shape::Text {
+                    rotation: Orientation::Deg0,
                     x: field.x + line.dx,
                     y: field.y + line.dy,
                     height_dots: height,

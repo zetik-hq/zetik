@@ -453,6 +453,34 @@ const ASSET_PREFIX: &str = "legacy/";
 /// Most dots the ink of a text may start left of its field origin and stay native.
 const MAX_LEFT_OVERHANG_DOTS: i64 = 1;
 
+/// Turns `rect`, relative to a text position, clockwise by `rotation` around `anchor`.
+fn turned(rect: DotRect, anchor: (i64, i64), rotation: Orientation) -> DotRect {
+    let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+    let (x, y, width, height) = match rotation {
+        Orientation::Deg0 => (rect.x, rect.y, rect.width, rect.height),
+        Orientation::Deg90 => (-bottom, rect.x, rect.height, rect.width),
+        Orientation::Deg180 => (-right, -bottom, rect.width, rect.height),
+        Orientation::Deg270 => (rect.y, -right, rect.height, rect.width),
+    };
+    DotRect::new(anchor.0 + x, anchor.1 + y, width, height)
+}
+
+/// Returns `rect` relative to `anchor` as it was before the turn [`turned`] applies.
+fn upright(rect: DotRect, anchor: (i64, i64), rotation: Orientation) -> DotRect {
+    let rect = DotRect::new(
+        rect.x - anchor.0,
+        rect.y - anchor.1,
+        rect.width,
+        rect.height,
+    );
+    let back = match rotation {
+        Orientation::Deg90 => Orientation::Deg270,
+        Orientation::Deg270 => Orientation::Deg90,
+        same => same,
+    };
+    turned(rect, (0, 0), back)
+}
+
 /// Adds `variable` to the report, or adds the layers to its existing entry.
 fn declare(
     entries: &mut Vec<ImportedVariable>,
@@ -533,6 +561,7 @@ enum Body {
     /// Text laid out in the layer box `frame`.
     Text {
         frame: DotRect,
+        rotation: Orientation,
         height_dots: i64,
         text: String,
     },
@@ -728,6 +757,67 @@ impl Builder {
         self.items = kept;
     }
 
+    /// Builds the native text body of `element`, whose shape is a text.
+    fn text_body(&self, element: &Element) -> Result<Body, &'static str> {
+        let Shape::Text {
+            rotation,
+            x: anchor_x,
+            y: anchor_y,
+            height_dots,
+            advance_dots,
+            text,
+            ..
+        } = &element.shape
+        else {
+            return Err("the element is not a text");
+        };
+        let label = self.label();
+        if text.starts_with(char::is_whitespace) {
+            return Err("text starting with a space has no exact native placement");
+        }
+        if *rotation != Orientation::Deg0 && element.binding.is_some() {
+            return Err("rotated variable text is not supported");
+        }
+        // The cell is built upright, as if the text position were the origin, then
+        // turned with the text.
+        let ink = upright(element.bounds(), (*anchor_x, *anchor_y), *rotation);
+
+        // A first glyph may hang left of the origin by its side bearing. The native
+        // layer clips that column, which the text tolerance of the comparator allows.
+        if ink.x < -MAX_LEFT_OVERHANG_DOTS || ink.y < 0 {
+            return Err("the text draws left of or above its field origin");
+        }
+        let font_um = dots_to_um(*height_dots, self.scale.profile)
+            .map_err(|_| "the font size is out of range")?;
+        let cell_height = text_ascender_dots(font_um, self.scale.profile)
+            + text_descender_dots(font_um, self.scale.profile);
+        // A variable takes the rest of the line: its value can be longer than the
+        // data the legacy stream carries for it.
+        let width = if element.binding.is_some() {
+            label.width - anchor_x
+        } else {
+            (*advance_dots).max(ink.x + ink.width).max(1)
+        };
+        let height = cell_height.max(ink.y + ink.height).max(1);
+        let frame = turned(
+            DotRect::new(0, 0, width, height),
+            (*anchor_x, *anchor_y),
+            *rotation,
+        );
+        if width < 1 || !contains(label, frame) {
+            return Err("the text cell extends past the label edge");
+        }
+        if element.reverse && self.touches_ink(frame) {
+            return Err("reverse text over other elements has no native equivalent");
+        }
+        Ok(Body::Text {
+            frame,
+            rotation: *rotation,
+            height_dots: *height_dots,
+            text: text.clone(),
+        })
+    }
+
     /// Builds the native body of `element`, or tells why the IR cannot express it.
     fn body(&mut self, element: &Element) -> Result<Body, &'static str> {
         let label = self.label();
@@ -747,48 +837,7 @@ impl Builder {
                 }
                 self.reverse_rects(*rect, *thickness, &own)
             }
-            Shape::Text {
-                x,
-                y,
-                height_dots,
-                advance_dots,
-                text,
-                ..
-            } => {
-                if text.starts_with(char::is_whitespace) {
-                    return Err("text starting with a space has no exact native placement");
-                }
-                let ink = element.bounds();
-                // A first glyph may hang left of the origin by its side bearing. The native
-                // layer clips that column, which the text tolerance of the comparator allows.
-                if ink.x < *x - MAX_LEFT_OVERHANG_DOTS || ink.y < *y {
-                    return Err("the text draws left of or above its field origin");
-                }
-                let font_um = dots_to_um(*height_dots, self.scale.profile)
-                    .map_err(|_| "the font size is out of range")?;
-                let cell_height = text_ascender_dots(font_um, self.scale.profile)
-                    + text_descender_dots(font_um, self.scale.profile);
-                // A variable takes the rest of the line: its value can be longer than the
-                // data the legacy stream carries for it.
-                let width = if element.binding.is_some() {
-                    label.width - x
-                } else {
-                    (*advance_dots).max(ink.x + ink.width - x).max(1)
-                };
-                let height = cell_height.max(ink.y + ink.height - y).max(1);
-                let frame = DotRect::new(*x, *y, width, height);
-                if width < 1 || !contains(label, frame) {
-                    return Err("the text cell extends past the label edge");
-                }
-                if element.reverse && self.touches_ink(frame) {
-                    return Err("reverse text over other elements has no native equivalent");
-                }
-                Ok(Body::Text {
-                    frame,
-                    height_dots: *height_dots,
-                    text: text.clone(),
-                })
-            }
+            Shape::Text { .. } => self.text_body(element),
             Shape::Barcode {
                 module_dots,
                 symbology,
@@ -1086,6 +1135,7 @@ impl Scale {
             }
             Body::Text {
                 frame,
+                rotation,
                 height_dots,
                 text,
             } => {
@@ -1102,7 +1152,7 @@ impl Scale {
                     text_expr: expr(text),
                     align: TextAlign::Left,
                     inco_formatter: None,
-                    rotation: Orientation::Deg0,
+                    rotation: *rotation,
                 })])
             }
             Body::Barcode {

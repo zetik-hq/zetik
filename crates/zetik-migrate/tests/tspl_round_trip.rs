@@ -460,7 +460,7 @@ fn unsupported_parameters_are_reported_per_command() {
           CLS\n\
           BAR 5,4,10,6\n\
           BOX 0,0,20,20,2,5\n\
-          TEXT 1,1,\"0\",90,10,10,\"turned\"\n\
+          TEXT 1,1,\"0\",45,10,10,\"turned\"\n\
           TEXT 1,1,\"0\",0,10,10,\"open\n\
           BARCODE 1,1,\"39\",20,0,0,2,4,\"X\"\n\
           BARCODE 1,1,\"128\",20,1,0,2,4,\"X\"\n\
@@ -557,4 +557,72 @@ fn barcode_too_short_for_its_human_readable_line_is_reported() {
         reference.skipped[0].reason,
         SkipReason::UnsupportedParameters
     );
+}
+
+#[test]
+fn bitmap_fonts_are_drawn_at_their_cell_height_times_the_multiplier() {
+    // Font "3" has a 24-dot cell at every density; multiplier 2 doubles it.
+    let tspl = b"SIZE 600 dot,200 dot\r\nCLS\r\nTEXT 10,10,\"3\",0,2,2,\"AB\"\r\nPRINT 1\r\n";
+    for profile in ALL_PROFILES {
+        let (reference, zetik) = both_rasters(tspl, profile);
+        let ink = reference.elements[0].bounds;
+        assert!(
+            ink.height * 2 > 48 && ink.height <= 48,
+            "{profile:?}: {ink:?}"
+        );
+        assert_within_two_dots(ink_bounds(&zetik, whole(&zetik)), ink);
+    }
+}
+
+#[test]
+fn bitmap_font_with_unequal_multipliers_is_reported() {
+    let (reference, _) = import(
+        b"SIZE 600 dot,200 dot\r\nCLS\r\nBAR 0,0,4,4\r\nTEXT 10,10,\"3\",0,1,2,\"AB\"\r\nPRINT 1\r\n",
+        ThermalHeadProfile::Dpi203,
+    );
+    assert_eq!(reference.skipped[0].name, "TEXT");
+    assert_eq!(
+        reference.skipped[0].reason,
+        SkipReason::UnsupportedParameters
+    );
+}
+
+#[test]
+fn rotated_text_turns_clockwise_around_its_position() {
+    let upright =
+        b"SIZE 600 dot,600 dot\r\nCLS\r\nTEXT 300,300,\"0\",0,12,12,\"R-07\"\r\nPRINT 1\r\n";
+    let flat = import(upright, ThermalHeadProfile::Dpi203).0.elements[0].bounds;
+    let (dx, dy) = (flat.x - 300, flat.y - 300);
+
+    // A point (px, py) of the upright text lands at these places after each turn.
+    for (rotation, expected) in [
+        (
+            90,
+            DotRect::new(300 - dy - flat.height, 300 + dx, flat.height, flat.width),
+        ),
+        (
+            180,
+            DotRect::new(
+                300 - dx - flat.width,
+                300 - dy - flat.height,
+                flat.width,
+                flat.height,
+            ),
+        ),
+        (
+            270,
+            DotRect::new(300 + dy, 300 - dx - flat.width, flat.height, flat.width),
+        ),
+    ] {
+        let tspl = format!(
+            "SIZE 600 dot,600 dot\r\nCLS\r\nTEXT 300,300,\"0\",{rotation},12,12,\"R-07\"\r\nPRINT 1\r\n"
+        );
+        let (reference, zetik) = both_rasters(tspl.as_bytes(), ThermalHeadProfile::Dpi203);
+        assert_eq!(
+            reference.elements[0].bounds, expected,
+            "rotation {rotation}"
+        );
+        assert_within_two_dots(ink_bounds(&reference.raster, whole(&zetik)), expected);
+        assert_within_two_dots(ink_bounds(&zetik, whole(&zetik)), expected);
+    }
 }
