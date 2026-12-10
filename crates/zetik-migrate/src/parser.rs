@@ -68,7 +68,7 @@ impl LegacyStream {
 /// command that gains support, major for a command that loses it. The committed document
 /// `docs/migrate/support-matrix.md` carries the same version and is checked against
 /// [`support_matrix_markdown`] by the test suite.
-pub const SUPPORT_MATRIX_VERSION: &str = "1.2.0";
+pub const SUPPORT_MATRIX_VERSION: &str = "1.3.0";
 
 /// One row of the support matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -118,6 +118,12 @@ const SUPPORT_MATRIX: &[SupportEntry] = &[
     zpl("^LL", SupportLevel::Native, "Label length in dots."),
     zpl("^LH", SupportLevel::Native, "Label home offset."),
     zpl("^FO", SupportLevel::Native, "Field origin."),
+    zpl(
+        "^FT",
+        SupportLevel::Native,
+        "Field typeset: the position names the baseline of a text and the bottom edge of a \
+         box, a barcode or a graphic.",
+    ),
     zpl("^FD", SupportLevel::Native, "Field data."),
     zpl("^FS", SupportLevel::Native, "Field separator."),
     zpl(

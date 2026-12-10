@@ -399,6 +399,8 @@ struct Serial<'a> {
 struct OpenField<'a> {
     x: i64,
     y: i64,
+    /// `^FT`: `y` is the baseline of a text and the bottom edge of anything else.
+    typeset: bool,
     reverse: bool,
     poisoned: bool,
     font_height: Option<i64>,
@@ -545,6 +547,7 @@ impl<'a> Resolver<'a> {
         self.field.get_or_insert(OpenField {
             x: home.0,
             y: home.1,
+            typeset: false,
             reverse: self.label_reverse,
             poisoned,
             font_height: None,
@@ -578,12 +581,13 @@ impl<'a> Resolver<'a> {
                 Some(home) => self.home = home,
                 None => self.skip(cmd, SkipReason::UnsupportedParameters, "invalid label home"),
             },
-            "^FO" => {
+            "^FO" | "^FT" => {
                 self.close_field();
                 self.orphan_poison = false;
                 let home = self.home;
                 let at = origin(&parts);
                 let field = self.field();
+                field.typeset = cmd.name == "^FT";
                 if let Some((x, y)) = at {
                     field.x = home.0 + x;
                     field.y = home.1 + y;
@@ -955,10 +959,26 @@ impl<'a> Resolver<'a> {
         self.field().content = Some(Content::Graphic { cmd, bitmap });
     }
 
+    /// Distance from the top of the open field's content to the row `^FT` names.
+    fn typeset_rise(&self, field: &OpenField<'_>) -> i64 {
+        match &field.content {
+            Some(Content::Rect { height, .. } | Content::Barcode { height, .. }) => *height,
+            Some(Content::Graphic { bitmap, .. }) => i64::from(bitmap.height_dots()),
+            None => field
+                .font_height
+                .or(self.default_font_height)
+                .and_then(|height| dots_to_um(height, self.profile).ok())
+                .map_or(0, |size| text_ascender_dots(size, self.profile)),
+        }
+    }
+
     fn close_field(&mut self) {
-        let Some(field) = self.field.take() else {
+        let Some(mut field) = self.field.take() else {
             return;
         };
+        if field.typeset {
+            field.y -= self.typeset_rise(&field);
+        }
         let content_cmd = match &field.content {
             Some(
                 Content::Rect { cmd, .. }

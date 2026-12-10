@@ -349,3 +349,33 @@ fn label_reverse_print_reverses_every_field_until_it_is_switched_off() {
     assert!(!render.raster.get_dot(3, 3));
     assert!(!render.incomplete);
 }
+
+#[test]
+fn field_typeset_places_boxes_barcodes_and_graphics_by_their_bottom_left_corner() {
+    let render = run("~DGR:L.GRF,2,1,80C0^XA^PW200^LL100^FT5,20^GB10,6,3^FS\
+                      ^BY2,3,40^FT10,90^BCN,,N,N,N,N^FDAB^FS^FT100,50^XGR:L.GRF,1,1^FS^XZ");
+
+    assert_eq!(render.elements[0].bounds, DotRect::new(5, 14, 10, 6));
+    assert_eq!(render.elements[1].bounds.y, 50);
+    assert_eq!(render.elements[1].bounds.height, 40);
+    assert_eq!(render.elements[2].bounds, DotRect::new(100, 48, 8, 2));
+    assert!(!render.incomplete);
+}
+
+#[test]
+fn field_typeset_places_text_on_its_baseline() {
+    let render = run("^XA^PW200^LL100^FT10,60^A0N,40,40^FDH^FS^XZ");
+
+    // `H` has no descender: its ink stops on the row above the baseline.
+    let row_has_ink = |y: i64| (0..200).any(|x| render.raster.get_dot(x, y));
+    assert!(row_has_ink(59));
+    assert!(!(60..100).any(row_has_ink));
+    assert!(!render.incomplete);
+}
+
+#[test]
+fn field_typeset_adds_the_label_home() {
+    let render = run("^XA^PW40^LL40^LH3,4^FT5,20^GB10,6,3^FS^XZ");
+
+    assert_eq!(render.elements[0].bounds, DotRect::new(8, 18, 10, 6));
+}
