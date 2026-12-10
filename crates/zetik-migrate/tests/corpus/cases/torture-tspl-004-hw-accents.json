@@ -2,7 +2,7 @@
   "language": "tspl",
   "dpi": 203,
   "torture": true,
-  "locked": false,
+  "locked": true,
   "provenance": {
     "origin": "hand-written",
     "note": "Stands in for TSC driver output: no license text was found for the TSC Linux driver, so the driver was not used. Written from the TSPL manual. Accented text as Windows-1252 bytes under CODEPAGE 1252, with the euro sign at 0x80. All data invented."

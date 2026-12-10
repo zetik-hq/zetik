@@ -2,7 +2,7 @@
   "language": "tspl",
   "dpi": 203,
   "torture": true,
-  "locked": false,
+  "locked": true,
   "provenance": {
     "origin": "hand-written",
     "note": "Stands in for TSC driver output: no license text was found for the TSC Linux driver, so the driver was not used. Written from the TSPL manual. Full setup preamble with every SET line, and the scalable font at five sizes. All data invented."

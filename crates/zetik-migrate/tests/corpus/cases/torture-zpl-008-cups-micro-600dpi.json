@@ -2,7 +2,7 @@
   "language": "zpl",
   "dpi": 600,
   "torture": true,
-  "locked": false,
+  "locked": true,
   "provenance": {
     "origin": "authoring-tool",
     "tool": "LibreOffice Draw",
