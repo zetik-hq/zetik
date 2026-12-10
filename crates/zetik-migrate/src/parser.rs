@@ -68,7 +68,7 @@ impl LegacyStream {
 /// command that gains support, major for a command that loses it. The committed document
 /// `docs/migrate/support-matrix.md` carries the same version and is checked against
 /// [`support_matrix_markdown`] by the test suite.
-pub const SUPPORT_MATRIX_VERSION: &str = "1.9.0";
+pub const SUPPORT_MATRIX_VERSION: &str = "1.10.0";
 
 /// One row of the support matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -298,8 +298,19 @@ const SUPPORT_MATRIX: &[SupportEntry] = &[
     tspl(
         "BITMAP",
         SupportLevel::Native,
-        "Embedded image, imported as a graphic layer. Modes 1 (OR) and 2 (XOR); mode 0 \
-         (OVERWRITE) only where nothing was drawn before.",
+        "Embedded image, imported as a graphic layer. Modes 0 (OVERWRITE), 1 (OR) and 2 \
+         (XOR). In mode 0 the boxes below lose the area of the image.",
+    ),
+    tspl(
+        "DOWNLOAD",
+        SupportLevel::Native,
+        "Stores a file sent with its size. Only BMP files placed by PUTBMP are used.",
+    ),
+    tspl(
+        "PUTBMP",
+        SupportLevel::Native,
+        "Draws the black dots of a stored uncompressed 1-bit BMP file, as a graphic layer. \
+         The optional color depth and contrast are not supported.",
     ),
     tspl("GAP", SupportLevel::Ignored, "Gap between labels."),
     tspl("BLINE", SupportLevel::Ignored, "Black mark between labels."),

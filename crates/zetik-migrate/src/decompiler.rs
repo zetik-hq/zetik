@@ -649,11 +649,17 @@ struct Builder {
 impl Builder {
     fn add(&mut self, element: &Element, command: String) {
         let region = clip(element.bounds(), self.label());
+        if matches!(element.shape, Shape::Graphic { opaque: true, .. }) {
+            self.give_way(region, "an image drawn over it replaces its dots");
+        }
         let (body, variable) = match (self.body(element), &element.binding) {
             (Ok(body), binding) => (body, binding.clone().map(|b| self.variable(element, b))),
             (Err(detail), None) if region.width > 0 && region.height > 0 => {
                 if element.reverse {
-                    self.give_way(region);
+                    self.give_way(
+                        region,
+                        "a reverse field drawn over it has no native equivalent",
+                    );
                 }
                 let reason = detail.to_owned();
                 (Body::Fallback { region, reason }, None)
@@ -717,12 +723,12 @@ impl Builder {
         }
     }
 
-    /// Hands `region` over to a reverse raster fallback.
+    /// Hands `region` over to a reverse raster fallback or to an opaque image.
     ///
-    /// The fallback holds the final dots of the region, white ones included. Boxes lose
-    /// the region; any other element that reaches into it falls back too, so that no
-    /// native layer blackens a dot the reverse field turned white.
-    fn give_way(&mut self, region: DotRect) {
+    /// The newcomer holds the final dots of the region, white ones included. Boxes lose
+    /// the region; any other element that reaches into it falls back, with `detail` as the
+    /// reason, so that no native layer blackens a dot the newcomer turned white.
+    fn give_way(&mut self, region: DotRect, detail: &'static str) {
         let mut kept = Vec::with_capacity(self.items.len());
         for mut item in std::mem::take(&mut self.items) {
             if !item.cover().iter().any(|rect| intersects(*rect, region)) {
@@ -739,7 +745,6 @@ impl Builder {
                 | Body::Barcode { .. }
                 | Body::Matrix { .. }
                 | Body::Graphic { .. } => {
-                    let detail = "a reverse field drawn over it has no native equivalent";
                     if item.variable.is_some() {
                         self.skip(&item.command, item.offset, item.line, detail);
                         continue;

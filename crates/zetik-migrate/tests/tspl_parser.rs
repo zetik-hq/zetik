@@ -41,7 +41,7 @@ fn quoted_text_keeps_its_case_and_inner_spaces() {
 }
 
 #[test]
-fn download_payload_is_skipped_and_the_command_is_unsupported() {
+fn download_payload_is_kept_as_hexadecimal_digits_and_never_read_as_commands() {
     // Twelve payload bytes that hold a line feed and the drawing command `BAR`.
     let mut bytes = b"DOWNLOAD F,\"LOGO.BMP\",12,".to_vec();
     bytes.extend_from_slice(b"\nBAR 1,1,9,9");
@@ -57,7 +57,11 @@ fn download_payload_is_skipped_and_the_command_is_unsupported() {
     assert_eq!(
         seen,
         vec![
-            ("DOWNLOAD", "F,\"LOGO.BMP\",12", SupportLevel::Unsupported),
+            (
+                "DOWNLOAD",
+                "F,\"LOGO.BMP\",12,0A42415220312C312C392C39",
+                SupportLevel::Native
+            ),
             ("CLS", "", SupportLevel::Native),
             ("PRINT", "1", SupportLevel::Native),
         ]
@@ -130,7 +134,7 @@ fn support_matrix_separates_native_ignored_and_unsupported_commands() {
     for name in ["GAP", "SPEED", "DENSITY", "SET", "CODEPAGE", "SHIFT"] {
         assert_eq!(tspl_support_level(name), SupportLevel::Ignored, "{name}");
     }
-    for name in ["PUTBMP", "QRCODE", "CIRCLE", "NOPE"] {
+    for name in ["QRCODE", "CIRCLE", "NOPE"] {
         assert_eq!(
             tspl_support_level(name),
             SupportLevel::Unsupported,

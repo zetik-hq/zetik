@@ -308,12 +308,14 @@ pub(crate) enum Shape {
     /// Stream-embedded bitmap whose top-left corner is `(x, y)`.
     ///
     /// `command` names the legacy command that carries the image, so another language can
-    /// reuse the shape for its own bitmap commands.
+    /// reuse the shape for its own bitmap commands. An `opaque` image replaces every dot
+    /// of its rectangle; otherwise only its black dots are drawn.
     Graphic {
         x: i64,
         y: i64,
         bitmap: Bitmap1Bit,
         command: String,
+        opaque: bool,
     },
 }
 
@@ -1373,6 +1375,7 @@ impl<'a> Resolver<'a> {
                 y: field.y,
                 bitmap: bitmap.clone(),
                 command: cmd.name.clone(),
+                opaque: false,
             },
             binding: None,
         });

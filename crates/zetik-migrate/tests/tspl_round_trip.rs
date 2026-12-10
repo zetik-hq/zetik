@@ -339,19 +339,106 @@ fn bitmap_modes_or_and_xor_combine_with_the_dots_below() {
 }
 
 #[test]
-fn bitmap_in_overwrite_mode_over_another_element_is_reported_not_drawn() {
-    let (reference, import) = import(
-        &bar_then_bitmap(4, 0, &[0x0F, 0x0F]),
-        ThermalHeadProfile::Dpi203,
-    );
-    assert!(reference.incomplete && import.report.incomplete);
-    assert_eq!(reference.raster.black_dot_count(), 16);
-    assert_eq!(import.report.embedded_images.len(), 0);
-    let skipped = &import.report.skipped_commands[0];
+fn bitmap_in_overwrite_mode_replaces_the_dots_of_the_bar_below() {
+    // The bitmap covers the right half of the bar and two dots past it. A zero bit is
+    // black: 0xF0 leaves the four left dots of each row white.
+    let source = bar_then_bitmap(8, 0, &[0xF0, 0xF0]);
+    let zetik = assert_dot_exact(&source, ThermalHeadProfile::Dpi203);
+    // Left half of the bar, then the four right dots of each bitmap row.
+    assert_eq!(zetik.black_dot_count(), 8 + 8);
+    assert!(zetik.get_dot(7, 4) && !zetik.get_dot(8, 4) && !zetik.get_dot(11, 5));
+    assert!(zetik.get_dot(12, 4) && zetik.get_dot(15, 5) && !zetik.get_dot(16, 4));
+
+    let (_, import) = import(&source, ThermalHeadProfile::Dpi203);
+    assert_eq!(import.report.embedded_images.len(), 1);
+    assert_eq!(import.report.raster_fallbacks.len(), 0);
+}
+
+/// A bottom-up 1-bit BMP file, 8 dots wide, whose palette entry `black` is black.
+///
+/// `rows` are given top first, one byte each, most significant bit on the left.
+fn bmp_8_wide(rows: &[u8], black: u8) -> Vec<u8> {
+    let height = u32::try_from(rows.len()).expect("few rows");
+    let data_len = height * 4;
+    let mut file = b"BM".to_vec();
+    file.extend_from_slice(&(62 + data_len).to_le_bytes());
+    file.extend_from_slice(&[0; 4]);
+    file.extend_from_slice(&62_u32.to_le_bytes());
+    file.extend_from_slice(&40_u32.to_le_bytes());
+    file.extend_from_slice(&8_i32.to_le_bytes());
+    file.extend_from_slice(&i32::try_from(height).expect("few rows").to_le_bytes());
+    file.extend_from_slice(&1_u16.to_le_bytes());
+    file.extend_from_slice(&1_u16.to_le_bytes());
+    file.extend_from_slice(&[0; 24]);
+    let (dark, light) = ([0, 0, 0, 0], [0xFF, 0xFF, 0xFF, 0]);
+    let palette = if black == 0 {
+        [dark, light]
+    } else {
+        [light, dark]
+    };
+    file.extend_from_slice(&palette.concat());
+    for row in rows.iter().rev() {
+        file.extend_from_slice(&[*row, 0, 0, 0]);
+    }
+    file
+}
+
+fn download_then_putbmp(file: &[u8]) -> Vec<u8> {
+    let mut source = format!("DOWNLOAD \"LOGO.BMP\",{},", file.len()).into_bytes();
+    source.extend_from_slice(file);
+    source.extend_from_slice(b"\nSIZE 40 dot,30 dot\nCLS\nPUTBMP 4,3,\"LOGO.BMP\"\nPRINT 1\n");
+    source
+}
+
+#[test]
+fn downloaded_bmp_file_is_drawn_where_putbmp_places_it() {
+    // Palette entry 1 is black: a set bit is a black dot. Top row 0xF0, bottom row 0x01.
+    let source = download_then_putbmp(&bmp_8_wide(&[0xF0, 0x01], 1));
+    let zetik = assert_dot_exact(&source, ThermalHeadProfile::Dpi203);
+    assert_eq!(zetik.black_dot_count(), 4 + 1);
+    assert!(zetik.get_dot(4, 3) && zetik.get_dot(7, 3) && !zetik.get_dot(8, 3));
+    assert!(zetik.get_dot(11, 4) && !zetik.get_dot(10, 4));
+
+    let (_, import) = import(&source, ThermalHeadProfile::Dpi203);
+    assert_eq!(import.report.embedded_images.len(), 1);
+    assert_eq!(import.report.embedded_images[0].command, "PUTBMP");
     assert_eq!(
-        (skipped.name.as_str(), skipped.line, skipped.reason),
-        ("BITMAP", 4, SkipReason::UnsupportedParameters)
+        import.report.embedded_images[0].bounds,
+        DotRect::new(4, 3, 8, 2)
     );
+}
+
+#[test]
+fn bmp_palette_decides_which_bit_value_is_black() {
+    // Palette entry 0 is black: a clear bit is a black dot.
+    let source = download_then_putbmp(&bmp_8_wide(&[0xF0, 0xFF], 0));
+    let zetik = assert_dot_exact(&source, ThermalHeadProfile::Dpi203);
+    assert_eq!(zetik.black_dot_count(), 4);
+    assert!(!zetik.get_dot(4, 3) && zetik.get_dot(8, 3) && zetik.get_dot(11, 3));
+}
+
+#[test]
+fn putbmp_of_a_missing_or_unreadable_file_is_reported() {
+    let mut truncated = bmp_8_wide(&[0xF0, 0x01], 1);
+    truncated.truncate(64);
+    let mut compressed = bmp_8_wide(&[0xF0, 0x01], 1);
+    compressed[30] = 1;
+    for source in [
+        b"SIZE 40 dot,30 dot\nCLS\nBAR 0,0,2,2\nPUTBMP 4,3,\"NONE.BMP\"\nPRINT 1\n".to_vec(),
+        download_then_putbmp(&truncated),
+        download_then_putbmp(&compressed),
+        download_then_putbmp(b"not a bitmap"),
+    ] {
+        let stream = parse_tspl(&source);
+        let skipped = interpret(&stream, ThermalHeadProfile::Dpi203).map(|r| r.skipped);
+        let skipped = skipped.unwrap_or_default();
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.name == "PUTBMP" && s.reason == SkipReason::UnsupportedParameters),
+            "{skipped:?}"
+        );
+    }
 }
 
 #[test]

@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use zetik_ir::{Barcode1dSymbology, Orientation};
 use zetik_render::{Bitmap1Bit, DotRect, ThermalHeadProfile, encode_code128_raw};
 
+use crate::bmp::decode_bmp;
 use crate::field::{
     Binding, Element, ElementKind, MAX_DOTS, MAX_MODULE_DOTS, MAX_RASTER_AREA_DOTS, Resolved,
     Shape, SkipReason, SkippedCommand, hri_line, in_range, module_count, rect_kind, shape_text,
@@ -29,6 +30,7 @@ use crate::parser::{LegacyCommand, LegacyStream, SupportLevel, matrix_level};
 const BITMAP: &str = "BITMAP";
 /// TSPL command that stores a file, raw bytes included, in printer memory.
 const DOWNLOAD: &str = "DOWNLOAD";
+const PUTBMP: &str = "PUTBMP";
 /// Commas before the raw bytes of a `BITMAP` command (`x,y,width,height,mode,`).
 const BITMAP_HEADER_COMMAS: usize = 5;
 /// Digits the raw bytes of a `BITMAP` command are kept as in its parameters.
@@ -71,8 +73,8 @@ pub fn tspl_support_level(name: &str) -> SupportLevel {
 /// rest of the line its parameters, trimmed. Bytes that are not valid UTF-8 are replaced
 /// with U+FFFD. The raw bytes of a `BITMAP` command are read using the size its header
 /// declares, so they are never read as commands; its parameters hold them as upper-case
-/// hexadecimal digits after the header. The raw bytes of a `DOWNLOAD` command are skipped
-/// the same way and dropped: the command is unsupported and its file is never drawn.
+/// hexadecimal digits after the header. The raw bytes of a `DOWNLOAD` command are kept the
+/// same way, using the size its header declares.
 ///
 /// # Examples
 ///
@@ -118,8 +120,7 @@ pub fn parse_tspl(bytes: &[u8]) -> LegacyStream {
         let mut params = String::from_utf8_lossy(&bytes[name_end..params_end])
             .trim()
             .to_owned();
-        // A stored file is never drawn by the import, so its bytes are not kept.
-        if name == BITMAP && params_end < data_end {
+        if (name == BITMAP || name == DOWNLOAD) && params_end < data_end {
             // Parameters are text: the raw bytes follow the header as hexadecimal digits.
             params.push(',');
             for byte in &bytes[params_end + 1..data_end] {
@@ -410,6 +411,8 @@ struct Resolver<'a> {
     reference: (i64, i64),
     /// Glyph dots this label may still hold.
     raster_budget_dots: i64,
+    /// Files the stream stored in the printer, by upper-case name.
+    files: BTreeMap<String, Vec<u8>>,
     elements: Vec<Element>,
     skipped: Vec<SkippedCommand>,
 }
@@ -434,6 +437,7 @@ pub(crate) fn resolve_tspl(
         height_dots: None,
         reference: (0, 0),
         raster_budget_dots: MAX_RASTER_AREA_DOTS,
+        files: BTreeMap::new(),
         elements: Vec::new(),
         skipped: Vec::new(),
     };
@@ -503,6 +507,8 @@ impl Resolver<'_> {
             "TEXT" => self.apply_text(cmd, &args),
             "BARCODE" => self.apply_barcode(cmd, &args),
             BITMAP => self.apply_bitmap(cmd, &args),
+            DOWNLOAD => self.apply_download(&args),
+            PUTBMP => self.apply_putbmp(cmd, &args),
             _ => Ok(()),
         };
         if let Err(detail) = outcome {
@@ -770,23 +776,10 @@ impl Resolver<'_> {
         if stride.checked_mul(rows).and_then(|len| len.checked_mul(2)) != Some(data.len()) {
             return Err("the bitmap data does not have the declared size");
         }
-        let reverse = match mode {
-            BITMAP_MODE_OR => false,
-            BITMAP_MODE_XOR => true,
-            BITMAP_MODE_OVERWRITE => {
-                let rect = DotRect::new(x, y, width, height);
-                let covered = self.elements.iter().any(|element| {
-                    let other = element.bounds();
-                    other.x < rect.right()
-                        && rect.x < other.right()
-                        && other.y < rect.bottom()
-                        && rect.y < other.bottom()
-                });
-                if covered {
-                    return Err("overwrite mode over other elements is not supported");
-                }
-                false
-            }
+        let (reverse, opaque) = match mode {
+            BITMAP_MODE_OVERWRITE => (false, true),
+            BITMAP_MODE_OR => (false, false),
+            BITMAP_MODE_XOR => (true, false),
             _ => return Err("unknown bitmap mode"),
         };
         let bitmap = decode_bitmap(data, width, stride).ok_or(SHAPE)?;
@@ -800,11 +793,72 @@ impl Resolver<'_> {
                 y,
                 bitmap,
                 command: BITMAP.to_owned(),
+                opaque,
             },
             binding: None,
         });
         Ok(())
     }
+
+    /// Stores the file of a `DOWNLOAD [memory,]"name",size,data` command.
+    fn apply_download(&mut self, args: &[Arg]) -> Result<(), &'static str> {
+        let ([Arg::Quoted(name), size, Arg::Bare(data)]
+        | [Arg::Bare(_), Arg::Quoted(name), size, Arg::Bare(data)]) = args
+        else {
+            return Err("only a file sent with its size is supported");
+        };
+        let file = decode_hex(data).ok_or("malformed file data")?;
+        if size.int().and_then(|size| usize::try_from(size).ok()) != Some(file.len()) {
+            return Err("the file data does not have the declared size");
+        }
+        self.files.insert(name.to_ascii_uppercase(), file);
+        Ok(())
+    }
+
+    /// Draws the stored BMP file a `PUTBMP x,y,"name"` command places.
+    fn apply_putbmp(&mut self, cmd: &LegacyCommand, args: &[Arg]) -> Result<(), &'static str> {
+        let [x, y, Arg::Quoted(name)] = args else {
+            return Err("expected x,y,\"file name\"");
+        };
+        let (x, y) = x.int().zip(y.int()).ok_or("invalid position")?;
+        let (x, y) = self.origin(x, y)?;
+        let file = self
+            .files
+            .get(&name.to_ascii_uppercase())
+            .ok_or("the file was not stored by this stream")?;
+        let bitmap = decode_bmp(file)?;
+        self.elements.push(Element {
+            kind: ElementKind::Graphic,
+            reverse: false,
+            offset: cmd.offset,
+            line: cmd.line,
+            shape: Shape::Graphic {
+                x,
+                y,
+                bitmap,
+                command: PUTBMP.to_owned(),
+                opaque: false,
+            },
+            binding: None,
+        });
+        Ok(())
+    }
+}
+
+/// Reads back the bytes the parser wrote as hexadecimal digits.
+fn decode_hex(digits: &str) -> Option<Vec<u8>> {
+    let (pairs, rest) = digits.as_bytes().as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    pairs
+        .iter()
+        .map(|&[high, low]| {
+            let high = char::from(high).to_digit(16)?;
+            let low = char::from(low).to_digit(16)?;
+            u8::try_from(high << 4 | low).ok()
+        })
+        .collect()
 }
 
 /// Builds the image of a `BITMAP` command from its hexadecimal data.

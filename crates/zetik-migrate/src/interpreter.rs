@@ -213,7 +213,16 @@ pub(crate) fn draw<'a>(
                     paint_rect(&mut raster, cell, element.reverse);
                 }
             }
-            Shape::Graphic { x, y, bitmap, .. } => {
+            Shape::Graphic {
+                x,
+                y,
+                bitmap,
+                opaque,
+                ..
+            } => {
+                if *opaque {
+                    clear_rect(&mut raster, element.bounds());
+                }
                 paint_bitmap(&mut raster, bitmap, *x, *y, element.reverse);
             }
         }
@@ -234,6 +243,17 @@ fn paint_rect(raster: &mut Bitmap1Bit, rect: DotRect, reverse: bool) {
     for y in rect.y.max(0)..y_end {
         for x in rect.x.max(0)..x_end {
             paint_dot(raster, x, y, reverse);
+        }
+    }
+}
+
+/// Whitens the part of `rect` that lies on the label.
+fn clear_rect(raster: &mut Bitmap1Bit, rect: DotRect) {
+    let x_end = (rect.x + rect.width).min(i64::from(raster.width_dots()));
+    let y_end = (rect.y + rect.height).min(i64::from(raster.height_dots()));
+    for y in rect.y.max(0)..y_end {
+        for x in rect.x.max(0)..x_end {
+            raster.set_dot(x, y, false);
         }
     }
 }
