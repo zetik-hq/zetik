@@ -16,6 +16,8 @@ members = [
     "relay/zetik-relay",
     # Enterprise crates (Commercial — physically isolated)
     "crates/enterprise/zetik-hub",
+    "crates/enterprise/zetik-edge-ha",
+    "crates/enterprise/zetik-edge-enterprise",
     "crates/enterprise/zetik-compliance",
     "crates/enterprise/zetik-ot",
     "crates/enterprise/zetik-erp",
@@ -51,17 +53,28 @@ opt-level = 3
 # Pure-Rust cryptographic dependencies (default-features = false per M-CARGO-WORKSPACE)
 aes-gcm = { version = "0.11.1", default-features = false }
 axum = { version = "0.8.4", default-features = false }
+base64 = { version = "0.23.1", default-features = false }
+crypto-bigint = { version = "0.7.12", default-features = false }
 csv = { version = "1.3.1", default-features = false }
 datamatrix = { version = "0.3.3", default-features = false }
+deadpool-postgres = { version = "0.15.0", default-features = false }
 ed25519-dalek = { version = "3.0.0", default-features = false }
 futures-util = { version = "0.3.31", default-features = false }
 getrandom = { version = "0.4.3", default-features = false }
+http = { version = "1.6.0", default-features = false }
+http-body-util = { version = "0.1.5", default-features = false }
+hyper = { version = "1.13.1", default-features = false }
+hyper-util = { version = "0.1.21", default-features = false }
 ml-dsa = { version = "0.1.2", default-features = false }
 ml-kem = { version = "0.3.4", default-features = false }
 miniz_oxide = { version = "0.9.1", default-features = false }
 notify = { version = "8.0.0", default-features = false }
+openraft = { version = "0.10.2", default-features = false }
+p256 = { version = "0.14.0", default-features = false }
+p384 = { version = "0.14.0", default-features = false }
 pdf-writer = { version = "0.15.0", default-features = false }
 png = { version = "0.18.1", default-features = false }
+prost = { version = "0.14.6", default-features = false }
 qrcodegen = { version = "1.8.0", default-features = false }
 rcgen = { version = "0.14.12", default-features = false }
 roxmltree = { version = "0.20.0", default-features = false }
@@ -72,6 +85,7 @@ rustix = { version = "1.1.6", default-features = false }
 rustls = { version = "0.23.48", default-features = false }
 rustls-pki-types = { version = "1.14.0", default-features = false }
 rustls-pure = { version = "0.15.6", default-features = false }
+ruzstd = { version = "0.9.1", default-features = false }
 serde = { version = "1.0.219", default-features = false }
 serde_json = { version = "1.0.157", default-features = false }
 sha2 = { version = "0.11.3", default-features = false }
@@ -81,10 +95,15 @@ subtle = { version = "2.6.1", default-features = false }
 thiserror = { version = "2.0.21", default-features = false }
 tiny-keccak = { version = "2.0.2", default-features = false }
 tokio = { version = "1.45.1", default-features = false }
+tokio-postgres = { version = "0.7.19", default-features = false }
+tokio-postgres-rustls = { version = "0.14.0", default-features = false }
 tokio-rustls = { version = "0.26.6", default-features = false }
 tokio-stream = { version = "0.1.17", default-features = false }
 tokio-tungstenite = { version = "0.30.0", default-features = false }
 tokio-util = { version = "0.7.20", default-features = false }
+tonic = { version = "0.14.9", default-features = false }
+tonic-prost = { version = "0.14.9", default-features = false }
+tower = { version = "0.5.3", default-features = false }
 tracing = { version = "0.1.41", default-features = false }
 skrifa = { version = "0.50.0", default-features = false }
 unicode-normalization = { version = "0.1.26", default-features = false }
@@ -95,8 +114,12 @@ zeroize = { version = "1.9.2", default-features = false }
 zetik-assist = { path = "crates/zetik-assist", version = "0.1.0" }
 zetik-backends = { path = "crates/zetik-backends", version = "0.1.0" }
 zetik-crypto = { path = "crates/zetik-crypto", version = "0.1.0" }
+zetik-edge = { path = "crates/zetik-edge", version = "0.1.0" }
+zetik-edge-enterprise = { path = "crates/enterprise/zetik-edge-enterprise", version = "0.1.0" }
+zetik-edge-ha = { path = "crates/enterprise/zetik-edge-ha", version = "0.1.0" }
 zetik-expr = { path = "crates/zetik-expr", version = "0.1.0" }
 zetik-gs1 = { path = "crates/zetik-gs1", version = "0.1.0" }
+zetik-hub = { path = "crates/enterprise/zetik-hub", version = "0.1.0" }
 zetik-ir = { path = "crates/zetik-ir", version = "0.1.0" }
 zetik-migrate = { path = "crates/zetik-migrate", version = "0.1.0" }
 zetik-relay = { path = "relay/zetik-relay", version = "0.1.0" }

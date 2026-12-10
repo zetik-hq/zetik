@@ -10,10 +10,13 @@ authors.workspace = true
 
 [dependencies]
 aes-gcm = { workspace = true, features = ["aes", "alloc", "zeroize"] }
+crypto-bigint = { workspace = true, features = ["alloc"] }
 ed25519-dalek = { workspace = true, features = ["fast", "zeroize"] }
 getrandom = { workspace = true }
 ml-dsa = { workspace = true, features = ["alloc", "zeroize"] }
 ml-kem = { workspace = true, features = ["alloc", "zeroize"] }
+p256 = { workspace = true, features = ["ecdsa"] }
+p384 = { workspace = true, features = ["ecdsa"] }
 sha2 = { workspace = true }
 signature = { workspace = true, features = ["alloc"] }
 slh-dsa = { workspace = true, features = ["default", "zeroize"] }

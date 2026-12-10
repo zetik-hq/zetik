@@ -21,6 +21,7 @@ pub mod migrations;
 pub mod models;
 pub mod mqtt;
 pub mod pairing;
+pub mod ports;
 pub mod render_pipeline;
 pub mod rfid;
 mod rfid_decision_routes;
@@ -111,11 +112,11 @@ pub use models::{
     CreatePrinterPoolInput, CreateTemplateCommitInput, CreateTemplateInput,
     CreateWatchedFolderRuleInput, DEFAULT_EVENTS_TOPIC_TEMPLATE, DEFAULT_MQTT_QOS,
     DEFAULT_SUBSCRIBE_TOPIC_TEMPLATE, DEFAULT_TELEMETRY_TOPIC_TEMPLATE, FieldMappingConfig,
-    FixedWidthColumn, IdempotencyReservation, IssuedAdminSession, IssuedApiKey, MqttConfigRecord,
-    PrintJobRecord, PrinterEndpointRecord, PrinterPoolRecord, PrinterRfidCalibration,
-    PrinterVoidLogEntry, ReservePrintJobInput, TemplateCommitRecord, TemplateRecord,
-    UpdateWatchedFolderRuleInput, UpsertMqttConfigInput, WatchedFileFormat,
-    WatchedFolderRuleRecord,
+    FixedWidthColumn, FragmentRecord, IdempotencyReservation, IssuedAdminSession, IssuedApiKey,
+    LifecycleState, MqttConfigRecord, PrintJobRecord, PrinterEndpointRecord, PrinterPoolRecord,
+    PrinterRfidCalibration, PrinterVoidLogEntry, ReservePrintJobInput, SerialLeaseRecord,
+    TemplateCommitRecord, TemplateRecord, UpdateWatchedFolderRuleInput, UpsertMqttConfigInput,
+    WatchedFileFormat, WatchedFolderRuleRecord,
 };
 #[doc(inline)]
 pub use mqtt::{
@@ -129,6 +130,13 @@ pub use pairing::{
     DEFAULT_PAIRING_KEY_TTL_MS, IssuedPairingKey, MAX_PAIRING_KEY_TTL_MS, PAIRING_KEY_PREFIX,
     PairExchangeResponse, PairingPayload, WEBHOOK_SECRET_PREFIX, decode_pairing_key,
     encode_pairing_key,
+};
+#[doc(inline)]
+pub use ports::{
+    DomainMutation, DomainMutationHook, LeadershipGate, LeadershipState, LocalSerialPoolPolicy,
+    NoopDomainMutationHook, NoopSyncInstallPort, ReplicatedLedgerReceipt, ReplicatedWriteFuture,
+    ReplicatedWritePort, SerialPoolMode, SerialPoolPolicy, StandaloneLeadershipGate,
+    SyncInstallPort, SyncedFragmentInstall, SyncedRangeLeaseInstall, SyncedTemplateInstall,
 };
 #[doc(inline)]
 pub use render_pipeline::{

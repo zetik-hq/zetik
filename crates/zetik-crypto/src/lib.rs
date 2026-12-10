@@ -11,11 +11,13 @@ mod content_hash;
 mod envelope;
 mod error;
 mod hmac;
+mod jws;
 mod password;
 mod sha256;
 mod signature;
 mod suite;
 mod tag;
+mod x509;
 
 #[doc(inline)]
 pub use assist_channel::{
@@ -38,6 +40,8 @@ pub use error::CryptoError;
 #[doc(inline)]
 pub use hmac::{HMAC_SHA256_LEN, compute_hmac_sha256, verify_hmac_sha256};
 #[doc(inline)]
+pub use jws::{JwkPublicKey, JwsAlgorithm, verify_jws_signature};
+#[doc(inline)]
 pub use password::{hash_password, verify_password};
 #[doc(inline)]
 pub use sha256::{SHA256_LEN, compute_sha256};
@@ -47,3 +51,7 @@ pub use signature::{CompositeSignature, CompositeSigningKey, CompositeVerifyingK
 pub use suite::{Domain, SuiteId, frame_domain_message};
 #[doc(inline)]
 pub use tag::{ShortAuthTag, ShortAuthTagKey, TagBitLength};
+#[doc(inline)]
+pub use x509::{
+    MAX_X509_CERT_DER_BYTES, SHA384_LEN, compute_sha384, extract_public_key_from_x509_der,
+};

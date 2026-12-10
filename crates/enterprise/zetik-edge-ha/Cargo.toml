@@ -1,0 +1,29 @@
+[package]
+name = "zetik-edge-ha"
+description = "Active/Passive Edge HA Cluster on pure-Rust openraft with Edge Witness and LAN leader proxy."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file = "../LICENSE-COMMERCIAL"
+publish = false
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+axum = { workspace = true, features = ["http1", "json", "tokio"] }
+futures-util = { workspace = true, features = ["std"] }
+openraft = { workspace = true, features = ["serde", "tokio-rt"] }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+thiserror = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tracing = { workspace = true, features = ["std"] }
+zetik-crypto = { workspace = true }
+zetik-edge = { workspace = true }
+zetik-spool = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true
