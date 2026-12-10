@@ -1,3 +1,22 @@
 //! Four-Eyes 21 CFR Part 11 quality governance, GHS/CLP chemistry, and IQ/OQ reports.
+//!
+//! The crate provides the building blocks shared across the compliance stack:
+//! - [`ApprovalManifest`]: the canonical approval statement, signed under
+//!   [`zetik_crypto::Domain::TemplateApproval`] with an `Ed25519 + ML-DSA` composite key.
 
-// Rust guideline compliant 2026-10-09
+// Rust guideline compliant 2026-12-10
+
+#![deny(clippy::float_arithmetic)]
+#![deny(clippy::float_cmp)]
+
+mod error;
+mod hex;
+mod manifest;
+
+#[doc(inline)]
+pub use error::ComplianceError;
+#[doc(inline)]
+pub use manifest::{
+    APPROVAL_MANIFEST_VERSION, ApprovalDecision, ApprovalManifest, ApprovalTargetKind,
+    MIN_REGULATORY_REASON_CHARS, ReauthMethod, SignatureMeaning, SignedApprovalManifest,
+};

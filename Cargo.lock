@@ -3269,6 +3269,13 @@ dependencies = [
 [[package]]
 name = "zetik-compliance"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "zetik-crypto",
+ "zetik-ir",
+]
 
 [[package]]
 name = "zetik-crypto"

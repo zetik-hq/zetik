@@ -122,6 +122,7 @@ for no_float_crate in (
     "crates/zetik-render/src/lib.rs",
     "crates/zetik-edge/src/scale/mod.rs",
     "crates/zetik-edge/src/auto_print.rs",
+    "crates/enterprise/zetik-compliance/src/lib.rs",
 ):
     path = os.path.join(workspace_root, no_float_crate)
     if not os.path.isfile(path):
