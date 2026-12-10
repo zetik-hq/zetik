@@ -135,7 +135,7 @@ fn support_matrix_separates_native_ignored_and_unsupported_commands() {
     for name in ["GAP", "SPEED", "DENSITY", "SET", "SHIFT"] {
         assert_eq!(tspl_support_level(name), SupportLevel::Ignored, "{name}");
     }
-    for name in ["QRCODE", "CIRCLE", "NOPE"] {
+    for name in ["PDF417", "CIRCLE", "NOPE"] {
         assert_eq!(
             tspl_support_level(name),
             SupportLevel::Unsupported,
@@ -143,9 +143,9 @@ fn support_matrix_separates_native_ignored_and_unsupported_commands() {
         );
     }
 
-    let stream = parse_tspl(b"CLS\nQRCODE 10,10,M,4,A,0,M2,\"x\"\nGAP 2 mm,0 mm\n");
+    let stream = parse_tspl(b"CLS\nPDF417 10,10,M,4,A,0,M2,\"x\"\nGAP 2 mm,0 mm\n");
     let unsupported: Vec<&str> = stream.unsupported().map(|c| c.name.as_str()).collect();
-    assert_eq!(unsupported, vec!["QRCODE"]);
+    assert_eq!(unsupported, vec!["PDF417"]);
 }
 
 #[test]

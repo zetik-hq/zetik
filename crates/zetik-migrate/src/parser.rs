@@ -68,7 +68,7 @@ impl LegacyStream {
 /// command that gains support, major for a command that loses it. The committed document
 /// `docs/migrate/support-matrix.md` carries the same version and is checked against
 /// [`support_matrix_markdown`] by the test suite.
-pub const SUPPORT_MATRIX_VERSION: &str = "1.11.0";
+pub const SUPPORT_MATRIX_VERSION: &str = "1.12.0";
 
 /// One row of the support matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -311,6 +311,12 @@ const SUPPORT_MATRIX: &[SupportEntry] = &[
         SupportLevel::Native,
         "Draws the black dots of a stored uncompressed 1-bit BMP file, as a graphic layer. \
          The optional color depth and contrast are not supported.",
+    ),
+    tspl(
+        "QRCODE",
+        SupportLevel::Native,
+        "QR Code model 2 (M2) at error correction M in automatic mode, upright, with \
+         printable ASCII data, as a raw QR Code layer. The Zetik encoder picks the mask.",
     ),
     tspl("GAP", SupportLevel::Ignored, "Gap between labels."),
     tspl("BLINE", SupportLevel::Ignored, "Black mark between labels."),

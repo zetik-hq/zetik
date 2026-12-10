@@ -14,8 +14,8 @@
 
 use std::collections::BTreeMap;
 
-use zetik_ir::{Barcode1dSymbology, Orientation};
-use zetik_render::{Bitmap1Bit, DotRect, ThermalHeadProfile, encode_code128_raw};
+use zetik_ir::{Barcode1dSymbology, Barcode2dSymbology, Orientation};
+use zetik_render::{Bitmap1Bit, DotRect, ThermalHeadProfile, encode_code128_raw, encode_qr_raw};
 
 use crate::bmp::decode_bmp;
 use crate::field::{
@@ -323,6 +323,13 @@ impl Arg {
             Self::Bare(_) => None,
         }
     }
+
+    fn bare(&self) -> Option<&str> {
+        match self {
+            Self::Bare(text) => Some(text),
+            Self::Quoted(_) => None,
+        }
+    }
 }
 
 /// Splits a `TEXT` or `BARCODE` command into its structure and its field data.
@@ -557,6 +564,7 @@ impl Resolver<'_> {
             BITMAP => self.apply_bitmap(cmd, &args),
             DOWNLOAD => self.apply_download(&args),
             PUTBMP => self.apply_putbmp(cmd, &args),
+            "QRCODE" => self.apply_qrcode(cmd, &args),
             _ => Ok(()),
         };
         if let Err(detail) = outcome {
@@ -795,6 +803,78 @@ impl Resolver<'_> {
                 modules: symbol.modules,
             },
             binding: self.observed_binding(cmd),
+        });
+        Ok(())
+    }
+
+    /// `QRCODE x,y,ecc,cell,mode,rotation,model,mask,"content"`, as a raw QR Code.
+    ///
+    /// The Zetik encoder draws QR Code model 2 at error correction M and picks the data
+    /// mode and the mask itself, so the command must ask for level M, automatic mode and
+    /// model M2. The mask setting is not read: it changes which modules are dark, never
+    /// the size of the symbol or the data a scanner reads.
+    fn apply_qrcode(&mut self, cmd: &LegacyCommand, args: &[Arg]) -> Result<(), &'static str> {
+        const SHAPE: &str = "expected x,y,ecc,cell,mode,rotation,model,mask,\"content\"";
+        let [
+            x,
+            y,
+            ecc,
+            cell,
+            mode,
+            rotation,
+            model,
+            _mask @ ..,
+            Arg::Quoted(data),
+        ] = args
+        else {
+            return Err(SHAPE);
+        };
+        if args.len() > 9 {
+            return Err(SHAPE);
+        }
+        let (Some(x), Some(y), Some(cell), Some(rotation)) =
+            (x.int(), y.int(), cell.int(), rotation.int())
+        else {
+            return Err(SHAPE);
+        };
+        if ecc.bare() != Some("M") {
+            return Err("only error correction level M is supported");
+        }
+        if mode.bare() != Some("A") {
+            return Err("only automatic encoding mode (A) is supported");
+        }
+        // Without a model the printer draws QR Code model 1, which no encoder here draws.
+        if model.bare() != Some("M2") {
+            return Err("only QR Code model 2 (M2) is supported");
+        }
+        if rotation != 0 {
+            return Err("rotated barcodes are not supported");
+        }
+        if !(1..=MAX_MODULE_DOTS).contains(&cell) {
+            return Err("barcode dimensions out of range");
+        }
+        let (x, y) = self.origin(x, y)?;
+        // Outside ASCII the printer stores code page bytes and the Zetik encoder UTF-8.
+        if data.is_empty() || !data.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+            return Err("barcode data must be printable ASCII");
+        }
+        let symbol = encode_qr_raw("legacy", data).map_err(|_| "barcode data cannot be encoded")?;
+        self.elements.push(Element {
+            kind: ElementKind::Matrix,
+            reverse: false,
+            offset: cmd.offset,
+            line: cmd.line,
+            shape: Shape::Matrix {
+                x,
+                y,
+                module_dots: cell,
+                cols: i64::from(symbol.cols),
+                symbology: Barcode2dSymbology::QrRaw,
+                data: data.clone(),
+                gs1: Vec::new(),
+                modules: symbol.modules,
+            },
+            binding: None,
         });
         Ok(())
     }

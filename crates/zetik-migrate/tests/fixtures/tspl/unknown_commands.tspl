@@ -1,7 +1,7 @@
 SIZE 40 dot,30 dot
 CLS
 BAR 5,4,10,6
-QRCODE 10,10,M,4,A,0,M2,"demo"
+PDF417 10,10,M,4,A,0,M2,"demo"
 BITMAP 0,20,1,2,0,þ
 TEXT 1,1,"ROMAN.TTF",0,1,1,"named font"
 PRINT 1

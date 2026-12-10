@@ -9,7 +9,7 @@
 #![expect(clippy::expect_used, reason = "integration test assertions")]
 
 use zetik_expr::EvalContext;
-use zetik_ir::{Barcode1dSymbology, DocumentId, ValidationProfile};
+use zetik_ir::{Barcode1dSymbology, Barcode2dSymbology, DocumentId, Layer, ValidationProfile};
 use zetik_migrate::{
     ElementKind, Import, ImportOptions, MigrateError, ReferenceRender, SkipReason, decompile,
     interpret, parse_tspl,
@@ -441,6 +441,64 @@ fn putbmp_of_a_missing_or_unreadable_file_is_reported() {
     }
 }
 
+/// A 50 mm x 30 mm label with one `QRCODE` whose settings are `settings`.
+fn qrcode_label(settings: &str) -> Vec<u8> {
+    format!(
+        "SIZE 50 mm,30 mm\nCLS\nQRCODE 40,48,{settings},\"https://example.com/a/AT-000318\"\nPRINT 1\n"
+    )
+    .into_bytes()
+}
+
+#[test]
+fn qrcode_round_trips_dot_exact_as_a_raw_qr_code_layer() {
+    let tspl = qrcode_label("M,6,A,0,M2,S7");
+    let raster = assert_dot_exact(&tspl, ThermalHeadProfile::Dpi300);
+
+    // 32 bytes at error correction M need version 3: 29 modules of 6 dots a side.
+    assert_eq!(
+        ink_bounds(&raster, whole(&raster)),
+        DotRect::new(40, 48, 174, 174)
+    );
+    // Finder pattern: a 7-module dark ring around a light ring around a dark center.
+    assert!(raster.get_dot(40, 48) && raster.get_dot(81, 48));
+    assert!(!raster.get_dot(46, 54) && raster.get_dot(52, 60));
+
+    let (reference, import) = import(&tspl, ThermalHeadProfile::Dpi300);
+    assert_eq!(reference.elements[0].kind, ElementKind::Matrix);
+    assert_eq!(import.report.raster_fallbacks.len(), 0);
+    let [Layer::Barcode2d(layer)] = import.document.layers.as_slice() else {
+        panic!("expected one matrix layer: {:?}", import.document.layers);
+    };
+    assert_eq!(layer.symbology, Barcode2dSymbology::QrRaw);
+    assert_eq!(
+        layer.data_expr.as_deref(),
+        Some("\"https://example.com/a/AT-000318\"")
+    );
+}
+
+#[test]
+fn qrcode_settings_the_zetik_encoder_cannot_reproduce_are_reported() {
+    // Error correction H, manual mode, a quarter turn, and QR Code model 1 (also the
+    // model when the command names none).
+    for settings in [
+        "H,6,A,0,M2,S7",
+        "M,6,M,0,M2,S7",
+        "M,6,A,90,M2,S7",
+        "M,6,A,0,M1,S7",
+        "M,6,A,0",
+    ] {
+        let stream = parse_tspl(&qrcode_label(settings));
+        let reference = interpret(&stream, ThermalHeadProfile::Dpi300).expect("interprets");
+        assert_eq!(reference.elements.len(), 0, "{settings}");
+        assert_eq!(reference.skipped[0].name, "QRCODE", "{settings}");
+        assert_eq!(
+            reference.skipped[0].reason,
+            SkipReason::UnsupportedParameters,
+            "{settings}"
+        );
+    }
+}
+
 #[test]
 fn unknown_commands_are_skipped_and_reported() {
     let (reference, import) = import(UNKNOWN_COMMANDS, ThermalHeadProfile::Dpi203);
@@ -462,7 +520,7 @@ fn unknown_commands_are_skipped_and_reported() {
     assert_eq!(
         skipped,
         vec![
-            ("QRCODE", 4, SkipReason::UnknownCommand),
+            ("PDF417", 4, SkipReason::UnknownCommand),
             ("TEXT", 6, SkipReason::UnsupportedParameters),
             ("BAR", 8, SkipReason::OutsideFormat),
         ]

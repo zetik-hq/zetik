@@ -1,6 +1,6 @@
 # Legacy import support matrix
 
-Version 1.11.0. Generated from the `zetik-migrate` parser table; do not edit by hand.
+Version 1.12.0. Generated from the `zetik-migrate` parser table; do not edit by hand.
 
 - `native`: the command is interpreted. Its element becomes native layers when the document model can express it exactly; otherwise that one element becomes a raster layer covering only its own area (a raster fallback), listed in the import report.
 - `ignored`: the command is dropped without a report entry. The importer and the reference interpreter both leave it out, so it cannot change a verdict. On a real printer it can still change the print: see the coverage column.
@@ -62,6 +62,7 @@ Variable fields (`^FN`, `^SN`, `^SF`) never fall back to raster. No other field 
 | TSPL | `BITMAP` | native | Embedded image, imported as a graphic layer. Modes 0 (OVERWRITE), 1 (OR) and 2 (XOR). In mode 0 the boxes below lose the area of the image. |
 | TSPL | `DOWNLOAD` | native | Stores a file sent with its size. Only BMP files placed by PUTBMP are used. |
 | TSPL | `PUTBMP` | native | Draws the black dots of a stored uncompressed 1-bit BMP file, as a graphic layer. The optional color depth and contrast are not supported. |
+| TSPL | `QRCODE` | native | QR Code model 2 (M2) at error correction M in automatic mode, upright, with printable ASCII data, as a raw QR Code layer. The Zetik encoder picks the mask. |
 | TSPL | `GAP` | ignored | Gap between labels. |
 | TSPL | `BLINE` | ignored | Black mark between labels. |
 | TSPL | `OFFSET` | ignored | Feed after each label. |

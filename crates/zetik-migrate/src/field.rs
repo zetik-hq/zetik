@@ -295,13 +295,15 @@ pub(crate) enum Shape {
     /// Matrix barcode whose top-left module is at `(x, y)`.
     ///
     /// `modules` lists the square modules row by row, `cols` per row. `gs1` lists the
-    /// `(AI, value)` pairs of the symbol in encoding order.
+    /// `(AI, value)` pairs of the symbol in encoding order. A symbol without GS1 structure
+    /// carries its text in `data` and leaves `gs1` empty.
     Matrix {
         x: i64,
         y: i64,
         module_dots: i64,
         cols: i64,
         symbology: Barcode2dSymbology,
+        data: String,
         gs1: Vec<(String, String)>,
         modules: Vec<bool>,
     },
@@ -1541,6 +1543,7 @@ impl<'a> Resolver<'a> {
                     module_dots,
                     cols,
                     symbology: Barcode2dSymbology::Gs1DataMatrix,
+                    data: String::new(),
                     gs1,
                     modules,
                 },

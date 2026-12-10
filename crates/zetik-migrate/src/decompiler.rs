@@ -580,6 +580,7 @@ enum Body {
         frame: DotRect,
         module_dots: i64,
         symbology: Barcode2dSymbology,
+        data: String,
         gs1: Vec<(String, String)>,
     },
     /// Stream-embedded image that covers `rect`.
@@ -879,9 +880,10 @@ impl Builder {
             Shape::Matrix {
                 module_dots,
                 symbology,
+                data,
                 gs1,
                 ..
-            } => self.matrix_body(element, *module_dots, *symbology, gs1),
+            } => self.matrix_body(element, *module_dots, *symbology, (data, gs1)),
             Shape::Graphic { bitmap, .. } => self.graphic_body(element, bitmap),
         }
     }
@@ -891,7 +893,7 @@ impl Builder {
         element: &Element,
         module_dots: i64,
         symbology: Barcode2dSymbology,
-        gs1: &[(String, String)],
+        (data, gs1): (&str, &[(String, String)]),
     ) -> Result<Body, &'static str> {
         let module_nm = i128::from(module_dots) * i128::from(self.scale.profile.dot_pitch_nm());
         if module_nm < i128::from(symbology.min_target_module_um()) * 1_000 {
@@ -915,6 +917,7 @@ impl Builder {
             frame,
             module_dots,
             symbology,
+            data: data.to_owned(),
             gs1: gs1.to_vec(),
         })
     }
@@ -1113,13 +1116,14 @@ impl Scale {
                 frame,
                 module_dots,
                 symbology,
+                data,
                 gs1,
             } => Ok(vec![self.matrix_layer(
                 base_id,
                 *frame,
                 *module_dots,
                 *symbology,
-                gs1,
+                (data, gs1),
             )?]),
             Body::Rects {
                 rect,
@@ -1214,13 +1218,15 @@ impl Scale {
     }
 
     /// Builds the layer of a matrix barcode that fills `frame` with its quiet zone.
+    ///
+    /// A symbol with GS1 elements takes its data from them, the others from `data`.
     fn matrix_layer(
         &self,
         layer_id: &str,
         frame: DotRect,
         module_dots: i64,
         symbology: Barcode2dSymbology,
-        gs1: &[(String, String)],
+        (data, gs1): (&str, &[(String, String)]),
     ) -> Result<Layer, MigrateError> {
         let (x_um, y_um, width_um, height_um) = self.rect_um(frame)?;
         Ok(Layer::Barcode2d(Barcode2dLayer {
@@ -1233,7 +1239,7 @@ impl Scale {
             target_module_um: self.um(module_dots)?,
             quiet_zone_modules: symbology.min_quiet_zone_modules(),
             digital_link_domain: None,
-            data_expr: None,
+            data_expr: gs1.is_empty().then(|| string_literal(data)),
             gs1_elements: gs1
                 .iter()
                 .map(|(ai, value)| Gs1Element {
