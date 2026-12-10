@@ -15,6 +15,10 @@
 - [Batch import of legacy streams](migrate/batch-import.md): one template per
   label structure, on the command line and the HTTP API (Pro edition).
 
+## Decisions
+
+- [ADR 0001: EAN-13 module floor at 0.249 mm with a 12X quiet zone](adr/0001-ean13-module-floor-and-quiet-zone.md)
+
 ## Project
 
 - [GitHub governance design](github-init-governance-design.md)
