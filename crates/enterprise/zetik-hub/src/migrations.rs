@@ -296,6 +296,87 @@ CREATE TABLE rbac_assignments (
 CREATE INDEX idx_rbac_assignments_user_id ON rbac_assignments(user_id);
 ";
 
+/// Migration v3: append-only Edge ledger segments/entries and idempotent S3 WORM archive outbox.
+const MIGRATION_003_WORM_ARCHIVE_AND_EDGE_LEDGER: &str = r"
+CREATE TABLE edge_ledger_segments (
+    id TEXT PRIMARY KEY,
+    edge_node_id TEXT NOT NULL REFERENCES edge_nodes(id) ON DELETE RESTRICT,
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE RESTRICT,
+    line_id TEXT REFERENCES lines(id) ON DELETE RESTRICT,
+    first_seq_no BIGINT NOT NULL CHECK (first_seq_no >= 1),
+    last_seq_no BIGINT NOT NULL CHECK (last_seq_no >= first_seq_no),
+    entry_count BIGINT NOT NULL CHECK (entry_count >= 1),
+    sealed_count BIGINT NOT NULL CHECK (sealed_count >= 1),
+    segment_sha256 BYTEA NOT NULL CHECK (octet_length(segment_sha256) = 32),
+    compressed_bytes_len BIGINT NOT NULL CHECK (compressed_bytes_len >= 1),
+    decompressed_bytes_len BIGINT NOT NULL CHECK (decompressed_bytes_len >= 1),
+    s3_object_key TEXT NOT NULL UNIQUE,
+    ingested_at TEXT NOT NULL,
+    UNIQUE (edge_node_id, first_seq_no, last_seq_no)
+);
+
+CREATE INDEX idx_edge_ledger_segments_edge_node_id ON edge_ledger_segments(edge_node_id);
+CREATE INDEX idx_edge_ledger_segments_site_id ON edge_ledger_segments(site_id);
+
+CREATE TABLE edge_ledger_entries (
+    edge_node_id TEXT NOT NULL REFERENCES edge_nodes(id) ON DELETE RESTRICT,
+    seq_no BIGINT NOT NULL CHECK (seq_no >= 1),
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE RESTRICT,
+    line_id TEXT REFERENCES lines(id) ON DELETE RESTRICT,
+    segment_id TEXT NOT NULL REFERENCES edge_ledger_segments(id) ON DELETE RESTRICT,
+    event_id TEXT NOT NULL UNIQUE,
+    event_type TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    job_id TEXT,
+    actor_id TEXT NOT NULL,
+    payload_cbor BYTEA NOT NULL,
+    prev_entry_hash BYTEA NOT NULL CHECK (octet_length(prev_entry_hash) = 64),
+    entry_hash BYTEA NOT NULL CHECK (octet_length(entry_hash) = 64),
+    seal_suite_id INTEGER,
+    seal_signature BYTEA,
+    seal_verifying_key BYTEA,
+    ingested_at TEXT NOT NULL,
+    PRIMARY KEY (edge_node_id, seq_no)
+);
+
+CREATE INDEX idx_edge_ledger_entries_site_id ON edge_ledger_entries(site_id);
+CREATE INDEX idx_edge_ledger_entries_event_type ON edge_ledger_entries(event_type);
+
+CREATE TRIGGER trg_edge_ledger_entries_no_mutate
+BEFORE UPDATE OR DELETE ON edge_ledger_entries
+FOR EACH ROW EXECUTE FUNCTION fn_print_ledger_append_only();
+
+CREATE TABLE s3_archive_outbox (
+    id TEXT PRIMARY KEY,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    artifact_kind TEXT NOT NULL CHECK (
+        artifact_kind IN ('LEDGER_SEGMENT', 'RENDERED_PREVIEW', 'TEMPLATE_COMMIT_SNAPSHOT')
+    ),
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    site_id TEXT REFERENCES sites(id) ON DELETE RESTRICT,
+    edge_node_id TEXT REFERENCES edge_nodes(id) ON DELETE RESTRICT,
+    reference_id TEXT NOT NULL,
+    s3_object_key TEXT NOT NULL UNIQUE,
+    content_type TEXT NOT NULL,
+    content_sha256 BYTEA NOT NULL CHECK (octet_length(content_sha256) = 32),
+    payload BYTEA NOT NULL,
+    status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'ARCHIVED', 'FAILED')),
+    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+    last_error TEXT,
+    retention_mode TEXT CHECK (retention_mode IN ('COMPLIANCE', 'GOVERNANCE')),
+    retain_until TEXT,
+    etag TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    archived_at TEXT
+);
+
+CREATE INDEX idx_s3_archive_outbox_status ON s3_archive_outbox(status, created_at);
+CREATE INDEX idx_s3_archive_outbox_tenant_id ON s3_archive_outbox(tenant_id);
+";
+
 /// Ordered list of embedded PostgreSQL 17+ migrations applied on `zetik-hub` startup.
 pub const HUB_MIGRATIONS: &[HubMigration] = &[
     HubMigration {
@@ -307,6 +388,11 @@ pub const HUB_MIGRATIONS: &[HubMigration] = &[
         version: 2,
         name: "002_rbac_and_break_glass",
         sql: MIGRATION_002_RBAC_AND_BREAK_GLASS,
+    },
+    HubMigration {
+        version: 3,
+        name: "003_worm_archive_and_edge_ledger",
+        sql: MIGRATION_003_WORM_ARCHIVE_AND_EDGE_LEDGER,
     },
 ];
 

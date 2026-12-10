@@ -4,9 +4,12 @@
 
 mod config;
 mod error;
+mod ledger_ingest;
 mod migrations;
 mod models;
+mod outbox;
 mod rbac;
+mod s3_worm;
 mod server;
 mod store;
 mod store_org;
@@ -19,6 +22,13 @@ pub use config::{
 };
 #[doc(inline)]
 pub use error::HubError;
+#[doc(inline)]
+pub use ledger_ingest::{
+    EdgeLedgerEntryDto, EdgeLedgerEntryRecord, EdgeLedgerSealDto, EdgeLedgerSegmentRecord,
+    EdgeLedgerVerificationReport, IngestLedgerSegmentResult, LedgerIngestionEvent,
+    LedgerIngestionHook, LedgerSegmentPayload, MAX_LEDGER_SEGMENT_COMPRESSED_BYTES,
+    MAX_LEDGER_SEGMENT_DECOMPRESSED_BYTES, compress_ledger_segment_zstd, decompress_zstd_bounded,
+};
 #[doc(inline)]
 pub use migrations::{HUB_MIGRATIONS, HubMigration};
 #[doc(inline)]
@@ -33,7 +43,18 @@ pub use models::{
     UpdateTenantRequest, UserRecord,
 };
 #[doc(inline)]
+pub use outbox::{
+    EnqueueRenderedPreviewRequest, MAX_OUTBOX_PAYLOAD_BYTES, OutboxArtifactKind,
+    OutboxDispatchReport, OutboxStatus, S3ArchiveOutboxRecord,
+};
+#[doc(inline)]
 pub use rbac::{RbacAction, Role, ScopeTarget, ScopeType, is_authorized, scope_covers};
+#[doc(inline)]
+pub use s3_worm::{
+    DEFAULT_WORM_RETENTION_DAYS, FakeWormObjectInfo, GetObjectResult, MAX_S3_RESPONSE_BODY_BYTES,
+    ObjectLockMode, PutObjectResult, S3WormClient, S3WormConfig, S3WormFakeHandle,
+    WormDeploymentProfile,
+};
 #[doc(inline)]
 pub use server::{HubServer, HubServerHandle};
 #[doc(inline)]

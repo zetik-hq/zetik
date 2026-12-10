@@ -52,6 +52,17 @@ pub fn verify_pure_rust_tls_provider() -> Result<PureRustTlsSummary, HubError> {
 /// Returns [`HubError::Tls`] if `ca_pem` contains no valid PEM certificates or if `rustls`
 /// rejects the client configuration.
 pub(crate) fn build_pg_tls_connector(ca_pem: Option<&str>) -> Result<MakeRustlsConnect, HubError> {
+    let client_config = build_rustls_client_config(ca_pem)?;
+    Ok(MakeRustlsConnect::new(client_config))
+}
+
+/// Builds a pure-Rust `rustls::ClientConfig` backed exclusively by `rustls-pure`.
+///
+/// # Errors
+///
+/// Returns [`HubError::Tls`] if `ca_pem` contains no valid PEM certificates or if `rustls`
+/// rejects the client configuration.
+pub(crate) fn build_rustls_client_config(ca_pem: Option<&str>) -> Result<ClientConfig, HubError> {
     let provider = Arc::new(rustls_pure::provider());
 
     let client_config = if let Some(pem) = ca_pem {
@@ -68,7 +79,7 @@ pub(crate) fn build_pg_tls_connector(ca_pem: Option<&str>) -> Result<MakeRustlsC
         }
         if parsed_count == 0 {
             return Err(HubError::Tls(
-                "no certificates found in pg_ca_pem bundle".to_owned(),
+                "no certificates found in CA PEM bundle".to_owned(),
             ));
         }
 
@@ -90,7 +101,7 @@ pub(crate) fn build_pg_tls_connector(ca_pem: Option<&str>) -> Result<MakeRustlsC
             .with_no_client_auth()
     };
 
-    Ok(MakeRustlsConnect::new(client_config))
+    Ok(client_config)
 }
 
 /// Verifier used for PostgreSQL `prefer`/`require` modes when no CA PEM is configured.
