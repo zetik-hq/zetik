@@ -3,16 +3,20 @@
 //! The crate provides the building blocks shared across the compliance stack:
 //! - [`ApprovalManifest`]: the canonical approval statement, signed under
 //!   [`zetik_crypto::Domain::TemplateApproval`] with an `Ed25519 + ML-DSA` composite key.
+//! - [`compliance_diff`]: a fragment-resolved structural diff with exact `i64` micrometer boxes.
 
 // Rust guideline compliant 2026-12-10
 
 #![deny(clippy::float_arithmetic)]
 #![deny(clippy::float_cmp)]
 
+mod diff;
 mod error;
 mod hex;
 mod manifest;
 
+#[doc(inline)]
+pub use diff::{BoundingBoxUm, ChangeCategory, ComplianceChange, ComplianceDiff, compliance_diff};
 #[doc(inline)]
 pub use error::ComplianceError;
 #[doc(inline)]

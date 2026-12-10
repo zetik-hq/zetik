@@ -197,7 +197,8 @@ fn assert_suite_signs_verifies_and_rejects_tampering(suite: SuiteId, seed_byte: 
     let wrong_domain = key
         .sign(Domain::ComplianceReport, signed.manifest_bytes())
         .expect("sign other domain");
-    let replayed = SignedApprovalManifest::from_parts(signed.manifest_bytes().to_vec(), wrong_domain);
+    let replayed =
+        SignedApprovalManifest::from_parts(signed.manifest_bytes().to_vec(), wrong_domain);
     assert_eq!(
         replayed.verify(&verifying_key),
         Err(ComplianceError::Crypto(CryptoError::VerificationFailed))
@@ -224,7 +225,9 @@ fn tampering_any_manifest_field_breaks_verification() {
     let signed = original.sign(&key).expect("sign");
 
     let mutations: Vec<(&str, Mutation)> = vec![
-        ("target_kind", |m| m.target_kind = ApprovalTargetKind::FragmentCommit),
+        ("target_kind", |m| {
+            m.target_kind = ApprovalTargetKind::FragmentCommit
+        }),
         ("target_id", |m| m.target_id.push('x')),
         ("commit_id", |m| m.commit_id = "commit-8".to_owned()),
         ("content_hash", |m| {
@@ -237,7 +240,9 @@ fn tampering_any_manifest_field_breaks_verification() {
         ("approver_display_name", |m| {
             m.approver_display_name = "Dana QB".to_owned();
         }),
-        ("approver_role", |m| m.approver_role = "SITE_ADMIN".to_owned()),
+        ("approver_role", |m| {
+            m.approver_role = "SITE_ADMIN".to_owned()
+        }),
         ("decision", |m| m.decision = ApprovalDecision::Revoked),
         ("signature_meaning", |m| {
             m.signature_meaning = SignatureMeaning::RetiredObsolete;
@@ -250,13 +255,18 @@ fn tampering_any_manifest_field_breaks_verification() {
             m.reauth_proof_hash = ContentHash::from_bytes(bytes);
         }),
         ("key_id", |m| m.key_id = "hub-ca-2027".to_owned()),
-        ("signed_at_utc", |m| m.signed_at_utc = "2026-12-10T09:30:01Z".to_owned()),
+        ("signed_at_utc", |m| {
+            m.signed_at_utc = "2026-12-10T09:30:01Z".to_owned()
+        }),
     ];
 
     for (field, mutate) in mutations {
         let mut tampered = original.clone();
         mutate(&mut tampered);
-        assert_ne!(tampered, original, "{field} mutation must change the manifest");
+        assert_ne!(
+            tampered, original,
+            "{field} mutation must change the manifest"
+        );
         let bytes = tampered.to_canonical_bytes().expect("serialize tampered");
         let forged = SignedApprovalManifest::from_parts(bytes, signed.signature().clone());
         assert_eq!(
@@ -279,6 +289,9 @@ fn single_bit_flip_in_manifest_bytes_never_verifies() {
         let mut tampered = bytes.clone();
         tampered[index] ^= 0x01;
         let forged = SignedApprovalManifest::from_parts(tampered, signed.signature().clone());
-        assert!(forged.verify(&verifying_key).is_err(), "bit flip at {index} verified");
+        assert!(
+            forged.verify(&verifying_key).is_err(),
+            "bit flip at {index} verified"
+        );
     }
 }

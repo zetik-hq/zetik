@@ -214,13 +214,12 @@ impl ApprovalManifest {
         let content_hash = hex::decode_content_hash(&wire.content_hash).ok_or_else(|| {
             ComplianceError::InvalidManifest("content_hash must be 128 lowercase hex".to_owned())
         })?;
-        let reauth_proof_hash = hex::decode_content_hash(&wire.reauth_proof_hash).ok_or_else(
-            || {
+        let reauth_proof_hash =
+            hex::decode_content_hash(&wire.reauth_proof_hash).ok_or_else(|| {
                 ComplianceError::InvalidManifest(
                     "reauth_proof_hash must be 128 lowercase hex".to_owned(),
                 )
-            },
-        )?;
+            })?;
         let manifest = Self {
             manifest_version: wire.manifest_version,
             target_kind: wire.target_kind,
@@ -251,7 +250,10 @@ impl ApprovalManifest {
     /// Returns [`ComplianceError::UnsupportedSuite`] unless `key` is `Ed25519MlDsa65` or
     /// `Ed25519MlDsa87`, [`ComplianceError::InvalidManifest`] for invalid fields, and
     /// [`ComplianceError::Crypto`] when signing fails.
-    pub fn sign(&self, key: &CompositeSigningKey) -> Result<SignedApprovalManifest, ComplianceError> {
+    pub fn sign(
+        &self,
+        key: &CompositeSigningKey,
+    ) -> Result<SignedApprovalManifest, ComplianceError> {
         ensure_ml_dsa_suite(key.suite())?;
         let manifest_bytes = self.to_canonical_bytes()?;
         let signature = key.sign(Domain::TemplateApproval, &manifest_bytes)?;
@@ -334,7 +336,11 @@ impl SignedApprovalManifest {
     /// [`ApprovalManifest::from_canonical_bytes`] errors for invalid manifest bytes.
     pub fn verify(&self, key: &CompositeVerifyingKey) -> Result<ApprovalManifest, ComplianceError> {
         ensure_ml_dsa_suite(key.suite())?;
-        key.verify(Domain::TemplateApproval, &self.manifest_bytes, &self.signature)?;
+        key.verify(
+            Domain::TemplateApproval,
+            &self.manifest_bytes,
+            &self.signature,
+        )?;
         ApprovalManifest::from_canonical_bytes(&self.manifest_bytes)
     }
 }
@@ -353,10 +359,13 @@ fn is_rfc3339_utc(value: &str) -> bool {
         return false;
     }
     let layout = b"dddd-dd-ddTdd:dd:dd";
-    let shape_ok = layout.iter().zip(raw).all(|(expected, actual)| match expected {
-        b'd' => actual.is_ascii_digit(),
-        other => other == actual,
-    });
+    let shape_ok = layout
+        .iter()
+        .zip(raw)
+        .all(|(expected, actual)| match expected {
+            b'd' => actual.is_ascii_digit(),
+            other => other == actual,
+        });
     if !shape_ok {
         return false;
     }
