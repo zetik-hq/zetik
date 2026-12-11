@@ -5,6 +5,7 @@
 mod compliance_api;
 mod fragment_api;
 mod inspection_api;
+mod license_api;
 mod qualification_api;
 
 use std::fmt::{Debug, Formatter};
@@ -262,12 +263,13 @@ fn build_router(state: HubAppState, max_body_bytes: usize) -> Router {
 }
 
 /// Four-Eyes compliance payloads, diffs, fragment lifecycle, step-up
-/// re-authentication, sanitary inspection and IQ/OQ qualification.
+/// re-authentication, sanitary inspection, IQ/OQ qualification and `.zlic` licensing.
 fn compliance_routes() -> Router<HubAppState> {
     Router::new()
         .merge(compliance_api::routes())
         .merge(fragment_api::routes())
         .merge(inspection_api::routes())
+        .merge(license_api::routes())
         .merge(qualification_api::routes())
 }
 

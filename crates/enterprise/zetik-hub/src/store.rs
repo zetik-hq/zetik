@@ -21,6 +21,7 @@ use crate::compliance_key::{ComplianceSigner, initialize_compliance_key};
 use crate::config::{HubConfig, PgTlsMode};
 use crate::error::HubError;
 use crate::ledger_ingest::LedgerIngestionHook;
+use crate::license::HubLicense;
 use crate::migrations::{format_unix_secs_rfc3339, now_rfc3339, run_migrations};
 use crate::models::{
     AuditLedgerEntry, AuthSessionToken, BreakGlassBootstrapRequest, BreakGlassLoginRequest,
@@ -83,6 +84,7 @@ pub struct HubStore {
     pub(crate) renewal_window_days: u32,
     pub(crate) sync_events: broadcast::Sender<HubSyncEvent>,
     pub(crate) compliance_signer: Arc<dyn ComplianceSigner>,
+    pub(crate) license: Option<Arc<HubLicense>>,
 }
 
 impl Debug for HubStore {
@@ -91,6 +93,7 @@ impl Debug for HubStore {
             .field("applied_migrations", &self.applied_migrations)
             .field("session_ttl_secs", &self.session_ttl_secs)
             .field("has_ledger_hook", &self.ledger_hook.is_some())
+            .field("has_license", &self.license.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -156,7 +159,24 @@ impl HubStore {
             renewal_window_days: config.renewal_window_days,
             sync_events,
             compliance_signer,
+            license: None,
         })
+    }
+
+    /// Attaches the `.zlic` license runtime: license routes and `max_sites` enforcement.
+    ///
+    /// Without a license runtime the Hub serves a community license view and does
+    /// not cap Edge enrollments.
+    #[must_use]
+    pub fn with_license(mut self, license: Arc<HubLicense>) -> Self {
+        self.license = Some(license);
+        self
+    }
+
+    /// Returns the attached `.zlic` license runtime, if any.
+    #[must_use]
+    pub fn license(&self) -> Option<&Arc<HubLicense>> {
+        self.license.as_ref()
     }
 
     /// Returns the identifier of the active Compliance PQC Authority Key.

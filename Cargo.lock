@@ -3462,7 +3462,9 @@ dependencies = [
  "tracing",
  "zetik-compliance",
  "zetik-crypto",
+ "zetik-edge",
  "zetik-ir",
+ "zetik-license",
 ]
 
 [[package]]

@@ -1,22 +1,29 @@
 //! `zetik-hub` multi-site central control plane binary entrypoint.
 
-// Rust guideline compliant 2026-10-09
+// Rust guideline compliant 2026-12-11
 
 use std::env;
 use std::fs;
 use std::net::SocketAddr;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::watch;
+use zetik_crypto::CompositeVerifyingKey;
 use zetik_hub::{
-    DEFAULT_HUB_BIND_ADDR, HubConfig, HubGrpcSyncConfig, HubGrpcSyncServer, HubMtlsServer,
-    HubServer, HubStore, ObjectLockMode, PgTlsMode, S3WormClient, S3WormConfig,
+    DEFAULT_HUB_BIND_ADDR, HubConfig, HubGrpcSyncConfig, HubGrpcSyncServer, HubLicense,
+    HubLicenseConfig, HubMtlsServer, HubServer, HubStore, ObjectLockMode, PgTlsMode, S3WormClient,
+    S3WormConfig, spawn_hub_license_upkeep,
 };
+use zetik_license::{LicenseVerifier, SystemLicenseClock};
 
 const DEFAULT_S3_REGION: &str = "us-east-1";
 const S3_OUTBOX_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const S3_OUTBOX_BATCH_LIMIT: usize = 64;
+/// Hex License Cold Root verifying key; enables the `.zlic` license runtime when set.
+const LICENSE_COLD_ROOT_ENV: &str = "ZETIK_LICENSE_COLD_ROOT";
+const LICENSE_UPKEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 fn parse_hex_32(raw: &str, var_name: &str) -> Result<[u8; 32], String> {
     let trimmed = raw.trim();
@@ -33,6 +40,47 @@ fn parse_hex_32(raw: &str, var_name: &str) -> Result<[u8; 32], String> {
             .map_err(|_| format!("{var_name} contains invalid hexadecimal characters"))?;
     }
     Ok(out)
+}
+
+fn decode_hex_bytes(raw: &str, var_name: &str) -> Result<Vec<u8>, String> {
+    let trimmed = raw.trim();
+    if !trimmed.len().is_multiple_of(2) {
+        return Err(format!(
+            "{var_name} must hold an even number of hex characters"
+        ));
+    }
+    trimmed
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| {
+            std::str::from_utf8(chunk)
+                .ok()
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                .ok_or_else(|| format!("{var_name} contains invalid hexadecimal characters"))
+        })
+        .collect()
+}
+
+/// Opens the `.zlic` license runtime when the License Cold Root is configured.
+async fn open_license_from_env(store: &HubStore) -> Result<Option<Arc<HubLicense>>, String> {
+    let Some(raw) = env::var(LICENSE_COLD_ROOT_ENV)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    let bytes = decode_hex_bytes(&raw, LICENSE_COLD_ROOT_ENV)?;
+    let cold_root = CompositeVerifyingKey::from_bytes(bytes)
+        .map_err(|err| format!("invalid License Cold Root verifying key: {err}"))?;
+    let verifier = LicenseVerifier::with_cold_root(cold_root)
+        .map_err(|err| format!("invalid License Cold Root: {err}"))?;
+    let config = HubLicenseConfig::new(verifier, Arc::new(SystemLicenseClock));
+    HubLicense::open(store, config)
+        .await
+        .map(Some)
+        .map_err(|err| format!("cannot open the hub license state: {err}"))
 }
 
 fn parse_optional_socket_addr(var_name: &str) -> Result<Option<SocketAddr>, String> {
@@ -203,10 +251,21 @@ async fn main() -> ExitCode {
         }
     };
 
-    let store = match HubStore::connect(&config).await {
+    let mut store = match HubStore::connect(&config).await {
         Ok(s) => s,
         Err(err) => {
             eprintln!("failed to initialize zetik-hub store: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let license_upkeep = match open_license_from_env(&store).await {
+        Ok(Some(license)) => {
+            store = store.with_license(Arc::clone(&license));
+            Some(spawn_hub_license_upkeep(license, LICENSE_UPKEEP_INTERVAL))
+        }
+        Ok(None) => None,
+        Err(err) => {
+            eprintln!("{err}");
             return ExitCode::FAILURE;
         }
     };
@@ -253,6 +312,9 @@ async fn main() -> ExitCode {
         s3_client.map(|client| spawn_s3_outbox_worker(store.clone(), client, outbox_shutdown_rx));
 
     if tokio::signal::ctrl_c().await.is_ok() {
+        if let Some(upkeep) = license_upkeep {
+            upkeep.abort();
+        }
         let _ = outbox_shutdown_tx.send(true);
         if let Some(worker) = outbox_worker {
             let _ = worker.await;
