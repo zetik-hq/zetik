@@ -1,6 +1,6 @@
 //! Seven-role RBAC matrix with downward `tenant -> site -> line` scope inheritance.
 
-// Rust guideline compliant 2026-10-09
+// Rust guideline compliant 2026-12-11
 
 use std::fmt::{Display, Formatter};
 
@@ -95,6 +95,10 @@ impl Role {
                     | Self::Supervisor
                     | Self::Auditor
             ),
+            RbacAction::RunQualification => matches!(
+                self,
+                Self::SuperAdmin | Self::SiteAdmin | Self::QualityApprover
+            ),
         }
     }
 }
@@ -180,6 +184,8 @@ pub enum RbacAction {
     ManageSerialPools,
     /// Inspect serial pools, active or historical Range Leases, and pool migrations.
     ReadSerialPools,
+    /// Run IQ/OQ installation qualification and seal its reports.
+    RunQualification,
 }
 
 /// Resolved ancestry of a target resource in `tenant -> site -> line` order.

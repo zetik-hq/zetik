@@ -1,15 +1,19 @@
-//! Encrypted-at-rest Compliance PQC Authority Key that signs Four-Eyes `ApprovalManifest`s.
+//! Encrypted-at-rest Compliance PQC Authority Key that signs Four-Eyes `ApprovalManifest`s,
+//! seals qualification reports, and signs the embedded SBOM.
 
-// Rust guideline compliant 2026-12-10
+// Rust guideline compliant 2026-12-11
 
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
 
 use tokio_postgres::{Client, Transaction};
-use zetik_compliance::{ApprovalManifest, ComplianceError, SignedApprovalManifest};
+use zetik_compliance::{
+    ApprovalManifest, ComplianceError, ComplianceReport, SbomSignatureEnvelope,
+    SealedComplianceReport, SignedApprovalManifest, sign_sbom,
+};
 use zetik_crypto::{
-    CompositeSigningKey, CompositeVerifyingKey, SuiteId, SymmetricKey, compute_sha256,
-    decrypt_aead, encrypt_aead,
+    CompositeSigningKey, CompositeVerifyingKey, SuiteId, SymmetricKey, compute_content_hash,
+    compute_sha256, decrypt_aead, encrypt_aead,
 };
 
 use crate::config::HubConfig;
@@ -22,6 +26,14 @@ const COMPLIANCE_KEY_AAD: &[u8] = b"zetik-hub-compliance-key-v1";
 
 /// Composite suite used for newly bootstrapped Compliance PQC Authority Keys.
 const COMPLIANCE_KEY_SUITE: SuiteId = SuiteId::Ed25519MlDsa65;
+
+/// Composite suite of the SBOM signing key derived from the compliance seed.
+///
+/// SBOM envelopes require a release-grade suite (`ML-DSA-87` or `SLH-DSA`).
+const SBOM_KEY_SUITE: SuiteId = SuiteId::Ed25519MlDsa87;
+
+/// Derivation label separating the SBOM signing seed from the compliance seed.
+const SBOM_KEY_DERIVATION_LABEL: &[u8] = b"zetik-hub-sbom-signing-key-v1";
 
 /// Advisory lock key serializing compliance key bootstrap across concurrent Hub instances.
 ///
@@ -45,12 +57,33 @@ pub trait ComplianceSigner: Send + Sync + Debug {
         &self,
         manifest: &ApprovalManifest,
     ) -> Result<SignedApprovalManifest, ComplianceError>;
+
+    /// Seals a compliance report as a signed PDF/A-2b.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ComplianceError`] if rendering or signing fails.
+    fn seal_report(
+        &self,
+        report: &ComplianceReport,
+    ) -> Result<SealedComplianceReport, ComplianceError>;
+
+    /// Returns the verifying key of the SBOM signing key.
+    fn sbom_verifying_key(&self) -> CompositeVerifyingKey;
+
+    /// Signs `CycloneDX` SBOM bytes into a detached PQC envelope.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ComplianceError`] if signing fails.
+    fn sign_sbom(&self, sbom: &[u8]) -> Result<SbomSignatureEnvelope, ComplianceError>;
 }
 
 /// Software composite signer whose 64-byte seed is AEAD-encrypted under the Hub master key.
 pub struct EncryptedCompositeComplianceSigner {
     key_id: String,
     key: CompositeSigningKey,
+    sbom_key: CompositeSigningKey,
     seed_nonce: [u8; 12],
     seed_ciphertext: Vec<u8>,
 }
@@ -61,6 +94,7 @@ impl Debug for EncryptedCompositeComplianceSigner {
             .field("key_id", &self.key_id)
             .field("suite", &self.key.suite())
             .field("key", &"[REDACTED]")
+            .field("sbom_key", &"[REDACTED]")
             .field("seed_nonce", &"[REDACTED]")
             .field("seed_ciphertext", &"[REDACTED]")
             .finish()
@@ -81,9 +115,11 @@ impl EncryptedCompositeComplianceSigner {
         let seed_ciphertext = encrypt_aead(master_key, &seed_nonce, COMPLIANCE_KEY_AAD, seed)
             .map_err(|err| HubError::Internal(format!("encrypt compliance key: {err}")))?;
         let key_id = derive_key_id(&key.verifying_key());
+        let sbom_key = derive_sbom_key(&seed)?;
         Ok(Self {
             key_id,
             key,
+            sbom_key,
             seed_nonce,
             seed_ciphertext,
         })
@@ -114,9 +150,11 @@ impl EncryptedCompositeComplianceSigner {
         let key = CompositeSigningKey::from_seed(suite, &seed)
             .map_err(|err| HubError::Internal(format!("derive compliance key: {err}")))?;
         let key_id = derive_key_id(&key.verifying_key());
+        let sbom_key = derive_sbom_key(&seed)?;
         Ok(Self {
             key_id,
             key,
+            sbom_key,
             seed_nonce,
             seed_ciphertext,
         })
@@ -138,6 +176,31 @@ impl ComplianceSigner for EncryptedCompositeComplianceSigner {
     ) -> Result<SignedApprovalManifest, ComplianceError> {
         manifest.sign(&self.key)
     }
+
+    fn seal_report(
+        &self,
+        report: &ComplianceReport,
+    ) -> Result<SealedComplianceReport, ComplianceError> {
+        report.seal(&self.key)
+    }
+
+    fn sbom_verifying_key(&self) -> CompositeVerifyingKey {
+        self.sbom_key.verifying_key()
+    }
+
+    fn sign_sbom(&self, sbom: &[u8]) -> Result<SbomSignatureEnvelope, ComplianceError> {
+        sign_sbom(sbom, &self.sbom_key)
+    }
+}
+
+/// Derives the `ML-DSA-87` SBOM signing key as `SHA-512(label || seed)`.
+fn derive_sbom_key(seed: &[u8; 64]) -> Result<CompositeSigningKey, HubError> {
+    let mut material = Vec::with_capacity(SBOM_KEY_DERIVATION_LABEL.len() + seed.len());
+    material.extend_from_slice(SBOM_KEY_DERIVATION_LABEL);
+    material.extend_from_slice(seed);
+    let sbom_seed = compute_content_hash(&material).into_bytes();
+    CompositeSigningKey::from_seed(SBOM_KEY_SUITE, &sbom_seed)
+        .map_err(|err| HubError::Internal(format!("derive SBOM signing key: {err}")))
 }
 
 /// Derives `ckey_<hex16>` from the `SHA-256` of the serialized verifying key.
