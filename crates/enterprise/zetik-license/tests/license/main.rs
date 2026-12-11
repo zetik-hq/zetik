@@ -11,6 +11,7 @@
 mod clock_guard;
 mod delegation_chain;
 mod entitlement_provider;
+mod fountain;
 mod grace_state_machine;
 mod hardware_fingerprint;
 mod send_sync;

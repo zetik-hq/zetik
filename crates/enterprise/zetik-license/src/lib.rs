@@ -8,6 +8,8 @@
 //! - [`ClockGuard`]: rollback detection through a monotonic high-water mark.
 //! - [`HardwareFingerprint`] and [`FingerprintBinding`]: node identity and re-bind.
 //! - [`ZlicEntitlementProvider`]: the runtime `EntitlementProvider` and `LicensePort`.
+//! - [`FountainEncoder`] and [`FountainDecoder`]: optical `.zlic` transfer over Base45 QR
+//!   Fountain Code Frames, with [`qr_svg`] for offline rendering.
 
 // Rust guideline compliant 2026-12-11
 
@@ -15,6 +17,7 @@ mod clock;
 mod delegation;
 mod error;
 mod fingerprint;
+mod fountain;
 mod grace;
 mod provider;
 mod trust;
@@ -37,6 +40,13 @@ pub use fingerprint::{
     BindingCheck, DMI_PRODUCT_UUID_PATH, FingerprintBinding, HardwareFingerprint, HostSignals,
     MACHINE_ID_PATH, MAX_BINDING_BYTES, MAX_HOST_SIGNAL_BYTES, NODE_SEED_LEN, NodeSeed,
     RebindRecord,
+};
+#[doc(inline)]
+pub use fountain::{
+    DEFAULT_FOUNTAIN_K, FOUNTAIN_FRAME_PREFIX, FountainDecoder, FountainEncoder, FountainError,
+    FountainPreset, FountainProgress, FountainSession, HIGH_LEGIBILITY_FOUNTAIN_K,
+    MAX_FOUNTAIN_FRAME_CHARS, MAX_FOUNTAIN_PAYLOAD_BYTES, MAX_FOUNTAIN_SLICES,
+    MAX_PENDING_REPAIR_FRAMES, base45_decode, base45_encode, hardware_fingerprint_qr_svg, qr_svg,
 };
 #[doc(inline)]
 pub use grace::{StatusSignals, evaluate_status};

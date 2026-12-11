@@ -11,6 +11,7 @@ authors.workspace = true
 
 [dependencies]
 getrandom = { workspace = true }
+qrcodegen = { workspace = true }
 thiserror = { workspace = true, features = ["std"] }
 zetik-crypto = { workspace = true }
 zetik-edge = { workspace = true }
