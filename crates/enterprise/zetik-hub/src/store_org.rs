@@ -3,7 +3,7 @@
 // Rust guideline compliant 2026-10-09
 
 use zetik_compliance::ApprovalTargetKind;
-use zetik_crypto::{CompositeSigningKey, Domain, compute_content_hash};
+use zetik_crypto::compute_content_hash;
 
 use crate::error::HubError;
 use crate::four_eyes::{
@@ -1619,59 +1619,6 @@ impl HubStore {
                     &child_fragment_commit_id,
                     &alias,
                 ],
-            )
-            .await
-            .map_err(map_pg_err)?;
-        Ok(())
-    }
-
-    /// Signs an `APPROVED_PROD` template commit with a composite PQC approval key.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`HubError::NotFound`] if the commit does not exist, [`HubError::Conflict`] if
-    /// the commit is not in `APPROVED_PROD`, or [`HubError::Database`] on PostgreSQL failure.
-    pub async fn sign_template_commit_approval(
-        &self,
-        commit_id: &str,
-        signing_key: &CompositeSigningKey,
-    ) -> Result<(), HubError> {
-        let client = self.get_client().await?;
-        let row = client
-            .query_opt(
-                "SELECT content_hash, lifecycle_state FROM template_commits WHERE id = $1",
-                &[&commit_id],
-            )
-            .await
-            .map_err(map_pg_err)?
-            .ok_or_else(|| HubError::NotFound(format!("template commit not found: {commit_id}")))?;
-        let content_hash: Vec<u8> = row.get(0);
-        let state = LifecycleState::parse(row.get::<_, &str>(1))?;
-        if state != LifecycleState::ApprovedProd {
-            return Err(HubError::Conflict(
-                "only APPROVED_PROD template commits can be signed for Edge distribution"
-                    .to_owned(),
-            ));
-        }
-
-        let signature = signing_key
-            .sign(Domain::TemplateApproval, &content_hash)
-            .map_err(|err| HubError::Internal(format!("sign template approval: {err}")))?;
-        let sig_bytes = signature.to_bytes();
-        let vk_bytes = signing_key.verifying_key().to_bytes();
-        let suite_i32 = i32::from(signing_key.suite().as_byte());
-
-        client
-            .execute(
-                "UPDATE compliance_approvals
-                 SET suite_id = $2, signature = $3, verifying_key = $4
-                 WHERE id = (
-                     SELECT id FROM compliance_approvals
-                     WHERE template_commit_id = $1 AND decision = 'APPROVED'
-                     ORDER BY signed_at DESC, id DESC
-                     LIMIT 1
-                 )",
-                &[&commit_id, &suite_i32, &sig_bytes, &vk_bytes],
             )
             .await
             .map_err(map_pg_err)?;

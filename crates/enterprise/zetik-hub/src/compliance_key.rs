@@ -58,11 +58,11 @@ pub trait ComplianceSigner: Send + Sync + Debug {
         manifest: &ApprovalManifest,
     ) -> Result<SignedApprovalManifest, ComplianceError>;
 
-    /// Seals a compliance report as a signed PDF/A-2b.
+    /// Renders `report` as `PDF/A-2b` and seals the bytes under `Domain::ComplianceReport`.
     ///
     /// # Errors
     ///
-    /// Returns [`ComplianceError`] if rendering or signing fails.
+    /// Returns [`ComplianceError`] if the report text is invalid or signing fails.
     fn seal_report(
         &self,
         report: &ComplianceReport,

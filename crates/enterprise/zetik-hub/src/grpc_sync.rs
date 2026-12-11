@@ -332,6 +332,18 @@ pub struct FragmentBundleMsg {
     /// Commit message.
     #[prost(string, tag = "11")]
     pub commit_message: String,
+    /// Canonical `ApprovalManifest` bytes of the latest `APPROVED` decision, empty when none.
+    #[prost(bytes = "vec", tag = "12")]
+    pub approval_manifest: Vec<u8>,
+    /// Composite PQC suite identifier of the Hub Compliance PQC Authority Key.
+    #[prost(uint32, tag = "13")]
+    pub approval_suite_id: u32,
+    /// Composite PQC signature over `approval_manifest` (`Domain::TemplateApproval`).
+    #[prost(bytes = "vec", tag = "14")]
+    pub approval_signature: Vec<u8>,
+    /// Composite verifying key of the Hub Compliance PQC Authority Key that signed the manifest.
+    #[prost(bytes = "vec", tag = "15")]
+    pub approval_verifying_key: Vec<u8>,
 }
 
 /// Downstream push of an `APPROVED_PROD` template commit and all transitive fragments.
@@ -379,15 +391,18 @@ pub struct PushTemplateBundleMsg {
     /// All transitive fragment dependencies in topological order (children before parents).
     #[prost(message, repeated, tag = "14")]
     pub fragments: Vec<FragmentBundleMsg>,
-    /// Optional composite PQC approval suite identifier.
+    /// Composite PQC suite identifier of the Hub Compliance PQC Authority Key.
     #[prost(uint32, tag = "15")]
     pub approval_suite_id: u32,
-    /// Optional composite PQC approval signature bytes over `content_hash`.
+    /// Composite PQC signature over `approval_manifest` (`Domain::TemplateApproval`).
     #[prost(bytes = "vec", tag = "16")]
     pub approval_signature: Vec<u8>,
-    /// Optional composite PQC approval verifying key bytes.
+    /// Composite verifying key of the Hub Compliance PQC Authority Key that signed the manifest.
     #[prost(bytes = "vec", tag = "17")]
     pub approval_verifying_key: Vec<u8>,
+    /// Canonical `ApprovalManifest` bytes of the latest `APPROVED` decision, empty when none.
+    #[prost(bytes = "vec", tag = "18")]
+    pub approval_manifest: Vec<u8>,
 }
 
 /// Downstream push of an exclusive offline Range Lease.
@@ -1688,6 +1703,29 @@ async fn replay_pending_leases(
     true
 }
 
+/// Signed `ApprovalManifest` columns streamed next to a template or fragment commit.
+struct SignedApprovalColumns {
+    suite_id: u32,
+    signature: Vec<u8>,
+    verifying_key: Vec<u8>,
+    manifest: Vec<u8>,
+}
+
+impl SignedApprovalColumns {
+    /// Reads `suite_id, manifest_signature, verifying_key, manifest_bytes` starting at `first`.
+    fn from_row(row: &tokio_postgres::Row, first: usize) -> Self {
+        Self {
+            suite_id: row
+                .get::<_, Option<i32>>(first)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(0),
+            signature: row.get::<_, Option<Vec<u8>>>(first + 1).unwrap_or_default(),
+            verifying_key: row.get::<_, Option<Vec<u8>>>(first + 2).unwrap_or_default(),
+            manifest: row.get::<_, Option<Vec<u8>>>(first + 3).unwrap_or_default(),
+        }
+    }
+}
+
 impl HubStore {
     /// Returns the persisted Hub-side sync cursor record for `edge_node_id`, if any.
     ///
@@ -1924,15 +1962,18 @@ impl HubStore {
                         t.id, t.tenant_id, t.slug, t.name, t.description,
                         c.id, c.parent_commit_id, c.content_hash, c.ir_payload,
                         c.lifecycle_state, c.author_id, c.commit_message,
-                        a.suite_id, a.signature, a.verifying_key
+                        a.suite_id, a.manifest_signature, a.verifying_key, a.manifest_bytes
                  FROM template_sync_log l
                  JOIN templates t ON t.id = l.template_id
                  JOIN template_commits c ON c.id = l.template_commit_id
                  LEFT JOIN LATERAL (
-                     SELECT suite_id, signature, verifying_key
-                     FROM compliance_approvals
-                     WHERE template_commit_id = c.id AND decision = 'APPROVED'
-                     ORDER BY signed_at DESC, id DESC
+                     SELECT k.suite_id, ca.manifest_signature, k.verifying_key, ca.manifest_bytes
+                     FROM compliance_approvals ca
+                     JOIN hub_compliance_keys k ON k.key_id = ca.key_id
+                     WHERE ca.template_commit_id = c.id
+                       AND ca.decision = 'APPROVED'
+                       AND ca.manifest_bytes IS NOT NULL
+                     ORDER BY ca.signed_at DESC, ca.id DESC
                      LIMIT 1
                  ) a ON TRUE
                  WHERE l.tenant_id = $1
@@ -1951,13 +1992,7 @@ impl HubStore {
             let sync_seq = u64::try_from(row.get::<_, i64>(0)).unwrap_or(0);
             let commit_id: String = row.get(6);
             let fragments = self.resolve_transitive_fragments(&commit_id).await?;
-            let approval_suite_id = row
-                .get::<_, Option<i32>>(13)
-                .and_then(|v| u32::try_from(v).ok())
-                .unwrap_or(0);
-            let approval_signature: Vec<u8> = row.get::<_, Option<Vec<u8>>>(14).unwrap_or_default();
-            let approval_verifying_key: Vec<u8> =
-                row.get::<_, Option<Vec<u8>>>(15).unwrap_or_default();
+            let approval = SignedApprovalColumns::from_row(&row, 13);
 
             bundles.push(PushTemplateBundleMsg {
                 sync_seq,
@@ -1974,9 +2009,10 @@ impl HubStore {
                 author_id: row.get(11),
                 commit_message: row.get(12),
                 fragments,
-                approval_suite_id,
-                approval_signature,
-                approval_verifying_key,
+                approval_suite_id: approval.suite_id,
+                approval_signature: approval.signature,
+                approval_verifying_key: approval.verifying_key,
+                approval_manifest: approval.manifest,
             });
         }
         Ok(bundles)
@@ -2041,14 +2077,27 @@ impl HubStore {
                 .query_one(
                     "SELECT f.id, f.tenant_id, f.slug, f.name, c.lifecycle_state,
                             c.id, c.parent_commit_id, c.content_hash, c.ir_payload,
-                            c.author_id, c.commit_message
+                            c.author_id, c.commit_message,
+                            a.suite_id, a.manifest_signature, a.verifying_key, a.manifest_bytes
                      FROM fragment_commits c
                      JOIN fragments f ON f.id = c.fragment_id
+                     LEFT JOIN LATERAL (
+                         SELECT k.suite_id, ca.manifest_signature, k.verifying_key,
+                                ca.manifest_bytes
+                         FROM compliance_approvals ca
+                         JOIN hub_compliance_keys k ON k.key_id = ca.key_id
+                         WHERE ca.fragment_commit_id = c.id
+                           AND ca.decision = 'APPROVED'
+                           AND ca.manifest_bytes IS NOT NULL
+                         ORDER BY ca.signed_at DESC, ca.id DESC
+                         LIMIT 1
+                     ) a ON TRUE
                      WHERE c.id = $1",
                     &[&fcm_id],
                 )
                 .await
                 .map_err(map_pg_err)?;
+            let approval = SignedApprovalColumns::from_row(&row, 11);
 
             out.push(FragmentBundleMsg {
                 fragment_id: row.get(0),
@@ -2062,6 +2111,10 @@ impl HubStore {
                 ir_payload: row.get(8),
                 author_id: row.get(9),
                 commit_message: row.get(10),
+                approval_manifest: approval.manifest,
+                approval_suite_id: approval.suite_id,
+                approval_signature: approval.signature,
+                approval_verifying_key: approval.verifying_key,
             });
         }
         Ok(out)
