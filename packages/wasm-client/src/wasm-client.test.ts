@@ -7,6 +7,7 @@ import {
   createWorkerWasmClient,
   handleWorkerRequest,
   isWasmCancelledError,
+  type StructuralDiffEntry,
   type WorkerLike,
   type WorkerRequest,
   type WorkerResponse,
@@ -216,6 +217,7 @@ describe("@zetik/wasm-client worker protocol", () => {
       preview_rfid_epc: () => "{}",
       decode_epc: () => "{}",
       preview_ndef_uri: () => "{}",
+      structural_diff_json: () => "[]",
     };
 
     const postMessage = vi.fn();
@@ -361,6 +363,7 @@ describe("@zetik/wasm-client worker protocol", () => {
         docJson === "doc" && dataJson === "data" ? previewJson : "{}",
       decode_epc: (hex) => (hex === "E2801160" ? decodeJson : "{}"),
       preview_ndef_uri: (link) => (link === "https://id.gs1.org/01/09506000134352" ? ndefJson : "{}"),
+      structural_diff_json: () => "[]",
     };
     const postMessage = vi.fn();
 
@@ -394,6 +397,51 @@ describe("@zetik/wasm-client worker protocol", () => {
       method: "previewNdefUri",
       result: JSON.parse(ndefJson) as unknown,
     });
+  });
+
+  it("round-trips structuralDiff through the worker without a cancellation channel", async () => {
+    const entries: StructuralDiffEntry[] = [
+      { section: "layers", path: "layers.frame.x_um", kind: "modified", before: "1000", after: "1100" },
+    ];
+    const mockWasm: ZetikWasmModule = {
+      render_preview_rgba: () => {
+        throw new Error("unused");
+      },
+      audit_gs1_and_dpi: () => "{}",
+      audit_gs1_string: () => "{}",
+      compile_to_printer_lang: () => new Uint8Array(),
+      preview_rfid_epc: () => "{}",
+      decode_epc: () => "{}",
+      preview_ndef_uri: () => "{}",
+      structural_diff_json: (oldJson, newJson) =>
+        oldJson === "old" && newJson === "new" ? JSON.stringify(entries) : "[]",
+    };
+    const postMessage = vi.fn();
+    handleWorkerRequest(
+      mockWasm,
+      { id: 11, method: "structuralDiff", oldJson: "old", newJson: "new" },
+      postMessage,
+    );
+    expect(postMessage.mock.calls[0]?.[0]).toEqual({
+      id: 11,
+      ok: true,
+      method: "structuralDiff",
+      result: entries,
+    });
+
+    const worker = new MockWorker();
+    const client = createWorkerWasmClient(() => worker);
+    const first = client.structuralDiff("a", "b");
+    const second = client.structuralDiff("c", "d");
+    const [firstReq, secondReq] = worker.posted;
+    expect(firstReq).toMatchObject({ method: "structuralDiff", oldJson: "a", newJson: "b" });
+    if (firstReq && secondReq) {
+      worker.emitResponse({ id: secondReq.id, ok: true, method: "structuralDiff", result: [] });
+      worker.emitResponse({ id: firstReq.id, ok: true, method: "structuralDiff", result: entries });
+    }
+    await expect(first).resolves.toEqual(entries);
+    await expect(second).resolves.toEqual([]);
+    client.dispose();
   });
 });
 
@@ -521,6 +569,48 @@ describe("createFakeWasmClient deterministic test double", () => {
       status: "invalid",
       code: "invalid_digital_link",
     });
+    client.dispose();
+  });
+
+  it("diffs layer fields, additions and reorders like zetik-ir structural_diff", async () => {
+    const client = createFakeWasmClient();
+    const before = {
+      ir_version: "1.1",
+      id: "0195f2c0-7a1b-7000-8000-000000000135",
+      canvas: {
+        width_um: 50_000,
+        height_um: 30_000,
+        corner_radius_um: 0,
+        gap_um: 3_000,
+        media_type: "direct_thermal",
+        orientation: 0,
+      },
+      layers: [
+        { type: "shape_box", layer_id: "a", x_um: 1_000, y_um: 1_000, width_um: 10_000, height_um: 5_000, stroke_um: 400 },
+        { type: "shape_box", layer_id: "b", x_um: 1_000, y_um: 9_000, width_um: 10_000, height_um: 5_000, stroke_um: 400 },
+      ],
+    };
+    const after = {
+      ...before,
+      layers: [
+        { ...before.layers[1], x_um: 1_100 },
+        before.layers[0],
+        { type: "line", layer_id: "c", x1_um: 0, y1_um: 0, x2_um: 5_000, y2_um: 0, stroke_um: 300 },
+      ],
+    };
+
+    await expect(client.structuralDiff(JSON.stringify(before), JSON.stringify(before))).resolves.toEqual([]);
+    await expect(client.structuralDiff(JSON.stringify(before), JSON.stringify(after))).resolves.toEqual([
+      { section: "layers", path: "layers.a.index", kind: "reordered", before: "0", after: "1" },
+      { section: "layers", path: "layers.b.index", kind: "reordered", before: "1", after: "0" },
+      { section: "layers", path: "layers.b.x_um", kind: "modified", before: "1000", after: "1100" },
+      {
+        section: "layers",
+        path: "layers.c",
+        kind: "added",
+        after: JSON.stringify(after.layers[2]),
+      },
+    ]);
     client.dispose();
   });
 });

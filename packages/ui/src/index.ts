@@ -33,6 +33,7 @@ export {
   resolveInitialLocale,
   useI18n,
   useLocale,
+  useOptionalLocale,
   type I18nProviderProps,
   type LanguageSwitcherProps,
   type Locale,

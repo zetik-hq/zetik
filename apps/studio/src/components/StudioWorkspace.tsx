@@ -1,6 +1,9 @@
 import { useEffect, useState, type DragEvent, type ReactNode } from "react";
-import type { WasmClient } from "@zetik/wasm-client";
+import { cn, useI18n } from "@zetik/ui";
+import type { LabelDocument, WasmClient } from "@zetik/wasm-client";
 import { useStudioPersistence } from "../hooks/use-studio-persistence.js";
+import { GOVERNANCE_DICTIONARY } from "../i18n/governance-dictionary.js";
+import { GovernanceScreen } from "./governance/GovernanceScreen.js";
 import { useStudioWasm } from "../hooks/use-studio-wasm.js";
 import type { BinaryDownloader } from "../lib/exporters.js";
 import type { StudioPersistenceAdapter } from "../lib/indexeddb.js";
@@ -26,7 +29,14 @@ export interface StudioWorkspaceProps {
   leftPanel?: ReactNode;
   /** Optional right inspector replacement for #40 (Geometry editor, INCO floor, SKU stepping). */
   rightPanel?: ReactNode;
+  /**
+   * Stable factory for the worker client Screen 2 owns while it is open.
+   * Without it, Screen 2 shares `client`.
+   */
+  createGovernanceClient?: () => WasmClient;
 }
+
+export type StudioScreen = "design" | "governance";
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
@@ -49,13 +59,21 @@ export function StudioWorkspace({
   topBarActions,
   leftPanel,
   rightPanel,
+  createGovernanceClient,
 }: StudioWorkspaceProps) {
   useStudioWasm(client);
+  const { t } = useI18n(GOVERNANCE_DICTIONARY);
   const persistenceController = useStudioPersistence(persistence, binaryDownloader);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [activeScreen, setActiveScreen] = useState<StudioScreen>("design");
+  const [baseline, setBaseline] = useState<LabelDocument | null>(null);
   const storeApi = useStudioStoreApi();
 
   useEffect(() => {
+    if (activeScreen !== "design") {
+      // Layer shortcuts would edit a label the reviewer cannot see on Screen 2.
+      return;
+    }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (isEditableTarget(event.target)) {
         return;
@@ -134,7 +152,12 @@ export function StudioWorkspace({
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [storeApi]);
+  }, [storeApi, activeScreen]);
+
+  const screens: [StudioScreen, string][] = [
+    ["design", t("screenDesign")],
+    ["governance", t("screenGovernance")],
+  ];
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
     const types = event.dataTransfer?.types;
@@ -185,11 +208,57 @@ export function StudioWorkspace({
         onDismissNotice={persistenceController.dismissNotice}
         onDismissError={persistenceController.dismissError}
       />
-      <main className="flex min-h-0 flex-1 overflow-hidden">
-        {leftPanel ?? <StudioLeftPanel />}
-        <ThermalCanvasViewport />
-        {rightPanel ?? <RightInspectorPanel client={client} />}
-      </main>
+      <nav
+        role="tablist"
+        aria-label={t("screenNav")}
+        className="flex gap-1 border-b border-[var(--border-subtle)] bg-[var(--surface-1)] px-4"
+      >
+        {screens.map(([screenId, label]) => (
+          <button
+            key={screenId}
+            type="button"
+            role="tab"
+            id={`studio-tab-${screenId}`}
+            aria-selected={activeScreen === screenId}
+            aria-controls={`studio-screen-${screenId}`}
+            onClick={() => setActiveScreen(screenId)}
+            className={cn(
+              "-mb-px cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors focus-visible:outline-2",
+              activeScreen === screenId
+                ? "border-[var(--color-thermal-orange)] text-[var(--text-primary)]"
+                : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+      {activeScreen === "design" ? (
+        <main
+          id="studio-screen-design"
+          role="tabpanel"
+          aria-labelledby="studio-tab-design"
+          className="flex min-h-0 flex-1 overflow-hidden"
+        >
+          {leftPanel ?? <StudioLeftPanel />}
+          <ThermalCanvasViewport />
+          {rightPanel ?? <RightInspectorPanel client={client} />}
+        </main>
+      ) : (
+        <main
+          id="studio-screen-governance"
+          role="tabpanel"
+          aria-labelledby="studio-tab-governance"
+          className="flex min-h-0 flex-1 overflow-hidden"
+        >
+          <GovernanceScreen
+            client={client}
+            {...(createGovernanceClient !== undefined ? { createClient: createGovernanceClient } : {})}
+            baseline={baseline}
+            onCaptureBaseline={() => setBaseline(structuredClone(storeApi.getState().document))}
+          />
+        </main>
+      )}
       <DiagnosticsDrawer />
     </div>
   );

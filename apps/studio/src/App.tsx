@@ -23,7 +23,15 @@ export interface StudioAppProps {
   topBarActions?: ReactNode;
   leftPanel?: ReactNode;
   rightPanel?: ReactNode;
+  /**
+   * Stable factory for the worker client Screen 2 owns while it is open.
+   * Defaults to a dedicated Web Worker client when `wasmClient` is not
+   * injected; with an injected `wasmClient`, Screen 2 shares it.
+   */
+  createGovernanceClient?: () => WasmClient;
 }
+
+const createDedicatedWorkerClient = (): WasmClient => createWorkerWasmClient();
 
 /** Root Studio application component with injectable WasmClient and StudioStore for testing. */
 export function StudioApp({
@@ -37,7 +45,10 @@ export function StudioApp({
   topBarActions,
   leftPanel,
   rightPanel,
+  createGovernanceClient,
 }: StudioAppProps) {
+  const governanceFactory =
+    createGovernanceClient ?? (wasmClient ? undefined : createDedicatedWorkerClient);
   const ownedClientRef = useRef<WasmClient | null>(null);
   if (!wasmClient && !ownedClientRef.current) {
     ownedClientRef.current = createWorkerWasmClient();
@@ -65,6 +76,7 @@ export function StudioApp({
             {...(topBarActions !== undefined ? { topBarActions } : {})}
             {...(leftPanel !== undefined ? { leftPanel } : {})}
             {...(rightPanel !== undefined ? { rightPanel } : {})}
+            {...(governanceFactory !== undefined ? { createGovernanceClient: governanceFactory } : {})}
           />
         </StudioStoreProvider>
       </I18nProvider>

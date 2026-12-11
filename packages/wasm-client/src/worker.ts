@@ -6,6 +6,7 @@ import initWasm, {
   compile_to_printer_lang,
   decode_epc,
   preview_ndef_uri,
+  structural_diff_json,
   preview_rfid_epc,
   render_preview_rgba,
 } from "../pkg/zetik_wasm.js";
@@ -26,6 +27,7 @@ function ensureWasm(): Promise<ZetikWasmModule> {
       preview_rfid_epc,
       decode_epc,
       preview_ndef_uri,
+      structural_diff_json,
     }));
   }
   return wasmReady;

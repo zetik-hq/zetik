@@ -17,6 +17,7 @@ export {
 export { SAMPLE_LABEL_DATA, SAMPLE_LABEL_DOCUMENT } from "./sample.js";
 export { handleWorkerRequest, type WorkerPostMessage } from "./worker-handler.js";
 export type {
+  AnyLabelLayer,
   AuditLabelOptions,
   AuditStringOptions,
   Barcode1DLayer,
@@ -40,6 +41,7 @@ export type {
   IncoEmphasis,
   IncoFormatter,
   IncoLanguage,
+  InkChannel,
   IrDiagnostic,
   IsoOpticalGrade,
   LabelAuditReport,
@@ -53,6 +55,8 @@ export type {
   OverlayBox,
   OverlayKind,
   PreviewFrameResult,
+  PointUm,
+  PolygonLayer,
   PreviewOptions,
   RegulatoryProfile,
   RenderDiagnostic,
@@ -61,6 +65,9 @@ export type {
   RichTextLayer,
   ShapeBoxLayer,
   SheetLayoutOptions,
+  StructuralDiffEntry,
+  StructuralDiffKind,
+  StructuralDiffSection,
   SupportedDpi,
   TransferablePreviewPayload,
   ValidationProfile,

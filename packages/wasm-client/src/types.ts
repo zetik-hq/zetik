@@ -108,6 +108,9 @@ export type Barcode1DSymbology = "gs1_128" | "itf14" | "ean13" | "code128_raw" |
 export type Barcode2DSymbology = "gs1_datamatrix" | "gs1_digital_link_qr" | "qr_raw" | "datamatrix_raw";
 export type BarcodeSymbology = Barcode1DSymbology | Barcode2DSymbology;
 
+/** Ink plane a layer prints on; `spot_red` (#D62828) requires `ir_version` "1.1". */
+export type InkChannel = "black" | "spot_red";
+
 export interface RichTextLayer {
   type: "rich_text";
   layer_id: string;
@@ -124,6 +127,7 @@ export interface RichTextLayer {
   rotation?: OrthogonalRotation;
   /** Reverse print: the glyphs invert the dots that earlier layers drew below them. */
   reverse?: boolean;
+  ink_channel?: InkChannel;
 }
 
 export interface Barcode1DLayer {
@@ -168,6 +172,7 @@ export interface ShapeBoxLayer {
   stroke_um: number;
   corner_radius_um?: number;
   filled?: boolean;
+  ink_channel?: InkChannel;
 }
 
 export interface LineLayer {
@@ -178,6 +183,24 @@ export interface LineLayer {
   x2_um: number;
   y2_um: number;
   stroke_um: number;
+  ink_channel?: InkChannel;
+}
+
+export interface PointUm {
+  x_um: number;
+  y_um: number;
+}
+
+/** Closed polygon (GHS / CLP hazard diamond); requires `ir_version` "1.1". */
+export interface PolygonLayer {
+  type: "polygon";
+  layer_id: string;
+  /** Ordered vertices (at least 3); the last one connects back to the first. */
+  points: PointUm[];
+  /** Outline stroke in micrometers, or 0 for a fill only. */
+  stroke_um: number;
+  filled?: boolean;
+  ink_channel?: InkChannel;
 }
 
 export interface MonochromeGraphicLayer {
@@ -190,6 +213,7 @@ export interface MonochromeGraphicLayer {
   asset_ref: string;
   dither_mode?: "threshold" | "atkinson" | "floyd_steinberg";
   rotation?: OrthogonalRotation;
+  ink_channel?: InkChannel;
 }
 
 export interface DynamicTableColumn {
@@ -222,6 +246,12 @@ export type LabelLayer =
   | MonochromeGraphicLayer
   | DynamicTableLayer;
 
+/**
+ * Every layer the IR accepts, including polygons. Studio edits only
+ * [`LabelLayer`]; read-only consumers (preview, diff) see polygons too.
+ */
+export type AnyLabelLayer = LabelLayer | PolygonLayer;
+
 export interface LabelDocument {
   ir_version: "1.0" | "1.1";
   id: string;
@@ -242,7 +272,8 @@ export type OverlayKind =
   | "line"
   | "text_box"
   | "graphic"
-  | "table";
+  | "table"
+  | "polygon";
 
 export interface DotBounds {
   x: number;
@@ -412,6 +443,32 @@ export interface CompileOptions {
   bicolor?: BicolorMode;
 }
 
+/** Document section a structural diff entry belongs to. */
+export type StructuralDiffSection =
+  | "document"
+  | "canvas"
+  | "variables"
+  | "computed"
+  | "fragments"
+  | "rfid"
+  | "translations"
+  | "layers";
+
+export type StructuralDiffKind = "added" | "removed" | "modified" | "reordered";
+
+/**
+ * One structural change between two label revisions, as zetik-ir `DiffEntry`
+ * serializes it. `before` and `after` are display strings (numbers in decimal,
+ * objects as canonical JSON); a reorder carries the old and new indices.
+ */
+export interface StructuralDiffEntry {
+  section: StructuralDiffSection;
+  path: string;
+  kind: StructuralDiffKind;
+  before?: string;
+  after?: string;
+}
+
 /** Injectable async interface backed by the zetik-wasm Web Worker or a Vitest double. */
 export interface WasmClient {
   renderPreview(
@@ -432,6 +489,8 @@ export interface WasmClient {
   decodeEpc(hex: string): Promise<EpcOutcome>;
   /** Builds the NFC NDEF URI record of a GS1 Digital Link (KMAC tag included). */
   previewNdefUri(digitalLink: string): Promise<NdefOutcome>;
+  /** Lists the structural changes between two label documents (zetik-ir `structural_diff`). */
+  structuralDiff(oldDocJson: string, newDocJson: string): Promise<StructuralDiffEntry[]>;
   dispose(): void;
 }
 
@@ -462,6 +521,7 @@ export interface ZetikWasmModule {
   preview_rfid_epc(doc_json: string, data_json: string): string;
   decode_epc(hex: string): string;
   preview_ndef_uri(digital_link: string): string;
+  structural_diff_json(old_json: string, new_json: string): string;
 }
 
 export type WorkerRequest =
@@ -507,6 +567,12 @@ export type WorkerRequest =
       id: number;
       method: "previewNdefUri";
       digitalLink: string;
+    }
+  | {
+      id: number;
+      method: "structuralDiff";
+      oldJson: string;
+      newJson: string;
     };
 
 export interface TransferablePreviewPayload {
@@ -553,6 +619,12 @@ export type WorkerResponse =
       ok: true;
       method: "previewNdefUri";
       result: NdefOutcome;
+    }
+  | {
+      id: number;
+      ok: true;
+      method: "structuralDiff";
+      result: StructuralDiffEntry[];
     }
   | {
       id: number;

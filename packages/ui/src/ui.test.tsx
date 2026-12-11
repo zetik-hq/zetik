@@ -13,6 +13,7 @@ import {
   createTranslator,
   resolveInitialLocale,
   useI18n,
+  useOptionalLocale,
   useTheme,
 } from "./index.js";
 
@@ -83,6 +84,22 @@ describe("@zetik/ui i18n primitives", () => {
     expect(screen.getByTestId("active-locale")).toHaveTextContent("fr");
     expect(screen.getByTestId("translated-text")).toHaveTextContent("Apercu thermique a 300 DPI");
     expect(document.documentElement.lang).toBe("fr");
+  });
+
+  it("reads the provider locale when mounted and the fallback without a provider", () => {
+    function LocaleProbe() {
+      return <span data-testid="optional-locale">{useOptionalLocale("en")}</span>;
+    }
+    const { unmount } = render(<LocaleProbe />);
+    expect(screen.getByTestId("optional-locale")).toHaveTextContent("en");
+    unmount();
+
+    render(
+      <I18nProvider initialLocale="fr">
+        <LocaleProbe />
+      </I18nProvider>,
+    );
+    expect(screen.getByTestId("optional-locale")).toHaveTextContent("fr");
   });
 });
 
