@@ -135,7 +135,12 @@ fn zlic(
 }
 
 fn primary_zlic(fingerprint: &HardwareFingerprint) -> Vec<u8> {
-    zlic(fingerprint, "lic-0001", PRIMARY_KEY_ID, primary_license_key())
+    zlic(
+        fingerprint,
+        "lic-0001",
+        PRIMARY_KEY_ID,
+        primary_license_key(),
+    )
 }
 
 fn host_a() -> HostSignals {
@@ -334,7 +339,14 @@ fn has_action(store: &EdgeStore, actor: &str, action: &str) -> bool {
 }
 
 async fn activate_primary(node: &Node, site: &Site) {
-    let cert = call(node.addr(), "POST", "/api/v1/license/delegations", &site.admin, primary_cert()).await;
+    let cert = call(
+        node.addr(),
+        "POST",
+        "/api/v1/license/delegations",
+        &site.admin,
+        primary_cert(),
+    )
+    .await;
     assert_eq!(cert.status, 200, "{}", cert.body);
     let fingerprint = node.port.provider().fingerprint();
     let installed = call(
@@ -358,15 +370,50 @@ async fn zlic_upload_unlocks_air_gap_diagnostics_and_survives_restart() {
     assert_eq!(community["status"], "community");
     let fingerprint = node.port.provider().fingerprint();
     assert_eq!(community["hardware_fingerprint"], fingerprint.as_str());
-    assert_eq!(call(addr, "POST", ZDIAG_EXPORT, &site.admin, b"").await.status, 403);
-    assert_eq!(call(addr, "POST", ZFIX_PREVIEW, &site.admin, b"x").await.status, 403);
+    assert_eq!(
+        call(addr, "POST", ZDIAG_EXPORT, &site.admin, b"")
+            .await
+            .status,
+        403
+    );
+    assert_eq!(
+        call(addr, "POST", ZFIX_PREVIEW, &site.admin, b"x")
+            .await
+            .status,
+        403
+    );
 
-    let undelegated = call(addr, "POST", "/api/v1/license/zlic", &site.admin, &primary_zlic(&fingerprint)).await;
-    assert_eq!(undelegated.status, 400, "no delegation yet: {}", undelegated.body);
-    let cert = call(addr, "POST", "/api/v1/license/delegations", &site.admin, primary_cert()).await;
+    let undelegated = call(
+        addr,
+        "POST",
+        "/api/v1/license/zlic",
+        &site.admin,
+        &primary_zlic(&fingerprint),
+    )
+    .await;
+    assert_eq!(
+        undelegated.status, 400,
+        "no delegation yet: {}",
+        undelegated.body
+    );
+    let cert = call(
+        addr,
+        "POST",
+        "/api/v1/license/delegations",
+        &site.admin,
+        primary_cert(),
+    )
+    .await;
     assert_eq!(cert.status, 200, "{}", cert.body);
     assert_eq!(cert.json()["cert_id"], "ldc-0001");
-    let installed = call(addr, "POST", "/api/v1/license/zlic", &site.admin, &primary_zlic(&fingerprint)).await;
+    let installed = call(
+        addr,
+        "POST",
+        "/api/v1/license/zlic",
+        &site.admin,
+        &primary_zlic(&fingerprint),
+    )
+    .await;
     assert_eq!(installed.status, 200, "{}", installed.body);
     let view = installed.json();
     assert_eq!(view["status"], "valid");
@@ -377,7 +424,11 @@ async fn zlic_upload_unlocks_air_gap_diagnostics_and_survives_restart() {
     let export = call(addr, "POST", ZDIAG_EXPORT, &site.admin, b"").await;
     assert_eq!(export.status, 200, "{}", export.body);
     let zfix = call(addr, "POST", ZFIX_PREVIEW, &site.admin, b"x").await;
-    assert_eq!(zfix.status, 400, "capability unlocked, bad file: {}", zfix.body);
+    assert_eq!(
+        zfix.status, 400,
+        "capability unlocked, bad file: {}",
+        zfix.body
+    );
     assert!(has_action(&node.store, ADMIN_ACTOR, "DELEGATION_IMPORTED"));
     assert!(has_action(&node.store, ADMIN_ACTOR, "LICENSE_INSTALLED"));
     node.stop().await;
@@ -388,7 +439,11 @@ async fn zlic_upload_unlocks_air_gap_diagnostics_and_survives_restart() {
     assert_eq!(view["license_id"], "lic-0001");
     assert_eq!(view["hardware_fingerprint"], fingerprint.as_str());
     let zfix = call(restarted.addr(), "POST", ZFIX_PREVIEW, &site.admin, b"x").await;
-    assert_eq!(zfix.status, 400, "still unlocked after restart: {}", zfix.body);
+    assert_eq!(
+        zfix.status, 400,
+        "still unlocked after restart: {}",
+        zfix.body
+    );
     restarted.stop().await;
 
     let expired = boot(&site, host_a(), EXPIRES_AT + 31 * DAY_MS).await;
@@ -409,21 +464,44 @@ async fn fountain_frames_activate_despite_dropped_and_reordered_frames() {
     let node = boot(&site, host_a(), IN_TERM).await;
     let addr = node.addr();
     let path = "/api/v1/license/fountain/frames";
-    let cert = call(addr, "POST", "/api/v1/license/delegations", &site.admin, primary_cert()).await;
+    let cert = call(
+        addr,
+        "POST",
+        "/api/v1/license/delegations",
+        &site.admin,
+        primary_cert(),
+    )
+    .await;
     assert_eq!(cert.status, 200, "{}", cert.body);
 
     let fingerprint = node.port.provider().fingerprint();
     let encoder = FountainEncoder::new(&primary_zlic(&fingerprint), 4).expect("encoder");
     // Systematic frames 2 and 4 never arrive; the rest come out of order.
-    let order = [6_u32, 3, 1, 5, 8, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
+    let order = [
+        6_u32, 3, 1, 5, 8, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+    ];
 
-    let first = call(addr, "POST", path, &site.admin, encoder.frame(order[0]).expect("frame").as_bytes()).await;
+    let first = call(
+        addr,
+        "POST",
+        path,
+        &site.admin,
+        encoder.frame(order[0]).expect("frame").as_bytes(),
+    )
+    .await;
     assert_eq!(first.status, 200, "{}", first.body);
     assert_eq!(first.json()["complete"], false);
     assert_eq!(first.json()["needed"], 4);
 
     let foreign = FountainEncoder::new(b"another payload entirely", 4).expect("encoder");
-    let mixed = call(addr, "POST", path, &site.admin, foreign.frame(1).expect("frame").as_bytes()).await;
+    let mixed = call(
+        addr,
+        "POST",
+        path,
+        &site.admin,
+        foreign.frame(1).expect("frame").as_bytes(),
+    )
+    .await;
     assert_eq!(mixed.status, 409, "{}", mixed.body);
     let progress = license(&node, &site).await;
     assert_eq!(progress["fountain"]["needed"], 4, "{progress}");
@@ -459,15 +537,39 @@ async fn delegation_rotation_revokes_the_old_key_and_accepts_new_licenses() {
     activate_primary(&node, &site).await;
     let fingerprint = node.port.provider().fingerprint();
 
-    let rotated = call(addr, "POST", "/api/v1/license/delegations", &site.admin, rotation_cert()).await;
+    let rotated = call(
+        addr,
+        "POST",
+        "/api/v1/license/delegations",
+        &site.admin,
+        rotation_cert(),
+    )
+    .await;
     assert_eq!(rotated.status, 200, "{}", rotated.body);
     assert_eq!(rotated.json()["cert_id"], "ldc-0002");
-    assert_eq!(rotated.json()["license"]["status"], "community", "{}", rotated.body);
+    assert_eq!(
+        rotated.json()["license"]["status"],
+        "community",
+        "{}",
+        rotated.body
+    );
     assert!(has_action(&node.store, ADMIN_ACTOR, "LICENSE_REVOKED"));
 
-    let stale = call(addr, "POST", "/api/v1/license/zlic", &site.admin, &primary_zlic(&fingerprint)).await;
+    let stale = call(
+        addr,
+        "POST",
+        "/api/v1/license/zlic",
+        &site.admin,
+        &primary_zlic(&fingerprint),
+    )
+    .await;
     assert_eq!(stale.status, 400, "revoked issuer: {}", stale.body);
-    let reissued = zlic(&fingerprint, "lic-0002", ROTATED_KEY_ID, rotated_license_key());
+    let reissued = zlic(
+        &fingerprint,
+        "lic-0002",
+        ROTATED_KEY_ID,
+        rotated_license_key(),
+    );
     let installed = call(addr, "POST", "/api/v1/license/zlic", &site.admin, &reissued).await;
     assert_eq!(installed.status, 200, "{}", installed.body);
     assert_eq!(installed.json()["license_id"], "lic-0002");
@@ -497,15 +599,42 @@ async fn host_drift_needs_an_admin_rebind_that_survives_restart() {
         .flush_license_audit_events()
         .await
         .expect("flush audit");
-    assert!(has_action(&swapped.store, LICENSE_SYSTEM_ACTOR, "HOST_DRIFT_DETECTED"));
+    assert!(has_action(
+        &swapped.store,
+        LICENSE_SYSTEM_ACTOR,
+        "HOST_DRIFT_DETECTED"
+    ));
 
-    let refused = call(swapped.addr(), "POST", "/api/v1/license/rebind", &site.supervisor, b"").await;
+    let refused = call(
+        swapped.addr(),
+        "POST",
+        "/api/v1/license/rebind",
+        &site.supervisor,
+        b"",
+    )
+    .await;
     assert_eq!(refused.status, 403, "{}", refused.body);
-    let rebound = call(swapped.addr(), "POST", "/api/v1/license/rebind", &site.admin, b"").await;
+    let rebound = call(
+        swapped.addr(),
+        "POST",
+        "/api/v1/license/rebind",
+        &site.admin,
+        b"",
+    )
+    .await;
     assert_eq!(rebound.status, 200, "{}", rebound.body);
     assert_eq!(rebound.json()["hardware_fingerprint"], fingerprint.as_str());
-    assert_eq!(rebound.json()["license"]["status"], "valid", "{}", rebound.body);
-    assert!(has_action(&swapped.store, ADMIN_ACTOR, "FINGERPRINT_REBOUND"));
+    assert_eq!(
+        rebound.json()["license"]["status"],
+        "valid",
+        "{}",
+        rebound.body
+    );
+    assert!(has_action(
+        &swapped.store,
+        ADMIN_ACTOR,
+        "FINGERPRINT_REBOUND"
+    ));
     swapped.stop().await;
 
     let again = boot(&site, host_b(), IN_TERM).await;
@@ -531,7 +660,11 @@ async fn clock_high_water_mark_survives_restart_and_flags_rollback() {
         .flush_license_audit_events()
         .await
         .expect("flush audit");
-    assert!(has_action(&rolled_back.store, LICENSE_SYSTEM_ACTOR, "CLOCK_ROLLBACK_DETECTED"));
+    assert!(has_action(
+        &rolled_back.store,
+        LICENSE_SYSTEM_ACTOR,
+        "CLOCK_ROLLBACK_DETECTED"
+    ));
     assert!(site.high_water_mark() >= later, "mark never moves back");
     rolled_back.stop().await;
 }

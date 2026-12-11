@@ -267,7 +267,11 @@ async fn community_status_is_readable_and_every_mutation_names_enterprise() {
     let status = call(addr, "GET", "/api/v1/license", &rig.operator, b"").await;
     let mutations = [
         ("POST", "/api/v1/license/zlic", GOOD),
-        ("POST", "/api/v1/license/fountain/frames", b"ZF1:a".as_slice()),
+        (
+            "POST",
+            "/api/v1/license/fountain/frames",
+            b"ZF1:a".as_slice(),
+        ),
         ("DELETE", "/api/v1/license/fountain", b"".as_slice()),
         ("POST", "/api/v1/license/delegations", b"cert".as_slice()),
         ("POST", "/api/v1/license/rebind", b"".as_slice()),
@@ -306,7 +310,11 @@ async fn zlic_upload_needs_admin_installs_and_is_audited() {
 
     assert_eq!(as_operator.status, 403, "{}", as_operator.body);
     assert_eq!(rejected.status, 400, "{}", rejected.body);
-    assert!(rejected.body.contains("signature mismatch"), "{}", rejected.body);
+    assert!(
+        rejected.body.contains("signature mismatch"),
+        "{}",
+        rejected.body
+    );
     assert_eq!(installed.status, 200, "{}", installed.body);
     assert_eq!(installed.json()["status"], "valid");
     assert_eq!(installed.json()["license_id"], "lic-1");
@@ -365,7 +373,14 @@ async fn delegation_import_and_rebind_answer_identifiers_and_are_audited() {
     let addr = handle.local_addr();
 
     let empty = call(addr, "POST", "/api/v1/license/delegations", &rig.admin, b"").await;
-    let imported = call(addr, "POST", "/api/v1/license/delegations", &rig.admin, b"c").await;
+    let imported = call(
+        addr,
+        "POST",
+        "/api/v1/license/delegations",
+        &rig.admin,
+        b"c",
+    )
+    .await;
     let rebound = call(addr, "POST", "/api/v1/license/rebind", &rig.admin, b"").await;
     handle.shutdown().await;
 

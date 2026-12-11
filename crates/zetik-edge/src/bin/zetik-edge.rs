@@ -76,6 +76,7 @@ struct ServeOptions {
     cloud_tunnel_url: Option<String>,
     cloud_tunnel_token: Option<String>,
     cloud_relay_public_url: Option<String>,
+    zdiag_operator_recipient: Option<String>,
 }
 
 enum AssistAction {
@@ -158,6 +159,9 @@ impl Default for ServeOptions {
                 .ok()
                 .filter(|v| !v.trim().is_empty()),
             cloud_relay_public_url: None,
+            zdiag_operator_recipient: std::env::var(zetik_edge::ZDIAG_OPERATOR_RECIPIENT_ENV)
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
         }
     }
 }
@@ -518,6 +522,11 @@ fn parse_serve_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, 
             "--cloud-relay-public-url" => {
                 opts.cloud_relay_public_url = Some(require_value(&mut iter, &arg)?);
             }
+            "--zdiag-operator-recipient" => {
+                let raw = require_value(&mut iter, &arg)?;
+                zetik_edge::parse_zdiag_recipient_spec(&raw)?;
+                opts.zdiag_operator_recipient = Some(raw);
+            }
             other => return Err(format!("unknown argument '{other}'")),
         }
     }
@@ -554,6 +563,7 @@ fn print_help() {
            --cloud-tunnel-url <URL>            Outbound Cloud relay URL (defaults to --relay-url when token is set)\n\
            --cloud-tunnel-token <TOKEN>        Persistent node tunnel token (or set ZETIK_CLOUD_TUNNEL_TOKEN)\n\
            --cloud-relay-public-url <URL>      Optional public HTTPS relay base URL advertised in Pairing Keys\n\
+           --zdiag-operator-recipient <ID=HEX> Operator .zdiag recipient key (or set ZETIK_ZDIAG_OPERATOR_RECIPIENT)\n\
          \n\
          IMPORT-BATCH OUTPUT (in --out, default <DIR>/zetik-import):\n\
            structure-<n>.ir.json               One template per label structure: streams with the same\n\
@@ -1078,8 +1088,25 @@ async fn run_serve(opts: ServeOptions) -> ExitCode {
         (None, _) => None,
     };
 
+    let zdiag_operator_recipient = match opts
+        .zdiag_operator_recipient
+        .as_deref()
+        .map(zetik_edge::parse_zdiag_recipient_spec)
+        .transpose()
+    {
+        Ok(recipient) => recipient,
+        Err(err) => {
+            eprintln!("error: {err}");
+            if let Some(relay) = relay_handle {
+                relay.shutdown().await;
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+
     let server_cfg = EdgeServerConfig {
         assist: assist_cfg,
+        zdiag_operator_recipient,
         watched_folder,
         node_id: opts.node_id,
         public_edge_url: opts.public_edge_url,

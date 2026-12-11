@@ -22,9 +22,10 @@ use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use zetik_edge::{
-    EdgeCapability, EdgeStore, EntitlementProvider, FountainIngest, FountainReception,
+    EdgeCapability, EdgeServer, EdgeStore, EntitlementProvider, FountainIngest, FountainReception,
     LicenseAdminError, LicenseAuditEvent, LicenseDetails, LicensePort, LicenseStatus,
 };
 use zetik_license::{
@@ -34,7 +35,9 @@ use zetik_license::{
     ZlicEntitlementProvider,
 };
 
-use crate::credentials::{parse_rfc3339_unix_secs, resolve_confined_path, write_atomic_secret_file};
+use crate::credentials::{
+    parse_rfc3339_unix_secs, resolve_confined_path, write_atomic_secret_file,
+};
 use crate::error::EdgeEnterpriseError;
 
 const NODE_SEED_FILE: &str = "node.seed";
@@ -461,12 +464,15 @@ impl LicensePort for ZlicLicensePort {
         actor_id: &str,
     ) -> Result<FountainIngest, LicenseAdminError> {
         let mut reception = lock(&self.reception);
-        let progress = reception.decoder.push_frame(frame).map_err(|err| match err {
-            FountainError::SessionMismatch => LicenseAdminError::Conflict(format!(
-                "{err}; finish or reset the Fountain Code reception in progress"
-            )),
-            other => LicenseAdminError::Rejected(other.to_string()),
-        })?;
+        let progress = reception
+            .decoder
+            .push_frame(frame)
+            .map_err(|err| match err {
+                FountainError::SessionMismatch => LicenseAdminError::Conflict(format!(
+                    "{err}; finish or reset the Fountain Code reception in progress"
+                )),
+                other => LicenseAdminError::Rejected(other.to_string()),
+            })?;
         match progress {
             FountainProgress::Pending { recovered, k } => {
                 let progress = FountainReception {
@@ -595,4 +601,34 @@ pub fn newest_ledger_unix_ms(store: &EdgeStore) -> Result<Option<i64>, EdgeEnter
     };
     let secs = parse_rfc3339_unix_secs(&entry.occurred_at)?;
     Ok(Some(secs.saturating_mul(1_000)))
+}
+
+/// Spawns the periodic license upkeep task for a serving Edge node.
+///
+/// Every `period` the task re-reads the host signals, so Hardware Fingerprint drift
+/// is detected while the node runs, and writes queued license events to the print
+/// ledger. Abort the returned handle on shutdown.
+#[must_use]
+pub fn spawn_license_upkeep(
+    server: EdgeServer,
+    port: Arc<ZlicLicensePort>,
+    period: Duration,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(period);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticker.tick().await;
+            let observer = Arc::clone(&port);
+            if tokio::task::spawn_blocking(move || observer.observe_host())
+                .await
+                .is_err()
+            {
+                tracing::warn!("license host observation task panicked");
+            }
+            if let Err(err) = server.flush_license_audit_events().await {
+                tracing::warn!(error = %err, "failed to write license events to the ledger");
+            }
+        }
+    })
 }

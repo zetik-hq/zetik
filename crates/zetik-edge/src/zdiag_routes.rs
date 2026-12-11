@@ -36,6 +36,46 @@ use crate::server::{ApiResult, EdgeServer};
 /// Media type of a `.zdiag` bundle.
 pub const ZDIAG_MEDIA_TYPE: &str = "application/vnd.zetik.zdiag";
 
+/// Environment variable holding the operator `.zdiag` recipient spec.
+pub const ZDIAG_OPERATOR_RECIPIENT_ENV: &str = "ZETIK_ZDIAG_OPERATOR_RECIPIENT";
+
+/// Parses an operator `.zdiag` recipient spec `<key_id>=<hex encapsulation key>`.
+///
+/// The hex part is a suite `0x12` hybrid encapsulation key as produced by
+/// `HybridEncapsulationKey::to_bytes`. The result goes into
+/// [`crate::EdgeServerConfig::zdiag_operator_recipient`].
+///
+/// # Errors
+///
+/// Returns a message when the spec has no `=`, the hex is malformed, or the key is
+/// not a valid suite `0x12` recipient.
+pub fn parse_zdiag_recipient_spec(spec: &str) -> Result<zetik_assist::ZdiagRecipient, String> {
+    let (key_id, hex) = spec
+        .trim()
+        .split_once('=')
+        .ok_or_else(|| "zdiag recipient must be `<key_id>=<hex key>`".to_owned())?;
+    let hex = hex.trim();
+    if hex.is_empty() || !hex.len().is_multiple_of(2) {
+        return Err("zdiag recipient key must be non-empty, even-length hex".to_owned());
+    }
+    let bytes = hex
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| {
+            std::str::from_utf8(pair)
+                .ok()
+                .and_then(|digits| u8::from_str_radix(digits, 16).ok())
+                .ok_or_else(|| "zdiag recipient key is not valid hex".to_owned())
+        })
+        .collect::<Result<Vec<u8>, String>>()?;
+    let key = zetik_crypto::HybridEncapsulationKey::from_bytes(&bytes)
+        .map_err(|err| format!("invalid zdiag recipient key: {err}"))?;
+    zetik_assist::ZdiagRecipient::new(key_id.trim(), key)
+        .map_err(|err| format!("invalid zdiag recipient: {err}"))
+}
+
 /// Feature name the license refusal quotes.
 const ZDIAG_FEATURE: &str = "Air-Gap Diagnostics (.zdiag export)";
 

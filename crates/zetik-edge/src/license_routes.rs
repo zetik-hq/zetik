@@ -30,8 +30,8 @@ use crate::cbor::CborValue;
 use crate::error::EdgeError;
 use crate::ledger::{LICENSE_EVENT_TYPE, LedgerEventInput};
 use crate::license::{
-    FountainIngest, FountainReception, GraceReason, LicenseAdminError, LicenseDetails,
-    LicensePort, LicenseStatus,
+    FountainIngest, FountainReception, GraceReason, LicenseAdminError, LicenseDetails, LicensePort,
+    LicenseStatus,
 };
 use crate::server::{ApiResult, EdgeServer};
 
@@ -115,7 +115,7 @@ struct LicenseView {
 
 impl From<LicenseDetails> for LicenseView {
     fn from(details: LicenseDetails) -> Self {
-        let (expires, grace_ends, reason, expired) = status_times(&details.status);
+        let (expires, grace_ends, reason, expired_at) = status_times(&details.status);
         Self {
             status: details.status.as_str(),
             enterprise_features_locked: details.status.enterprise_features_locked(),
@@ -127,7 +127,7 @@ impl From<LicenseDetails> for LicenseView {
             expires_at_unix_ms: expires,
             grace_ends_at_unix_ms: grace_ends,
             grace_reason: reason.map(GraceReason::as_str),
-            expired_at_unix_ms: expired,
+            expired_at_unix_ms: expired_at,
             fountain: details.fountain.map(FountainProgressView::from),
         }
     }
@@ -243,7 +243,10 @@ async fn fountain_frame_handler(
         .trim()
         .to_owned();
     let actor = principal.actor_id;
-    let ingest = admin_call(&server, move |port| port.push_fountain_frame(&frame, &actor)).await?;
+    let ingest = admin_call(&server, move |port| {
+        port.push_fountain_frame(&frame, &actor)
+    })
+    .await?;
     let view = match ingest {
         FountainIngest::Pending(progress) => FountainFrameView {
             complete: false,
