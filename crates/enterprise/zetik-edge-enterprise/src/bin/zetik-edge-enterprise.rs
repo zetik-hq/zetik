@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use std::time::Duration;
 
+use zetik_assist::{REPLAY_CLI_USAGE, ReplayCliArgs};
 use zetik_crypto::CompositeVerifyingKey;
 use zetik_edge::{
     EdgeCapability, EdgeServer, EdgeServerConfig, EdgeStore, EdgeStoreConfig, EntitlementProvider,
@@ -81,6 +82,7 @@ enum CliCommand {
         display_name: String,
     },
     Serve(Box<ServeCliOptions>),
+    AssistReplay(ReplayCliArgs),
 }
 
 fn parse_args<I>(args: I) -> Result<CliCommand, String>
@@ -96,8 +98,15 @@ where
         "-h" | "--help" | "help" => Ok(CliCommand::Help),
         "enroll" => parse_enroll_args(iter),
         "serve" => parse_serve_args(iter),
+        "assist" => match iter.next().as_deref() {
+            Some("replay") => ReplayCliArgs::parse(iter).map(CliCommand::AssistReplay),
+            Some(other) => Err(format!(
+                "unknown assist subcommand `{other}` (use `replay`)"
+            )),
+            None => Err("missing assist subcommand (use `replay`)".to_owned()),
+        },
         other => Err(format!(
-            "unknown subcommand `{other}` (use `enroll` or `serve`)"
+            "unknown subcommand `{other}` (use `enroll`, `serve`, or `assist replay`)"
         )),
     }
 }
@@ -503,6 +512,26 @@ fn print_usage() {
     println!(
         "  zetik-edge-enterprise serve --ha-role edge|witness --ha-node-id <id> [--ha-cluster <name>] [--ha-raft-bind 127.0.0.1:4190] [--ha-peer <id>=<raft_addr>[=<http_url>|witness]] [--ha-bootstrap] [--ha-proxy-bind <addr>] [--hub-grpc <addr> --credentials <path>]"
     );
+    println!("  zetik-edge-enterprise {REPLAY_CLI_USAGE}");
+}
+
+/// Replays a `.zdiag` bundle offline; succeeds only when every frame is accepted.
+async fn run_assist_replay(args: &ReplayCliArgs) -> ExitCode {
+    match args.run().await {
+        Ok(summary) => {
+            println!("{}", args.render(&summary));
+            if summary.all_accepted() {
+                ExitCode::SUCCESS
+            } else {
+                eprintln!("error: the virtual printer refused at least one frame");
+                ExitCode::FAILURE
+            }
+        }
+        Err(err) => {
+            eprintln!("error: assist replay failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[expect(
@@ -828,6 +857,7 @@ async fn main() -> ExitCode {
             print_usage();
             ExitCode::SUCCESS
         }
+        CliCommand::AssistReplay(args) => run_assist_replay(&args).await,
         CliCommand::Enroll {
             hub_url,
             token,

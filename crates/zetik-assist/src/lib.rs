@@ -4,6 +4,7 @@
 
 pub mod error;
 pub mod proxy;
+pub mod replay;
 pub mod rpc;
 pub mod scrub;
 pub mod session;
@@ -15,6 +16,11 @@ pub mod zfix;
 pub use error::AssistError;
 #[doc(inline)]
 pub use proxy::HttpProxyConfig;
+#[doc(inline)]
+pub use replay::{
+    FrameReplay, REPLAY_CLI_USAGE, REPLAY_SUMMARY_FILE, ReplayCliArgs, ReplayError, ReplaySummary,
+    ZDIAG_KEY_SEED_LEN, load_zdiag_key, load_zdiag_key_file, read_zdiag_file, replay_zdiag,
+};
 #[doc(inline)]
 pub use rpc::{
     AssistLevel, AssistRpcFuture, AssistRpcHandler, AssistRpcRequest, AssistRpcResponse,

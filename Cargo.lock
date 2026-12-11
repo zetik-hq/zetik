@@ -3232,6 +3232,7 @@ name = "zetik-assist"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "png",
  "rcgen",
  "rustls",
  "rustls-pki-types",
@@ -3252,6 +3253,7 @@ dependencies = [
  "zetik-ir",
  "zetik-relay",
  "zetik-render",
+ "zetik-spool",
 ]
 
 [[package]]
@@ -3379,6 +3381,7 @@ dependencies = [
  "tonic-prost",
  "tower",
  "tracing",
+ "zetik-assist",
  "zetik-compliance",
  "zetik-crypto",
  "zetik-edge",
