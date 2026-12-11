@@ -1,5 +1,5 @@
 {
-  "ir_version": "1.0",
+  "ir_version": "1.1",
   "id": "0195f2c0-7a1b-7000-8000-000000000120",
   "canvas": {
     "width_um": 148000,
@@ -10,41 +10,40 @@
     "orientation": 0
   },
   "variables": {
-    "substance_name": {
-      "type": "string",
-      "max_length": 60
-    },
-    "un_ufi": {
-      "type": "string",
-      "max_length": 60
-    },
-    "signal_word": {
-      "type": "string",
-      "max_length": 16
+    "gtin": {
+      "type": "gs1_gtin14"
     },
     "h_phrases": {
       "type": "string",
       "max_length": 300
     },
+    "lot": {
+      "type": "string",
+      "max_length": 16
+    },
     "p_phrases": {
       "type": "string",
       "max_length": 300
+    },
+    "signal_word": {
+      "type": "string",
+      "max_length": 16
+    },
+    "substance_name": {
+      "type": "string",
+      "max_length": 60
     },
     "supplier_info": {
       "type": "string",
       "max_length": 100
     },
-    "gtin": {
-      "type": "gs1_gtin14"
-    },
-    "lot": {
+    "un_ufi": {
       "type": "string",
-      "max_length": 16
+      "max_length": 60
     }
   },
   "computed": {},
   "fragments": [],
-  "translations": {},
   "layers": [
     {
       "type": "shape_box",
@@ -93,59 +92,207 @@
       "stroke_um": 400
     },
     {
-      "type": "shape_box",
-      "layer_id": "ghs_slot_1",
-      "x_um": 10000,
-      "y_um": 36000,
-      "width_um": 34000,
-      "height_um": 34000,
-      "stroke_um": 600,
-      "corner_radius_um": 0,
-      "filled": false
+      "type": "polygon",
+      "layer_id": "ghs_ghs02_border",
+      "points": [
+        {
+          "x_um": 31000,
+          "y_um": 34380
+        },
+        {
+          "x_um": 52620,
+          "y_um": 56000
+        },
+        {
+          "x_um": 31000,
+          "y_um": 77620
+        },
+        {
+          "x_um": 9380,
+          "y_um": 56000
+        }
+      ],
+      "stroke_um": 2760,
+      "ink_channel": "spot_red"
     },
     {
-      "type": "rich_text",
-      "layer_id": "ghs_code_1",
-      "x_um": 12000,
-      "y_um": 49000,
-      "width_um": 30000,
-      "height_um": 8000,
-      "font_family": "JetBrains Mono",
-      "font_size_um": 2600,
-      "text_expr": "\"GHS02\"",
-      "align": "center",
-      "rotation": 0
+      "type": "polygon",
+      "layer_id": "ghs_ghs02_symbol_0",
+      "points": [
+        {
+          "x_um": 31000,
+          "y_um": 43580
+        },
+        {
+          "x_um": 33760,
+          "y_um": 48180
+        },
+        {
+          "x_um": 36520,
+          "y_um": 52320
+        },
+        {
+          "x_um": 37440,
+          "y_um": 56920
+        },
+        {
+          "x_um": 36060,
+          "y_um": 61060
+        },
+        {
+          "x_um": 33760,
+          "y_um": 63360
+        },
+        {
+          "x_um": 28240,
+          "y_um": 63360
+        },
+        {
+          "x_um": 25940,
+          "y_um": 61060
+        },
+        {
+          "x_um": 24560,
+          "y_um": 56920
+        },
+        {
+          "x_um": 25480,
+          "y_um": 52780
+        },
+        {
+          "x_um": 27780,
+          "y_um": 55080
+        },
+        {
+          "x_um": 28240,
+          "y_um": 50480
+        },
+        {
+          "x_um": 29620,
+          "y_um": 46800
+        }
+      ],
+      "stroke_um": 0,
+      "filled": true
     },
     {
-      "type": "shape_box",
-      "layer_id": "ghs_slot_2",
-      "x_um": 50000,
-      "y_um": 36000,
-      "width_um": 34000,
-      "height_um": 34000,
-      "stroke_um": 600,
-      "corner_radius_um": 0,
-      "filled": false
+      "type": "polygon",
+      "layer_id": "ghs_ghs02_symbol_1",
+      "points": [
+        {
+          "x_um": 24100,
+          "y_um": 64740
+        },
+        {
+          "x_um": 37900,
+          "y_um": 64740
+        },
+        {
+          "x_um": 37900,
+          "y_um": 66350
+        },
+        {
+          "x_um": 24100,
+          "y_um": 66350
+        }
+      ],
+      "stroke_um": 0,
+      "filled": true
     },
     {
-      "type": "rich_text",
-      "layer_id": "ghs_code_2",
-      "x_um": 52000,
-      "y_um": 49000,
-      "width_um": 30000,
-      "height_um": 8000,
-      "font_family": "JetBrains Mono",
-      "font_size_um": 2600,
-      "text_expr": "\"GHS07\"",
-      "align": "center",
-      "rotation": 0
+      "type": "polygon",
+      "layer_id": "ghs_ghs07_border",
+      "points": [
+        {
+          "x_um": 81000,
+          "y_um": 34380
+        },
+        {
+          "x_um": 102620,
+          "y_um": 56000
+        },
+        {
+          "x_um": 81000,
+          "y_um": 77620
+        },
+        {
+          "x_um": 59380,
+          "y_um": 56000
+        }
+      ],
+      "stroke_um": 2760,
+      "ink_channel": "spot_red"
+    },
+    {
+      "type": "polygon",
+      "layer_id": "ghs_ghs07_symbol_0",
+      "points": [
+        {
+          "x_um": 79620,
+          "y_um": 44500
+        },
+        {
+          "x_um": 82380,
+          "y_um": 44500
+        },
+        {
+          "x_um": 81920,
+          "y_um": 60600
+        },
+        {
+          "x_um": 80080,
+          "y_um": 60600
+        }
+      ],
+      "stroke_um": 0,
+      "filled": true
+    },
+    {
+      "type": "polygon",
+      "layer_id": "ghs_ghs07_symbol_1",
+      "points": [
+        {
+          "x_um": 82840,
+          "y_um": 64740
+        },
+        {
+          "x_um": 82288,
+          "y_um": 66028
+        },
+        {
+          "x_um": 81000,
+          "y_um": 66580
+        },
+        {
+          "x_um": 79712,
+          "y_um": 66028
+        },
+        {
+          "x_um": 79160,
+          "y_um": 64740
+        },
+        {
+          "x_um": 79712,
+          "y_um": 63452
+        },
+        {
+          "x_um": 81000,
+          "y_um": 62900
+        },
+        {
+          "x_um": 82288,
+          "y_um": 63452
+        }
+      ],
+      "stroke_um": 0,
+      "filled": true
     },
     {
       "type": "rich_text",
       "layer_id": "val_signal",
-      "x_um": 90000,
-      "y_um": 46000,
-      "width_um": 50000,
+      "x_um": 106000,
+      "y_um": 49000,
+      "width_um": 36000,
       "height_um": 14000,
       "font_family": "Inter",
       "font_size_um": 4600,
@@ -157,18 +304,18 @@
       "type": "line",
       "layer_id": "div_2",
       "x1_um": 4000,
-      "y1_um": 76000,
+      "y1_um": 81000,
       "x2_um": 144000,
-      "y2_um": 76000,
+      "y2_um": 81000,
       "stroke_um": 400
     },
     {
       "type": "rich_text",
       "layer_id": "val_h",
       "x_um": 8000,
-      "y_um": 80000,
+      "y_um": 84000,
       "width_um": 132000,
-      "height_um": 26000,
+      "height_um": 24000,
       "font_family": "Inter",
       "font_size_um": 2200,
       "text_expr": "h_phrases",
@@ -179,7 +326,7 @@
       "type": "rich_text",
       "layer_id": "val_p",
       "x_um": 8000,
-      "y_um": 108000,
+      "y_um": 110000,
       "width_um": 132000,
       "height_um": 30000,
       "font_family": "Inter",
@@ -221,7 +368,6 @@
       "target_module_um": 340,
       "quiet_zone_modules": 10,
       "show_human_readable": true,
-      "rotation": 0,
       "gs1_elements": [
         {
           "ai": "01",
@@ -231,7 +377,8 @@
           "ai": "10",
           "expr": "lot"
         }
-      ]
+      ],
+      "rotation": 0
     }
   ]
 }

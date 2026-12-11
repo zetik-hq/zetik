@@ -384,6 +384,19 @@ export interface SheetLayoutOptions {
   pitch_y_um: number;
 }
 
+export interface PreprintedSlot {
+  x_um: number;
+  y_um: number;
+  width_um: number;
+  height_um: number;
+}
+
+/** Spot-red ink strategy; monochrome thermal targets reject spot-red layers. */
+export type BicolorMode =
+  | { mode: "monochrome" }
+  | { mode: "dual_head" }
+  | { mode: "preprinted_stock"; slots: PreprintedSlot[] };
+
 export interface CompileOptions {
   target: CompileTarget;
   dpi?: SupportedDpi;
@@ -396,6 +409,7 @@ export interface CompileOptions {
   sheet_layout?: SheetLayoutOptions;
   reference_date?: string;
   holiday_country?: string;
+  bicolor?: BicolorMode;
 }
 
 /** Injectable async interface backed by the zetik-wasm Web Worker or a Vitest double. */
