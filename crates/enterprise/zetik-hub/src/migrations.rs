@@ -765,6 +765,17 @@ CREATE INDEX idx_print_inspection_tenant_gtin_occurred
     ON print_inspection_index(tenant_id, gtin, occurred_at);
 ";
 
+/// Per-user step-up re-authentication failure counter: repeated wrong credentials lock the
+/// user out of every step-up method until `locked_until_unix` (injected Hub clock).
+const MIGRATION_012_REAUTH_FAILURE_LOCKOUT: &str = "
+CREATE TABLE reauth_failures (
+    user_id TEXT PRIMARY KEY REFERENCES hub_users(id) ON DELETE CASCADE,
+    failure_count INTEGER NOT NULL CHECK (failure_count >= 0),
+    window_started_at_unix BIGINT NOT NULL,
+    locked_until_unix BIGINT
+);
+";
+
 /// Ordered list of embedded PostgreSQL 17+ migrations applied on `zetik-hub` startup.
 pub const HUB_MIGRATIONS: &[HubMigration] = &[
     HubMigration {
@@ -821,6 +832,11 @@ pub const HUB_MIGRATIONS: &[HubMigration] = &[
         version: 11,
         name: "011_print_inspection_index",
         sql: MIGRATION_011_PRINT_INSPECTION_INDEX,
+    },
+    HubMigration {
+        version: 12,
+        name: "012_reauth_failure_lockout",
+        sql: MIGRATION_012_REAUTH_FAILURE_LOCKOUT,
     },
 ];
 

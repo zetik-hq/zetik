@@ -46,8 +46,9 @@ pub use config::{
 pub use error::HubError;
 #[doc(inline)]
 pub use four_eyes::{
-    LocalReauthRequest, MIN_COMPLIANCE_PIN_LEN, REAUTH_TOKEN_TTL_SECS, ReauthTarget,
-    ReauthTokenResponse, SetCompliancePinRequest,
+    LocalReauthRequest, MAX_REAUTH_FAILURES, MIN_COMPLIANCE_PIN_LEN, REAUTH_FAILURE_WINDOW_SECS,
+    REAUTH_LOCKOUT_SECS, REAUTH_TOKEN_TTL_SECS, ReauthTarget, ReauthTokenResponse,
+    SetCompliancePinRequest,
 };
 #[doc(inline)]
 pub use grpc_sync::{

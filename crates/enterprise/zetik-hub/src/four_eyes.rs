@@ -35,6 +35,15 @@ pub const REAUTH_TOKEN_TTL_SECS: u64 = 300;
 /// Minimum length of a local compliance PIN.
 pub const MIN_COMPLIANCE_PIN_LEN: usize = 8;
 
+/// Failed step-up attempts within [`REAUTH_FAILURE_WINDOW_SECS`] that lock a user out.
+pub const MAX_REAUTH_FAILURES: i32 = 5;
+
+/// Sliding window, in seconds, over which failed step-up attempts are counted.
+pub const REAUTH_FAILURE_WINDOW_SECS: u64 = 900;
+
+/// Duration, in seconds, of a step-up lockout after [`MAX_REAUTH_FAILURES`] failures.
+pub const REAUTH_LOCKOUT_SECS: u64 = 900;
+
 /// Maximum length of a local compliance password or PIN accepted for hashing.
 const MAX_COMPLIANCE_SECRET_LEN: usize = 256;
 
@@ -334,8 +343,10 @@ async fn consume_reauth_token_in_tx(
 /// Returns the first transitive fragment commit reachable from `root` that is not approved.
 ///
 /// `root_is_template` selects whether `root` is a template commit or a fragment commit.
-pub(crate) async fn first_unapproved_dependency(
-    client: &deadpool_postgres::Client,
+/// Runs inside the transition transaction and locks every dependency commit row
+/// `FOR SHARE`, so no dependency can leave `APPROVED_PROD` before the approval commits.
+pub(crate) async fn first_unapproved_dependency_in_tx(
+    tx: &Transaction<'_>,
     root: &str,
     root_is_template: bool,
 ) -> Result<Option<String>, HubError> {
@@ -353,15 +364,74 @@ pub(crate) async fn first_unapproved_dependency(
              FROM fragment_fragment_dependencies d
              JOIN deps ON d.parent_fragment_commit_id = deps.fcm
          )
-         SELECT c.id FROM deps JOIN fragment_commits c ON c.id = deps.fcm
-         WHERE c.lifecycle_state <> 'APPROVED_PROD'
-         ORDER BY c.id ASC LIMIT 1"
+         SELECT c.id, c.lifecycle_state FROM fragment_commits c
+         WHERE c.id IN (SELECT fcm FROM deps)
+         ORDER BY c.id ASC
+         FOR SHARE OF c"
     );
-    let row = client
-        .query_opt(sql.as_str(), &[&root])
+    let rows = tx
+        .query(sql.as_str(), &[&root])
         .await
         .map_err(map_pg_err)?;
-    Ok(row.map(|r| r.get(0)))
+    Ok(rows
+        .iter()
+        .find(|r| r.get::<_, &str>(1) != LifecycleState::ApprovedProd.as_str())
+        .map(|r| r.get(0)))
+}
+
+/// Fails with [`HubError::TooManyAttempts`] while `locked_until_unix` is in the future.
+fn ensure_not_locked(locked_until_unix: Option<i64>, now_unix: u64) -> Result<(), HubError> {
+    match locked_until_unix {
+        Some(until) if until > to_i64(now_unix) => Err(HubError::TooManyAttempts(format!(
+            "step-up re-authentication is locked until unix time {until}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Resolves every RBAC assignment of `user_id` to the full scope target it covers.
+///
+/// Site and line scopes resolve their owning tenant (and site), so a tenant-scoped
+/// administrator covers them; an unknown site or line resolves to an unmatched target.
+async fn target_user_scopes_in_tx(
+    tx: &Transaction<'_>,
+    user_id: &str,
+) -> Result<Vec<ScopeTarget>, HubError> {
+    let rows = tx
+        .query(
+            "SELECT a.scope_type, a.scope_id,
+                    COALESCE(s.tenant_id, l.tenant_id), COALESCE(s.id, l.site_id), l.id
+             FROM rbac_assignments a
+             LEFT JOIN sites s ON a.scope_type = 'SITE' AND s.id = a.scope_id
+             LEFT JOIN lines l ON a.scope_type = 'LINE' AND l.id = a.scope_id
+             WHERE a.user_id = $1",
+            &[&user_id],
+        )
+        .await
+        .map_err(map_pg_err)?;
+    let unresolved = || ScopeTarget::tenant(String::new());
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let scope_id: String = r.get(1);
+            let tenant: Option<String> = r.get(2);
+            let site: Option<String> = r.get(3);
+            let line: Option<String> = r.get(4);
+            match r.get::<_, &str>(0) {
+                "GLOBAL" => ScopeTarget::global(),
+                "TENANT" => ScopeTarget::tenant(scope_id),
+                "SITE" => match (tenant, site) {
+                    (Some(t), Some(s)) => ScopeTarget::site(t, s),
+                    _ => unresolved(),
+                },
+                "LINE" => match (tenant, site, line) {
+                    (Some(t), Some(s), Some(l)) => ScopeTarget::line(t, s, l),
+                    _ => unresolved(),
+                },
+                _ => unresolved(),
+            }
+        })
+        .collect())
 }
 
 impl HubStore {
@@ -517,6 +587,22 @@ impl HubStore {
             .transaction()
             .await
             .map_err(|err| HubError::Database(format!("begin reauth tx: {err}")))?;
+        // A locked-out user gets no token from any method; a success clears the counter.
+        let locked_until = tx
+            .query_opt(
+                "SELECT locked_until_unix FROM reauth_failures WHERE user_id = $1 FOR UPDATE",
+                &[&actor.user_id],
+            )
+            .await
+            .map_err(map_pg_err)?
+            .and_then(|r| r.get::<_, Option<i64>>(0));
+        ensure_not_locked(locked_until, now)?;
+        tx.execute(
+            "DELETE FROM reauth_failures WHERE user_id = $1",
+            &[&actor.user_id],
+        )
+        .await
+        .map_err(map_pg_err)?;
         tx.execute(
             "INSERT INTO reauth_tokens (
                 token_hash, user_id, commit_id, target_kind, target_state, reauth_method,
@@ -566,21 +652,76 @@ impl HubStore {
         })
     }
 
-    /// Records a failed step-up attempt in the audit ledger.
+    /// Refuses a step-up attempt while `actor` is locked out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HubError::TooManyAttempts`] during a lockout, or [`HubError::Database`].
+    pub(crate) async fn ensure_reauth_not_locked(
+        &self,
+        actor: &AuthenticatedPrincipal,
+    ) -> Result<(), HubError> {
+        let client = self.get_client().await?;
+        let locked_until = client
+            .query_opt(
+                "SELECT locked_until_unix FROM reauth_failures WHERE user_id = $1",
+                &[&actor.user_id],
+            )
+            .await
+            .map_err(map_pg_err)?
+            .and_then(|r| r.get::<_, Option<i64>>(0));
+        ensure_not_locked(locked_until, self.current_unix_secs())
+    }
+
+    /// Records a failed step-up attempt in the audit ledger and the lockout counter.
+    ///
+    /// The [`MAX_REAUTH_FAILURES`]th failure within [`REAUTH_FAILURE_WINDOW_SECS`] locks
+    /// `actor` out of every step-up method for [`REAUTH_LOCKOUT_SECS`].
     pub(crate) async fn audit_reauth_failure(
         &self,
         actor: &AuthenticatedPrincipal,
         method: ReauthMethod,
         reason: &str,
     ) -> Result<(), HubError> {
+        let now = to_i64(self.current_unix_secs());
         let mut client = self.get_client().await?;
         let tx = client
             .transaction()
             .await
             .map_err(|err| HubError::Database(format!("begin reauth audit tx: {err}")))?;
+        let failures: i32 = tx
+            .query_one(
+                "INSERT INTO reauth_failures AS f (
+                    user_id, failure_count, window_started_at_unix, locked_until_unix
+                 ) VALUES ($1, 1, $2, NULL)
+                 ON CONFLICT (user_id) DO UPDATE SET
+                    failure_count = CASE WHEN f.window_started_at_unix + $3 <= $2
+                                         THEN 1 ELSE f.failure_count + 1 END,
+                    window_started_at_unix = CASE WHEN f.window_started_at_unix + $3 <= $2
+                                                  THEN $2 ELSE f.window_started_at_unix END
+                 RETURNING failure_count",
+                &[&actor.user_id, &now, &to_i64(REAUTH_FAILURE_WINDOW_SECS)],
+            )
+            .await
+            .map_err(map_pg_err)?
+            .get(0);
+        let locked_until = (failures >= MAX_REAUTH_FAILURES)
+            .then(|| now.saturating_add(to_i64(REAUTH_LOCKOUT_SECS)));
+        if let Some(until) = locked_until {
+            tx.execute(
+                "UPDATE reauth_failures
+                 SET failure_count = 0, window_started_at_unix = $2, locked_until_unix = $3
+                 WHERE user_id = $1",
+                &[&actor.user_id, &now, &until],
+            )
+            .await
+            .map_err(map_pg_err)?;
+        }
         let payload = serde_json::json!({
             "reauth_method": method.as_str(),
             "reason": reason,
+            "failure_count": failures,
+            "locked_until_unix": locked_until,
         })
         .to_string();
         append_audit_in_tx(
@@ -607,8 +748,9 @@ impl HubStore {
     /// # Errors
     ///
     /// Returns [`HubError::InvalidInput`] for a non-governed target state,
-    /// [`HubError::Unauthorized`] if the credential is wrong or missing, or
-    /// [`HubError::Database`] on PostgreSQL failure.
+    /// [`HubError::Unauthorized`] if the credential is wrong or missing,
+    /// [`HubError::TooManyAttempts`] after [`MAX_REAUTH_FAILURES`] failures until
+    /// [`REAUTH_LOCKOUT_SECS`] elapse, or [`HubError::Database`] on PostgreSQL failure.
     pub async fn reauth_local(
         &self,
         actor: &AuthenticatedPrincipal,
@@ -620,6 +762,7 @@ impl HubStore {
                 "password length is out of range".to_owned(),
             ));
         }
+        self.ensure_reauth_not_locked(actor).await?;
         let sql = if actor.is_break_glass {
             "SELECT password_salt, password_hash FROM break_glass_credentials WHERE user_id = $1"
         } else {
@@ -662,7 +805,8 @@ impl HubStore {
     ///
     /// # Errors
     ///
-    /// Returns [`HubError::Forbidden`] unless `actor` holds `ManageRbac`,
+    /// Returns [`HubError::Forbidden`] unless `actor` holds `ManageRbac` over every scope
+    /// the target user is assigned to,
     /// [`HubError::InvalidInput`] for a PIN shorter than [`MIN_COMPLIANCE_PIN_LEN`],
     /// [`HubError::NotFound`] for an unknown user, or [`HubError::Database`] on failure.
     pub async fn set_compliance_pin(
@@ -708,6 +852,13 @@ impl HubStore {
             return Err(HubError::NotFound(format!(
                 "non-break-glass user not found: {user_id}"
             )));
+        }
+        for target in target_user_scopes_in_tx(&tx, user_id).await? {
+            if !is_authorized(&actor.assignments, RbacAction::ManageRbac, &target) {
+                return Err(HubError::Forbidden(
+                    "ManageRbac over every scope of the target user is required".to_owned(),
+                ));
+            }
         }
         tx.execute(
             "INSERT INTO hub_user_compliance_pins (user_id, pin_salt, pin_hash, rotated_at)
@@ -802,18 +953,17 @@ impl HubStore {
             .ok_or_else(|| HubError::Internal("fragment missing tenant_id".to_owned()))?;
 
         let mut client = self.get_client().await?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|err| HubError::Database(format!("begin fragment transition tx: {err}")))?;
         if req.target_state == LifecycleState::ApprovedProd
-            && let Some(blocking) = first_unapproved_dependency(&client, commit_id, false).await?
+            && let Some(blocking) = first_unapproved_dependency_in_tx(&tx, commit_id, false).await?
         {
             return Err(HubError::Conflict(format!(
                 "transitive fragment commit {blocking} is not APPROVED_PROD"
             )));
         }
-
-        let tx = client
-            .transaction()
-            .await
-            .map_err(|err| HubError::Database(format!("begin fragment transition tx: {err}")))?;
         let to = req.target_state;
         let updated = tx
             .execute(
@@ -839,9 +989,12 @@ impl HubStore {
             .await
             .map_err(map_pg_err)?;
         } else {
+            // Only the active commit (or any commit before the first approval) drives the
+            // fragment state: rejecting a newer draft must not demote the released commit.
             tx.execute(
-                "UPDATE fragments SET lifecycle_state = $2, updated_at = $3 WHERE id = $1",
-                &[&current.fragment_id, &to.as_str(), &now],
+                "UPDATE fragments SET lifecycle_state = $2, updated_at = $3
+                 WHERE id = $1 AND (active_commit_id IS NULL OR active_commit_id = $4)",
+                &[&current.fragment_id, &to.as_str(), &now, &commit_id],
             )
             .await
             .map_err(map_pg_err)?;

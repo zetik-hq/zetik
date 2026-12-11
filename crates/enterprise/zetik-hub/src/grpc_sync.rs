@@ -1618,6 +1618,7 @@ const fn hub_error_code(err: &HubError) -> &'static str {
         HubError::Conflict(_) => "CONFLICT",
         HubError::Unauthorized(_) => "UNAUTHORIZED",
         HubError::Forbidden(_) => "FORBIDDEN",
+        HubError::TooManyAttempts(_) => "TOO_MANY_ATTEMPTS",
         HubError::Database(_) => "DATABASE",
         HubError::Tls(_) => "TLS",
         HubError::Io(_) => "IO",

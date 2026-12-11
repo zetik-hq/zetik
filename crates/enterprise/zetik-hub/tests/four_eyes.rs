@@ -25,7 +25,8 @@ use zetik_compliance::{
 use zetik_crypto::{CompositeSignature, CompositeVerifyingKey, compute_content_hash};
 use zetik_hub::{
     CreateFragmentCommitRequest, CreateFragmentRequest, HUB_MIGRATIONS, HubConfig, HubServer,
-    HubServerHandle, HubStore, PgTlsMode, REAUTH_TOKEN_TTL_SECS,
+    HubServerHandle, HubStore, MAX_REAUTH_FAILURES, PgTlsMode, REAUTH_LOCKOUT_SECS,
+    REAUTH_TOKEN_TTL_SECS,
 };
 
 const DEFAULT_PG17_URL: &str = "postgres://zetik:zetik@127.0.0.1:55432/zetik";
@@ -1121,6 +1122,297 @@ async fn master_fragment_rest_routes_author_list_and_gate_templates() {
         body.to_string().contains(&fragment_commit),
         "the 409 names the unapproved fragment commit: {body}"
     );
+
+    hub.shutdown().await;
+}
+
+/// Creates a tenant with one site; returns `(tenant_id, site_id)`.
+async fn tenant_with_site(addr: SocketAddr, admin_tok: &str, slug: &str) -> (String, String) {
+    let (st, tenant) = http_json(
+        addr,
+        "POST",
+        "/api/v1/tenants",
+        Some(admin_tok),
+        Some(&json!({"slug": slug, "name": slug})),
+    )
+    .await;
+    assert_eq!(st, 201, "{tenant}");
+    let tenant_id = tenant["id"].as_str().expect("tenant id").to_owned();
+    let (st, site) = http_json(
+        addr,
+        "POST",
+        &format!("/api/v1/tenants/{tenant_id}/sites"),
+        Some(admin_tok),
+        Some(&json!({"slug": format!("{slug}-site"), "name": slug})),
+    )
+    .await;
+    assert_eq!(st, 201, "{site}");
+    (tenant_id, site["id"].as_str().expect("site id").to_owned())
+}
+
+async fn put_pin(addr: SocketAddr, tok: &str, user_id: &str) -> u16 {
+    http_json(
+        addr,
+        "PUT",
+        &format!("/api/v1/users/{user_id}/compliance-pin"),
+        Some(tok),
+        Some(&json!({"pin": QA_PIN})),
+    )
+    .await
+    .0
+}
+
+#[tokio::test]
+async fn compliance_pin_requires_manage_rbac_over_every_target_scope() {
+    let hub = TestHub::start().await;
+    let addr = hub.addr();
+    let admin_tok = bootstrap_admin(addr).await;
+    let (tenant_a, site_a) = tenant_with_site(addr, &admin_tok, "alpha").await;
+    let (tenant_b, site_b) = tenant_with_site(addr, &admin_tok, "bravo").await;
+
+    let (qa_a, _) = create_user(
+        addr,
+        &admin_tok,
+        "qa-a",
+        &[("QUALITY_APPROVER", "TENANT", &tenant_a)],
+    )
+    .await;
+    let (qa_b, _) = create_user(
+        addr,
+        &admin_tok,
+        "qa-b",
+        &[("QUALITY_APPROVER", "SITE", &site_b)],
+    )
+    .await;
+    let (qa_both, _) = create_user(
+        addr,
+        &admin_tok,
+        "qa-both",
+        &[
+            ("QUALITY_APPROVER", "TENANT", &tenant_a),
+            ("QUALITY_APPROVER", "TENANT", &tenant_b),
+        ],
+    )
+    .await;
+    let (_, admin_b) = create_user(
+        addr,
+        &admin_tok,
+        "admin-b",
+        &[("SITE_ADMIN", "TENANT", &tenant_b)],
+    )
+    .await;
+    let (_, site_admin_a) = create_user(
+        addr,
+        &admin_tok,
+        "site-admin-a",
+        &[("SITE_ADMIN", "SITE", &site_a)],
+    )
+    .await;
+
+    assert_eq!(
+        put_pin(addr, &admin_b, &qa_a).await,
+        403,
+        "a tenant-B admin must not set the PIN of a tenant-A approver"
+    );
+    assert_eq!(
+        put_pin(addr, &site_admin_a, &qa_a).await,
+        403,
+        "a site admin must not set the PIN of a tenant-wide approver"
+    );
+    assert_eq!(
+        put_pin(addr, &admin_b, &qa_both).await,
+        403,
+        "an admin must cover every scope the target user holds"
+    );
+    assert_eq!(
+        put_pin(addr, &admin_b, &qa_b).await,
+        204,
+        "a tenant-B admin covers a site-B approver"
+    );
+    assert_eq!(put_pin(addr, &admin_tok, &qa_a).await, 204);
+    assert_eq!(put_pin(addr, &admin_tok, &qa_both).await, 204);
+
+    hub.shutdown().await;
+}
+
+#[tokio::test]
+async fn rejecting_a_non_active_commit_keeps_the_active_lifecycle_state() {
+    let hub = TestHub::start().await;
+    let addr = hub.addr();
+    let admin_tok = bootstrap_admin(addr).await;
+    let (tenant_id, site_id) = tenant_with_site(addr, &admin_tok, "pharma").await;
+    let (_, designer_tok) = create_user(
+        addr,
+        &admin_tok,
+        "designer",
+        &[("DESIGNER", "TENANT", &tenant_id)],
+    )
+    .await;
+    let (qa_id, qa_tok) = create_user(
+        addr,
+        &admin_tok,
+        "qa",
+        &[("QUALITY_APPROVER", "TENANT", &tenant_id)],
+    )
+    .await;
+    set_pin(addr, &admin_tok, &qa_id).await;
+    let designer = hub
+        .store
+        .authenticate_bearer(&designer_tok)
+        .await
+        .expect("designer principal");
+
+    // ---- Fragment: approve v1, then reject a newer, non-activated v2. ----
+    let fragment = hub
+        .store
+        .create_fragment(
+            &tenant_id,
+            &CreateFragmentRequest {
+                slug: "footer".to_owned(),
+                name: "Footer".to_owned(),
+            },
+        )
+        .await
+        .expect("create fragment");
+    let mut commits = Vec::new();
+    for (version, activate) in [("v1", true), ("v2", false)] {
+        let commit = hub
+            .store
+            .create_fragment_commit(
+                &designer,
+                &fragment.id,
+                &CreateFragmentCommitRequest {
+                    parent_commit_id: None,
+                    ir_payload: format!(r#"{{"fragment":"{version}"}}"#),
+                    commit_message: None,
+                    activate,
+                },
+            )
+            .await
+            .expect("create fragment commit");
+        commits.push(commit.id);
+    }
+    let (frag_v1, frag_v2) = (&commits[0], &commits[1]);
+    let (st, _) = transition(addr, &designer_tok, "FRAGMENT_COMMIT", frag_v1, &submit()).await;
+    assert_eq!(st, 200);
+    let token = reauth_token(addr, &qa_tok, frag_v1, "FRAGMENT_COMMIT", "APPROVED_PROD").await;
+    let (st, body) = transition(
+        addr,
+        &qa_tok,
+        "FRAGMENT_COMMIT",
+        frag_v1,
+        &approve(Some(&token)),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    let (st, _) = transition(addr, &designer_tok, "FRAGMENT_COMMIT", frag_v2, &submit()).await;
+    assert_eq!(st, 200);
+    let token = reauth_token(addr, &qa_tok, frag_v2, "FRAGMENT_COMMIT", "DRAFT").await;
+    let reject = governed(
+        "DRAFT",
+        "REJECTED_QA",
+        "Allergen emphasis missing",
+        Some(&token),
+    );
+    let (st, body) = transition(addr, &qa_tok, "FRAGMENT_COMMIT", frag_v2, &reject).await;
+    assert_eq!(st, 200, "{body}");
+    let after = hub
+        .store
+        .get_fragment(&fragment.id)
+        .await
+        .expect("fragment");
+    assert_eq!(after.active_commit_id.as_deref(), Some(frag_v1.as_str()));
+    assert_eq!(
+        after.lifecycle_state.as_str(),
+        "APPROVED_PROD",
+        "rejecting a newer commit must not demote the active fragment"
+    );
+
+    // ---- Template: same rule. ----
+    let (st, tpl) = http_json(
+        addr,
+        "POST",
+        &format!("/api/v1/tenants/{tenant_id}/templates"),
+        Some(&designer_tok),
+        Some(&json!({"site_id": site_id, "slug": "batch", "name": "Batch label"})),
+    )
+    .await;
+    assert_eq!(st, 201, "{tpl}");
+    let tpl_id = tpl["id"].as_str().expect("tpl id").to_owned();
+    let tpl_v1 = create_template_commit(addr, &designer_tok, &tpl_id, &label_json(10_000)).await;
+    let (st, _) = transition(addr, &designer_tok, "TEMPLATE_COMMIT", &tpl_v1, &submit()).await;
+    assert_eq!(st, 200);
+    let token = reauth_token(addr, &qa_tok, &tpl_v1, "TEMPLATE_COMMIT", "APPROVED_PROD").await;
+    let (st, body) = transition(
+        addr,
+        &qa_tok,
+        "TEMPLATE_COMMIT",
+        &tpl_v1,
+        &approve(Some(&token)),
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    let tpl_v2 = create_template_commit(addr, &designer_tok, &tpl_id, &label_json(10_100)).await;
+    let (st, _) = transition(addr, &designer_tok, "TEMPLATE_COMMIT", &tpl_v2, &submit()).await;
+    assert_eq!(st, 200);
+    let token = reauth_token(addr, &qa_tok, &tpl_v2, "TEMPLATE_COMMIT", "DRAFT").await;
+    let reject = governed(
+        "DRAFT",
+        "REJECTED_QA",
+        "Allergen emphasis missing",
+        Some(&token),
+    );
+    let (st, body) = transition(addr, &qa_tok, "TEMPLATE_COMMIT", &tpl_v2, &reject).await;
+    assert_eq!(st, 200, "{body}");
+    let after = hub.store.get_template(&tpl_id).await.expect("template");
+    assert_eq!(after.active_commit_id.as_deref(), Some(tpl_v1.as_str()));
+    assert_eq!(
+        after.lifecycle_state.as_str(),
+        "APPROVED_PROD",
+        "rejecting a newer commit must not demote the active template"
+    );
+
+    hub.shutdown().await;
+}
+
+#[tokio::test]
+async fn repeated_wrong_pins_lock_step_up_until_the_window_expires() {
+    let hub = TestHub::start().await;
+    let addr = hub.addr();
+    let admin_tok = bootstrap_admin(addr).await;
+    let (tenant_id, _) = tenant_with_site(addr, &admin_tok, "pharma").await;
+    let (qa_id, qa_tok) = create_user(
+        addr,
+        &admin_tok,
+        "qa",
+        &[("QUALITY_APPROVER", "TENANT", &tenant_id)],
+    )
+    .await;
+    set_pin(addr, &admin_tok, &qa_id).await;
+    let commit = "0194f1a2-7b3c-7def-8012-3456789abc01";
+    let attempt = |pin: &'static str| reauth(addr, &qa_tok, commit, "TEMPLATE_COMMIT", "DRAFT", pin);
+    let max = usize::try_from(MAX_REAUTH_FAILURES).expect("max fits usize");
+
+    // A success resets the counter: max - 1 failures, a success, then max - 1 more.
+    for _ in 1..max {
+        assert_eq!(attempt("wrong-pin-value").await.0, 401);
+    }
+    assert_eq!(attempt(QA_PIN).await.0, 200, "under the limit a PIN works");
+    for _ in 1..max {
+        assert_eq!(attempt("wrong-pin-value").await.0, 401);
+    }
+    assert_eq!(attempt(QA_PIN).await.0, 200, "the counter was reset");
+
+    for _ in 0..max {
+        assert_eq!(attempt("wrong-pin-value").await.0, 401);
+    }
+    let (st, body) = attempt(QA_PIN).await;
+    assert_eq!(st, 429, "a locked-out user is refused even with the PIN: {body}");
+    hub.store
+        .advance_clock_secs(i64::try_from(REAUTH_LOCKOUT_SECS).expect("lockout fits i64") - 1);
+    assert_eq!(attempt(QA_PIN).await.0, 429, "still locked before expiry");
+    hub.store.advance_clock_secs(2);
+    assert_eq!(attempt(QA_PIN).await.0, 200, "the lockout expires");
 
     hub.shutdown().await;
 }

@@ -7,7 +7,8 @@ use zetik_crypto::compute_content_hash;
 
 use crate::error::HubError;
 use crate::four_eyes::{
-    GovernedCommit, authorize_transition, first_unapproved_dependency, transition_audit_payload,
+    GovernedCommit, authorize_transition, first_unapproved_dependency_in_tx,
+    transition_audit_payload,
 };
 use crate::migrations::now_rfc3339;
 use crate::models::{
@@ -1276,17 +1277,17 @@ impl HubStore {
             .ok_or_else(|| HubError::Internal("template missing tenant_id".to_owned()))?;
 
         let mut client = self.get_client().await?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|err| HubError::Database(format!("begin transition tx: {err}")))?;
         if req.target_state == LifecycleState::ApprovedProd
-            && let Some(blocking) = first_unapproved_dependency(&client, commit_id, true).await?
+            && let Some(blocking) = first_unapproved_dependency_in_tx(&tx, commit_id, true).await?
         {
             return Err(HubError::Conflict(format!(
                 "transitive fragment commit {blocking} is not APPROVED_PROD"
             )));
         }
-        let tx = client
-            .transaction()
-            .await
-            .map_err(|err| HubError::Database(format!("begin transition tx: {err}")))?;
 
         let target_str = req.target_state.as_str();
         let now = now_rfc3339();
@@ -1388,9 +1389,12 @@ impl HubStore {
             )
             .await?;
         } else {
+            // Only the active commit (or any commit before the first approval) drives the
+            // template state: rejecting a newer draft must not demote the released commit.
             tx.execute(
-                "UPDATE templates SET lifecycle_state = $2, updated_at = $3 WHERE id = $1",
-                &[&current.template_id, &target_str, &now],
+                "UPDATE templates SET lifecycle_state = $2, updated_at = $3
+                 WHERE id = $1 AND (active_commit_id IS NULL OR active_commit_id = $4)",
+                &[&current.template_id, &target_str, &now, &commit_id],
             )
             .await
             .map_err(map_pg_err)?;
