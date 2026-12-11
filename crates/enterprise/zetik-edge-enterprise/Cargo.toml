@@ -35,8 +35,10 @@ zetik-crypto = { workspace = true }
 zetik-edge = { workspace = true }
 zetik-edge-ha = { workspace = true }
 zetik-hub = { workspace = true }
+zetik-license = { workspace = true }
 
 [dev-dependencies]
+tempfile = "3.20.0"
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 tokio-postgres = { workspace = true, features = ["runtime"] }
 zetik-ir = { workspace = true }

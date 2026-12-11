@@ -3369,6 +3369,7 @@ dependencies = [
  "rustls-pure",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-postgres",
@@ -3384,6 +3385,7 @@ dependencies = [
  "zetik-edge-ha",
  "zetik-hub",
  "zetik-ir",
+ "zetik-license",
  "zetik-spool",
 ]
 
