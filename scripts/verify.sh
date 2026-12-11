@@ -18,6 +18,9 @@ set -euo pipefail
 #
 # Concurrent runs across git worktrees share one lock, so they queue instead of
 # running several cargo builds at once (out-of-memory kills). VERIFY_NO_LOCK=1 opts out.
+# Local runs default to CARGO_BUILD_JOBS=2 and RUST_TEST_THREADS=2, and stop early when
+# the disk has less than VERIFY_MIN_FREE_GB (default 20) free. PW_WORKERS=<n> sets the
+# Playwright worker count without editing playwright.config.ts.
 #
 # A complete green run (no --from, no --only) records the commit it checked in
 # <git-dir>/verify-pass. Read it with: cat "$(git rev-parse --git-dir)/verify-pass"
@@ -112,6 +115,22 @@ if [ "${CI:-}" != "true" ] && [ "${VERIFY_NO_LOCK:-}" != "1" ] && [ -n "$GIT_DIR
   if ! flock -n 9; then
     echo "==> Another verify.sh run holds ${LOCK_FILE}; waiting for it to finish (VERIFY_NO_LOCK=1 skips the wait)."
     flock 9
+  fi
+fi
+
+# Local runs cap build and test parallelism: several worktrees building at full width
+# exhausted RAM and swap. An explicit value in the environment wins.
+if [ "${CI:-}" != "true" ]; then
+  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+  export RUST_TEST_THREADS="${RUST_TEST_THREADS:-2}"
+
+  # Each worktree's target/ takes about 5 GB; a full disk fails mid-build.
+  MIN_FREE_GB="${VERIFY_MIN_FREE_GB:-20}"
+  free_gb="$(df -Pk . | awk 'NR==2 {print int($4 / 1048576)}')"
+  if [ -n "$free_gb" ] && [ "$free_gb" -lt "$MIN_FREE_GB" ]; then
+    echo "ERROR: ${free_gb} GB free on this disk, below ${MIN_FREE_GB} GB (VERIFY_MIN_FREE_GB)." >&2
+    echo "Free space with: bash .claude/scripts/clean-merged-worktrees.sh <integration-ref> --remove" >&2
+    exit 1
   fi
 fi
 
