@@ -53,13 +53,13 @@ use crate::cloud_tunnel::{
     CloudTunnelConfig, CloudTunnelHandle, CloudTunnelStatus, spawn_cloud_tunnel,
 };
 use crate::entitlement::{CommunityEntitlementProvider, EdgeCapability, EntitlementProvider};
-use crate::license::{LicensePort, NoopCommunityLicensePort};
-use crate::license_routes::with_license_routes;
 use crate::error::EdgeError;
 use crate::events::{EdgeEvent, OdometerEvent, PoolStateEvent};
 use crate::ledger::{
     LABEL_REPRINTED_EVENT_TYPE, LedgerEventInput, PRINT_PAUSED_EVENT_TYPE, SealReason,
 };
+use crate::license::{LicensePort, NoopCommunityLicensePort};
+use crate::license_routes::with_license_routes;
 use crate::migrate_routes::with_migrate_routes;
 use crate::models::{
     AdminUserRecord, ApiKeyRecord, CreatePrinterEndpointInput, CreatePrinterPoolInput,
@@ -665,6 +665,7 @@ impl EdgeServer {
                 scale: scale_meta,
                 ..ReprintMetadata::default()
             },
+            &params.variables,
         )
         .await
     }
@@ -703,6 +704,7 @@ impl EdgeServer {
             params.quantity,
             labels,
             reprint,
+            &params.variables,
         )
         .await
         .map_err(|api_err| api_err.0)?;
@@ -1214,6 +1216,7 @@ impl EdgeServer {
             request.quantity,
             labels.into(),
             ReprintMetadata::default(),
+            &request.variables,
         )
         .await?;
 
@@ -1290,6 +1293,7 @@ impl EdgeServer {
             quantity,
             labels.into(),
             ReprintMetadata::default(),
+            &variables,
         )
         .await?;
         Ok(resp)
@@ -3113,6 +3117,7 @@ async fn print_single_handler(
         req.quantity,
         labels,
         reprint,
+        &req.variables,
     )
     .await
 }
@@ -3198,6 +3203,7 @@ async fn print_batch_handler(
         quantity,
         labels,
         reprint,
+        &batch_vars,
     )
     .await
 }
@@ -3218,6 +3224,7 @@ async fn dispatch_reserved_print(
     quantity: u32,
     labels: JobLabels,
     reprint: ReprintMetadata,
+    variables: &serde_json::Value,
 ) -> ApiResult<(StatusCode, Json<PrintJobResponse>)> {
     let (status, resp) = dispatch_reserved_print_with_source(
         server,
@@ -3231,6 +3238,7 @@ async fn dispatch_reserved_print(
         quantity,
         labels,
         reprint,
+        variables,
     )
     .await?;
     Ok((status, Json(resp)))
@@ -3297,6 +3305,15 @@ async fn resolve_or_rebuild_spooler(
         })
 }
 
+/// Marks a reserved job failed, through the replicated write port when one is set.
+async fn mark_print_job_failed(server: &EdgeServer, idem_key: &str, job_id: &str, err: &EdgeError) {
+    if let Some(port) = &server.inner.config.replicated_write_port {
+        let _ = port.fail_print_job(idem_key, &err.to_string()).await;
+    } else {
+        let _ = server.inner.store.fail_print_job(job_id, &err.to_string());
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "internal print pipeline coordinates idempotency, spooling, and ledger commit"
@@ -3313,6 +3330,7 @@ async fn dispatch_reserved_print_with_source(
     quantity: u32,
     labels: JobLabels,
     reprint: ReprintMetadata,
+    variables: &serde_json::Value,
 ) -> Result<(StatusCode, PrintJobResponse), EdgeError> {
     let spooler = resolve_or_rebuild_spooler(server, &pool_id).await?;
 
@@ -3355,14 +3373,18 @@ async fn dispatch_reserved_print_with_source(
         IdempotencyReservation::Created(created) => created,
     };
 
+    let flight = FlightCapture {
+        job_id: &job.id,
+        pool_id: &pool_id,
+        template_commit_id: template_commit_id.as_deref(),
+        variables,
+        sample: LabelSample::of(&labels),
+    };
     let dispatched = match dispatch_job_labels(server, &spooler, &job.id, &pool_id, labels).await {
         Ok(dispatched) => dispatched,
         Err(err) => {
-            if let Some(port) = &server.inner.config.replicated_write_port {
-                let _ = port.fail_print_job(&idem_key, &err.to_string()).await;
-            } else {
-                let _ = server.inner.store.fail_print_job(&job.id, &err.to_string());
-            }
+            capture_flight_frame(server, &flight, None, Some(&err));
+            mark_print_job_failed(server, &idem_key, &job.id, &err).await;
             return Err(err);
         }
     };
@@ -3373,6 +3395,7 @@ async fn dispatch_reserved_print_with_source(
         rfid_failovers,
         pause_reason,
     } = dispatched;
+    capture_flight_frame(server, &flight, Some(&report), None);
     // No RFID backup left: the job pauses, and the tags it verified are sealed.
     let end = pause_reason.map_or(JobEnd::Completed, JobEnd::Paused);
     let ledger_ref = record_burst_ledger_and_telemetry(
@@ -3411,6 +3434,142 @@ async fn dispatch_reserved_print_with_source(
             ledger_ref: Some(ledger_ref),
         },
     ))
+}
+
+/// Thermal payload sampled from a job before dispatch consumes its labels.
+struct LabelSample {
+    payload: Vec<u8>,
+    format: PayloadFormat,
+}
+
+impl LabelSample {
+    /// Keeps the first compiled label; RFID labels compile later, so only the format is known.
+    fn of(labels: &JobLabels) -> Option<Self> {
+        match labels {
+            JobLabels::Ready(units) => units.first().map(|unit| Self {
+                payload: unit.payload.clone(),
+                format: unit.format,
+            }),
+            JobLabels::Rfid(job) => Some(Self {
+                payload: Vec::new(),
+                format: job.format(),
+            }),
+        }
+    }
+}
+
+/// Print transaction context a Flight Recorder frame is built from.
+struct FlightCapture<'a> {
+    job_id: &'a str,
+    pool_id: &'a str,
+    template_commit_id: Option<&'a str>,
+    variables: &'a serde_json::Value,
+    sample: Option<LabelSample>,
+}
+
+/// Status flags a canonical `~HS` fault name implies; counters stay unknown (zero).
+fn status_from_fault(reason: &str) -> Option<zetik_assist::PrinterStatusSnapshot> {
+    let mut status = zetik_assist::PrinterStatusSnapshot::default();
+    match reason {
+        "ribbon_out" => status.ribbon_out = true,
+        "paper_out" => status.paper_out = true,
+        "head_open" => status.head_open = true,
+        "paused" => status.paused = true,
+        "buffer_full" => status.buffer_full = true,
+        _ => return None,
+    }
+    Some(status)
+}
+
+/// Records one Flight Recorder frame for a dispatched job; failures only log.
+///
+/// The frame names the printer that printed most labels (the pool primary when
+/// none printed), the template IR, the ERP variables, the first label payload,
+/// and the last failover or dispatch error as the fault.
+fn capture_flight_frame(
+    server: &EdgeServer,
+    flight: &FlightCapture<'_>,
+    report: Option<&zetik_spool::BurstReport>,
+    error: Option<&EdgeError>,
+) {
+    let endpoints = server
+        .inner
+        .store
+        .list_printer_endpoints(Some(flight.pool_id))
+        .unwrap_or_default();
+    let busiest = report.and_then(|r| {
+        r.printed_by_printer
+            .iter()
+            .max_by_key(|(_, count)| **count)
+            .map(|(id, _)| id.clone())
+    });
+    let endpoint = busiest
+        .as_deref()
+        .and_then(|id| endpoints.iter().find(|ep| ep.id == id))
+        .or_else(|| endpoints.iter().find(|ep| ep.role == PoolRole::Primary))
+        .or_else(|| endpoints.first());
+    let protocol = flight
+        .sample
+        .as_ref()
+        .and_then(|sample| serde_json::to_value(sample.format).ok())
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let printer = zetik_assist::PrinterProfile {
+        printer_id: endpoint
+            .map(|ep| ep.id.clone())
+            .or(busiest)
+            .unwrap_or_else(|| flight.pool_id.to_owned()),
+        host: endpoint.map(|ep| ep.host.clone()),
+        protocol,
+        dpi: endpoint.map_or(203, |ep| ep.dpi),
+    };
+
+    let mut fault_kind = None;
+    let mut status = None;
+    let mut fault_metadata = BTreeMap::new();
+    if let Some(failover) = report.and_then(|r| r.failovers.last()) {
+        status = status_from_fault(&failover.reason);
+        fault_kind = Some(failover.reason.clone());
+        fault_metadata.insert(
+            "from_printer_id".to_owned(),
+            failover.from_printer_id.clone(),
+        );
+        fault_metadata.insert("to_printer_id".to_owned(), failover.to_printer_id.clone());
+        fault_metadata.insert("at_sequence".to_owned(), failover.at_sequence.to_string());
+    }
+    if let Some(err) = error {
+        fault_kind.get_or_insert_with(|| "dispatch_failed".to_owned());
+        fault_metadata.insert("error".to_owned(), err.to_string());
+    }
+
+    let template_ir_json = flight.template_commit_id.and_then(|cid| {
+        let bytes = server.inner.store.get_template_commit_ir(cid).ok()??;
+        decode_label_document(&bytes).ok()?.to_canonical_json().ok()
+    });
+    let frame = zetik_assist::FlightRecorderFrame {
+        recorded_at_utc: crate::clock::format_unix_ms_rfc3339(server.now_unix_ms()),
+        job_id: Some(flight.job_id.to_owned()),
+        template_commit_id: flight.template_commit_id.map(str::to_owned),
+        template_ir_json,
+        variables_json: serde_json::to_string(flight.variables).ok(),
+        printer,
+        payload: flight
+            .sample
+            .as_ref()
+            .map(|sample| sample.payload.clone())
+            .unwrap_or_default(),
+        status,
+        fault_kind,
+        fault_metadata,
+    };
+    if let Err(err) = server.inner.store.record_flight_frame(&frame) {
+        event!(
+            Level::WARN,
+            job_id = flight.job_id,
+            error = %err,
+            "flight recorder frame was not recorded"
+        );
+    }
 }
 
 async fn record_spool_alerts_to_ledger(
