@@ -890,8 +890,19 @@ fn diff_layer_content(entries: &mut Vec<DiffEntry>, base_path: &str, old: &Layer
                 canonical_json_string(old),
                 canonical_json_string(new),
             );
+            return;
         }
     }
+    // Every inked layer type stores its channel the same way, so one check covers them.
+    diff_field_eq(
+        entries,
+        DiffSection::Layers,
+        base_path,
+        "ink_channel",
+        &old.ink_channel(),
+        &new.ink_channel(),
+        |ink| ink.as_str().to_owned(),
+    );
 }
 
 fn diff_inco_formatter(

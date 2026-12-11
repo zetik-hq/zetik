@@ -1,4 +1,18 @@
 import type {
+  ApprovalTargetKind,
+  CommitPayloadResponse,
+  ComplianceDiffResponse,
+  FragmentCommitRecord,
+  FragmentRecord,
+  InspectionSearchQuery,
+  InspectionSearchResponse,
+  InstallationQualificationRecord,
+  OperationalQualificationRecord,
+  QualificationRun,
+  ReauthTokenResponse,
+  SbomExportResponse,
+  SbomVerificationResponse,
+  SignatureMeaning,
   AuditLedgerEntry,
   AuthMeResponse,
   AuthSessionToken,
@@ -50,6 +64,20 @@ export class HubApiError extends Error {
     this.name = "HubApiError";
     this.status = status;
   }
+}
+
+/** Signature manifest fields of a Four-Eyes governed lifecycle transition. */
+export interface GovernedSignature {
+  signatureMeaning: SignatureMeaning;
+  reauthToken: string;
+}
+
+/** Step-up re-authentication bound to one commit and target state. */
+export interface LocalReauthInput {
+  commitId: string;
+  targetKind: ApprovalTargetKind;
+  targetState: LifecycleState;
+  password: string;
 }
 
 export interface CreateSsoProviderInput {
@@ -153,7 +181,61 @@ export interface HubApiClient {
     commitId: string,
     targetState: LifecycleState,
     reason?: string,
+    signature?: GovernedSignature,
   ) => Promise<TemplateCommitRecord>;
+  getTemplateCommitPayload: (
+    commitId: string,
+  ) => Promise<CommitPayloadResponse<TemplateCommitRecord>>;
+  getTemplateDiff: (
+    templateId: string,
+    fromCommitId: string,
+    toCommitId: string,
+  ) => Promise<ComplianceDiffResponse>;
+
+  // Master Fragments
+  listFragments: (tenantId: string) => Promise<FragmentRecord[]>;
+  createFragment: (tenantId: string, slug: string, name: string) => Promise<FragmentRecord>;
+  listFragmentCommits: (fragmentId: string) => Promise<FragmentCommitRecord[]>;
+  createFragmentCommit: (
+    fragmentId: string,
+    irPayload: string,
+    commitMessage?: string,
+  ) => Promise<FragmentCommitRecord>;
+  getFragmentCommitPayload: (
+    commitId: string,
+  ) => Promise<CommitPayloadResponse<FragmentCommitRecord>>;
+  transitionFragmentCommit: (
+    commitId: string,
+    targetState: LifecycleState,
+    reason?: string,
+    signature?: GovernedSignature,
+  ) => Promise<FragmentCommitRecord>;
+  attachTemplateFragmentDependency: (
+    templateCommitId: string,
+    fragmentCommitId: string,
+    alias: string,
+  ) => Promise<void>;
+
+  // Four-Eyes step-up re-authentication
+  reauthLocal: (input: LocalReauthInput) => Promise<ReauthTokenResponse>;
+  setCompliancePin: (userId: string, pin: string) => Promise<void>;
+
+  // Sanitary Inspection
+  searchInspection: (
+    tenantId: string,
+    query: InspectionSearchQuery,
+  ) => Promise<InspectionSearchResponse>;
+  downloadInspectionDossier: (entryId: string) => Promise<Blob>;
+
+  // Qualification & Homologation
+  runInstallationQualification: (
+    tenantId: string,
+  ) => Promise<QualificationRun<InstallationQualificationRecord>>;
+  runOperationalQualification: (
+    tenantId: string,
+  ) => Promise<QualificationRun<OperationalQualificationRecord>>;
+  exportSbom: () => Promise<SbomExportResponse>;
+  verifySbom: (sbomBase64: string, envelopeBase64: string) => Promise<SbomVerificationResponse>;
 
   // PKI, Enrollment & Revocation
   getHubCa: () => Promise<HubCaInfo>;
@@ -252,6 +334,8 @@ export function createHubApiClient(baseUrl = ""): HubApiClient {
       method?: string;
       body?: unknown;
       auth?: boolean;
+      /** Non-2xx statuses whose JSON body is a regular result, such as a 422 verification report. */
+      acceptStatuses?: readonly number[];
     } = {},
   ): Promise<T> {
     const headers: Record<string, string> = {};
@@ -285,7 +369,7 @@ export function createHubApiClient(baseUrl = ""): HubApiClient {
       }
     }
 
-    if (!response.ok) {
+    if (!response.ok && !options.acceptStatuses?.includes(response.status)) {
       const msg =
         typeof parsed === "object" &&
         parsed !== null &&
@@ -310,6 +394,39 @@ export function createHubApiClient(baseUrl = ""): HubApiClient {
     } = {},
   ): Promise<void> {
     await request<unknown>(path, options);
+  }
+
+  async function requestBlob(path: string): Promise<Blob> {
+    const headers: Record<string, string> = {};
+    if (activeToken) {
+      headers["Authorization"] = `Bearer ${activeToken}`;
+    }
+    const response = await fetch(`${baseUrl}${path}`, { method: "GET", headers });
+    if (!response.ok) {
+      const text = await response.text();
+      let msg = text || `HTTP ${response.status}`;
+      try {
+        const parsed = JSON.parse(text) as { error?: unknown };
+        if (typeof parsed.error === "string") msg = parsed.error;
+      } catch {
+        // Keep the raw text.
+      }
+      throw new HubApiError(response.status, msg);
+    }
+    return response.blob();
+  }
+
+  function transitionBody(
+    targetState: LifecycleState,
+    reason: string | undefined,
+    signature: GovernedSignature | undefined,
+  ) {
+    return {
+      target_state: targetState,
+      reason: reason || undefined,
+      signature_meaning: signature?.signatureMeaning,
+      reauth_token: signature?.reauthToken,
+    };
   }
 
   return {
@@ -483,17 +600,112 @@ export function createHubApiClient(baseUrl = ""): HubApiClient {
           },
         },
       ),
-    transitionTemplateCommit: (commitId, targetState, reason) =>
+    transitionTemplateCommit: (commitId, targetState, reason, signature) =>
       request<TemplateCommitRecord>(
         `/api/v1/template-commits/${encodeURIComponent(commitId)}/transition`,
         {
           method: "POST",
+          body: transitionBody(targetState, reason, signature),
+        },
+      ),
+    getTemplateCommitPayload: (commitId) =>
+      request<CommitPayloadResponse<TemplateCommitRecord>>(
+        `/api/v1/template-commits/${encodeURIComponent(commitId)}`,
+      ),
+    getTemplateDiff: (templateId, fromCommitId, toCommitId) =>
+      request<ComplianceDiffResponse>(
+        `/api/v1/templates/${encodeURIComponent(templateId)}/diff?from=${encodeURIComponent(fromCommitId)}&to=${encodeURIComponent(toCommitId)}`,
+      ),
+
+    listFragments: (tenantId) =>
+      request<FragmentRecord[]>(`/api/v1/tenants/${encodeURIComponent(tenantId)}/fragments`),
+    createFragment: (tenantId, slug, name) =>
+      request<FragmentRecord>(`/api/v1/tenants/${encodeURIComponent(tenantId)}/fragments`, {
+        method: "POST",
+        body: { slug, name },
+      }),
+    listFragmentCommits: (fragmentId) =>
+      request<FragmentCommitRecord[]>(
+        `/api/v1/fragments/${encodeURIComponent(fragmentId)}/commits`,
+      ),
+    createFragmentCommit: (fragmentId, irPayload, commitMessage) =>
+      request<FragmentCommitRecord>(
+        `/api/v1/fragments/${encodeURIComponent(fragmentId)}/commits`,
+        {
+          method: "POST",
           body: {
-            target_state: targetState,
-            reason: reason || undefined,
+            parent_commit_id: null,
+            ir_payload: irPayload,
+            commit_message: commitMessage || undefined,
           },
         },
       ),
+    getFragmentCommitPayload: (commitId) =>
+      request<CommitPayloadResponse<FragmentCommitRecord>>(
+        `/api/v1/fragment-commits/${encodeURIComponent(commitId)}`,
+      ),
+    transitionFragmentCommit: (commitId, targetState, reason, signature) =>
+      request<FragmentCommitRecord>(
+        `/api/v1/fragment-commits/${encodeURIComponent(commitId)}/transition`,
+        {
+          method: "POST",
+          body: transitionBody(targetState, reason, signature),
+        },
+      ),
+    attachTemplateFragmentDependency: (templateCommitId, fragmentCommitId, alias) =>
+      requestVoid(
+        `/api/v1/template-commits/${encodeURIComponent(templateCommitId)}/fragment-dependencies`,
+        {
+          method: "POST",
+          body: { fragment_commit_id: fragmentCommitId, alias },
+        },
+      ),
+
+    reauthLocal: ({ commitId, targetKind, targetState, password }) =>
+      request<ReauthTokenResponse>("/api/v1/reauth/local", {
+        method: "POST",
+        body: {
+          commit_id: commitId,
+          target_kind: targetKind,
+          target_state: targetState,
+          password,
+        },
+      }),
+    setCompliancePin: (userId, pin) =>
+      requestVoid(`/api/v1/users/${encodeURIComponent(userId)}/compliance-pin`, {
+        method: "PUT",
+        body: { pin },
+      }),
+
+    searchInspection: (tenantId, query) => {
+      const sp = new URLSearchParams({ tenant_id: tenantId });
+      if (query.lot) sp.set("lot", query.lot);
+      if (query.sscc) sp.set("sscc", query.sscc);
+      if (query.cursor) sp.set("cursor", query.cursor);
+      return request<InspectionSearchResponse>(
+        `/api/v1/compliance/inspection/search?${sp.toString()}`,
+      );
+    },
+    downloadInspectionDossier: (entryId) =>
+      requestBlob(`/api/v1/compliance/inspection/${encodeURIComponent(entryId)}/dossier.pdf`),
+
+    runInstallationQualification: (tenantId) =>
+      request<QualificationRun<InstallationQualificationRecord>>(
+        "/api/v1/compliance/qualification/iq",
+        { method: "POST", body: { tenant_id: tenantId } },
+      ),
+    runOperationalQualification: (tenantId) =>
+      request<QualificationRun<OperationalQualificationRecord>>(
+        "/api/v1/compliance/qualification/oq",
+        { method: "POST", body: { tenant_id: tenantId } },
+      ),
+    exportSbom: () => request<SbomExportResponse>("/api/v1/compliance/sbom"),
+    verifySbom: (sbomBase64, envelopeBase64) =>
+      request<SbomVerificationResponse>("/api/v1/compliance/sbom/verify", {
+        method: "POST",
+        body: { sbom_base64: sbomBase64, envelope_base64: envelopeBase64 },
+        acceptStatuses: [422],
+      }),
 
     getHubCa: () => request<HubCaInfo>("/api/v1/pki/ca"),
     mintEnrollmentToken: (tenantId, siteId, lineId, ttlSecs) =>

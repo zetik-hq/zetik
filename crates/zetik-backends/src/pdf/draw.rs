@@ -2,13 +2,14 @@
 
 // Rust guideline compliant 2026-10-09
 
-use pdf_writer::types::LineCapStyle;
+use pdf_writer::types::{LineCapStyle, LineJoinStyle};
 use pdf_writer::{Content, Name};
-use zetik_ir::{Orientation, TextAlign};
+use zetik_ir::{InkChannel, Orientation, TextAlign};
 use zetik_render::{
     Bitmap1Bit, DotRect, EmbeddedFontFamily, FontWeight, QuantizedBarcode1d, QuantizedBarcode2d,
     QuantizedDynamicTable, QuantizedLabel, QuantizedLayer, QuantizedLine,
-    QuantizedMonochromeGraphic, QuantizedShapeBox, oriented_dimensions, rotate_rect,
+    QuantizedMonochromeGraphic, QuantizedPolygon, QuantizedShapeBox, oriented_dimensions,
+    rotate_rect,
 };
 
 use crate::pdf::dots_to_pt;
@@ -25,6 +26,29 @@ const TABLE_CELL_PADDING_PT: f32 = 1.5;
 
 /// Minimum table cell font size in PDF points (`2.25 pt`, ~`800 um`).
 const MIN_TABLE_FONT_PT: f32 = 2.25;
+
+/// `DeviceRGB` components of the spot-red ink, `#D62828` (`214 / 255`, `40 / 255`, `40 / 255`).
+const SPOT_RED_RGB: [f32; 3] = [0.839, 0.157, 0.157];
+
+/// Returns the `DeviceRGB` components that render `channel`.
+pub(crate) const fn ink_rgb(channel: InkChannel) -> [f32; 3] {
+    match channel {
+        InkChannel::SpotRed => SPOT_RED_RGB,
+        InkChannel::Black => [0.0, 0.0, 0.0],
+    }
+}
+
+/// Sets the fill color to the ink of `channel`.
+pub(crate) fn set_ink_fill(content: &mut Content, channel: InkChannel) {
+    let [r, g, b] = ink_rgb(channel);
+    content.set_fill_rgb(r, g, b);
+}
+
+/// Sets the stroke color to the ink of `channel`.
+fn set_ink_stroke(content: &mut Content, channel: InkChannel) {
+    let [r, g, b] = ink_rgb(channel);
+    content.set_stroke_rgb(r, g, b);
+}
 
 /// Collected 1-bit monochrome image waiting to be embedded as a PDF `ImageMask` `XObject`.
 pub(crate) struct PendingImageMask {
@@ -89,7 +113,7 @@ pub(crate) fn draw_shape_box(
         .min(h * 0.5);
 
     if shape.filled {
-        content.set_fill_rgb(0.0, 0.0, 0.0);
+        set_ink_fill(content, shape.ink_channel);
         if radius > 0.0 {
             trace_rounded_rect(content, x, y, w, h, radius);
         } else {
@@ -105,7 +129,7 @@ pub(crate) fn draw_shape_box(
         let ih = (h - stroke_pt).max(0.0);
         let inner_r = (radius - half).max(0.0).min(iw * 0.5).min(ih * 0.5);
 
-        content.set_stroke_rgb(0.0, 0.0, 0.0);
+        set_ink_stroke(content, shape.ink_channel);
         content.set_line_width(stroke_pt);
         if inner_r > 0.0 {
             trace_rounded_rect(content, ix, iy, iw, ih, inner_r);
@@ -125,7 +149,7 @@ pub(crate) fn draw_line(content: &mut Content, coords: LabelCoords, line: &Quant
     let (x2, y2) = coords.point(line.end.x, line.end.y);
     let stroke_pt = coords.pt(line.stroke_dots);
 
-    content.set_stroke_rgb(0.0, 0.0, 0.0);
+    set_ink_stroke(content, line.ink_channel);
     content.set_line_width(stroke_pt);
     content.set_line_cap(LineCapStyle::ButtCap);
     content.move_to(x1, y1);
@@ -428,13 +452,50 @@ pub(crate) fn draw_monochrome_graphic(
         name: name.clone(),
         bitmap: graphic.bitmap.clone(),
     });
-    place_image_mask(content, &name, x, y, w, h);
+    place_image_mask(content, &name, (x, y, w, h), graphic.ink_channel);
 }
 
-/// Places an embedded 1-bit `ImageMask` `XObject` named `name` at `(x, y, w, h)` painted in black.
-pub(crate) fn place_image_mask(content: &mut Content, name: &str, x: f32, y: f32, w: f32, h: f32) {
+/// Emits a closed vector path for a [`QuantizedPolygon`], filled and/or stroked in its ink.
+pub(crate) fn draw_polygon(content: &mut Content, coords: LabelCoords, polygon: &QuantizedPolygon) {
+    let [first, rest @ ..] = polygon.points.as_slice() else {
+        return;
+    };
+    if rest.len() < 2 {
+        return;
+    }
+    let trace = |content: &mut Content| {
+        let (x, y) = coords.point(first.x, first.y);
+        content.move_to(x, y);
+        for point in rest {
+            let (x, y) = coords.point(point.x, point.y);
+            content.line_to(x, y);
+        }
+        content.close_path();
+    };
+    if polygon.filled {
+        set_ink_fill(content, polygon.ink_channel);
+        trace(content);
+        content.fill_even_odd();
+    }
+    if polygon.stroke_dots > 0 {
+        set_ink_stroke(content, polygon.ink_channel);
+        content.set_line_width(coords.pt(polygon.stroke_dots));
+        content.set_line_join(LineJoinStyle::MiterJoin);
+        trace(content);
+        content.stroke();
+    }
+}
+
+/// Places an embedded 1-bit `ImageMask` `XObject` named `name` over `rect` (`x, y, w, h`),
+/// painted in the ink of `channel`.
+pub(crate) fn place_image_mask(
+    content: &mut Content,
+    name: &str,
+    (x, y, w, h): (f32, f32, f32, f32),
+    channel: InkChannel,
+) {
     content.save_state();
-    content.set_fill_rgb(0.0, 0.0, 0.0);
+    set_ink_fill(content, channel);
     content.transform([w, 0.0, 0.0, h, x, y]);
     content.x_object(Name(name.as_bytes()));
     content.restore_state();
@@ -460,6 +521,7 @@ pub(crate) fn draw_vector_layers(
             QuantizedLayer::MonochromeGraphic(graphic) => {
                 draw_monochrome_graphic(content, coords, graphic, images);
             }
+            QuantizedLayer::Polygon(polygon) => draw_polygon(content, coords, polygon),
             _ => {}
         }
     }

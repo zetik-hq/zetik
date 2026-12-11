@@ -290,4 +290,72 @@ test.describe("Zetik Studio E2E (real zetik-wasm Web Worker, 100% air-gap)", () 
 
     airGap.assertZeroExternalRequests();
   });
+
+  test("Screen 2 outlines a one-grid-step shift at 203 dpi in the Four-Eyes comparator and gates the clean pass on the Wasm batch pre-check", async ({
+    context,
+    page,
+  }) => {
+    const airGap = await installAirGapGuard(context);
+    await page.goto(STUDIO_ORIGIN);
+    await expect(page.getByTestId("studio-grade-badge")).toHaveAttribute("data-severity", "ok");
+    await page.getByTestId("left-panel-tab-templates").click();
+    await page.getByTestId("template-family-agrifood").click();
+    await page.getByTestId("template-open-agrifood-fresh-weight-price-60x80").click();
+    await expect(page.getByTestId("studio-frame-meta")).toContainText("@ 300 DPI");
+    await page.getByRole("button", { name: "203 DPI" }).click();
+    await expect(page.getByTestId("studio-frame-meta")).toContainText("@ 203 DPI");
+
+    // Capture the approved baseline on Screen 2.
+    await page.getByRole("tab", { name: /Quality Governance & Four-Eyes Diff/ }).click();
+    await expect(page.getByRole("heading", { level: 2 })).toHaveText(
+      "Quality Governance & Four-Eyes Diff",
+    );
+    await page.getByRole("button", { name: "Capture current label as baseline" }).click();
+    await expect(page.getByTestId("comparator-status")).toHaveAttribute("data-state", "ready");
+    await expect(page.getByTestId("comparator-identical")).toBeVisible();
+
+    // Back on Screen 1, nudge the DLC line by one grid step.
+    await page.getByRole("tab", { name: /Design/ }).click();
+    const dlcLayer = page.getByTestId("layer-overlay-val_dlc");
+    await dlcLayer.click();
+    await expect(dlcLayer).toHaveAttribute("data-selected", "true");
+    await page.keyboard.press("ArrowRight");
+    await expect(dlcLayer).not.toHaveAttribute("data-x-um", "4000");
+
+    // Screen 2 now outlines the shift in red and lists it in the delta panel.
+    await page.getByRole("tab", { name: /Quality Governance & Four-Eyes Diff/ }).click();
+    await expect(page.getByTestId("comparator-status")).toHaveAttribute("data-state", "ready");
+    const rows = page.getByTestId("delta-row");
+    await expect(rows.first()).toHaveAttribute("data-category", "geometry");
+    await expect(
+      page.locator('[data-testid="diff-highlight"][data-source="structural"]').first(),
+    ).toBeVisible();
+    await expect(page.getByTestId("comparator-pixel-count")).not.toHaveText(/^0 /);
+    // 480 x 640 dots is the 60 x 80 mm label at 203 dpi.
+    const stats = await readThermalCanvasStats(
+      page,
+      '[data-testid="comparator-pane-after"] [data-testid="comparator-canvas"]',
+    );
+    expect(stats.width).toBe(480);
+    expect(stats.darkPixels).toBeGreaterThan(0);
+
+    for (const mode of ["Overlay", "Curtain", "Side by side"]) {
+      await page.getByRole("button", { name: mode, exact: true }).click();
+      await expect(page.getByRole("button", { name: mode, exact: true })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    }
+
+    // The batch pre-check runs in the real Wasm worker and unlocks the clean pass.
+    const approve = page.getByRole("button", { name: "Approve clean pass" });
+    await expect(approve).toBeDisabled();
+    await page.getByRole("button", { name: "Run batch pre-check" }).click();
+    await expect(page.getByTestId("precheck-summary")).toHaveAttribute("data-state", "clean");
+    await expect(approve).toBeEnabled();
+    await approve.click();
+    await expect(page.getByTestId("governance-clean-pass-recorded")).toBeVisible();
+
+    airGap.assertZeroExternalRequests();
+  });
 });

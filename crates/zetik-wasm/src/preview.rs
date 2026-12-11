@@ -5,7 +5,7 @@
 use wasm_bindgen::prelude::wasm_bindgen;
 use zetik_ir::LabelDocument;
 use zetik_render::{
-    BuiltinAssetResolver, DEFAULT_INK_RGBA, DEFAULT_MEDIA_RGBA, prepare_label, rasterize,
+    BuiltinAssetResolver, DEFAULT_INK_RGBA, DEFAULT_MEDIA_RGBA, prepare_label, rasterize_planes,
 };
 
 use crate::error::WasmError;
@@ -114,10 +114,12 @@ pub fn render_preview_rgba_inner(
         page_count,
     })?;
 
-    let bitmap = rasterize(page)?;
+    // Spot-red dots show as `#D62828` over the black plane.
+    let planes = rasterize_planes(page)?;
     let ink = opts.ink_rgba.unwrap_or(DEFAULT_INK_RGBA);
     let media = opts.media_rgba.unwrap_or(DEFAULT_MEDIA_RGBA);
-    let rgba = bitmap.to_rgba_with_colors(ink, media);
+    let rgba = planes.to_rgba_with_colors(ink, media);
+    let bitmap = planes.black;
 
     let overlays_json =
         serde_json::to_string(&page.overlays).map_err(|err| WasmError::Serialization {

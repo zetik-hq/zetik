@@ -96,6 +96,22 @@ pub const fn rotate_point(
     }
 }
 
+/// Returns the dot rectangle covered by a stroked line segment.
+pub(crate) fn line_bounding_rect(start: DotPoint, end: DotPoint, stroke_dots: i64) -> DotRect {
+    let half = stroke_dots.max(1) / 2;
+    let expand = stroke_dots.max(1) - 1 - half;
+    let min_x = start.x.min(end.x).saturating_sub(half);
+    let min_y = start.y.min(end.y).saturating_sub(half);
+    let max_x = start.x.max(end.x).saturating_add(expand);
+    let max_y = start.y.max(end.y).saturating_add(expand);
+    DotRect::new(
+        min_x,
+        min_y,
+        max_x.saturating_sub(min_x).saturating_add(1),
+        max_y.saturating_sub(min_y).saturating_add(1),
+    )
+}
+
 /// Rotates an axis-aligned rectangle clockwise inside a `canvas_width` by `canvas_height` grid.
 #[must_use]
 pub const fn rotate_rect(

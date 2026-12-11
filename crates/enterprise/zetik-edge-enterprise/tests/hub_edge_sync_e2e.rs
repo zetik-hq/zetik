@@ -11,12 +11,16 @@ use std::env;
 use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, Once, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tokio::sync::{broadcast, watch};
 use tokio_postgres::NoTls;
+use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id, Record};
+use tracing::{Event, Level, Metadata, Subscriber};
+use zetik_compliance::{ApprovalDecision, ApprovalManifest};
 use zetik_crypto::{CompositeSigningKey, SuiteId};
 use zetik_edge::{
     CreatePrinterEndpointInput, CreatePrinterPoolInput, EdgePrintRequest, EdgeServer,
@@ -33,11 +37,14 @@ use zetik_hub::{
     AllocateSerialLeaseRequest, AuthenticatedPrincipal, CreateFragmentCommitRequest,
     CreateFragmentRequest, CreateSerialPoolRequest, CreateSiteRequest, CreateTemplateCommitRequest,
     CreateTemplateRequest, CreateTenantRequest, HubConfig, HubGrpcSyncConfig, HubGrpcSyncHandle,
-    HubGrpcSyncServer, HubServer, HubServerHandle, HubStore, LifecycleState as HubLifecycleState,
-    MAX_GRPC_SYNC_MESSAGE_BYTES, MintEnrollmentTokenRequest, PgTlsMode, RevokeEdgeNodeRequest,
-    S3WormClient, S3WormConfig, S3WormFakeHandle, SerialScheme, TransitionTemplateCommitRequest,
+    HubGrpcSyncServer, HubServer, HubServerHandle, HubStore, MAX_GRPC_SYNC_MESSAGE_BYTES,
+    MintEnrollmentTokenRequest, PgTlsMode, RevokeEdgeNodeRequest, S3WormClient, S3WormConfig,
+    S3WormFakeHandle, SerialScheme,
 };
 use zetik_spool::{PayloadFormat, PoolRole, VirtualPrinter, VirtualPrinterConfig};
+
+#[path = "support/four_eyes.rs"]
+mod four_eyes;
 
 const DEFAULT_PG17_URL: &str = "postgres://zetik:zetik@127.0.0.1:55432/zetik";
 const WAIT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -143,13 +150,7 @@ fn loopback_ephemeral() -> SocketAddr {
 }
 
 fn admin_actor() -> AuthenticatedPrincipal {
-    AuthenticatedPrincipal {
-        user_id: "usr_e2e_admin".to_owned(),
-        username: "e2e-admin".to_owned(),
-        session_id: "ses_e2e_admin".to_owned(),
-        is_break_glass: true,
-        assignments: Vec::new(),
-    }
+    four_eyes::author_principal("usr_e2e_admin", "e2e-admin")
 }
 
 fn sample_label_ir_json(title: &str) -> String {
@@ -511,10 +512,9 @@ async fn cnsa_2_0_ml_kem_1024_mode_and_signed_transitive_templates_printable_e2e
     assert_eq!(rejected.state, SyncSessionState::Disconnected);
     plain_handle.stop().await;
 
-    // 2. Connect with CNSA 2.0 ML-KEM-1024 + AES-256-GCM payload envelopes and PQC signature check.
-    let approval_key = CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &[0x99; 64])
-        .expect("derive approval signing key");
-    let approval_vk_bytes = approval_key.verifying_key().to_bytes();
+    // 2. Connect with CNSA 2.0 ML-KEM-1024 + AES-256-GCM payload envelopes and pin the Hub
+    //    Compliance PQC Authority Key as the offline ApprovalManifest trust anchor.
+    let approval_vk_bytes = hub.store.compliance_verifying_key().to_bytes();
 
     let pool_policy = EnterpriseSerialPoolPolicy::hub_managed_all();
     let mutation_hook = EnterpriseMutationHook::new();
@@ -638,19 +638,17 @@ async fn cnsa_2_0_ml_kem_1024_mode_and_signed_transitive_templates_printable_e2e
         .await
         .expect("attach tpl -> frag_a");
 
+    let approver = four_eyes::provision_approver(&hub.store, &actor, "e2e-qa").await;
+    four_eyes::approve_fragment_commit(&hub.store, &actor, &approver, &frag_b_commit.id).await;
+    four_eyes::approve_fragment_commit(&hub.store, &actor, &approver, &parent_frag_commit.id).await;
+
     hub.store
-        .transition_template_commit(
-            &actor,
-            &tpl_commit.id,
-            &TransitionTemplateCommitRequest {
-                target_state: HubLifecycleState::QaReview,
-                reason: Some("ready for QA".to_owned()),
-            },
-        )
+        .transition_template_commit(&actor, &tpl_commit.id, &four_eyes::submit_request())
         .await
         .expect("transition to QA_REVIEW");
 
-    // Pause briefly, approve + sign, then resume to test pause/resume + cursor catch-up + PQC sig!
+    // Pause briefly, approve (the Hub signs the ApprovalManifest), then resume to test
+    // pause/resume + cursor catch-up + offline manifest verification.
     handle.pause();
     let _ = wait_for_status(
         &mut status_rx,
@@ -659,21 +657,7 @@ async fn cnsa_2_0_ml_kem_1024_mode_and_signed_transitive_templates_printable_e2e
     )
     .await;
 
-    hub.store
-        .transition_template_commit(
-            &actor,
-            &tpl_commit.id,
-            &TransitionTemplateCommitRequest {
-                target_state: HubLifecycleState::ApprovedProd,
-                reason: Some("QA approved".to_owned()),
-            },
-        )
-        .await
-        .expect("transition to APPROVED_PROD");
-    hub.store
-        .sign_template_commit_approval(&tpl_commit.id, &approval_key)
-        .await
-        .expect("sign approval");
+    four_eyes::approve_template_commit(&hub.store, &approver, &tpl_commit.id).await;
 
     handle.resume();
     let synced = wait_for_status(
@@ -773,6 +757,557 @@ async fn cnsa_2_0_ml_kem_1024_mode_and_signed_transitive_templates_printable_e2e
 
     printer.shutdown().await;
     handle.stop().await;
+    hub.shutdown().await;
+}
+
+/// Hub-side corruption applied to a freshly approved template bundle before an Edge syncs it.
+#[derive(Clone, Copy, Debug)]
+enum ManifestAttack {
+    /// Flips one byte of the template `ApprovalManifest`.
+    FlipTemplateManifestByte,
+    /// Flips one byte of the Master Fragment `ApprovalManifest`.
+    FlipFragmentManifestByte,
+    /// Swaps the approved template IR for another payload with a matching `SHA-512`.
+    AlterApprovedContent,
+    /// Drops the template manifest signature while keeping the manifest.
+    DropTemplateSignature,
+    /// Drops the Master Fragment manifest entirely.
+    DropFragmentManifest,
+    /// Pins the Edge to a key that is not the Hub Compliance PQC Authority Key.
+    UntrustedVerifyingKey,
+    /// Replaces the template manifest with a validly signed `REJECTED` decision.
+    ForgedRejectedDecision,
+}
+
+impl ManifestAttack {
+    const ALL: [Self; 7] = [
+        Self::FlipTemplateManifestByte,
+        Self::FlipFragmentManifestByte,
+        Self::AlterApprovedContent,
+        Self::DropTemplateSignature,
+        Self::DropFragmentManifest,
+        Self::UntrustedVerifyingKey,
+        Self::ForgedRejectedDecision,
+    ];
+
+    /// Substring the Edge rejection reason must contain.
+    const fn expected_reason(self) -> &'static str {
+        match self {
+            Self::FlipTemplateManifestByte | Self::FlipFragmentManifestByte => {
+                "signature verification failed"
+            }
+            Self::AlterApprovedContent => "ApprovalManifest content_hash",
+            Self::DropTemplateSignature | Self::DropFragmentManifest => "missing",
+            Self::UntrustedVerifyingKey => "trust anchor",
+            Self::ForgedRejectedDecision => "decision",
+        }
+    }
+
+    /// Whether the Edge pins a rogue key instead of the Hub Compliance PQC Authority Key.
+    const fn pins_rogue_key(self) -> bool {
+        matches!(
+            self,
+            Self::UntrustedVerifyingKey | Self::ForgedRejectedDecision
+        )
+    }
+}
+
+/// Approved template commit with one approved Master Fragment dependency.
+#[expect(
+    clippy::struct_field_names,
+    reason = "ids mirror the Hub column names used in the tamper SQL"
+)]
+struct ApprovedBundle {
+    template_id: String,
+    template_commit_id: String,
+    fragment_id: String,
+    fragment_commit_id: String,
+}
+
+async fn create_approved_bundle(
+    hub: &TestHubStack,
+    approver: &AuthenticatedPrincipal,
+    label: &str,
+) -> ApprovedBundle {
+    let actor = admin_actor();
+    let fragment = hub
+        .store
+        .create_fragment(
+            &hub.tenant_id,
+            &CreateFragmentRequest {
+                slug: format!("frag-{label}"),
+                name: format!("Fragment {label}"),
+            },
+        )
+        .await
+        .expect("create fragment");
+    let fragment_commit = hub
+        .store
+        .create_fragment_commit(
+            &actor,
+            &fragment.id,
+            &CreateFragmentCommitRequest {
+                parent_commit_id: None,
+                ir_payload: sample_label_ir_json(&format!("FRAG-{label}")),
+                commit_message: Some("fragment".to_owned()),
+                activate: true,
+            },
+        )
+        .await
+        .expect("create fragment commit");
+    let template = hub
+        .store
+        .create_template(
+            &hub.tenant_id,
+            &CreateTemplateRequest {
+                site_id: Some(hub.site_id.clone()),
+                line_id: None,
+                slug: format!("tpl-{label}"),
+                name: format!("Template {label}"),
+                description: None,
+            },
+        )
+        .await
+        .expect("create template");
+    let template_commit = hub
+        .store
+        .create_template_commit(
+            &actor,
+            &template.id,
+            &CreateTemplateCommitRequest {
+                parent_commit_id: None,
+                ir_payload: sample_label_ir_json(&format!("TPL-{label}")),
+                commit_message: Some("prod".to_owned()),
+            },
+        )
+        .await
+        .expect("create template commit");
+    hub.store
+        .attach_template_fragment_dependency(&template_commit.id, &fragment_commit.id, "block")
+        .await
+        .expect("attach template -> fragment");
+    four_eyes::approve_fragment_commit(&hub.store, &actor, approver, &fragment_commit.id).await;
+    four_eyes::release_template_commit(&hub.store, &actor, approver, &template_commit.id).await;
+    ApprovedBundle {
+        template_id: template.id,
+        template_commit_id: template_commit.id,
+        fragment_id: fragment.id,
+        fragment_commit_id: fragment_commit.id,
+    }
+}
+
+async fn connect_hub_db(hub: &TestHubStack) -> tokio_postgres::Client {
+    let (client, conn) = tokio_postgres::connect(&hub.db.db_url, NoTls)
+        .await
+        .expect("connect to Hub test database");
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    client
+}
+
+/// Applies `attack` to the Hub rows backing `bundle`.
+async fn apply_manifest_attack(
+    db: &tokio_postgres::Client,
+    bundle: &ApprovedBundle,
+    attack: ManifestAttack,
+    rogue_key: &CompositeSigningKey,
+) {
+    const FLIP_BYTE: &str = "UPDATE compliance_approvals
+         SET manifest_bytes = set_byte(manifest_bytes, 40, get_byte(manifest_bytes, 40) # 1)";
+    let affected = match attack {
+        ManifestAttack::FlipTemplateManifestByte => db
+            .execute(
+                &format!("{FLIP_BYTE} WHERE template_commit_id = $1"),
+                &[&bundle.template_commit_id],
+            )
+            .await
+            .expect("flip template manifest byte"),
+        ManifestAttack::FlipFragmentManifestByte => db
+            .execute(
+                &format!("{FLIP_BYTE} WHERE fragment_commit_id = $1"),
+                &[&bundle.fragment_commit_id],
+            )
+            .await
+            .expect("flip fragment manifest byte"),
+        ManifestAttack::AlterApprovedContent => db
+            .execute(
+                "UPDATE template_commits
+                 SET ir_payload = convert_to($2, 'UTF8'),
+                     content_hash = sha512(convert_to($2, 'UTF8'))
+                 WHERE id = $1",
+                &[
+                    &bundle.template_commit_id,
+                    &sample_label_ir_json("SWAPPED-AFTER-APPROVAL"),
+                ],
+            )
+            .await
+            .expect("swap approved template IR"),
+        ManifestAttack::DropTemplateSignature => db
+            .execute(
+                "UPDATE compliance_approvals SET manifest_signature = NULL
+                 WHERE template_commit_id = $1",
+                &[&bundle.template_commit_id],
+            )
+            .await
+            .expect("drop template manifest signature"),
+        ManifestAttack::DropFragmentManifest => db
+            .execute(
+                "UPDATE compliance_approvals
+                 SET manifest_bytes = NULL, manifest_signature = NULL
+                 WHERE fragment_commit_id = $1",
+                &[&bundle.fragment_commit_id],
+            )
+            .await
+            .expect("drop fragment manifest"),
+        ManifestAttack::UntrustedVerifyingKey => 1,
+        ManifestAttack::ForgedRejectedDecision => {
+            forge_rejected_template_manifest(db, bundle, rogue_key).await
+        }
+    };
+    assert_eq!(affected, 1, "attack {attack:?} must touch exactly one row");
+}
+
+/// Re-signs the template manifest as `REJECTED` under a rogue key registered on the Hub.
+async fn forge_rejected_template_manifest(
+    db: &tokio_postgres::Client,
+    bundle: &ApprovedBundle,
+    rogue_key: &CompositeSigningKey,
+) -> u64 {
+    const ROGUE_KEY_ID: &str = "ckey_rogue_e2e";
+    let row = db
+        .query_one(
+            "SELECT manifest_bytes FROM compliance_approvals WHERE template_commit_id = $1",
+            &[&bundle.template_commit_id],
+        )
+        .await
+        .expect("read template manifest");
+    let mut manifest = ApprovalManifest::from_canonical_bytes(&row.get::<_, Vec<u8>>(0))
+        .expect("parse stored template manifest");
+    manifest.decision = ApprovalDecision::Rejected;
+    ROGUE_KEY_ID.clone_into(&mut manifest.key_id);
+    let signed = manifest.sign(rogue_key).expect("sign rejected manifest");
+
+    db.execute(
+        "INSERT INTO hub_compliance_keys
+             (key_id, suite_id, seed_nonce, seed_ciphertext, verifying_key, status, created_at)
+         VALUES ($1, $2, $3, $4, $5, 'RETIRED', '2026-01-01T00:00:00Z')",
+        &[
+            &ROGUE_KEY_ID,
+            &i32::from(rogue_key.suite().as_byte()),
+            &vec![0_u8; 12],
+            &vec![0_u8; 1],
+            &rogue_key.verifying_key().to_bytes(),
+        ],
+    )
+    .await
+    .expect("register rogue compliance key");
+    db.execute(
+        "UPDATE compliance_approvals
+         SET key_id = $2, manifest_bytes = $3, manifest_signature = $4
+         WHERE template_commit_id = $1",
+        &[
+            &bundle.template_commit_id,
+            &ROGUE_KEY_ID,
+            &signed.manifest_bytes().to_vec(),
+            &signed.signature().to_bytes(),
+        ],
+    )
+    .await
+    .expect("store forged rejected manifest")
+}
+
+#[tokio::test]
+async fn required_manifest_verification_without_pinned_hub_key_refuses_to_start() {
+    let tmp = TempDirGuard::create("zetik_e2e_unpinned");
+    let pool_policy = EnterpriseSerialPoolPolicy::hub_managed_all();
+    let mutation_hook = EnterpriseMutationHook::new();
+    let (edge_store, _) =
+        open_test_edge_store(tmp.path(), 0x42, pool_policy.clone(), mutation_hook.clone());
+    let mut cfg = HubSyncConfig::new(
+        loopback_ephemeral(),
+        tmp.path(),
+        "creds.json",
+        "cursors.json",
+    );
+    cfg.require_approval_signature = true;
+    cfg.expected_approval_verifying_key = None;
+
+    let started = HubSyncSession::start(cfg, edge_store, pool_policy, mutation_hook);
+    let Err(err) = started else {
+        panic!("unpinned trust anchor must be refused");
+    };
+    assert!(
+        err.to_string().contains("expected_approval_verifying_key"),
+        "unexpected error: {err}"
+    );
+}
+
+#[tokio::test]
+async fn tampered_or_untrusted_approval_manifests_are_rejected_before_activation_e2e() {
+    let tmp = TempDirGuard::create("zetik_e2e_manifest_attacks");
+    let hub = TestHubStack::start(HubGrpcSyncConfig::default()).await;
+    let _creds = hub
+        .enroll_edge(tmp.path(), Path::new("creds.json"), "attack-edge")
+        .await;
+    let actor = admin_actor();
+    let approver = four_eyes::provision_approver(&hub.store, &actor, "attack-qa").await;
+    let db = connect_hub_db(&hub).await;
+    let hub_vk = hub.store.compliance_verifying_key().to_bytes();
+    let rogue_key = CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &[0x99; 64])
+        .expect("derive rogue approval key");
+
+    for (idx, attack) in ManifestAttack::ALL.into_iter().enumerate() {
+        let label = format!("attack-{idx}");
+        let bundle = create_approved_bundle(&hub, &approver, &label).await;
+        apply_manifest_attack(&db, &bundle, attack, &rogue_key).await;
+
+        let case_dir = tmp.path().join(&label);
+        std::fs::create_dir_all(&case_dir).expect("create case dir");
+        let pool_policy = EnterpriseSerialPoolPolicy::hub_managed_all();
+        let mutation_hook = EnterpriseMutationHook::new();
+        let mut alerts_rx = mutation_hook.subscribe_alerts();
+        let (edge_store, _) =
+            open_test_edge_store(&case_dir, 0x40, pool_policy.clone(), mutation_hook.clone());
+        let mut cfg = HubSyncConfig::new(
+            hub.grpc_addr(),
+            tmp.path(),
+            "creds.json",
+            format!("cursors_{label}.json"),
+        );
+        cfg.require_approval_signature = true;
+        cfg.expected_approval_verifying_key = Some(if attack.pins_rogue_key() {
+            rogue_key.verifying_key().to_bytes()
+        } else {
+            hub_vk.clone()
+        });
+        let handle = HubSyncSession::start(cfg, edge_store.clone(), pool_policy, mutation_hook)
+            .expect("start Edge sync");
+
+        let alert = wait_for_alert(
+            &mut alerts_rx,
+            |a| {
+                matches!(a, OperatorAlert::WanDisconnected { reason }
+                    if reason.contains(attack.expected_reason()))
+            },
+            &format!("{attack:?} rejected"),
+        )
+        .await;
+        assert!(matches!(alert, OperatorAlert::WanDisconnected { .. }));
+        assert_eq!(
+            handle.status().template_cursor,
+            0,
+            "{attack:?}: rejected bundle must not advance the template cursor"
+        );
+        assert!(
+            edge_store
+                .get_template(&bundle.template_id)
+                .expect("query Edge template")
+                .is_none(),
+            "{attack:?}: template must not be installed"
+        );
+        assert!(
+            edge_store
+                .get_fragment(&bundle.fragment_id)
+                .expect("query Edge fragment")
+                .is_none(),
+            "{attack:?}: fragment must not be installed"
+        );
+        handle.stop().await;
+
+        db.execute(
+            "DELETE FROM template_sync_log WHERE template_id = $1",
+            &[&bundle.template_id],
+        )
+        .await
+        .expect("drop poisoned bundle from the sync log");
+    }
+
+    // Control: an untouched approved bundle still verifies and activates on a fresh Edge.
+    let clean = create_approved_bundle(&hub, &approver, "clean").await;
+    let pool_policy = EnterpriseSerialPoolPolicy::hub_managed_all();
+    let mutation_hook = EnterpriseMutationHook::new();
+    let clean_dir = tmp.path().join("clean");
+    std::fs::create_dir_all(&clean_dir).expect("create clean dir");
+    let (edge_store, _) =
+        open_test_edge_store(&clean_dir, 0x41, pool_policy.clone(), mutation_hook.clone());
+    let mut cfg = HubSyncConfig::new(hub.grpc_addr(), tmp.path(), "creds.json", "cursors_ok.json");
+    cfg.require_approval_signature = true;
+    cfg.expected_approval_verifying_key = Some(hub_vk);
+    let handle = HubSyncSession::start(cfg, edge_store.clone(), pool_policy, mutation_hook)
+        .expect("start clean Edge sync");
+    let mut status_rx = handle.subscribe_status();
+    let _ = wait_for_status(
+        &mut status_rx,
+        |s| s.state == SyncSessionState::Connected && s.template_cursor >= 1,
+        "clean bundle synced",
+    )
+    .await;
+    let installed = edge_store
+        .get_template(&clean.template_id)
+        .expect("query clean template")
+        .expect("clean template installed");
+    assert_eq!(
+        installed.active_commit_id.as_deref(),
+        Some(clean.template_commit_id.as_str())
+    );
+    assert!(
+        edge_store
+            .get_fragment(&clean.fragment_id)
+            .expect("query clean fragment")
+            .is_some(),
+        "clean fragment installed"
+    );
+
+    handle.stop().await;
+    hub.shutdown().await;
+}
+
+/// Commit ids named by "no Hub trust anchor is pinned" WARN events, across this test binary.
+static UNPINNED_ANCHOR_WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static INSTALL_WARN_SUBSCRIBER: Once = Once::new();
+
+/// Global subscriber that records unpinned-anchor warnings raised by Edge sync tasks.
+struct UnpinnedAnchorWarnings;
+
+#[derive(Default)]
+struct WarnFields {
+    message: String,
+    commit_id: String,
+}
+
+impl Visit for WarnFields {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "commit_id" {
+            value.clone_into(&mut self.commit_id);
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.message = format!("{value:?}");
+        }
+    }
+}
+
+impl Subscriber for UnpinnedAnchorWarnings {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        *metadata.level() == Level::WARN
+    }
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+    fn event(&self, event: &Event<'_>) {
+        let mut fields = WarnFields::default();
+        event.record(&mut fields);
+        if fields.message.contains("no Hub trust anchor is pinned") {
+            UNPINNED_ANCHOR_WARNINGS
+                .lock()
+                .expect("warning log lock")
+                .push(fields.commit_id);
+        }
+    }
+    fn enter(&self, _: &Id) {}
+    fn exit(&self, _: &Id) {}
+}
+
+fn unpinned_anchor_warnings() -> Vec<String> {
+    UNPINNED_ANCHOR_WARNINGS
+        .lock()
+        .expect("warning log lock")
+        .clone()
+}
+
+/// Starts an unrequired-signature Edge sync session in `root/label`, pinning `pinned_key` if set.
+fn start_edge_sync(
+    hub: &TestHubStack,
+    root: &Path,
+    label: &str,
+    seed_byte: u8,
+    pinned_key: Option<Vec<u8>>,
+) -> (HubSyncHandle, EdgeStore) {
+    let dir = root.join(label);
+    std::fs::create_dir_all(&dir).expect("create Edge dir");
+    let pool_policy = EnterpriseSerialPoolPolicy::hub_managed_all();
+    let mutation_hook = EnterpriseMutationHook::new();
+    let (edge_store, _) =
+        open_test_edge_store(&dir, seed_byte, pool_policy.clone(), mutation_hook.clone());
+    let mut cfg = HubSyncConfig::new(
+        hub.grpc_addr(),
+        root,
+        "creds.json",
+        format!("cursors_{label}.json"),
+    );
+    cfg.require_approval_signature = false;
+    cfg.expected_approval_verifying_key = pinned_key;
+    let handle = HubSyncSession::start(cfg, edge_store.clone(), pool_policy, mutation_hook)
+        .expect("start Edge sync");
+    (handle, edge_store)
+}
+
+#[tokio::test]
+async fn unpinned_approval_key_warns_for_every_verified_commit_e2e() {
+    INSTALL_WARN_SUBSCRIBER.call_once(|| {
+        tracing::subscriber::set_global_default(UnpinnedAnchorWarnings)
+            .expect("install the global tracing subscriber");
+    });
+    let tmp = TempDirGuard::create("zetik_e2e_unpinned_warn");
+    let hub = TestHubStack::start(HubGrpcSyncConfig::default()).await;
+    let _creds = hub
+        .enroll_edge(tmp.path(), Path::new("creds.json"), "unpinned-edge")
+        .await;
+    let actor = admin_actor();
+    let approver = four_eyes::provision_approver(&hub.store, &actor, "unpinned-qa").await;
+    let hub_vk = hub.store.compliance_verifying_key().to_bytes();
+
+    // Without a pinned key the Edge checks the signature against the bundle's own key: the
+    // commit installs, but each verified commit is flagged.
+    let unpinned = create_approved_bundle(&hub, &approver, "unpinned").await;
+    let (handle, edge_store) = start_edge_sync(&hub, tmp.path(), "unpinned", 0x45, None);
+    let mut status_rx = handle.subscribe_status();
+    let _ = wait_for_status(
+        &mut status_rx,
+        |s| s.template_cursor >= 1,
+        "unpinned bundle synced",
+    )
+    .await;
+    handle.stop().await;
+    assert!(
+        edge_store
+            .get_template(&unpinned.template_id)
+            .expect("query Edge template")
+            .is_some(),
+        "the unpinned Edge still installs the approved template"
+    );
+    let warned = unpinned_anchor_warnings();
+    for commit_id in [&unpinned.template_commit_id, &unpinned.fragment_commit_id] {
+        assert!(
+            warned.contains(commit_id),
+            "no unpinned-anchor warning for `{commit_id}`: {warned:?}"
+        );
+    }
+
+    // With the Hub key pinned, verifying the next bundle raises no such warning.
+    let pinned = create_approved_bundle(&hub, &approver, "pinned").await;
+    let (handle, _) = start_edge_sync(&hub, tmp.path(), "pinned", 0x46, Some(hub_vk));
+    let mut status_rx = handle.subscribe_status();
+    let _ = wait_for_status(
+        &mut status_rx,
+        |s| s.template_cursor >= 2,
+        "pinned bundles synced",
+    )
+    .await;
+    handle.stop().await;
+    let warned = unpinned_anchor_warnings();
+    for commit_id in [&pinned.template_commit_id, &pinned.fragment_commit_id] {
+        assert!(
+            !warned.contains(commit_id),
+            "pinned Edge warned for `{commit_id}`"
+        );
+    }
+
     hub.shutdown().await;
 }
 
@@ -1120,28 +1655,8 @@ async fn wan_cut_offline_virtual_printer_cursor_catchup_and_s3_worm_e2e() {
         )
         .await
         .expect("create commit");
-    hub.store
-        .transition_template_commit(
-            &actor,
-            &tpl_commit.id,
-            &TransitionTemplateCommitRequest {
-                target_state: HubLifecycleState::QaReview,
-                reason: None,
-            },
-        )
-        .await
-        .expect("qa review");
-    hub.store
-        .transition_template_commit(
-            &actor,
-            &tpl_commit.id,
-            &TransitionTemplateCommitRequest {
-                target_state: HubLifecycleState::ApprovedProd,
-                reason: None,
-            },
-        )
-        .await
-        .expect("approve prod");
+    let approver = four_eyes::provision_approver(&hub.store, &actor, "wancut-qa").await;
+    four_eyes::release_template_commit(&hub.store, &actor, &approver, &tpl_commit.id).await;
 
     let serial_pool = hub
         .store
@@ -1411,28 +1926,8 @@ async fn grpc_sync_enforces_max_frame_cap_and_rejects_over_cap() {
         )
         .await
         .expect("create oversized commit");
-    hub.store
-        .transition_template_commit(
-            &actor,
-            &tpl_commit.id,
-            &TransitionTemplateCommitRequest {
-                target_state: HubLifecycleState::QaReview,
-                reason: None,
-            },
-        )
-        .await
-        .expect("qa");
-    hub.store
-        .transition_template_commit(
-            &actor,
-            &tpl_commit.id,
-            &TransitionTemplateCommitRequest {
-                target_state: HubLifecycleState::ApprovedProd,
-                reason: None,
-            },
-        )
-        .await
-        .expect("approve");
+    let approver = four_eyes::provision_approver(&hub.store, &actor, "overcap-qa").await;
+    four_eyes::release_template_commit(&hub.store, &actor, &approver, &tpl_commit.id).await;
 
     let pool_policy = EnterpriseSerialPoolPolicy::hub_managed_all();
     let mutation_hook = EnterpriseMutationHook::new();

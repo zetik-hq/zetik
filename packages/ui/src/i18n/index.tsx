@@ -115,6 +115,14 @@ export function useLocale(): I18nContextValue {
   return context;
 }
 
+/**
+ * Reads the active locale from I18nProvider, or returns `fallback` when no
+ * provider is mounted. For shared components embedded in apps without i18n.
+ */
+export function useOptionalLocale(fallback: Locale = "en"): Locale {
+  return useContext(I18nContext)?.locale ?? fallback;
+}
+
 /** Returns active locale, setter, and strictly typed translator for the provided dictionary. */
 export function useI18n<K extends string>(dictionary: TranslationDictionary<K>) {
   const { locale, setLocale } = useLocale();

@@ -47,6 +47,31 @@ fn auth_discovery_types_are_send_and_sync() {
 }
 
 #[test]
+fn four_eyes_types_are_send_and_sync() {
+    assert_send_sync::<zetik_hub::BoundingBoxView>();
+    assert_send_sync::<zetik_hub::ComplianceChangeView>();
+    assert_send_sync::<zetik_hub::ComplianceDiffResponse>();
+    assert_send_sync::<zetik_hub::EncryptedCompositeComplianceSigner>();
+    assert_send_sync::<zetik_hub::FragmentCommitPayloadResponse>();
+    assert_send_sync::<zetik_hub::LocalReauthRequest>();
+    assert_send_sync::<zetik_hub::ReauthTarget>();
+    assert_send_sync::<zetik_hub::ReauthTokenResponse>();
+    assert_send_sync::<zetik_hub::SetCompliancePinRequest>();
+    assert_send_sync::<zetik_hub::TemplateCommitPayloadResponse>();
+}
+
+#[test]
+fn inspection_types_are_send_and_sync() {
+    assert_send_sync::<zetik_hub::InspectionDossier>();
+    assert_send_sync::<zetik_hub::InspectionRecord>();
+    assert_send_sync::<zetik_hub::InspectionSearchQuery>();
+    assert_send_sync::<zetik_hub::InspectionSearchResponse>();
+    assert_send_sync::<zetik_hub::LabelDuplicate>();
+    assert_send_sync::<zetik_hub::LedgerAnchor>();
+    assert_send_sync::<zetik_hub::VerifiedApproval>();
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "single comprehensive Send+Sync assertion table for all zetik-hub public types"

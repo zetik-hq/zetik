@@ -1,16 +1,21 @@
 //! Multi-site central control plane, PostgreSQL persistence, and offline serial leases.
 
-// Rust guideline compliant 2026-10-09
+// Rust guideline compliant 2026-12-11
 
+mod compliance_key;
+mod compliance_view;
 mod config;
 mod error;
+mod four_eyes;
 mod grpc_sync;
+mod inspection;
 mod ledger_ingest;
 mod migrations;
 mod models;
 mod outbox;
 mod pki;
 mod pki_store;
+mod qualification;
 mod rbac;
 mod s3_worm;
 mod serial_leases;
@@ -25,6 +30,13 @@ mod tls;
 mod ui_assets;
 
 #[doc(inline)]
+pub use compliance_key::{ComplianceSigner, EncryptedCompositeComplianceSigner};
+#[doc(inline)]
+pub use compliance_view::{
+    BoundingBoxView, ComplianceChangeView, ComplianceDiffResponse, FragmentCommitPayloadResponse,
+    TemplateCommitPayloadResponse,
+};
+#[doc(inline)]
 pub use config::{
     DEFAULT_ENROLLMENT_TOKEN_TTL_SECS, DEFAULT_HUB_BIND_ADDR, DEFAULT_LEAF_CERT_VALIDITY_DAYS,
     DEFAULT_MAX_POOL_SIZE, DEFAULT_MAX_REQUEST_BODY_BYTES, DEFAULT_RENEWAL_WINDOW_DAYS,
@@ -32,6 +44,12 @@ pub use config::{
 };
 #[doc(inline)]
 pub use error::HubError;
+#[doc(inline)]
+pub use four_eyes::{
+    LocalReauthRequest, MAX_REAUTH_FAILURES, MIN_COMPLIANCE_PIN_LEN, REAUTH_FAILURE_WINDOW_SECS,
+    REAUTH_LOCKOUT_SECS, REAUTH_TOKEN_TTL_SECS, ReauthTarget, ReauthTokenResponse,
+    SetCompliancePinRequest,
+};
 #[doc(inline)]
 pub use grpc_sync::{
     ClientHelloMsg, ClientSyncPayload, CursorAckMsg, EDGE_SYNC_GRPC_PATH, EdgeSyncCursorRecord,
@@ -41,6 +59,12 @@ pub use grpc_sync::{
     RenewCertificateMsg, RenewedCertificateMsg, RequestRangeLeaseMsg, ServerHelloMsg,
     ServerSyncPayload, SyncClientMessage, SyncErrorMsg, SyncServerMessage, UploadLedgerSegmentMsg,
     WireFrame, unwrap_cnsa_wire_frame, wrap_cnsa_wire_frame,
+};
+#[doc(inline)]
+pub use inspection::{
+    DUPLICATE_SOURCE_COMMIT_IR, DUPLICATE_SOURCE_RENDERED_PREVIEW, INDEXED_PRINT_EVENT_TYPES,
+    InspectionDossier, InspectionRecord, InspectionSearchQuery, InspectionSearchResponse,
+    LabelDuplicate, LedgerAnchor, MAX_INSPECTION_RESULTS, VerifiedApproval,
 };
 #[doc(inline)]
 pub use ledger_ingest::{
@@ -120,3 +144,5 @@ pub use sso_saml::{
 pub use store::{AuthenticatedPrincipal, HubStore, MIN_BREAK_GLASS_PASSWORD_LEN};
 #[doc(inline)]
 pub use tls::{PureRustTlsSummary, verify_pure_rust_tls_provider};
+#[doc(inline)]
+pub use zetik_compliance::{ApprovalTargetKind, ReauthMethod, SignatureMeaning};

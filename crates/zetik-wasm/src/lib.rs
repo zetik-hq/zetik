@@ -7,6 +7,7 @@
 
 mod audit;
 mod compile;
+mod diff;
 mod error;
 mod ndef;
 mod options;
@@ -22,6 +23,8 @@ pub use audit::{
 };
 #[doc(inline)]
 pub use compile::compile_to_printer_lang_inner;
+#[doc(inline)]
+pub use diff::structural_diff_json_inner;
 #[doc(inline)]
 pub use error::WasmError;
 #[doc(inline)]
@@ -106,6 +109,15 @@ pub fn preview_rfid_epc(doc_json: &str, data_json: &str) -> Result<String, JsErr
 #[wasm_bindgen]
 pub fn decode_epc(hex: &str) -> Result<String, JsError> {
     decode_epc_inner(hex).map_err(|err| JsError::new(&err.to_string()))
+}
+
+/// Diffs two label documents and returns the structural entries as a JSON array.
+///
+/// # Errors
+/// Returns a JavaScript `Error` if either document JSON is malformed.
+#[wasm_bindgen]
+pub fn structural_diff_json(old_json: &str, new_json: &str) -> Result<String, JsError> {
+    structural_diff_json_inner(old_json, new_json).map_err(|err| JsError::new(&err.to_string()))
 }
 
 /// Previews the NFC NDEF URI record carrying a GS1 Digital Link, as JSON.

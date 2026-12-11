@@ -221,6 +221,20 @@ async fn create_scoped_user_token(
     scope_type: &str,
     scope_id: &str,
 ) -> String {
+    create_scoped_user(addr, admin_tok, username, role, scope_type, scope_id)
+        .await
+        .1
+}
+
+/// Creates a user with one scoped role and returns `(user_id, session_token)`.
+async fn create_scoped_user(
+    addr: SocketAddr,
+    admin_tok: &str,
+    username: &str,
+    role: &str,
+    scope_type: &str,
+    scope_id: &str,
+) -> (String, String) {
     let (st, user) = http_json(
         addr,
         "POST",
@@ -254,7 +268,46 @@ async fn create_scoped_user_token(
     )
     .await;
     assert_eq!(st, 201);
-    sess["token"].as_str().expect("token").to_owned()
+    (uid, sess["token"].as_str().expect("token").to_owned())
+}
+
+/// Sets a compliance PIN for `user_id` and returns a local step-up token for `target_state`.
+async fn local_reauth_token(
+    addr: SocketAddr,
+    admin_tok: &str,
+    user_id: &str,
+    user_tok: &str,
+    commit_id: &str,
+    target_state: &str,
+) -> String {
+    let pin = "QaPin#2026-secure";
+    let (st, _) = http_json(
+        addr,
+        "PUT",
+        &format!("/api/v1/users/{user_id}/compliance-pin"),
+        Some(admin_tok),
+        Some(&json!({"pin": pin})),
+    )
+    .await;
+    assert_eq!(st, 204);
+    let (st, tok) = http_json(
+        addr,
+        "POST",
+        "/api/v1/reauth/local",
+        Some(user_tok),
+        Some(&json!({
+            "commit_id": commit_id,
+            "target_kind": "TEMPLATE_COMMIT",
+            "target_state": target_state,
+            "password": pin
+        })),
+    )
+    .await;
+    assert_eq!(st, 200, "{tok}");
+    tok["reauth_token"]
+        .as_str()
+        .expect("reauth token")
+        .to_owned()
 }
 
 fn decode_hex_64(hex: &str) -> [u8; AUDIT_HASH_LEN] {
@@ -689,7 +742,7 @@ async fn template_approval_requires_quality_approver_within_scope() {
         &remote_site_id,
     )
     .await;
-    let right_qa_tok = create_scoped_user_token(
+    let (right_qa_id, right_qa_tok) = create_scoped_user(
         addr,
         &admin_tok,
         "qa_tenant",
@@ -760,23 +813,51 @@ async fn template_approval_requires_quality_approver_within_scope() {
         assert_eq!(st, 403, "{label} must receive 403 Forbidden");
     }
 
+    let approve_tok = local_reauth_token(
+        addr,
+        &admin_tok,
+        &right_qa_id,
+        &right_qa_tok,
+        &commit_id,
+        "APPROVED_PROD",
+    )
+    .await;
     let (st, approved) = http_json(
         addr,
         "POST",
         &format!("/api/v1/template-commits/{commit_id}/transition"),
         Some(&right_qa_tok),
-        Some(&json!({"target_state": "APPROVED_PROD", "reason": "OQ verified"})),
+        Some(&json!({
+            "target_state": "APPROVED_PROD",
+            "reason": "OQ protocol verified",
+            "signature_meaning": "APPROVED_FOR_PRODUCTION",
+            "reauth_token": approve_tok
+        })),
     )
     .await;
-    assert_eq!(st, 200);
+    assert_eq!(st, 200, "{approved}");
     assert_eq!(approved["lifecycle_state"].as_str(), Some("APPROVED_PROD"));
 
+    let retire_tok = local_reauth_token(
+        addr,
+        &admin_tok,
+        &right_qa_id,
+        &right_qa_tok,
+        &commit_id,
+        "RETIRED",
+    )
+    .await;
     let (st, retired) = http_json(
         addr,
         "POST",
         &format!("/api/v1/template-commits/{commit_id}/transition"),
         Some(&right_qa_tok),
-        Some(&json!({"target_state": "RETIRED", "reason": "Superseded"})),
+        Some(&json!({
+            "target_state": "RETIRED",
+            "reason": "Superseded by revision B",
+            "signature_meaning": "RETIRED_OBSOLETE",
+            "reauth_token": retire_tok
+        })),
     )
     .await;
     assert_eq!(st, 200);

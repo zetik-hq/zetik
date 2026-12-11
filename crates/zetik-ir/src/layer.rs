@@ -40,6 +40,40 @@ impl TextAlign {
     }
 }
 
+/// Ink plane a layer prints on.
+///
+/// Every layer defaults to [`InkChannel::Black`], which is omitted from the
+/// canonical JSON so `ir_version` `"1.0"` documents keep their exact bytes and
+/// `commit_id`. [`InkChannel::SpotRed`] requires `ir_version` `"1.1"`.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum InkChannel {
+    /// Standard black thermal plane.
+    #[default]
+    Black,
+    /// Spot red plane (for example the red border of a GHS / CLP pictogram diamond).
+    SpotRed,
+}
+
+impl InkChannel {
+    /// Returns the canonical `snake_case` wire representation of this ink channel.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Black => "black",
+            Self::SpotRed => "spot_red",
+        }
+    }
+
+    /// Returns `true` for the default [`InkChannel::Black`] plane.
+    #[must_use]
+    pub const fn is_black(&self) -> bool {
+        matches!(self, Self::Black)
+    }
+}
+
 /// Visual emphasis applied to EU INCO 1169/2011 allergens in rich text layers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -115,6 +149,9 @@ pub struct RichTextLayer {
     /// listed before this one are inverted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reverse: bool,
+    /// Ink plane the glyphs print on (`ir_version` `"1.1"` for non-black channels).
+    #[serde(default, skip_serializing_if = "InkChannel::is_black")]
+    pub ink_channel: InkChannel,
 }
 
 /// Supported 1D linear barcode symbologies.
@@ -339,6 +376,9 @@ pub struct ShapeBoxLayer {
     /// Whether the rectangle interior is filled solid.
     #[serde(default)]
     pub filled: bool,
+    /// Ink plane the box prints on (`ir_version` `"1.1"` for non-black channels).
+    #[serde(default, skip_serializing_if = "InkChannel::is_black")]
+    pub ink_channel: InkChannel,
 }
 
 /// Straight line segment layer defined by integer micrometer endpoints.
@@ -357,6 +397,79 @@ pub struct LineLayer {
     pub y2_um: i64,
     /// Line stroke thickness in micrometers (`µm`).
     pub stroke_um: i64,
+    /// Ink plane the line prints on (`ir_version` `"1.1"` for non-black channels).
+    #[serde(default, skip_serializing_if = "InkChannel::is_black")]
+    pub ink_channel: InkChannel,
+}
+
+/// Single polygon vertex in integer micrometers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PointUm {
+    /// X coordinate in micrometers (`µm`).
+    pub x_um: i64,
+    /// Y coordinate in micrometers (`µm`).
+    pub y_um: i64,
+}
+
+/// Closed polygon outline or filled polygon defined by integer micrometer vertices.
+///
+/// The neutral primitive behind GHS / CLP hazard diamonds. Requires `ir_version` `"1.1"`.
+/// The outline is stroked centered on each edge; a filled polygon paints its interior
+/// with the even-odd rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolygonLayer {
+    /// Stable unique layer identifier within the document.
+    pub layer_id: String,
+    /// Ordered vertices (`>= 3`); the last vertex connects back to the first.
+    pub points: Vec<PointUm>,
+    /// Outline stroke thickness in micrometers (`µm`), or `0` for a fill only.
+    pub stroke_um: i64,
+    /// Whether the polygon interior is filled solid.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub filled: bool,
+    /// Ink plane the polygon prints on.
+    #[serde(default, skip_serializing_if = "InkChannel::is_black")]
+    pub ink_channel: InkChannel,
+}
+
+impl PolygonLayer {
+    /// Builds an outlined diamond (square rotated 45 degrees) inscribed in a bounding box.
+    ///
+    /// Vertices run clockwise from the top: top, right, bottom, left. Odd widths or
+    /// heights put the apex on the floor of the half-extent.
+    #[must_use]
+    pub fn diamond(
+        layer_id: impl Into<String>,
+        x_um: i64,
+        y_um: i64,
+        width_um: i64,
+        height_um: i64,
+        stroke_um: i64,
+        ink_channel: InkChannel,
+    ) -> Self {
+        let cx = x_um.saturating_add(width_um / 2);
+        let cy = y_um.saturating_add(height_um / 2);
+        Self {
+            layer_id: layer_id.into(),
+            points: vec![
+                PointUm { x_um: cx, y_um },
+                PointUm {
+                    x_um: x_um.saturating_add(width_um),
+                    y_um: cy,
+                },
+                PointUm {
+                    x_um: cx,
+                    y_um: y_um.saturating_add(height_um),
+                },
+                PointUm { x_um, y_um: cy },
+            ],
+            stroke_um,
+            filled: false,
+            ink_channel,
+        }
+    }
 }
 
 /// Monochrome thermal dithering algorithm for raster graphics.
@@ -408,6 +521,9 @@ pub struct MonochromeGraphicLayer {
     /// Layer rotation in integer degrees (`0`, `90`, `180`, `270`).
     #[serde(default)]
     pub rotation: Orientation,
+    /// Ink plane the graphic prints on (`ir_version` `"1.1"` for non-black channels).
+    #[serde(default, skip_serializing_if = "InkChannel::is_black")]
+    pub ink_channel: InkChannel,
 }
 
 /// Column definition inside a [`DynamicTableLayer`].
@@ -451,6 +567,26 @@ pub struct DynamicTableLayer {
     pub columns: Vec<TableColumn>,
 }
 
+/// Rejects layers that use an `ir_version` `"1.1"` feature inside a `"1.0"` document.
+///
+/// # Errors
+///
+/// Returns [`IrError::JsonDeserialization`] naming the first offending layer feature.
+pub(crate) fn check_layers_for_version(
+    version: crate::IrVersion,
+    layers: &[Layer],
+) -> Result<(), IrError> {
+    if version != crate::IrVersion::V1_0 {
+        return Ok(());
+    }
+    match layers.iter().find_map(Layer::v1_1_feature) {
+        Some(feature) => Err(IrError::JsonDeserialization {
+            message: format!("{feature} requires ir_version \"1.1\""),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// Ordered visual or data layer painted on a `LabelDocument` canvas.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -471,6 +607,8 @@ pub enum Layer {
     MonochromeGraphic(MonochromeGraphicLayer),
     /// Dynamic multi-column data table.
     DynamicTable(DynamicTableLayer),
+    /// Closed polygon outline or fill, such as a GHS / CLP hazard diamond (`ir_version` `"1.1"`).
+    Polygon(PolygonLayer),
 }
 
 impl Layer {
@@ -485,7 +623,40 @@ impl Layer {
             Self::Line(layer) => &layer.layer_id,
             Self::MonochromeGraphic(layer) => &layer.layer_id,
             Self::DynamicTable(layer) => &layer.layer_id,
+            Self::Polygon(layer) => &layer.layer_id,
         }
+    }
+
+    /// Returns the ink plane this layer prints on.
+    ///
+    /// Barcodes and dynamic tables always print black.
+    #[must_use]
+    pub const fn ink_channel(&self) -> InkChannel {
+        match self {
+            Self::RichText(layer) => layer.ink_channel,
+            Self::ShapeBox(layer) => layer.ink_channel,
+            Self::Line(layer) => layer.ink_channel,
+            Self::MonochromeGraphic(layer) => layer.ink_channel,
+            Self::Polygon(layer) => layer.ink_channel,
+            Self::Barcode1d(_) | Self::Barcode2d(_) | Self::DynamicTable(_) => InkChannel::Black,
+        }
+    }
+
+    /// Returns the `ir_version` `"1.1"` feature this layer uses, if any.
+    ///
+    /// Polygons and any non-black [`InkChannel`] were introduced in `"1.1"`.
+    pub(crate) fn v1_1_feature(&self) -> Option<String> {
+        if let Self::Polygon(_) = self {
+            return Some(format!("polygon layer '{}'", self.layer_id()));
+        }
+        let ink = self.ink_channel();
+        (!ink.is_black()).then(|| {
+            format!(
+                "ink_channel \"{}\" on layer '{}'",
+                ink.as_str(),
+                self.layer_id()
+            )
+        })
     }
 
     /// Returns a cloned layer prefixed with `prefix`, translated by `offset` (`(x_um, y_um)`),
@@ -568,6 +739,15 @@ impl Layer {
                 }
                 out.layer_id = resolved_id;
                 Self::DynamicTable(out)
+            }
+            Self::Polygon(layer) => {
+                let mut out = layer.clone();
+                for point in &mut out.points {
+                    point.x_um = point.x_um.checked_add(offset.0).ok_or_else(overflow)?;
+                    point.y_um = point.y_um.checked_add(offset.1).ok_or_else(overflow)?;
+                }
+                out.layer_id = resolved_id;
+                Self::Polygon(out)
             }
         };
 

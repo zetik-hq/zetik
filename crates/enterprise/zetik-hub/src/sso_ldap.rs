@@ -14,12 +14,14 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
+use zetik_compliance::ReauthMethod;
 
 use crate::error::HubError;
+use crate::four_eyes::{ReauthTarget, ReauthTokenResponse, validate_reauth_target};
 use crate::sso::{
     LdapProviderConfig, LdapTlsMode, SsoAuthenticatedIdentity, SsoLoginResponse, SsoProviderType,
 };
-use crate::store::HubStore;
+use crate::store::{AuthenticatedPrincipal, HubStore};
 use crate::tls::parse_pem_root_store;
 
 /// `LDAPv3` `StartTLS` Extended Operation OID (RFC 4511 Section 4.14).
@@ -116,15 +118,60 @@ impl HubStore {
     /// directory credentials, [`HubError::Tls`] on untrusted server certificates, [`HubError::Io`]
     /// on network or protocol framing errors, [`HubError::NotFound`] if the provider does not
     /// exist, or [`HubError::Database`] on PostgreSQL failure.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "LDAP authentication pipeline performs validation, TLS connect, bind, user/group search, and RBAC reconciliation"
-    )]
     pub async fn authenticate_ldap(
         &self,
         provider_id: &str,
         req: &LdapLoginRequest,
     ) -> Result<SsoLoginResponse, HubError> {
+        let identity = self.verify_ldap_credentials(provider_id, req).await?;
+        self.reconcile_sso_login(&identity).await
+    }
+
+    /// Issues a single-use re-authentication token after a fresh LDAP bind.
+    ///
+    /// The token is bound to `actor` and `target`.
+    ///
+    /// The directory DN must be linked to `actor` through a prior SSO login.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HubError::Unauthorized`] if the bind fails or the directory identity is
+    /// not linked to `actor`, [`HubError::InvalidInput`] for a non-governed target state,
+    /// [`HubError::TooManyAttempts`] during a step-up lockout,
+    /// or the errors of [`HubStore::authenticate_ldap`].
+    pub async fn reauth_ldap(
+        &self,
+        actor: &AuthenticatedPrincipal,
+        provider_id: &str,
+        target: &ReauthTarget,
+        req: &LdapLoginRequest,
+    ) -> Result<ReauthTokenResponse, HubError> {
+        validate_reauth_target(target)?;
+        self.ensure_reauth_not_locked(actor).await?;
+        let result = async {
+            let identity = self.verify_ldap_credentials(provider_id, req).await?;
+            self.require_sso_identity_binding(actor, &identity).await
+        }
+        .await;
+        if let Err(err) = result {
+            self.audit_reauth_failure(actor, ReauthMethod::Ldap, &err.to_string())
+                .await?;
+            return Err(err);
+        }
+        let now = self.current_unix_secs();
+        self.issue_reauth_token(actor, target, ReauthMethod::Ldap, now)
+            .await
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "LDAP authentication pipeline performs validation, TLS connect, bind, and user/group search"
+    )]
+    async fn verify_ldap_credentials(
+        &self,
+        provider_id: &str,
+        req: &LdapLoginRequest,
+    ) -> Result<SsoAuthenticatedIdentity, HubError> {
         let username = validate_ldap_username(&req.username)?;
         if req.password.is_empty() || req.password.len() > MAX_LDAP_PASSWORD_LEN {
             return Err(HubError::InvalidInput(format!(
@@ -281,7 +328,7 @@ impl HubStore {
             email,
             groups: group_set.into_iter().collect(),
         };
-        self.reconcile_sso_login(&identity).await
+        Ok(identity)
     }
 }
 

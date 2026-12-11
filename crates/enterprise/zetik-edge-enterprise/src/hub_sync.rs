@@ -29,7 +29,8 @@ use tonic::Request;
 use tonic::client::Grpc;
 use tonic::transport::{Endpoint, Uri};
 use tonic_prost::ProstCodec;
-use zetik_crypto::{CompositeSignature, CompositeVerifyingKey, Domain, compute_content_hash};
+use zetik_compliance::{ApprovalDecision, ApprovalTargetKind, SignedApprovalManifest};
+use zetik_crypto::{CompositeSignature, CompositeVerifyingKey, compute_content_hash};
 use zetik_edge::{
     EdgeStore, LedgerEntry, LifecycleState, SealReason, SyncInstallPort, SyncedFragmentInstall,
     SyncedRangeLeaseInstall, SyncedTemplateInstall,
@@ -119,9 +120,11 @@ pub struct HubSyncConfig {
     pub cnsa_mode: bool,
     /// Hub's `X25519 + ML-KEM-1024` encapsulation key bytes (required when `cnsa_mode` is true).
     pub hub_kem_ek_bytes: Option<Vec<u8>>,
-    /// Require a valid composite PQC approval signature on every pushed `APPROVED_PROD` template.
+    /// Require a verified signed `ApprovalManifest` on every pushed template and fragment commit.
+    ///
+    /// Needs [`Self::expected_approval_verifying_key`] as the pinned trust anchor.
     pub require_approval_signature: bool,
-    /// Optional expected composite verifying key bytes for template approval verification.
+    /// Pinned Hub Compliance PQC Authority Key bytes that must sign every `ApprovalManifest`.
     pub expected_approval_verifying_key: Option<Vec<u8>>,
     /// Lead window in seconds before leaf expiry to trigger automatic mTLS renewal.
     pub renewal_window_secs: u64,
@@ -412,6 +415,12 @@ impl HubSyncSession {
         pool_policy: EnterpriseSerialPoolPolicy,
         mutation_hook: EnterpriseMutationHook,
     ) -> Result<HubSyncHandle, EdgeEnterpriseError> {
+        if config.require_approval_signature && config.expected_approval_verifying_key.is_none() {
+            return Err(EdgeEnterpriseError::InvalidInput(
+                "require_approval_signature needs a pinned expected_approval_verifying_key"
+                    .to_owned(),
+            ));
+        }
         let creds =
             EdgeCredentials::load_confined(&config.confined_root, &config.credentials_path)?;
         let cursor_store = CursorStore::new(&config.confined_root, &config.cursor_path)?;
@@ -1301,34 +1310,19 @@ fn apply_template_bundle(
         )));
     }
 
-    // 2. Verify composite PQC approval signature when present or required.
-    let has_sig =
-        !bundle.approval_signature.is_empty() && !bundle.approval_verifying_key.is_empty();
-    if config.require_approval_signature && !has_sig {
-        return Err(EdgeEnterpriseError::Crypto(format!(
-            "template commit `{}` missing required PQC approval signature",
-            bundle.commit_id
-        )));
-    }
-    if has_sig {
-        if let Some(expected_vk) = config.expected_approval_verifying_key.as_deref()
-            && bundle.approval_verifying_key.as_slice() != expected_vk
-        {
-            return Err(EdgeEnterpriseError::Crypto(
-                "template approval verifying key does not match trusted Hub key".to_owned(),
-            ));
-        }
-        let vk = CompositeVerifyingKey::from_bytes(&bundle.approval_verifying_key)
-            .map_err(|err| EdgeEnterpriseError::Crypto(format!("parse approval vk: {err}")))?;
-        let sig = CompositeSignature::from_bytes(&bundle.approval_signature)
-            .map_err(|err| EdgeEnterpriseError::Crypto(format!("parse approval sig: {err}")))?;
-        vk.verify(Domain::TemplateApproval, &bundle.content_hash, &sig)
-            .map_err(|err| {
-                EdgeEnterpriseError::Crypto(format!("verify template approval signature: {err}"))
-            })?;
-    }
-
-    // 3. Install all transitive fragment dependencies first (topological child-before-parent order).
+    // 2. Verify the template ApprovalManifest and every transitive fragment (content hash and
+    //    ApprovalManifest) offline before anything is installed, so a rejection activates nothing.
+    verify_approval_manifest(
+        config,
+        &ApprovalEvidence {
+            target_kind: ApprovalTargetKind::TemplateCommit,
+            commit_id: &bundle.commit_id,
+            content_hash: &bundle.content_hash,
+            manifest: &bundle.approval_manifest,
+            signature: &bundle.approval_signature,
+            verifying_key: &bundle.approval_verifying_key,
+        },
+    )?;
     for frag in &bundle.fragments {
         let frag_hash = compute_content_hash(&frag.ir_payload);
         if frag_hash.as_bytes().as_slice() != frag.content_hash.as_slice() {
@@ -1337,6 +1331,21 @@ fn apply_template_bundle(
                 frag.commit_id
             )));
         }
+        verify_approval_manifest(
+            config,
+            &ApprovalEvidence {
+                target_kind: ApprovalTargetKind::FragmentCommit,
+                commit_id: &frag.commit_id,
+                content_hash: &frag.content_hash,
+                manifest: &frag.approval_manifest,
+                signature: &frag.approval_signature,
+                verifying_key: &frag.approval_verifying_key,
+            },
+        )?;
+    }
+
+    // 3. Install all transitive fragment dependencies first (topological child-before-parent order).
+    for frag in &bundle.fragments {
         install_port.install_synced_fragment(SyncedFragmentInstall {
             fragment_id: frag.fragment_id.clone(),
             tenant_id: frag.tenant_id.clone(),
@@ -1371,6 +1380,107 @@ fn apply_template_bundle(
         commit_message: bundle.commit_message.clone(),
         activate: true,
     })?;
+    Ok(())
+}
+
+/// Signed approval evidence streamed with one template or fragment commit.
+struct ApprovalEvidence<'a> {
+    target_kind: ApprovalTargetKind,
+    commit_id: &'a str,
+    content_hash: &'a [u8],
+    manifest: &'a [u8],
+    signature: &'a [u8],
+    verifying_key: &'a [u8],
+}
+
+/// Verifies a signed `ApprovalManifest` offline against the pinned Hub trust anchor.
+///
+/// Unsigned commits pass only when `require_approval_signature` is off. When evidence is
+/// present it must be complete, signed by the pinned key, `APPROVED`, and bound to the commit.
+fn verify_approval_manifest(
+    config: &HubSyncConfig,
+    evidence: &ApprovalEvidence<'_>,
+) -> Result<(), EdgeEnterpriseError> {
+    let target = match evidence.target_kind {
+        ApprovalTargetKind::TemplateCommit => "template commit",
+        ApprovalTargetKind::FragmentCommit => "fragment commit",
+    };
+    let commit_id = evidence.commit_id;
+    let reject = |what: String| {
+        EdgeEnterpriseError::Crypto(format!("{target} `{commit_id}` rejected: {what}"))
+    };
+
+    if evidence.manifest.is_empty()
+        && evidence.signature.is_empty()
+        && evidence.verifying_key.is_empty()
+    {
+        if config.require_approval_signature {
+            return Err(reject(
+                "missing required signed ApprovalManifest".to_owned(),
+            ));
+        }
+        return Ok(());
+    }
+    if evidence.manifest.is_empty()
+        || evidence.signature.is_empty()
+        || evidence.verifying_key.is_empty()
+    {
+        return Err(reject(
+            "missing ApprovalManifest, signature, or verifying key".to_owned(),
+        ));
+    }
+    match config.expected_approval_verifying_key.as_deref() {
+        Some(pinned) if evidence.verifying_key != pinned => {
+            return Err(reject(
+                "approval verifying key does not match the pinned Hub trust anchor".to_owned(),
+            ));
+        }
+        Some(_) => {}
+        // The bundle carries its own key, so a valid signature proves integrity only, not
+        // that the Hub's Compliance PQC Authority Key approved the commit.
+        None => tracing::warn!(
+            target_kind = target,
+            commit_id,
+            "verifying ApprovalManifest against the bundle's own key: no Hub trust anchor is \
+             pinned (set expected_approval_verifying_key)"
+        ),
+    }
+
+    let vk = CompositeVerifyingKey::from_bytes(evidence.verifying_key)
+        .map_err(|err| reject(format!("malformed approval verifying key: {err}")))?;
+    let signature = CompositeSignature::from_bytes(evidence.signature)
+        .map_err(|err| reject(format!("malformed ApprovalManifest signature: {err}")))?;
+    let manifest = SignedApprovalManifest::from_parts(evidence.manifest.to_vec(), signature)
+        .verify(&vk)
+        .map_err(|err| {
+            reject(format!(
+                "ApprovalManifest signature verification failed: {err}"
+            ))
+        })?;
+
+    if manifest.decision != ApprovalDecision::Approved {
+        return Err(reject(format!(
+            "ApprovalManifest decision {} is not APPROVED",
+            manifest.decision.as_str()
+        )));
+    }
+    if manifest.target_kind != evidence.target_kind {
+        return Err(reject(format!(
+            "ApprovalManifest target_kind {} does not match",
+            manifest.target_kind.as_str()
+        )));
+    }
+    if manifest.commit_id != commit_id {
+        return Err(reject(format!(
+            "ApprovalManifest commit_id `{}` does not match",
+            manifest.commit_id
+        )));
+    }
+    if manifest.content_hash.as_bytes().as_slice() != evidence.content_hash {
+        return Err(reject(
+            "ApprovalManifest content_hash does not match the pushed commit".to_owned(),
+        ));
+    }
     Ok(())
 }
 

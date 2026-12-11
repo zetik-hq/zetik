@@ -3269,6 +3269,19 @@ dependencies = [
 [[package]]
 name = "zetik-compliance"
 version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "pdf-writer",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "zetik-backends",
+ "zetik-crypto",
+ "zetik-expr",
+ "zetik-gs1",
+ "zetik-ir",
+ "zetik-render",
+]
 
 [[package]]
 name = "zetik-crypto"
@@ -3360,6 +3373,7 @@ dependencies = [
  "tonic-prost",
  "tower",
  "tracing",
+ "zetik-compliance",
  "zetik-crypto",
  "zetik-edge",
  "zetik-edge-ha",
@@ -3422,6 +3436,7 @@ dependencies = [
  "rcgen",
  "roxmltree",
  "rust-embed",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "rustls-pure",
@@ -3438,7 +3453,9 @@ dependencies = [
  "tonic-prost",
  "tower",
  "tracing",
+ "zetik-compliance",
  "zetik-crypto",
+ "zetik-ir",
 ]
 
 [[package]]

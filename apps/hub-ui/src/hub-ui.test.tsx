@@ -2,8 +2,11 @@ import "@testing-library/jest-dom/vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { SAMPLE_LABEL_DOCUMENT } from "@zetik/wasm-client";
+import { createFakeWasmClient } from "@zetik/wasm-client/testing";
 import { HubApiError, type HubApiClient } from "./api.js";
 import { HubControlPlaneApp } from "./App.js";
+import { placeholderRecordJson } from "./components/FourEyesReview.js";
 import { computeLeaseConsumptionPct } from "./components/SerialLeasesPanel.js";
 import { isAuthorized } from "./rbac.js";
 
@@ -312,6 +315,49 @@ function createMockHubApi(overrides: Partial<HubApiClient> = {}): HubApiClient {
     listIdpGroupMappings: vi.fn().mockResolvedValue([]),
     createIdpGroupMapping: vi.fn(),
     deleteIdpGroupMapping: vi.fn(),
+
+    getTemplateCommitPayload: vi.fn().mockImplementation((commitId: string) =>
+      Promise.resolve({
+        commit: { id: commitId },
+        ir_payload: JSON.stringify({ ...SAMPLE_LABEL_DOCUMENT, id: `doc-${commitId}` }),
+      }),
+    ),
+    getTemplateDiff: vi.fn().mockResolvedValue({
+      from_commit_id: "cmt-0",
+      to_commit_id: "cmt-1",
+      changes: [],
+      changed_region: null,
+    }),
+    listFragments: vi.fn().mockResolvedValue([]),
+    createFragment: vi.fn(),
+    listFragmentCommits: vi.fn().mockResolvedValue([]),
+    createFragmentCommit: vi.fn(),
+    getFragmentCommitPayload: vi.fn().mockImplementation((commitId: string) =>
+      Promise.resolve({
+        commit: { id: commitId },
+        ir_payload: JSON.stringify({
+          ir_version: "1.0",
+          id: `frag-${commitId}`,
+          width_um: 40000,
+          height_um: 10000,
+          layers: [],
+        }),
+      }),
+    ),
+    transitionFragmentCommit: vi.fn().mockResolvedValue({}),
+    attachTemplateFragmentDependency: vi.fn().mockResolvedValue(undefined),
+    reauthLocal: vi.fn().mockResolvedValue({
+      reauth_token: "reauth-token-1",
+      reauth_method: "LOCAL_COMPLIANCE_PIN",
+      expires_at_unix: 4102444800,
+    }),
+    setCompliancePin: vi.fn().mockResolvedValue(undefined),
+    searchInspection: vi.fn().mockResolvedValue({ records: [] }),
+    downloadInspectionDossier: vi.fn().mockResolvedValue(new Blob(["%PDF-1.7"], { type: "application/pdf" })),
+    runInstallationQualification: vi.fn(),
+    runOperationalQualification: vi.fn(),
+    exportSbom: vi.fn(),
+    verifySbom: vi.fn(),
     ...overrides,
   };
 }
@@ -425,5 +471,381 @@ describe("HubControlPlaneApp", () => {
     // SSO & Trust Anchors tab: OIDC/SAML/LDAP selector & Hub CA
     await user.click(screen.getByRole("tab", { name: /SSO & Trust Anchors/i }));
     expect(await screen.findByText(/INTERNAL CA: Ed25519/i)).toBeInTheDocument();
+  });
+});
+
+const QUALITY_APPROVER_ME = {
+  user_id: "usr-qa",
+  username: "qa-reviewer",
+  is_break_glass: false,
+  assignments: [{ role: "QUALITY_APPROVER", scope_type: "TENANT", scope_id: "ten-1" }],
+} as const;
+
+const FAKE_WASM = () => createFakeWasmClient();
+
+describe("Four-Eyes placeholder ERP record", () => {
+  it("binds every variable both revisions declare so ERP-bound layers render", () => {
+    const after = JSON.stringify({
+      ...SAMPLE_LABEL_DOCUMENT,
+      variables: { ...SAMPLE_LABEL_DOCUMENT.variables, qty: { type: "int", min: 5 }, dlc: { type: "date" } },
+    });
+    const record = JSON.parse(
+      placeholderRecordJson([JSON.stringify(SAMPLE_LABEL_DOCUMENT), after, "not json"], "2026-12-11"),
+    ) as Record<string, unknown>;
+    expect(record).toEqual({
+      gtin: "03456789012340",
+      lot: "LOT",
+      ingredients: "INGREDIENTS",
+      qty: 5,
+      dlc: "2026-12-11",
+    });
+  });
+});
+
+describe("Four-Eyes review in hub-ui", () => {
+  it("lets an RBAC manager provision a compliance PIN for step-up re-auth", async () => {
+    const user = userEvent.setup();
+    const api = createMockHubApi();
+    render(<HubControlPlaneApp apiClient={api} createWasmClient={FAKE_WASM} />);
+
+    const pin = await screen.findByLabelText("Compliance PIN");
+    const submit = screen.getByRole("button", { name: /Set Compliance PIN/i });
+    await user.type(pin, "1234567");
+    expect(submit).toBeDisabled();
+    await user.type(pin, "8");
+    await user.click(submit);
+
+    await waitFor(() => expect(api.setCompliancePin).toHaveBeenCalledWith(expect.any(String), "12345678"));
+    expect(pin).toHaveValue("");
+    expect(await screen.findByText(/Compliance PIN set for/i)).toBeInTheDocument();
+  });
+
+  it("signs a template approval with step-up re-auth, the enumerated meaning, and a valid reason", async () => {
+    const user = userEvent.setup();
+    const transitionTemplateCommit = vi.fn().mockResolvedValue({});
+    const api = createMockHubApi({
+      getMe: vi.fn().mockResolvedValue(QUALITY_APPROVER_ME),
+      transitionTemplateCommit,
+    });
+    render(<HubControlPlaneApp apiClient={api} createWasmClient={FAKE_WASM} />);
+
+    await user.click(await screen.findByRole("button", { name: /Approve \(APPROVED_PROD\)/i }));
+
+    expect(await screen.findByTestId("four-eyes-comparator")).toBeInTheDocument();
+    expect(screen.getByTestId("four-eyes-sample-data-note")).toHaveTextContent(/generated sample values/i);
+    expect(screen.getByLabelText("Signature Meaning")).toHaveValue("APPROVED_FOR_PRODUCTION");
+
+    const sign = screen.getByRole("button", { name: /Signer & Publier PQC/i });
+    await user.type(screen.getByLabelText("Regulatory Reason"), "   short   ");
+    await user.type(screen.getByLabelText("Step-up Credential"), "123456");
+    expect(sign).toBeDisabled();
+    expect(screen.getByTestId("four-eyes-reason-hint")).toHaveTextContent("5/10");
+
+    await user.clear(screen.getByLabelText("Regulatory Reason"));
+    await user.type(screen.getByLabelText("Regulatory Reason"), "Allergen panel verified against spec");
+    expect(sign).toBeEnabled();
+    await user.click(sign);
+
+    await waitFor(() => {
+      expect(transitionTemplateCommit).toHaveBeenCalledWith(
+        "cmt-1",
+        "APPROVED_PROD",
+        "Allergen panel verified against spec",
+        { signatureMeaning: "APPROVED_FOR_PRODUCTION", reauthToken: "reauth-token-1" },
+      );
+    });
+    expect(api.reauthLocal).toHaveBeenCalledWith({
+      commitId: "cmt-1",
+      targetKind: "TEMPLATE_COMMIT",
+      targetState: "APPROVED_PROD",
+      password: "123456",
+    });
+    expect(await screen.findByTestId("org-feedback-banner")).toHaveTextContent(/APPROVED_FOR_PRODUCTION/);
+  });
+
+  it("blocks signing when the selected meaning does not match the transition", async () => {
+    const user = userEvent.setup();
+    const api = createMockHubApi({ getMe: vi.fn().mockResolvedValue(QUALITY_APPROVER_ME) });
+    render(<HubControlPlaneApp apiClient={api} createWasmClient={FAKE_WASM} />);
+
+    await user.click(await screen.findByRole("button", { name: /Reject to DRAFT/i }));
+    const meaning = await screen.findByLabelText("Signature Meaning");
+    expect(meaning).toHaveValue("REJECTED_QA");
+    await user.selectOptions(meaning, "APPROVED_FOR_PRODUCTION");
+    await user.type(screen.getByLabelText("Regulatory Reason"), "Barcode quiet zone too narrow");
+    await user.type(screen.getByLabelText("Step-up Credential"), "123456");
+
+    expect(screen.getByTestId("four-eyes-meaning-error")).toHaveTextContent(/select REJECTED_QA/);
+    expect(screen.getByRole("button", { name: /Signer & Publier PQC/i })).toBeDisabled();
+  });
+
+  it("denies self-approval with an actionable message before any step-up prompt", async () => {
+    const user = userEvent.setup();
+    const api = createMockHubApi({
+      getMe: vi.fn().mockResolvedValue({ ...QUALITY_APPROVER_ME, user_id: "usr-root" }),
+    });
+    render(<HubControlPlaneApp apiClient={api} createWasmClient={FAKE_WASM} />);
+
+    await user.click(await screen.findByRole("button", { name: /Approve \(APPROVED_PROD\)/i }));
+
+    const banner = await screen.findByTestId("rbac-denial-banner");
+    expect(banner).toHaveTextContent(/you authored this commit/i);
+    expect(banner).toHaveTextContent(/second QUALITY_APPROVER/i);
+    expect(screen.queryByTestId("four-eyes-signature-card")).not.toBeInTheDocument();
+    expect(api.reauthLocal).not.toHaveBeenCalled();
+  });
+
+  it("explains a publication blocked by an unapproved Master Fragment", async () => {
+    const user = userEvent.setup();
+    const api = createMockHubApi({
+      getMe: vi.fn().mockResolvedValue(QUALITY_APPROVER_ME),
+      transitionTemplateCommit: vi
+        .fn()
+        .mockRejectedValue(new HubApiError(409, "transitive fragment commit frc-9 is not APPROVED_PROD")),
+    });
+    render(<HubControlPlaneApp apiClient={api} createWasmClient={FAKE_WASM} />);
+
+    await user.click(await screen.findByRole("button", { name: /Approve \(APPROVED_PROD\)/i }));
+    await user.type(await screen.findByLabelText("Regulatory Reason"), "Label verified against spec");
+    await user.type(screen.getByLabelText("Step-up Credential"), "123456");
+    await user.click(screen.getByRole("button", { name: /Signer & Publier PQC/i }));
+
+    const banner = await screen.findByTestId("org-feedback-banner");
+    expect(banner).toHaveTextContent(/Master Fragment is not APPROVED_PROD/);
+    expect(banner).toHaveTextContent(/frc-9/);
+  });
+
+  it("reviews and signs a Master Fragment commit through the fragment transition route", async () => {
+    const user = userEvent.setup();
+    const transitionFragmentCommit = vi.fn().mockResolvedValue({});
+    const api = createMockHubApi({
+      getMe: vi.fn().mockResolvedValue(QUALITY_APPROVER_ME),
+      listFragments: vi.fn().mockResolvedValue([
+        {
+          id: "frg-1",
+          tenant_id: "ten-1",
+          slug: "allergens",
+          name: "Allergen Block",
+          active_commit_id: null,
+          lifecycle_state: "QA_REVIEW",
+          created_at: "2026-12-10T00:00:00Z",
+          updated_at: "2026-12-10T00:00:00Z",
+        },
+      ]),
+      listFragmentCommits: vi.fn().mockResolvedValue([
+        {
+          id: "frc-1",
+          fragment_id: "frg-1",
+          parent_commit_id: null,
+          content_hash_hex: "d".repeat(128),
+          lifecycle_state: "QA_REVIEW",
+          author_id: "usr-designer",
+          commit_message: "allergen v1",
+          created_at: "2026-12-10T00:00:00Z",
+        },
+      ]),
+      transitionFragmentCommit,
+    });
+    render(<HubControlPlaneApp apiClient={api} createWasmClient={FAKE_WASM} />);
+
+    await user.click(await screen.findByRole("button", { name: /Review Fragment \(APPROVED_PROD\)/i }));
+    expect(await screen.findByTestId("four-eyes-comparator")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Regulatory Reason"), "Allergen wording approved by QA");
+    await user.type(screen.getByLabelText("Step-up Credential"), "123456");
+    await user.click(screen.getByRole("button", { name: /Signer & Publier PQC/i }));
+
+    await waitFor(() => {
+      expect(transitionFragmentCommit).toHaveBeenCalledWith(
+        "frc-1",
+        "APPROVED_PROD",
+        "Allergen wording approved by QA",
+        { signatureMeaning: "APPROVED_FOR_PRODUCTION", reauthToken: "reauth-token-1" },
+      );
+    });
+    expect(api.reauthLocal).toHaveBeenCalledWith(
+      expect.objectContaining({ commitId: "frc-1", targetKind: "FRAGMENT_COMMIT" }),
+    );
+  });
+});
+
+describe("Sanitary Inspection and Qualification tabs", () => {
+  it("searches by lot and shows the label duplicate, verified approvals, and the dossier download", async () => {
+    const user = userEvent.setup();
+    const searchInspection = vi.fn().mockResolvedValue({
+      records: [
+        {
+          entry_id: "ent-1",
+          tenant_id: "ten-1",
+          site_id: "site-1",
+          line_id: null,
+          edge_node_id: "edge-1",
+          seq_no: 7,
+          label_index: 0,
+          event_type: "PRINT",
+          occurred_at: "2026-12-10T08:00:00Z",
+          lot_number: "LOT-42",
+          sscc: "00376123450000000018",
+          gtin: "03761234500005",
+          template_commit_id: "cmt-1",
+          label_duplicate: {
+            source: "RENDERED_PREVIEW",
+            content_type: "image/png",
+            s3_object_key: "previews/ent-1.png",
+            archive_status: "ARCHIVED",
+            sha256_hex: "e".repeat(64),
+            content_b64: "iVBORw0KGgo=",
+          },
+          ledger_anchor: { segment_id: "seg-1", entry_hash_hex: "f".repeat(128), seal_seq_no: 8 },
+          approval_chain: [
+            {
+              approval_id: "apr-1",
+              target_kind: "TEMPLATE_COMMIT",
+              commit_id: "cmt-1",
+              decision: "APPROVED_PROD",
+              signature_meaning: "APPROVED_FOR_PRODUCTION",
+              approver_id: "usr-qa",
+              approver_role: "QUALITY_APPROVER",
+              signed_at: "2026-12-09T08:00:00Z",
+              key_id: "key-1",
+              verified: true,
+            },
+          ],
+        },
+      ],
+    });
+    const api = createMockHubApi({ searchInspection });
+    const createObjectURL = vi.fn().mockReturnValue("blob:dossier");
+    const revokeObjectURL = vi.fn();
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+    render(<HubControlPlaneApp apiClient={api} />);
+
+    await user.click(await screen.findByRole("tab", { name: /Sanitary Inspection/i }));
+    await user.type(screen.getByLabelText("Inspection Query"), "LOT-42");
+    await user.click(screen.getByRole("button", { name: /^Search$/i }));
+
+    expect(searchInspection).toHaveBeenCalledWith("ten-1", { lot: "LOT-42" });
+    expect(await screen.findByTestId("inspection-label-duplicate")).toBeInTheDocument();
+    expect(screen.getByTestId("inspection-approval")).toHaveTextContent(/PQC VERIFIED/);
+    expect(screen.getByTestId("inspection-approval")).toHaveTextContent(/APPROVED_FOR_PRODUCTION/);
+    expect(screen.getByTestId("inspection-summary")).toHaveTextContent(/1 print record/);
+
+    await user.click(screen.getByRole("button", { name: /Download PDF\/A-2b Dossier/i }));
+    await waitFor(() => expect(api.downloadInspectionDossier).toHaveBeenCalledWith("ent-1"));
+    expect(createObjectURL).toHaveBeenCalled();
+
+    await user.selectOptions(screen.getByLabelText("Inspection Query Kind"), "sscc");
+    await user.clear(screen.getByLabelText("Inspection Query"));
+    await user.type(screen.getByLabelText("Inspection Query"), "00376123450000000018");
+    await user.click(screen.getByRole("button", { name: /^Search$/i }));
+    expect(searchInspection).toHaveBeenLastCalledWith("ten-1", { sscc: "00376123450000000018" });
+  });
+
+  it("loads the next inspection page with the cursor the Hub returned", async () => {
+    const user = userEvent.setup();
+    const record = (entryId: string) => ({
+      entry_id: entryId,
+      tenant_id: "ten-1",
+      site_id: "site-1",
+      line_id: null,
+      edge_node_id: "edge-1",
+      seq_no: 1,
+      label_index: 0,
+      event_type: "PRINT_COMPLETED",
+      occurred_at: "2026-12-10T08:00:00Z",
+      lot_number: "LOT-BULK",
+      sscc: null,
+      gtin: null,
+      template_commit_id: null,
+      label_duplicate: null,
+      ledger_anchor: { segment_id: "seg-1", entry_hash_hex: "f".repeat(128), seal_seq_no: null },
+      approval_chain: [],
+    });
+    const searchInspection = vi
+      .fn()
+      .mockResolvedValueOnce({ records: [record("ent-1")], next_cursor: "ent-1" })
+      .mockResolvedValueOnce({ records: [record("ent-2")], next_cursor: null });
+    const api = createMockHubApi({ searchInspection });
+    render(<HubControlPlaneApp apiClient={api} />);
+
+    await user.click(await screen.findByRole("tab", { name: /Sanitary Inspection/i }));
+    await user.type(screen.getByLabelText("Inspection Query"), "LOT-BULK");
+    await user.click(screen.getByRole("button", { name: /^Search$/i }));
+    expect(await screen.findByTestId("inspection-summary")).toHaveTextContent(/more records match/);
+
+    await user.click(screen.getByTestId("inspection-load-more"));
+    expect(searchInspection).toHaveBeenLastCalledWith("ten-1", { lot: "LOT-BULK", cursor: "ent-1" });
+    await waitFor(() => expect(screen.getAllByTestId("inspection-record")).toHaveLength(2));
+    expect(screen.queryByTestId("inspection-load-more")).not.toBeInTheDocument();
+  });
+
+  it("runs IQ and OQ with status breakdowns, then exports and verifies the SBOM", async () => {
+    const user = userEvent.setup();
+    const report = {
+      run_id: "run-1",
+      key_id: "key-1",
+      pdf_sha512: "1".repeat(128),
+      pdf_base64: "JVBERi0xLjc=",
+      signature_base64: "c2ln",
+    };
+    const api = createMockHubApi({
+      runInstallationQualification: vi.fn().mockResolvedValue({
+        qualification: {
+          probes: [
+            { id: "IQ-01", name: "Database schema", status: "PASS", detail: "ok" },
+            { id: "IQ-02", name: "Release manifest", status: "SKIPPED_DEV_UNSIGNED", detail: "dev build" },
+          ],
+          passed: true,
+          non_production: true,
+          environment: "DEVELOPMENT",
+        },
+        report,
+        duration_ms: 412,
+      }),
+      runOperationalQualification: vi.fn().mockResolvedValue({
+        qualification: {
+          checks: Array.from({ length: 45 }, (_, i) => ({
+            id: `OQ-${String(i + 1).padStart(2, "0")}`,
+            name: `Check ${i + 1}`,
+            passed: true,
+            detail: "ok",
+          })),
+          passed: true,
+        },
+        report: { ...report, run_id: "run-2" },
+        duration_ms: 2300,
+      }),
+      exportSbom: vi.fn().mockResolvedValue({
+        format: "CycloneDX",
+        spec_version: "1.6",
+        sbom_sha512: "2".repeat(128),
+        sbom_base64: "e30=",
+        envelope_base64: "e30=",
+        verifying_key_base64: "a2V5",
+      }),
+      verifySbom: vi.fn().mockResolvedValue({
+        checks: [{ kind: "ED25519", status: "VALID" }],
+        valid: true,
+      }),
+    });
+    Object.assign(URL, { createObjectURL: vi.fn().mockReturnValue("blob:r"), revokeObjectURL: vi.fn() });
+    render(<HubControlPlaneApp apiClient={api} />);
+
+    await user.click(await screen.findByRole("tab", { name: /Qualification & Homologation/i }));
+    await user.click(screen.getByRole("button", { name: /Run IQ/i }));
+    expect(await screen.findByTestId("iq-breakdown")).toHaveTextContent("SKIPPED_DEV_UNSIGNED: 1");
+    expect(screen.getByTestId("iq-breakdown")).toHaveTextContent("PASS: 1");
+    expect(screen.getByText("NON-PRODUCTION")).toBeInTheDocument();
+    expect(api.runInstallationQualification).toHaveBeenCalledWith("ten-1");
+
+    await user.click(screen.getByRole("button", { name: /Run OQ/i }));
+    expect(await screen.findByTestId("oq-breakdown")).toHaveTextContent("PASS: 45");
+    expect(screen.getAllByTestId("oq-check")).toHaveLength(45);
+    await user.click(screen.getByRole("button", { name: /Download OQ PDF/i }));
+    expect(URL.createObjectURL).toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: /Export & Verify SBOM/i }));
+    expect(await screen.findByTestId("sbom-verification")).toHaveTextContent("SIGNATURE VALID");
+    expect(screen.getByText(/CycloneDX 1.6/)).toBeInTheDocument();
+    expect(api.verifySbom).toHaveBeenCalledWith("e30=", "e30=");
   });
 });

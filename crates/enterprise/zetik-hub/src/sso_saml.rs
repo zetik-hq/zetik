@@ -12,17 +12,19 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use roxmltree::{Document, Node, NodeId, ParsingOptions};
 use rustls_pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
+use zetik_compliance::ReauthMethod;
 use zetik_crypto::{
     JwkPublicKey, JwsAlgorithm, compute_content_hash, compute_sha256, compute_sha384,
     constant_time_eq_bytes, extract_public_key_from_x509_der, verify_jws_signature,
 };
 
 use crate::error::HubError;
+use crate::four_eyes::{ReauthTarget, ReauthTokenResponse, validate_reauth_target};
 use crate::migrations::format_unix_secs_rfc3339;
 use crate::sso::{
     Saml2ProviderConfig, SsoAuthenticatedIdentity, SsoLoginResponse, SsoProviderType,
 };
-use crate::store::{HubStore, generate_random_bytes, map_pg_err};
+use crate::store::{AuthenticatedPrincipal, HubStore, generate_random_bytes, map_pg_err};
 
 /// Maximum accepted decoded SAML 2.0 XML response payload in bytes (512 KiB).
 ///
@@ -125,9 +127,91 @@ struct VerifiedAssertionData {
     display_name: String,
     email: Option<String>,
     groups: Vec<String>,
+    authn_instant: Option<u64>,
 }
 
 impl HubStore {
+    /// Starts a SAML 2.0 step-up re-authentication bound to a governed commit transition.
+    ///
+    /// The `AuthnRequest` carries `ForceAuthn="true"`. Its `request_id` identifies a
+    /// single-use re-authentication challenge bound to `actor` and `target`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`HubStore::begin_saml_authn_request`], or
+    /// [`HubError::InvalidInput`] for a non-governed target state.
+    pub async fn begin_saml_reauth(
+        &self,
+        actor: &AuthenticatedPrincipal,
+        provider_id: &str,
+        target: &ReauthTarget,
+    ) -> Result<SamlAuthnInitResponse, HubError> {
+        validate_reauth_target(target)?;
+        let resp = self
+            .begin_saml_flow(provider_id, &SamlAuthnInitRequest::default(), true)
+            .await?;
+        self.create_reauth_challenge(
+            &resp.request_id,
+            provider_id,
+            actor,
+            target,
+            ReauthMethod::Saml,
+        )
+        .await?;
+        Ok(resp)
+    }
+
+    /// Completes a SAML 2.0 step-up re-authentication and issues a single-use
+    /// re-authentication token.
+    ///
+    /// Verifies the response like a login, then requires an `InResponseTo` matching a
+    /// pending challenge of `actor`, an `AuthnInstant` no older than that challenge, and a
+    /// `NameID` linked to `actor`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HubError::Unauthorized`] if verification, challenge, `AuthnInstant`
+    /// freshness, or identity binding fails, or the errors of [`HubStore::complete_saml_acs`].
+    pub async fn complete_saml_reauth(
+        &self,
+        actor: &AuthenticatedPrincipal,
+        provider_id: &str,
+        req: &SamlAcsRequest,
+    ) -> Result<ReauthTokenResponse, HubError> {
+        let result = async {
+            let verified = self.verify_saml_acs(provider_id, req).await?;
+            let request_id = verified.in_response_to.as_deref().ok_or_else(|| {
+                HubError::Unauthorized("SAML step-up response lacks InResponseTo".to_owned())
+            })?;
+            let (target, challenge_created) = self
+                .consume_reauth_challenge(request_id, provider_id, actor, ReauthMethod::Saml)
+                .await?;
+            let authn_instant = verified.authn_instant.ok_or_else(|| {
+                HubError::Unauthorized("SAML step-up assertion lacks AuthnInstant".to_owned())
+            })?;
+            if authn_instant.saturating_add(SAML_CLOCK_SKEW_SECS) < challenge_created {
+                return Err(HubError::Unauthorized(
+                    "SAML step-up AuthnInstant predates the re-authentication challenge".to_owned(),
+                ));
+            }
+            let identity = verified.into_identity(provider_id);
+            self.require_sso_identity_binding(actor, &identity).await?;
+            Ok((target, authn_instant))
+        }
+        .await;
+        match result {
+            Ok((target, instant)) => {
+                self.issue_reauth_token(actor, &target, ReauthMethod::Saml, instant)
+                    .await
+            }
+            Err(err) => {
+                self.audit_reauth_failure(actor, ReauthMethod::Saml, &err.to_string())
+                    .await?;
+                Err(err)
+            }
+        }
+    }
+
     /// Generates and persists an SP-initiated SAML 2.0 `AuthnRequest` for `provider_id`.
     ///
     /// # Errors
@@ -139,6 +223,15 @@ impl HubStore {
         &self,
         provider_id: &str,
         req: &SamlAuthnInitRequest,
+    ) -> Result<SamlAuthnInitResponse, HubError> {
+        self.begin_saml_flow(provider_id, req, false).await
+    }
+
+    async fn begin_saml_flow(
+        &self,
+        provider_id: &str,
+        req: &SamlAuthnInitRequest,
+        force_authn: bool,
     ) -> Result<SamlAuthnInitResponse, HubError> {
         let (provider, _) = self.get_sso_provider_with_secret(provider_id).await?;
         if !provider.enabled {
@@ -193,9 +286,15 @@ impl HubStore {
             .await
             .map_err(map_pg_err)?;
 
+        // ForceAuthn makes the IdP re-prompt for credentials during a step-up.
+        let force_authn_attr = if force_authn {
+            " ForceAuthn=\"true\""
+        } else {
+            ""
+        };
         let authn_request_xml = format!(
             "<samlp:AuthnRequest xmlns:samlp=\"{NS_SAMLP}\" xmlns:saml=\"{NS_SAML}\" \
-             ID=\"{}\" Version=\"2.0\" IssueInstant=\"{}\" Destination=\"{}\" \
+             ID=\"{}\" Version=\"2.0\" IssueInstant=\"{}\" Destination=\"{}\"{force_authn_attr} \
              AssertionConsumerServiceURL=\"{}\" \
              ProtocolBinding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\">\
              <saml:Issuer>{}</saml:Issuer>\
@@ -236,6 +335,17 @@ impl HubStore {
         provider_id: &str,
         req: &SamlAcsRequest,
     ) -> Result<SsoLoginResponse, HubError> {
+        let verified = self.verify_saml_acs(provider_id, req).await?;
+        self.reconcile_sso_login(&verified.into_identity(provider_id))
+            .await
+    }
+
+    /// Verifies a SAML ACS response and consumes its `InResponseTo` and assertion ID.
+    async fn verify_saml_acs(
+        &self,
+        provider_id: &str,
+        req: &SamlAcsRequest,
+    ) -> Result<VerifiedAssertionData, HubError> {
         if req.saml_response.len() > MAX_SAML_RESPONSE_B64_BYTES {
             return Err(HubError::InvalidInput(format!(
                 "SAMLResponse exceeds maximum Base64 size of {MAX_SAML_RESPONSE_B64_BYTES} bytes"
@@ -322,15 +432,20 @@ impl HubStore {
             ));
         }
 
-        let identity = SsoAuthenticatedIdentity {
+        Ok(verified)
+    }
+}
+
+impl VerifiedAssertionData {
+    fn into_identity(self, provider_id: &str) -> SsoAuthenticatedIdentity {
+        SsoAuthenticatedIdentity {
             provider_id: provider_id.to_owned(),
-            external_subject: verified.external_subject,
-            username: verified.username,
-            display_name: verified.display_name,
-            email: verified.email,
-            groups: verified.groups,
-        };
-        self.reconcile_sso_login(&identity).await
+            external_subject: self.external_subject,
+            username: self.username,
+            display_name: self.display_name,
+            email: self.email,
+            groups: self.groups,
+        }
     }
 }
 
@@ -668,6 +783,16 @@ fn verify_saml_response_xml(
     let username = username_attr.unwrap_or_else(|| name_id.clone());
     let display_name = display_name_attr.unwrap_or_else(|| username.clone());
 
+    // AuthnInstant of the first AuthnStatement proves when the IdP authenticated the user.
+    let authn_instant = match assertion
+        .children()
+        .find(|c| is_elem(*c, NS_SAML, "AuthnStatement"))
+        .and_then(|stmt| stmt.attribute("AuthnInstant"))
+    {
+        Some(raw) => Some(parse_saml_timestamp_unix_secs(raw.trim())?),
+        None => None,
+    };
+
     Ok(VerifiedAssertionData {
         assertion_id,
         in_response_to,
@@ -677,6 +802,7 @@ fn verify_saml_response_xml(
         display_name,
         email: email_attr,
         groups,
+        authn_instant,
     })
 }
 

@@ -1,5 +1,6 @@
 import { WasmCancelledError } from "./errors.js";
 import type {
+  AnyLabelLayer,
   AuditLabelOptions,
   AuditStringOptions,
   BarcodeAuditReport,
@@ -16,6 +17,8 @@ import type {
   PreviewFrameResult,
   PreviewOptions,
   RfidSpec,
+  StructuralDiffEntry,
+  StructuralDiffSection,
   SupportedDpi,
   WasmClient,
 } from "./types.js";
@@ -384,6 +387,115 @@ function previewNdef(digitalLink: string): NdefOutcome {
   };
 }
 
+function diffValueString(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  return JSON.stringify(value);
+}
+
+/** Diffs two flat records field by field, nested values compared as JSON. */
+function diffRecordFields(
+  entries: StructuralDiffEntry[],
+  section: StructuralDiffSection,
+  prefix: string,
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+): void {
+  const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])];
+  for (const key of keys) {
+    const a = before[key];
+    const b = after[key];
+    const path = `${prefix}.${key}`;
+    if (a === undefined && b !== undefined) {
+      entries.push({ section, path, kind: "added", after: diffValueString(b) });
+    } else if (a !== undefined && b === undefined) {
+      entries.push({ section, path, kind: "removed", before: diffValueString(a) });
+    } else if (JSON.stringify(a) !== JSON.stringify(b)) {
+      entries.push({
+        section,
+        path,
+        kind: "modified",
+        before: diffValueString(a),
+        after: diffValueString(b),
+      });
+    }
+  }
+}
+
+/**
+ * Approximates zetik-ir `structural_diff`: canvas, computed and variables
+ * field by field, layers keyed by `layer_id` with relative reorders. Nested
+ * layer fields (INCO formatter, GS1 elements, table columns) diff as one JSON
+ * value, where the real diff descends into them.
+ */
+function fakeStructuralDiff(before: LabelDocument, after: LabelDocument): StructuralDiffEntry[] {
+  const entries: StructuralDiffEntry[] = [];
+  diffRecordFields(
+    entries,
+    "canvas",
+    "canvas",
+    before.canvas as unknown as Record<string, unknown>,
+    after.canvas as unknown as Record<string, unknown>,
+  );
+  diffRecordFields(entries, "variables", "variables", before.variables ?? {}, after.variables ?? {});
+  diffRecordFields(entries, "computed", "computed", before.computed ?? {}, after.computed ?? {});
+
+  const oldIds = before.layers.map((layer) => layer.layer_id);
+  const newIds = after.layers.map((layer) => layer.layer_id);
+  const oldCommon = oldIds.filter((id) => newIds.includes(id));
+  const newCommon = newIds.filter((id) => oldIds.includes(id));
+  const keys = [...new Set([...oldIds, ...newIds])].sort();
+  for (const id of keys) {
+    const path = `layers.${id}`;
+    const oldIndex = oldIds.indexOf(id);
+    const newIndex = newIds.indexOf(id);
+    const oldLayer = before.layers[oldIndex];
+    const newLayer = after.layers[newIndex];
+    if (!oldLayer && newLayer) {
+      entries.push({ section: "layers", path, kind: "added", after: JSON.stringify(newLayer) });
+      continue;
+    }
+    if (oldLayer && !newLayer) {
+      entries.push({ section: "layers", path, kind: "removed", before: JSON.stringify(oldLayer) });
+      continue;
+    }
+    if (!oldLayer || !newLayer) {
+      continue;
+    }
+    if (oldCommon.indexOf(id) !== newCommon.indexOf(id)) {
+      entries.push({
+        section: "layers",
+        path: `${path}.index`,
+        kind: "reordered",
+        before: String(oldIndex),
+        after: String(newIndex),
+      });
+    }
+    if (oldLayer.type !== newLayer.type) {
+      entries.push({
+        section: "layers",
+        path,
+        kind: "modified",
+        before: JSON.stringify(oldLayer),
+        after: JSON.stringify(newLayer),
+      });
+      continue;
+    }
+    diffRecordFields(
+      entries,
+      "layers",
+      path,
+      oldLayer as unknown as Record<string, unknown>,
+      newLayer as unknown as Record<string, unknown>,
+    );
+  }
+  return entries;
+}
+
 type FakeCancellableChannel =
   | "renderPreview"
   | "auditLabel"
@@ -502,7 +614,24 @@ export function createFakeWasmClient(options: FakeWasmClientOptions = {}): WasmC
           rgba[bottom + 3] = ink[3];
         }
 
-        const overlays: OverlayBox[] = doc.layers.map((layer) => {
+        const layers: AnyLabelLayer[] = doc.layers;
+        const overlays: OverlayBox[] = layers.map((layer) => {
+          if (layer.type === "polygon") {
+            const xs = layer.points.map((p) => p.x_um);
+            const ys = layer.points.map((p) => p.y_um);
+            const minX = Math.min(...xs);
+            const minY = Math.min(...ys);
+            return {
+              layer_id: layer.layer_id,
+              kind: "polygon",
+              bounds: {
+                x: umToDots(minX, dpi),
+                y: umToDots(minY, dpi),
+                width: umToDots(Math.max(...xs) - minX, dpi),
+                height: umToDots(Math.max(...ys) - minY, dpi),
+              },
+            };
+          }
           if (layer.type === "line") {
             const x = umToDots(Math.min(layer.x1_um, layer.x2_um), dpi);
             const y = umToDots(Math.min(layer.y1_um, layer.y2_um), dpi);
@@ -724,6 +853,12 @@ export function createFakeWasmClient(options: FakeWasmClientOptions = {}): WasmC
 
     previewNdefUri(digitalLink: string): Promise<NdefOutcome> {
       return runChannel(() => previewNdef(digitalLink), "previewNdefUri");
+    },
+
+    structuralDiff(oldDocJson: string, newDocJson: string): Promise<StructuralDiffEntry[]> {
+      return runChannel(() =>
+        fakeStructuralDiff(parseLabelDoc(oldDocJson), parseLabelDoc(newDocJson)),
+      );
     },
 
     dispose(): void {

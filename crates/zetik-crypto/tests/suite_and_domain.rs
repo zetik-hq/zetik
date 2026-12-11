@@ -55,6 +55,10 @@ fn domains_have_unique_non_empty_tags() {
         Domain::AuditSeal,
         Domain::Envelope,
         Domain::LabelTag,
+        Domain::AssistHandshake,
+        Domain::AssistStream,
+        Domain::ComplianceReport,
+        Domain::SbomRelease,
     ];
 
     let mut seen = BTreeSet::new();
@@ -64,6 +68,15 @@ fn domains_have_unique_non_empty_tags() {
         assert!(seen.insert(tag), "duplicate domain tag for {domain}");
         assert_ne!(domain.to_string(), "");
     }
+}
+
+#[test]
+fn compliance_domains_use_their_specified_wire_tags() {
+    assert_eq!(
+        Domain::ComplianceReport.as_bytes(),
+        b"zetik.v1.sig.compliance-report"
+    );
+    assert_eq!(Domain::SbomRelease.as_bytes(), b"zetik.v1.sig.sbom-release");
 }
 
 #[test]

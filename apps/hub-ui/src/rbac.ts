@@ -11,7 +11,8 @@ export type RbacAction =
   | "ReadTemplates"
   | "ReadAuditLedger"
   | "ManageSerialPools"
-  | "ReadSerialPools";
+  | "ReadSerialPools"
+  | "RunQualification";
 
 export interface ScopeTarget {
   tenantId?: string | null;
@@ -46,6 +47,12 @@ export function rolePermits(role: Role, action: RbacAction): boolean {
         role === "SITE_ADMIN" ||
         role === "QUALITY_APPROVER" ||
         role === "AUDITOR"
+      );
+    case "RunQualification":
+      return (
+        role === "SUPER_ADMIN" ||
+        role === "SITE_ADMIN" ||
+        role === "QUALITY_APPROVER"
       );
     case "ReadSerialPools":
       return (

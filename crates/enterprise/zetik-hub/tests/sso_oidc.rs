@@ -291,6 +291,8 @@ enum IdpFaultMode {
     WrongAudience,
     UntrustedKey,
     RejectPkce,
+    /// Reports an `auth_time` one hour old, as an identity provider that reused an SSO session would.
+    StaleAuthTime,
 }
 
 #[derive(Clone)]
@@ -648,6 +650,12 @@ fn handle_mock_oidc_request(state: &Arc<Mutex<MockOidcState>>, req_text: &str) -
                 issued.nonce.clone()
             };
 
+            let auth_time = if matches!(issued.fault, IdpFaultMode::StaleAuthTime) {
+                now.saturating_sub(3600)
+            } else {
+                now
+            };
+
             let header = json!({
                 "alg": "EdDSA",
                 "typ": "JWT",
@@ -659,6 +667,7 @@ fn handle_mock_oidc_request(state: &Arc<Mutex<MockOidcState>>, req_text: &str) -
                 "aud": aud,
                 "exp": exp,
                 "iat": now,
+                "auth_time": auth_time,
                 "nonce": nonce,
                 "preferred_username": issued.username,
                 "name": issued.display_name,
@@ -698,6 +707,50 @@ fn handle_mock_oidc_request(state: &Arc<Mutex<MockOidcState>>, req_text: &str) -
         }
         _ => (404, json!({"error": "not_found"}).to_string()),
     }
+}
+
+/// Runs an OIDC step-up re-authentication of Alice for `bearer` and returns the completion
+/// response.
+///
+/// Asserts the authorization URL forces a fresh login (`prompt=login&max_age=0`).
+async fn oidc_step_up(
+    addr: SocketAddr,
+    idp: &MockOidcIdp,
+    provider_id: &str,
+    bearer: &str,
+    commit_id: &str,
+    groups: &[&str],
+    fault: IdpFaultMode,
+) -> (u16, Value) {
+    let (st, begin) = http_json(
+        addr,
+        "POST",
+        &format!("/api/v1/reauth/oidc/{provider_id}/begin"),
+        Some(bearer),
+        Some(&json!({
+            "commit_id": commit_id,
+            "target_kind": "TEMPLATE_COMMIT",
+            "target_state": "APPROVED_PROD"
+        })),
+    )
+    .await;
+    assert_eq!(st, 200, "step-up begin failed: {begin}");
+    let auth_url = begin["authorization_url"]
+        .as_str()
+        .expect("step-up authorization_url");
+    let params = parse_query_params(auth_url);
+    assert_eq!(params.get("prompt").map(String::as_str), Some("login"));
+    assert_eq!(params.get("max_age").map(String::as_str), Some("0"));
+    let (code, state) =
+        idp.issue_code_from_authorize_url(auth_url, "oidc-sub-alice", "alice.qa", groups, fault);
+    http_json(
+        addr,
+        "POST",
+        &format!("/api/v1/reauth/oidc/{provider_id}/complete"),
+        Some(bearer),
+        Some(&json!({"code": code, "state": state})),
+    )
+    .await
 }
 
 #[test]
@@ -1042,20 +1095,25 @@ async fn oidc_auth_code_pkce_jwks_dynamic_rbac_and_quality_approver_flow() {
     assert_eq!(assigns2[0]["role"], json!("QUALITY_APPROVER"));
     assert_eq!(assigns2[0]["scope_id"], json!(site_a_id));
 
-    // Alice can now approve Site A commit!
-    let (st, approved_a) = http_json(
+    // Alice now holds QUALITY_APPROVER on Site A, but she authored commit A: Four-Eyes
+    // separation forbids signing her own commit even with a complete governed request.
+    let (st, self_approval) = http_json(
         addr,
         "POST",
         &format!("/api/v1/template-commits/{commit_a_id}/transition"),
         Some(&tok2),
-        Some(&json!({"target_state": "APPROVED_PROD", "reason": "QA verified"})),
+        Some(&json!({
+            "target_state": "APPROVED_PROD",
+            "reason": "QA verified against OQ protocol",
+            "signature_meaning": "APPROVED_FOR_PRODUCTION",
+            "reauth_token": "zreauth_not-checked-before-four-eyes"
+        })),
     )
     .await;
     assert_eq!(
-        st, 200,
-        "Site A QUALITY_APPROVER should succeed: {approved_a}"
+        st, 403,
+        "the author must not approve its own commit: {self_approval}"
     );
-    assert_eq!(approved_a["lifecycle_state"], json!("APPROVED_PROD"));
 
     // Alice is still blocked from approving Site B commit (outside mapped scope).
     let (st, _) = http_json(
@@ -1074,18 +1132,70 @@ async fn oidc_auth_code_pkce_jwks_dynamic_rbac_and_quality_approver_flow() {
         .as_str()
         .expect("tok3")
         .to_owned();
+
+    // A governed approval without a step-up token is rejected with 401.
+    let approval_body = |token: Option<&str>| {
+        json!({
+            "target_state": "APPROVED_PROD",
+            "reason": "QA verified against OQ protocol",
+            "signature_meaning": "APPROVED_FOR_PRODUCTION",
+            "reauth_token": token
+        })
+    };
+    let (st, _) = http_json(
+        addr,
+        "POST",
+        &format!("/api/v1/template-commits/{commit_b_id}/transition"),
+        Some(&tok3),
+        Some(&approval_body(None)),
+    )
+    .await;
+    assert_eq!(st, 401, "approval without a step-up token must be rejected");
+
+    // An IdP that reuses an old SSO session (stale auth_time) does not count as step-up.
+    let (st, stale) = oidc_step_up(
+        addr,
+        &idp,
+        &provider_id,
+        &tok3,
+        &commit_b_id,
+        &["grp-site-b-qa"],
+        IdpFaultMode::StaleAuthTime,
+    )
+    .await;
+    assert_eq!(st, 401, "stale auth_time must be rejected: {stale}");
+
+    // A fresh OIDC re-authentication issues a single-use token bound to commit B.
+    let (st, step_up) = oidc_step_up(
+        addr,
+        &idp,
+        &provider_id,
+        &tok3,
+        &commit_b_id,
+        &["grp-site-b-qa"],
+        IdpFaultMode::Normal,
+    )
+    .await;
+    assert_eq!(st, 200, "OIDC step-up failed: {step_up}");
+    assert_eq!(step_up["reauth_method"], json!("OIDC"));
+    let reauth_token = step_up["reauth_token"]
+        .as_str()
+        .expect("reauth_token")
+        .to_owned();
+
     let (st, approved_b) = http_json(
         addr,
         "POST",
         &format!("/api/v1/template-commits/{commit_b_id}/transition"),
         Some(&tok3),
-        Some(&json!({"target_state": "APPROVED_PROD"})),
+        Some(&approval_body(Some(&reauth_token))),
     )
     .await;
     assert_eq!(
         st, 200,
         "Site B QUALITY_APPROVER should succeed: {approved_b}"
     );
+    assert_eq!(approved_b["lifecycle_state"], json!("APPROVED_PROD"));
 
     // 8. Login #4: Offboarding — Alice has zero IdP groups; all SSO assignments are revoked.
     let login4 = oidc_login(vec![]).await;

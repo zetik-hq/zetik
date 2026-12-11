@@ -38,13 +38,20 @@ use zetik_hub::{
     AllocateSerialLeaseRequest, AuthenticatedPrincipal, CreateSerialPoolRequest, CreateSiteRequest,
     CreateTemplateCommitRequest, CreateTemplateRequest, CreateTenantRequest, HubConfig,
     HubGrpcSyncConfig, HubGrpcSyncHandle, HubGrpcSyncServer, HubServer, HubServerHandle, HubStore,
-    LifecycleState as HubLifecycleState, MintEnrollmentTokenRequest, PgTlsMode, S3WormClient,
-    S3WormConfig, S3WormFakeHandle, SerialScheme, TransitionTemplateCommitRequest,
+    MintEnrollmentTokenRequest, PgTlsMode, S3WormClient, S3WormConfig, S3WormFakeHandle,
+    SerialScheme,
 };
 use zetik_spool::{
     LabelUnit, PayloadFormat, PoolRole, PrinterConfig, PrinterPoolSpooler, SpoolerConfig,
     VirtualPrinter, VirtualPrinterConfig,
 };
+
+#[expect(
+    dead_code,
+    reason = "this suite releases templates only, not fragments"
+)]
+#[path = "support/four_eyes.rs"]
+mod four_eyes;
 
 const DEFAULT_PG17_URL: &str = "postgres://zetik:zetik@127.0.0.1:55432/zetik";
 const WAIT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -150,13 +157,7 @@ fn loopback_ephemeral() -> SocketAddr {
 }
 
 fn admin_actor() -> AuthenticatedPrincipal {
-    AuthenticatedPrincipal {
-        user_id: "usr_ha_e2e_admin".to_owned(),
-        username: "ha-e2e-admin".to_owned(),
-        session_id: "ses_ha_e2e_admin".to_owned(),
-        is_break_glass: true,
-        assignments: Vec::new(),
-    }
+    four_eyes::author_principal("usr_ha_e2e_admin", "ha-e2e-admin")
 }
 
 fn cluster_signing_key() -> CompositeSigningKey {
@@ -471,28 +472,8 @@ async fn three_voter_ha_cluster_wan_cut_and_leader_failover_under_500ms_e2e() {
         )
         .await
         .expect("create template commit");
-    hub.store
-        .transition_template_commit(
-            &actor,
-            &tpl_commit.id,
-            &TransitionTemplateCommitRequest {
-                target_state: HubLifecycleState::QaReview,
-                reason: None,
-            },
-        )
-        .await
-        .expect("transition QA_REVIEW");
-    hub.store
-        .transition_template_commit(
-            &actor,
-            &tpl_commit.id,
-            &TransitionTemplateCommitRequest {
-                target_state: HubLifecycleState::ApprovedProd,
-                reason: None,
-            },
-        )
-        .await
-        .expect("transition APPROVED_PROD");
+    let approver = four_eyes::provision_approver(&hub.store, &actor, "ha-qa").await;
+    four_eyes::release_template_commit(&hub.store, &actor, &approver, &tpl_commit.id).await;
 
     let serial_pool = hub
         .store
@@ -543,6 +524,9 @@ async fn three_voter_ha_cluster_wan_cut_and_leader_failover_under_500ms_e2e() {
         let mut sync_cfg = HubSyncConfig::new(grpc_addr, &node_dir, "creds.json", "cursors.json");
         sync_cfg.reconnect_initial_backoff = Duration::from_millis(50);
         sync_cfg.reconnect_max_backoff = Duration::from_millis(150);
+        sync_cfg.require_approval_signature = true;
+        sync_cfg.expected_approval_verifying_key =
+            Some(hub.store.compliance_verifying_key().to_bytes());
 
         let mut ha_cfg = HaNodeConfig::edge("ha-site-alpha", node_id);
         ha_cfg.raft_bind_addr = loopback_ephemeral();

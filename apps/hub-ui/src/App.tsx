@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Building2,
+  ClipboardCheck,
   FileSearch,
   Hash,
   KeyRound,
   LogOut,
+  Microscope,
   Server,
   ShieldCheck,
 } from "lucide-react";
+import type { WasmClient } from "@zetik/wasm-client";
 import {
   Badge,
   Button,
@@ -21,8 +24,10 @@ import {
 import { createHubApiClient, type HubApiClient } from "./api.js";
 import { AuthScreen } from "./components/AuthScreen.js";
 import { FleetPanel } from "./components/FleetPanel.js";
+import { InspectionPanel } from "./components/InspectionPanel.js";
 import { LedgerExplorerPanel } from "./components/LedgerExplorerPanel.js";
 import { OrgRbacPanel } from "./components/OrgRbacPanel.js";
+import { QualificationPanel } from "./components/QualificationPanel.js";
 import { SerialLeasesPanel } from "./components/SerialLeasesPanel.js";
 import { SsoPkiPanel } from "./components/SsoPkiPanel.js";
 import type {
@@ -36,9 +41,17 @@ import type {
 
 export interface HubControlPlaneAppProps {
   apiClient?: HubApiClient;
+  /** Four-Eyes comparator Wasm client factory; defaults to the Web Worker client. */
+  createWasmClient?: () => WasmClient;
 }
 
-function HubControlPlaneShell({ api }: { api: HubApiClient }) {
+function HubControlPlaneShell({
+  api,
+  createWasmClient,
+}: {
+  api: HubApiClient;
+  createWasmClient?: (() => WasmClient) | undefined;
+}) {
   const [loading, setLoading] = useState(true);
   const [discovery, setDiscovery] = useState<PublicAuthDiscoveryResponse>({
     break_glass_bootstrapped: false,
@@ -291,6 +304,14 @@ function HubControlPlaneShell({ api }: { api: HubApiClient }) {
               <KeyRound className="h-3.5 w-3.5" />
               SSO & Trust Anchors
             </TabsTrigger>
+            <TabsTrigger value="inspection" className="gap-1.5">
+              <Microscope className="h-3.5 w-3.5" />
+              Sanitary Inspection
+            </TabsTrigger>
+            <TabsTrigger value="qualification" className="gap-1.5">
+              <ClipboardCheck className="h-3.5 w-3.5" />
+              Qualification & Homologation
+            </TabsTrigger>
           </TabsList>
 
           <TabsContent value="org">
@@ -305,6 +326,7 @@ function HubControlPlaneShell({ api }: { api: HubApiClient }) {
               onSelectSite={(id) => void handleSelectSite(id)}
               lines={lines}
               onHierarchyChanged={loadHierarchy}
+              createWasmClient={createWasmClient}
             />
           </TabsContent>
 
@@ -345,17 +367,25 @@ function HubControlPlaneShell({ api }: { api: HubApiClient }) {
           <TabsContent value="sso">
             <SsoPkiPanel api={api} selectedTenantId={selectedTenantId} />
           </TabsContent>
+
+          <TabsContent value="inspection">
+            <InspectionPanel api={api} selectedTenantId={selectedTenantId} />
+          </TabsContent>
+
+          <TabsContent value="qualification">
+            <QualificationPanel api={api} selectedTenantId={selectedTenantId} />
+          </TabsContent>
         </Tabs>
       </main>
     </div>
   );
 }
 
-export function HubControlPlaneApp({ apiClient }: HubControlPlaneAppProps) {
+export function HubControlPlaneApp({ apiClient, createWasmClient }: HubControlPlaneAppProps) {
   const api = useMemo(() => apiClient ?? createHubApiClient(), [apiClient]);
   return (
     <ThemeProvider>
-      <HubControlPlaneShell api={api} />
+      <HubControlPlaneShell api={api} createWasmClient={createWasmClient} />
     </ThemeProvider>
   );
 }

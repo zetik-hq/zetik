@@ -3,6 +3,7 @@ import type {
   Gs1AuditReport,
   LabelAuditReport,
   NdefOutcome,
+  StructuralDiffEntry,
   OverlayBox,
   WorkerRequest,
   WorkerResponse,
@@ -148,6 +149,17 @@ export function handleWorkerRequest(
           ok: true,
           method: "previewNdefUri",
           result: JSON.parse(outcomeJson) as NdefOutcome,
+        });
+        return;
+      }
+
+      case "structuralDiff": {
+        const entriesJson = wasm.structural_diff_json(request.oldJson, request.newJson);
+        postMessage({
+          id: request.id,
+          ok: true,
+          method: "structuralDiff",
+          result: JSON.parse(entriesJson) as StructuralDiffEntry[],
         });
         return;
       }

@@ -1,5 +1,5 @@
 {
-  "ir_version": "1.0",
+  "ir_version": "1.1",
   "id": "0195f2c0-7a1b-7000-8000-000000000122",
   "canvas": {
     "width_um": 74000,
@@ -10,33 +10,32 @@
     "orientation": 0
   },
   "variables": {
-    "reagent": {
+    "cas_grade": {
       "type": "string",
       "max_length": 40
     },
-    "cas_grade": {
+    "gtin": {
+      "type": "gs1_gtin14"
+    },
+    "h_summary": {
+      "type": "string",
+      "max_length": 180
+    },
+    "lot": {
+      "type": "string",
+      "max_length": 16
+    },
+    "reagent": {
       "type": "string",
       "max_length": 40
     },
     "signal_word": {
       "type": "string",
       "max_length": 16
-    },
-    "h_summary": {
-      "type": "string",
-      "max_length": 180
-    },
-    "gtin": {
-      "type": "gs1_gtin14"
-    },
-    "lot": {
-      "type": "string",
-      "max_length": 16
     }
   },
   "computed": {},
   "fragments": [],
-  "translations": {},
   "layers": [
     {
       "type": "shape_box",
@@ -85,35 +84,207 @@
       "stroke_um": 300
     },
     {
-      "type": "shape_box",
-      "layer_id": "ghs_slot",
-      "x_um": 6000,
-      "y_um": 24000,
-      "width_um": 20000,
-      "height_um": 20000,
-      "stroke_um": 400,
-      "corner_radius_um": 0,
-      "filled": false
+      "type": "polygon",
+      "layer_id": "ghs_ghs02_border",
+      "points": [
+        {
+          "x_um": 14000,
+          "y_um": 24600
+        },
+        {
+          "x_um": 23400,
+          "y_um": 34000
+        },
+        {
+          "x_um": 14000,
+          "y_um": 43400
+        },
+        {
+          "x_um": 4600,
+          "y_um": 34000
+        }
+      ],
+      "stroke_um": 1200,
+      "ink_channel": "spot_red"
     },
     {
-      "type": "rich_text",
-      "layer_id": "ghs_code",
-      "x_um": 7000,
-      "y_um": 31000,
-      "width_um": 18000,
-      "height_um": 6000,
-      "font_family": "JetBrains Mono",
-      "font_size_um": 1700,
-      "text_expr": "\"GHS07\"",
-      "align": "center",
-      "rotation": 0
+      "type": "polygon",
+      "layer_id": "ghs_ghs02_symbol_0",
+      "points": [
+        {
+          "x_um": 14000,
+          "y_um": 28600
+        },
+        {
+          "x_um": 15200,
+          "y_um": 30600
+        },
+        {
+          "x_um": 16400,
+          "y_um": 32400
+        },
+        {
+          "x_um": 16800,
+          "y_um": 34400
+        },
+        {
+          "x_um": 16200,
+          "y_um": 36200
+        },
+        {
+          "x_um": 15200,
+          "y_um": 37200
+        },
+        {
+          "x_um": 12800,
+          "y_um": 37200
+        },
+        {
+          "x_um": 11800,
+          "y_um": 36200
+        },
+        {
+          "x_um": 11200,
+          "y_um": 34400
+        },
+        {
+          "x_um": 11600,
+          "y_um": 32600
+        },
+        {
+          "x_um": 12600,
+          "y_um": 33600
+        },
+        {
+          "x_um": 12800,
+          "y_um": 31600
+        },
+        {
+          "x_um": 13400,
+          "y_um": 30000
+        }
+      ],
+      "stroke_um": 0,
+      "filled": true
+    },
+    {
+      "type": "polygon",
+      "layer_id": "ghs_ghs02_symbol_1",
+      "points": [
+        {
+          "x_um": 11000,
+          "y_um": 37800
+        },
+        {
+          "x_um": 17000,
+          "y_um": 37800
+        },
+        {
+          "x_um": 17000,
+          "y_um": 38500
+        },
+        {
+          "x_um": 11000,
+          "y_um": 38500
+        }
+      ],
+      "stroke_um": 0,
+      "filled": true
+    },
+    {
+      "type": "polygon",
+      "layer_id": "ghs_ghs07_border",
+      "points": [
+        {
+          "x_um": 36000,
+          "y_um": 24600
+        },
+        {
+          "x_um": 45400,
+          "y_um": 34000
+        },
+        {
+          "x_um": 36000,
+          "y_um": 43400
+        },
+        {
+          "x_um": 26600,
+          "y_um": 34000
+        }
+      ],
+      "stroke_um": 1200,
+      "ink_channel": "spot_red"
+    },
+    {
+      "type": "polygon",
+      "layer_id": "ghs_ghs07_symbol_0",
+      "points": [
+        {
+          "x_um": 35400,
+          "y_um": 29000
+        },
+        {
+          "x_um": 36600,
+          "y_um": 29000
+        },
+        {
+          "x_um": 36400,
+          "y_um": 36000
+        },
+        {
+          "x_um": 35600,
+          "y_um": 36000
+        }
+      ],
+      "stroke_um": 0,
+      "filled": true
+    },
+    {
+      "type": "polygon",
+      "layer_id": "ghs_ghs07_symbol_1",
+      "points": [
+        {
+          "x_um": 36800,
+          "y_um": 37800
+        },
+        {
+          "x_um": 36560,
+          "y_um": 38360
+        },
+        {
+          "x_um": 36000,
+          "y_um": 38600
+        },
+        {
+          "x_um": 35440,
+          "y_um": 38360
+        },
+        {
+          "x_um": 35200,
+          "y_um": 37800
+        },
+        {
+          "x_um": 35440,
+          "y_um": 37240
+        },
+        {
+          "x_um": 36000,
+          "y_um": 37000
+        },
+        {
+          "x_um": 36560,
+          "y_um": 37240
+        }
+      ],
+      "stroke_um": 0,
+      "filled": true
     },
     {
       "type": "rich_text",
       "layer_id": "val_sig",
-      "x_um": 30000,
+      "x_um": 48000,
       "y_um": 30000,
-      "width_um": 40000,
+      "width_um": 22000,
       "height_um": 9000,
       "font_family": "Inter",
       "font_size_um": 2800,
@@ -188,7 +359,6 @@
       "symbology": "gs1_datamatrix",
       "target_module_um": 340,
       "quiet_zone_modules": 2,
-      "rotation": 0,
       "gs1_elements": [
         {
           "ai": "01",
@@ -198,7 +368,8 @@
           "ai": "10",
           "expr": "lot"
         }
-      ]
+      ],
+      "rotation": 0
     }
   ]
 }

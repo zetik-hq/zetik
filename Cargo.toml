@@ -113,6 +113,7 @@ yamux = { version = "0.14.1", default-features = false }
 zeroize = { version = "1.9.2", default-features = false }
 zetik-assist = { path = "crates/zetik-assist", version = "0.1.0" }
 zetik-backends = { path = "crates/zetik-backends", version = "0.1.0" }
+zetik-compliance = { path = "crates/enterprise/zetik-compliance", version = "0.1.0" }
 zetik-crypto = { path = "crates/zetik-crypto", version = "0.1.0" }
 zetik-edge = { path = "crates/zetik-edge", version = "0.1.0" }
 zetik-edge-enterprise = { path = "crates/enterprise/zetik-edge-enterprise", version = "0.1.0" }

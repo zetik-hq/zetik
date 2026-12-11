@@ -1,6 +1,11 @@
 //! Axum HTTP REST control-plane server for `zetik-hub`.
 
-// Rust guideline compliant 2026-10-09
+// Rust guideline compliant 2026-12-11
+
+mod compliance_api;
+mod fragment_api;
+mod inspection_api;
+mod qualification_api;
 
 use std::fmt::{Debug, Formatter};
 use std::net::SocketAddr;
@@ -27,7 +32,7 @@ use crate::models::{
     AuthMeAssignment, AuthMeResponse, BreakGlassBootstrapRequest, BreakGlassLoginRequest,
     BreakGlassRotateRequest, CreateEdgeNodeRequest, CreateLineRequest, CreatePrinterPoolRequest,
     CreateRbacAssignmentRequest, CreateSiteRequest, CreateTemplateCommitRequest,
-    CreateTemplateRequest, CreateTenantRequest, CreateUserRequest, HealthResponse, LifecycleState,
+    CreateTemplateRequest, CreateTenantRequest, CreateUserRequest, HealthResponse,
     PublicAuthDiscoveryResponse, TransitionTemplateCommitRequest, UpdateEdgeNodeRequest,
     UpdateLineRequest, UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest,
 };
@@ -250,9 +255,20 @@ fn build_router(state: HubAppState, max_body_bytes: usize) -> Router {
         .merge(sso_routes())
         // Hub PKI, enrollment tokens, revocations & BYO-CA trust anchors
         .merge(pki_routes())
+        .merge(compliance_routes())
         .fallback(ui_assets::serve_spa_fallback)
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .with_state(state)
+}
+
+/// Four-Eyes compliance payloads, diffs, fragment lifecycle, step-up
+/// re-authentication, sanitary inspection and IQ/OQ qualification.
+fn compliance_routes() -> Router<HubAppState> {
+    Router::new()
+        .merge(compliance_api::routes())
+        .merge(fragment_api::routes())
+        .merge(inspection_api::routes())
+        .merge(qualification_api::routes())
 }
 
 fn audit_and_ledger_routes() -> Router<HubAppState> {
@@ -379,6 +395,7 @@ impl IntoResponse for ApiError {
             HubError::InvalidInput(_) => StatusCode::BAD_REQUEST,
             HubError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             HubError::Forbidden(_) => StatusCode::FORBIDDEN,
+            HubError::TooManyAttempts(_) => StatusCode::TOO_MANY_REQUESTS,
             HubError::NotFound(_) => StatusCode::NOT_FOUND,
             HubError::Conflict(_) => StatusCode::CONFLICT,
             HubError::Database(_) | HubError::Tls(_) | HubError::Io(_) | HubError::Internal(_) => {
@@ -1117,20 +1134,7 @@ async fn handle_transition_template_commit(
     Json(req): Json<TransitionTemplateCommitRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let principal = authenticate(&state, &headers).await?;
-    let (current, scope) = state
-        .store
-        .get_template_commit_with_scope(&commit_id)
-        .await?;
-
-    let required_action = match (current.lifecycle_state, req.target_state) {
-        (_, LifecycleState::ApprovedProd) | (LifecycleState::QaReview, LifecycleState::Draft) => {
-            RbacAction::ApproveTemplate
-        }
-        (_, LifecycleState::Retired) => RbacAction::RetireTemplate,
-        _ => RbacAction::ManageTemplates,
-    };
-    require_rbac(&principal, required_action, &scope)?;
-
+    // The store enforces RBAC, Four-Eyes separation, and step-up re-authentication.
     let updated = state
         .store
         .transition_template_commit(&principal, &commit_id, &req)

@@ -16,6 +16,7 @@ use zetik_crypto::{
 };
 
 use crate::error::HubError;
+use crate::inspection::{IndexedLedgerEntry, index_print_entry_in_tx};
 use crate::migrations::now_rfc3339;
 use crate::outbox::{OutboxArtifactKind, OutboxInsertParams, enqueue_outbox_in_tx};
 use crate::store::{HubStore, encode_hex, generate_id, map_pg_err};
@@ -739,6 +740,23 @@ impl HubStore {
             )
             .await
             .map_err(map_pg_err)?;
+            index_print_entry_in_tx(
+                &tx,
+                &IndexedLedgerEntry {
+                    tenant_id: &tenant_id,
+                    site_id: &site_id,
+                    line_id: line_id.as_deref(),
+                    edge_node_id,
+                    seq_no: seq_i64,
+                    segment_id: &segment_id,
+                    event_id: &entry.event_id,
+                    event_type: &entry.event_type,
+                    occurred_at: &entry.occurred_at,
+                    payload_cbor: &entry.payload_cbor,
+                    indexed_at: &now,
+                },
+            )
+            .await?;
         }
 
         let _ = enqueue_outbox_in_tx(
