@@ -116,6 +116,9 @@ importers:
 
   apps/studio:
     dependencies:
+      '@zetik/compliance-ui':
+        specifier: workspace:*
+        version: link:../../packages/compliance-ui
       '@zetik/ui':
         specifier: workspace:*
         version: link:../../packages/ui
@@ -154,6 +157,24 @@ importers:
         version: 19.3.1
       react-dom:
         specifier: ^19.2.4
+        version: 19.3.1(react@19.3.1)
+
+  packages/compliance-ui:
+    dependencies:
+      '@zetik/ui':
+        specifier: workspace:*
+        version: link:../ui
+      '@zetik/wasm-client':
+        specifier: workspace:*
+        version: link:../wasm-client
+      lucide-react:
+        specifier: ^0.563.0
+        version: 0.563.0(react@19.3.1)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.0.0
         version: 19.3.1(react@19.3.1)
 
   packages/ui:

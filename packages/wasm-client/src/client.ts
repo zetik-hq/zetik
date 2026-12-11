@@ -9,6 +9,7 @@ import type {
   NdefOutcome,
   PreviewFrameResult,
   PreviewOptions,
+  StructuralDiffEntry,
   WasmClient,
   WorkerLike,
   WorkerRequest,
@@ -81,7 +82,8 @@ export function createWorkerWasmClient(
       case "auditGs1String":
       case "previewRfidEpc":
       case "decodeEpc":
-      case "previewNdefUri": {
+      case "previewNdefUri":
+      case "structuralDiff": {
         entry.resolve(response.result);
         return;
       }
@@ -221,6 +223,15 @@ export function createWorkerWasmClient(
         (id) => ({ id, method: "previewNdefUri", digitalLink }),
         "previewNdefUri",
       );
+    },
+
+    structuralDiff(oldDocJson: string, newDocJson: string): Promise<StructuralDiffEntry[]> {
+      return enqueue<StructuralDiffEntry[]>((id) => ({
+        id,
+        method: "structuralDiff",
+        oldJson: oldDocJson,
+        newJson: newDocJson,
+      }));
     },
 
     dispose(): void {
