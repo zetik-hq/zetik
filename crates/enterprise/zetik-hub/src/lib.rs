@@ -62,9 +62,9 @@ pub use grpc_sync::{
 };
 #[doc(inline)]
 pub use inspection::{
-    DUPLICATE_SOURCE_COMMIT_IR, DUPLICATE_SOURCE_RENDERED_PREVIEW, InspectionDossier,
-    InspectionRecord, InspectionSearchQuery, InspectionSearchResponse, LabelDuplicate,
-    LedgerAnchor, MAX_INSPECTION_RESULTS, VerifiedApproval,
+    DUPLICATE_SOURCE_COMMIT_IR, DUPLICATE_SOURCE_RENDERED_PREVIEW, INDEXED_PRINT_EVENT_TYPES,
+    InspectionDossier, InspectionRecord, InspectionSearchQuery, InspectionSearchResponse,
+    LabelDuplicate, LedgerAnchor, MAX_INSPECTION_RESULTS, VerifiedApproval,
 };
 #[doc(inline)]
 pub use ledger_ingest::{

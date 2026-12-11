@@ -1390,7 +1390,8 @@ async fn repeated_wrong_pins_lock_step_up_until_the_window_expires() {
     .await;
     set_pin(addr, &admin_tok, &qa_id).await;
     let commit = "0194f1a2-7b3c-7def-8012-3456789abc01";
-    let attempt = |pin: &'static str| reauth(addr, &qa_tok, commit, "TEMPLATE_COMMIT", "DRAFT", pin);
+    let attempt =
+        |pin: &'static str| reauth(addr, &qa_tok, commit, "TEMPLATE_COMMIT", "DRAFT", pin);
     let max = usize::try_from(MAX_REAUTH_FAILURES).expect("max fits usize");
 
     // A success resets the counter: max - 1 failures, a success, then max - 1 more.
@@ -1407,7 +1408,10 @@ async fn repeated_wrong_pins_lock_step_up_until_the_window_expires() {
         assert_eq!(attempt("wrong-pin-value").await.0, 401);
     }
     let (st, body) = attempt(QA_PIN).await;
-    assert_eq!(st, 429, "a locked-out user is refused even with the PIN: {body}");
+    assert_eq!(
+        st, 429,
+        "a locked-out user is refused even with the PIN: {body}"
+    );
     hub.store
         .advance_clock_secs(i64::try_from(REAUTH_LOCKOUT_SECS).expect("lockout fits i64") - 1);
     assert_eq!(attempt(QA_PIN).await.0, 429, "still locked before expiry");

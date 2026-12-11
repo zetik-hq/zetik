@@ -30,7 +30,7 @@ use zetik_crypto::{
 use zetik_hub::{
     CreateEdgeNodeRequest, EdgeLedgerEntryDto, EdgeLedgerSealDto, EnqueueRenderedPreviewRequest,
     HUB_MIGRATIONS, HubConfig, HubServer, HubServerHandle, HubStore, LedgerSegmentPayload,
-    PgTlsMode, compress_ledger_segment_zstd,
+    MAX_INSPECTION_RESULTS, PgTlsMode, compress_ledger_segment_zstd,
 };
 
 const DEFAULT_PG17_URL: &str = "postgres://zetik:zetik@127.0.0.1:55432/zetik";
@@ -720,6 +720,63 @@ fn records(body: &Value) -> &Vec<Value> {
     body["records"].as_array().expect("records array")
 }
 
+/// Registers a fresh Edge node on `site_id` and ingests one signed segment from it.
+async fn ingest_on_new_edge(
+    hub: &TestHub,
+    site_id: &str,
+    hostname: &str,
+    specs: Vec<EntrySpec>,
+) -> String {
+    let edge = hub
+        .store
+        .create_edge_node(
+            site_id,
+            &CreateEdgeNodeRequest {
+                line_id: None,
+                hostname: hostname.to_owned(),
+                display_name: hostname.to_owned(),
+            },
+        )
+        .await
+        .expect("create edge node");
+    let segment = build_signed_segment(
+        &edge.id,
+        specs,
+        &CompositeSigningKey::generate(SuiteId::Ed25519MlDsa65).expect("edge key"),
+    );
+    let zst = compress_ledger_segment_zstd(&serde_json::to_vec(&segment).expect("segment json"))
+        .expect("compress segment");
+    hub.store
+        .ingest_ledger_segment(&edge.id, &zst)
+        .await
+        .expect("ingest ledger segment");
+    edge.id
+}
+
+/// Creates a second tenant with one site; returns `(tenant_id, site_id)`.
+async fn other_tenant_site(addr: SocketAddr, admin_tok: &str) -> (String, String) {
+    let (st, tenant) = http_json(
+        addr,
+        "POST",
+        "/api/v1/tenants",
+        Some(admin_tok),
+        Some(&json!({"slug": "bakery", "name": "Bakery Corp"})),
+    )
+    .await;
+    assert_eq!(st, 201, "{tenant}");
+    let tenant_id = tenant["id"].as_str().expect("tenant id").to_owned();
+    let (st, site) = http_json(
+        addr,
+        "POST",
+        &format!("/api/v1/tenants/{tenant_id}/sites"),
+        Some(admin_tok),
+        Some(&json!({"slug": "oven", "name": "oven"})),
+    )
+    .await;
+    assert_eq!(st, 201, "{site}");
+    (tenant_id, site["id"].as_str().expect("site id").to_owned())
+}
+
 // ---------------------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------------------
@@ -1175,6 +1232,302 @@ async fn edge_rfid_payloads_index_each_tag_and_malformed_payloads_index_nothing(
     .await;
     assert_eq!(st, 200, "{body}");
     assert_eq!(records(&body).len(), 2);
+
+    hub.shutdown().await;
+}
+
+#[tokio::test]
+async fn only_events_that_produced_labels_are_indexed() {
+    let hub = TestHub::start().await;
+    let fx = seed_fixture(&hub).await;
+    let addr = hub.addr();
+    let print = |lot: &str| {
+        cbor(&Cbor::Map(vec![
+            ("commit_id", text(&fx.commit_id)),
+            ("gs1", gs1("003456789012345722", lot)),
+        ]))
+    };
+    ingest_on_new_edge(
+        &hub,
+        &fx.site_a,
+        "edge-events.local",
+        vec![
+            (
+                "PRINT_DISPATCHED",
+                "2099-04-01T08:00:00Z",
+                print("LOT-PAIR"),
+            ),
+            ("PRINT_COMPLETED", "2099-04-01T08:00:01Z", print("LOT-PAIR")),
+            (
+                "PRINT_DISPATCH_ERROR",
+                "2099-04-01T08:01:00Z",
+                print("LOT-ERR"),
+            ),
+            ("PRINT_DEFECT", "2099-04-01T08:02:00Z", print("LOT-ERR")),
+            (
+                "PRINTHEAD_WEAR_ALERT",
+                "2099-04-01T08:03:00Z",
+                print("LOT-ERR"),
+            ),
+            (
+                "LABEL_REPRINTED",
+                "2099-04-01T08:04:00Z",
+                print("LOT-REPRINT"),
+            ),
+            ("PRINT_PAUSED", "2099-04-01T08:05:00Z", print("LOT-PAUSED")),
+        ],
+    )
+    .await;
+
+    for (lot, expected_event) in [
+        ("LOT-PAIR", Some("PRINT_COMPLETED")),
+        ("LOT-ERR", None),
+        ("LOT-REPRINT", Some("LABEL_REPRINTED")),
+        ("LOT-PAUSED", Some("PRINT_PAUSED")),
+    ] {
+        let (st, body) = http_json(
+            addr,
+            "GET",
+            &search_path(&fx.tenant_id, "lot", lot),
+            Some(&fx.admin_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, 200, "{lot}: {body}");
+        let found = records(&body);
+        match expected_event {
+            Some(event) => {
+                assert_eq!(found.len(), 1, "{lot} indexes exactly once: {body}");
+                assert_eq!(found[0]["event_type"], json!(event), "{lot}");
+            }
+            None => assert!(found.is_empty(), "{lot} printed no label: {body}"),
+        }
+    }
+
+    hub.shutdown().await;
+}
+
+#[tokio::test]
+async fn search_applies_scope_before_the_page_limit_and_paginates() {
+    let hub = TestHub::start().await;
+    let fx = seed_fixture(&hub).await;
+    let addr = hub.addr();
+    let bulk_count = MAX_INSPECTION_RESULTS + 1;
+    let bulk = Cbor::Map(vec![(
+        "gs1",
+        Cbor::Array(
+            (0..bulk_count)
+                .map(|n| gs1(&format!("10{n:016}"), "LOT-BULK"))
+                .collect(),
+        ),
+    )]);
+    ingest_on_new_edge(
+        &hub,
+        &fx.site_b,
+        "edge-bulk-b.local",
+        vec![("PRINT_COMPLETED", "2099-05-01T08:00:00Z", cbor(&bulk))],
+    )
+    .await;
+    let in_scope = Cbor::Map(vec![("gs1", gs1("003456789012345739", "LOT-BULK"))]);
+    ingest_on_new_edge(
+        &hub,
+        &fx.site_a,
+        "edge-bulk-a.local",
+        vec![("PRINT_COMPLETED", "2099-05-02T08:00:00Z", cbor(&in_scope))],
+    )
+    .await;
+
+    // Every one of the first 501 matches lies outside the auditor's site.
+    let (_, auditor_tok) = create_user(
+        addr,
+        &fx.admin_tok,
+        "auditor-site-a",
+        &[("AUDITOR", "SITE", &fx.site_a)],
+    )
+    .await;
+    let (st, body) = http_json(
+        addr,
+        "GET",
+        &search_path(&fx.tenant_id, "lot", "LOT-BULK"),
+        Some(&auditor_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, 200, "{body}");
+    let found = records(&body);
+    assert_eq!(found.len(), 1, "{body}");
+    assert_eq!(found[0]["sscc"], json!("003456789012345739"));
+    assert_eq!(found[0]["site_id"], json!(fx.site_a));
+    assert_eq!(body["next_cursor"], Value::Null);
+
+    // A tenant-wide caller pages through all 502 matches.
+    let (st, first) = http_json(
+        addr,
+        "GET",
+        &search_path(&fx.tenant_id, "lot", "LOT-BULK"),
+        Some(&fx.admin_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, 200);
+    assert_eq!(records(&first).len(), MAX_INSPECTION_RESULTS);
+    let cursor = first["next_cursor"]
+        .as_str()
+        .expect("next_cursor")
+        .to_owned();
+    assert_eq!(
+        Some(cursor.as_str()),
+        records(&first).last().and_then(|r| r["entry_id"].as_str()),
+        "the cursor is the last entry of the page"
+    );
+    let (st, second) = http_json(
+        addr,
+        "GET",
+        &format!(
+            "{}&cursor={cursor}",
+            search_path(&fx.tenant_id, "lot", "LOT-BULK")
+        ),
+        Some(&fx.admin_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, 200, "{second}");
+    let rest = records(&second);
+    assert_eq!(rest.len(), bulk_count + 1 - MAX_INSPECTION_RESULTS);
+    assert_eq!(second["next_cursor"], Value::Null);
+    assert_eq!(
+        rest.last().expect("last")["sscc"],
+        json!("003456789012345739")
+    );
+
+    let (st, _) = http_json(
+        addr,
+        "GET",
+        &format!(
+            "{}&cursor=pii_unknown",
+            search_path(&fx.tenant_id, "lot", "LOT-BULK")
+        ),
+        Some(&fx.admin_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, 400, "an unknown cursor is rejected");
+
+    hub.shutdown().await;
+}
+
+#[tokio::test]
+async fn approval_chain_compares_instants_not_strings() {
+    let hub = TestHub::start().await;
+    let fx = seed_fixture(&hub).await;
+    let addr = hub.addr();
+    let updated = hub
+        .sql()
+        .await
+        .execute(
+            "UPDATE compliance_approvals SET signed_at = '2099-03-01T10:00:00Z'
+             WHERE template_commit_id = $1",
+            &[&fx.commit_id],
+        )
+        .await
+        .expect("pin the approval instant");
+    assert_eq!(updated, 1);
+    let print = |lot: &str| {
+        cbor(&Cbor::Map(vec![
+            ("commit_id", text(&fx.commit_id)),
+            ("gs1", gs1("003456789012345746", lot)),
+        ]))
+    };
+    ingest_on_new_edge(
+        &hub,
+        &fx.site_a,
+        "edge-clock.local",
+        vec![
+            // Half a second after the approval, but sorts before `...10:00:00Z` as text.
+            (
+                "PRINT_COMPLETED",
+                "2099-03-01T10:00:00.500Z",
+                print("LOT-FRAC"),
+            ),
+            // 09:30Z, before the approval, but sorts after `...10:00:00Z` as text.
+            (
+                "PRINT_COMPLETED",
+                "2099-03-01T10:30:00+01:00",
+                print("LOT-OFFSET"),
+            ),
+            ("PRINT_COMPLETED", "not-a-timestamp", print("LOT-BADTIME")),
+        ],
+    )
+    .await;
+
+    for (lot, approvals) in [("LOT-FRAC", 1), ("LOT-OFFSET", 0), ("LOT-BADTIME", 0)] {
+        let (st, body) = http_json(
+            addr,
+            "GET",
+            &search_path(&fx.tenant_id, "lot", lot),
+            Some(&fx.admin_tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, 200, "{lot}: {body}");
+        let found = records(&body);
+        assert_eq!(found.len(), 1, "{lot}: {body}");
+        let chain = found[0]["approval_chain"].as_array().expect("chain");
+        assert_eq!(chain.len(), approvals, "{lot}: {body}");
+    }
+
+    hub.shutdown().await;
+}
+
+#[tokio::test]
+async fn site_grant_in_another_tenant_cannot_probe_lot_existence() {
+    let hub = TestHub::start().await;
+    let fx = seed_fixture(&hub).await;
+    let addr = hub.addr();
+    let (tenant_b, site_b) = other_tenant_site(addr, &fx.admin_tok).await;
+
+    for (username, scope_type, scope_id) in [
+        ("auditor-b-site", "SITE", site_b.as_str()),
+        ("auditor-b-tenant", "TENANT", tenant_b.as_str()),
+    ] {
+        let (_, tok) = create_user(
+            addr,
+            &fx.admin_tok,
+            username,
+            &[("AUDITOR", scope_type, scope_id)],
+        )
+        .await;
+        let existing = http_json(
+            addr,
+            "GET",
+            &search_path(&fx.tenant_id, "lot", "LOT-A1"),
+            Some(&tok),
+            None,
+        )
+        .await;
+        let missing = http_json(
+            addr,
+            "GET",
+            &search_path(&fx.tenant_id, "lot", "LOT-NONE"),
+            Some(&tok),
+            None,
+        )
+        .await;
+        assert_eq!(existing.0, 403, "{scope_type}: {}", existing.1);
+        assert_eq!(existing, missing, "{scope_type}: same answer either way");
+
+        // The grant still reaches its own tenant.
+        let (st, body) = http_json(
+            addr,
+            "GET",
+            &search_path(&tenant_b, "lot", "LOT-NONE"),
+            Some(&tok),
+            None,
+        )
+        .await;
+        assert_eq!(st, 200, "{scope_type}: {body}");
+        assert_eq!(records(&body).len(), 0, "{scope_type}: {body}");
+    }
 
     hub.shutdown().await;
 }

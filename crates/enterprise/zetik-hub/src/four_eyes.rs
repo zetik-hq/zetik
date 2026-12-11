@@ -369,14 +369,44 @@ pub(crate) async fn first_unapproved_dependency_in_tx(
          ORDER BY c.id ASC
          FOR SHARE OF c"
     );
-    let rows = tx
-        .query(sql.as_str(), &[&root])
-        .await
-        .map_err(map_pg_err)?;
+    let rows = tx.query(sql.as_str(), &[&root]).await.map_err(map_pg_err)?;
     Ok(rows
         .iter()
         .find(|r| r.get::<_, &str>(1) != LifecycleState::ApprovedProd.as_str())
         .map(|r| r.get(0)))
+}
+
+/// Moves the fragment to `to` after its commit `commit_id` transitioned.
+///
+/// Approval activates the commit. Any other state reaches the fragment only from its active
+/// commit, or from any commit before the first approval: rejecting a newer draft must not
+/// demote the released commit.
+async fn update_fragment_state_in_tx(
+    tx: &Transaction<'_>,
+    fragment_id: &str,
+    commit_id: &str,
+    to: LifecycleState,
+) -> Result<(), HubError> {
+    let now = now_rfc3339();
+    if to == LifecycleState::ApprovedProd {
+        tx.execute(
+            "UPDATE fragments
+             SET active_commit_id = $2, lifecycle_state = 'APPROVED_PROD', updated_at = $3
+             WHERE id = $1",
+            &[&fragment_id, &commit_id, &now],
+        )
+        .await
+        .map_err(map_pg_err)?;
+    } else {
+        tx.execute(
+            "UPDATE fragments SET lifecycle_state = $2, updated_at = $3
+             WHERE id = $1 AND (active_commit_id IS NULL OR active_commit_id = $4)",
+            &[&fragment_id, &to.as_str(), &now, &commit_id],
+        )
+        .await
+        .map_err(map_pg_err)?;
+    }
+    Ok(())
 }
 
 /// Fails with [`HubError::TooManyAttempts`] while `locked_until_unix` is in the future.
@@ -978,27 +1008,7 @@ impl HubStore {
                 "fragment commit changed state concurrently".to_owned(),
             ));
         }
-        let now = now_rfc3339();
-        if to == LifecycleState::ApprovedProd {
-            tx.execute(
-                "UPDATE fragments
-                 SET active_commit_id = $2, lifecycle_state = 'APPROVED_PROD', updated_at = $3
-                 WHERE id = $1",
-                &[&current.fragment_id, &commit_id, &now],
-            )
-            .await
-            .map_err(map_pg_err)?;
-        } else {
-            // Only the active commit (or any commit before the first approval) drives the
-            // fragment state: rejecting a newer draft must not demote the released commit.
-            tx.execute(
-                "UPDATE fragments SET lifecycle_state = $2, updated_at = $3
-                 WHERE id = $1 AND (active_commit_id IS NULL OR active_commit_id = $4)",
-                &[&current.fragment_id, &to.as_str(), &now, &commit_id],
-            )
-            .await
-            .map_err(map_pg_err)?;
-        }
+        update_fragment_state_in_tx(&tx, &current.fragment_id, commit_id, to).await?;
 
         let recorded = match &governed {
             Some(g) => Some(

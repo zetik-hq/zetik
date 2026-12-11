@@ -560,6 +560,15 @@ export interface InspectionRecord {
 
 export interface InspectionSearchResponse {
   records: InspectionRecord[];
+  /** Cursor of the next page, or null on the last page. */
+  next_cursor: string | null;
+}
+
+export interface InspectionSearchQuery {
+  lot?: string;
+  sscc?: string;
+  /** `next_cursor` of the previous page. */
+  cursor?: string;
 }
 
 export type IqProbeStatus = "PASS" | "FAIL" | "WARN" | "SKIPPED_DEV_UNSIGNED";
