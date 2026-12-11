@@ -902,3 +902,225 @@ async fn four_eyes_governs_template_and_fragment_lifecycles() {
 
     hub.shutdown().await;
 }
+
+#[tokio::test]
+async fn master_fragment_rest_routes_author_list_and_gate_templates() {
+    let hub = TestHub::start().await;
+    let addr = hub.addr();
+    let admin_tok = bootstrap_admin(addr).await;
+
+    let mut tenant_ids = Vec::new();
+    for slug in ["pharma", "other"] {
+        let (st, tenant) = http_json(
+            addr,
+            "POST",
+            "/api/v1/tenants",
+            Some(&admin_tok),
+            Some(&json!({"slug": slug, "name": slug})),
+        )
+        .await;
+        assert_eq!(st, 201, "{tenant}");
+        tenant_ids.push(tenant["id"].as_str().expect("tenant id").to_owned());
+    }
+    let (tenant_id, other_tenant) = (&tenant_ids[0], &tenant_ids[1]);
+    let (_, designer_tok) = create_user(
+        addr,
+        &admin_tok,
+        "designer",
+        &[("DESIGNER", "TENANT", tenant_id)],
+    )
+    .await;
+    let (_, auditor_tok) = create_user(
+        addr,
+        &admin_tok,
+        "auditor",
+        &[("AUDITOR", "TENANT", tenant_id)],
+    )
+    .await;
+    let (_, outsider_tok) = create_user(
+        addr,
+        &admin_tok,
+        "outsider",
+        &[("DESIGNER", "TENANT", other_tenant)],
+    )
+    .await;
+    let fragments_path = format!("/api/v1/tenants/{tenant_id}/fragments");
+
+    // Authoring needs ManageTemplates on the tenant scope.
+    let (st, _) = http_json(
+        addr,
+        "POST",
+        &fragments_path,
+        Some(&auditor_tok),
+        Some(&json!({"slug": "allergens", "name": "Allergen block"})),
+    )
+    .await;
+    assert_eq!(st, 403, "an AUDITOR must not author fragments");
+    let (st, fragment) = http_json(
+        addr,
+        "POST",
+        &fragments_path,
+        Some(&designer_tok),
+        Some(&json!({"slug": "allergens", "name": "Allergen block"})),
+    )
+    .await;
+    assert_eq!(st, 201, "{fragment}");
+    assert_eq!(fragment["tenant_id"], json!(tenant_id));
+    let fragment_id = fragment["id"].as_str().expect("fragment id").to_owned();
+
+    let (st, listed) = http_json(addr, "GET", &fragments_path, Some(&auditor_tok), None).await;
+    assert_eq!(st, 200, "{listed}");
+    assert_eq!(listed.as_array().expect("fragment list").len(), 1);
+    assert_eq!(listed[0]["slug"], json!("allergens"));
+    let (st, _) = http_json(addr, "GET", &fragments_path, Some(&outsider_tok), None).await;
+    assert_eq!(st, 403, "fragments are invisible outside the tenant scope");
+
+    // Commits: authored by the designer, listed newest first, scoped to the tenant.
+    let commits_path = format!("/api/v1/fragments/{fragment_id}/commits");
+    let master_payload = json!({"ir_version": "1.0", "id": "frag", "width_um": 40_000,
+        "height_um": 10_000, "layers": []})
+    .to_string();
+    let (st, _) = http_json(
+        addr,
+        "POST",
+        &commits_path,
+        Some(&outsider_tok),
+        Some(&json!({"ir_payload": master_payload, "commit_message": "v1"})),
+    )
+    .await;
+    assert_eq!(st, 403, "an outsider must not commit to the fragment");
+    let (st, commit) = http_json(
+        addr,
+        "POST",
+        &commits_path,
+        Some(&designer_tok),
+        Some(&json!({"ir_payload": master_payload, "commit_message": "v1"})),
+    )
+    .await;
+    assert_eq!(st, 201, "{commit}");
+    assert_eq!(commit["lifecycle_state"], json!("DRAFT"));
+    let fragment_commit = commit["id"].as_str().expect("fragment commit").to_owned();
+    let (st, commits) = http_json(addr, "GET", &commits_path, Some(&auditor_tok), None).await;
+    assert_eq!(st, 200, "{commits}");
+    assert_eq!(commits[0]["id"], json!(fragment_commit));
+    let (st, _) = http_json(
+        addr,
+        "GET",
+        "/api/v1/fragments/frg_missing/commits",
+        Some(&designer_tok),
+        None,
+    )
+    .await;
+    assert_eq!(st, 404);
+
+    // A template commit that references the DRAFT fragment cannot be approved.
+    let (st, tpl) = http_json(
+        addr,
+        "POST",
+        &format!("/api/v1/tenants/{tenant_id}/templates"),
+        Some(&designer_tok),
+        Some(&json!({"slug": "carton", "name": "Carton"})),
+    )
+    .await;
+    assert_eq!(st, 201, "{tpl}");
+    let tpl_id = tpl["id"].as_str().expect("tpl id").to_owned();
+    let tpl_commit =
+        create_template_commit(addr, &designer_tok, &tpl_id, &label_json(10_000)).await;
+    let deps_path = format!("/api/v1/template-commits/{tpl_commit}/fragment-dependencies");
+    let (st, _) = http_json(
+        addr,
+        "POST",
+        &deps_path,
+        Some(&outsider_tok),
+        Some(&json!({"fragment_commit_id": fragment_commit, "alias": "allergens"})),
+    )
+    .await;
+    assert_eq!(st, 403, "an outsider must not attach dependencies");
+    let (st, body) = http_json(
+        addr,
+        "POST",
+        &deps_path,
+        Some(&designer_tok),
+        Some(&json!({"fragment_commit_id": fragment_commit, "alias": "allergens"})),
+    )
+    .await;
+    assert_eq!(st, 204, "{body}");
+
+    let (other_frag_st, other_frag) = http_json(
+        addr,
+        "POST",
+        &format!("/api/v1/tenants/{other_tenant}/fragments"),
+        Some(&outsider_tok),
+        Some(&json!({"slug": "foreign", "name": "Foreign"})),
+    )
+    .await;
+    assert_eq!(other_frag_st, 201, "{other_frag}");
+    let (st, foreign_commit) = http_json(
+        addr,
+        "POST",
+        &format!(
+            "/api/v1/fragments/{}/commits",
+            other_frag["id"].as_str().expect("foreign fragment")
+        ),
+        Some(&outsider_tok),
+        Some(&json!({"ir_payload": master_payload})),
+    )
+    .await;
+    assert_eq!(st, 201, "{foreign_commit}");
+    let (st, _) = http_json(
+        addr,
+        "POST",
+        &deps_path,
+        Some(&designer_tok),
+        Some(&json!({"fragment_commit_id": foreign_commit["id"], "alias": "foreign"})),
+    )
+    .await;
+    assert_eq!(
+        st, 403,
+        "a cross-tenant fragment dependency must be refused"
+    );
+
+    let (_, qa_tok) = {
+        let (qa_id, qa_tok) = create_user(
+            addr,
+            &admin_tok,
+            "qa",
+            &[("QUALITY_APPROVER", "TENANT", tenant_id)],
+        )
+        .await;
+        set_pin(addr, &admin_tok, &qa_id).await;
+        (qa_id, qa_tok)
+    };
+    let (st, _) = transition(
+        addr,
+        &designer_tok,
+        "TEMPLATE_COMMIT",
+        &tpl_commit,
+        &submit(),
+    )
+    .await;
+    assert_eq!(st, 200);
+    let token = reauth_token(
+        addr,
+        &qa_tok,
+        &tpl_commit,
+        "TEMPLATE_COMMIT",
+        "APPROVED_PROD",
+    )
+    .await;
+    let (st, body) = transition(
+        addr,
+        &qa_tok,
+        "TEMPLATE_COMMIT",
+        &tpl_commit,
+        &approve(Some(&token)),
+    )
+    .await;
+    assert_eq!(st, 409, "{body}");
+    assert!(
+        body.to_string().contains(&fragment_commit),
+        "the 409 names the unapproved fragment commit: {body}"
+    );
+
+    hub.shutdown().await;
+}

@@ -15,7 +15,11 @@ import {
   type EphemeralPgDatabase,
 } from "./pg-ephemeral.js";
 
+import { SAMPLE_LABEL_DOCUMENT } from "../packages/wasm-client/src/sample.js";
+
 const REPO_ROOT = process.cwd();
+/** Step-up compliance PIN provisioned for the E2E QUALITY_APPROVER (test-only value). */
+const QA_COMPLIANCE_PIN = "e2e-qa-pin-2026";
 const HUB_BIN = path.join(REPO_ROOT, "target", "debug", "zetik-hub");
 
 interface LiveHubHarness {
@@ -64,7 +68,7 @@ async function stopLiveHubHarness(harness: LiveHubHarness | null): Promise<void>
 }
 
 test.describe("Zetik Hub embedded hub-ui Control Plane (Air-Gapped E2E)", () => {
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
 
   let harness: LiveHubHarness | null = null;
 
@@ -129,6 +133,9 @@ test.describe("Zetik Hub embedded hub-ui Control Plane (Air-Gapped E2E)", () => 
     await page.getByRole("button", { name: /Create Template/i }).click();
     await expect(page.getByText('Template "GS1 Carton Label" created.')).toBeVisible();
 
+    await page
+      .getByLabel("Template IR Payload")
+      .fill(JSON.stringify(SAMPLE_LABEL_DOCUMENT));
     await page.getByRole("button", { name: /Record Commit/i }).click();
     await expect(
       page.getByText(/Immutable SHA-512 template commit recorded/i),
@@ -142,6 +149,19 @@ test.describe("Zetik Hub embedded hub-ui Control Plane (Air-Gapped E2E)", () => 
     await expect(page.getByTestId("rbac-denial-banner")).toContainText(
       /only a QUALITY_APPROVER/i,
     );
+
+    // Provision the reviewer's step-up compliance PIN and mint the session used at the end.
+    await page.getByLabel("Compliance PIN").fill(QA_COMPLIANCE_PIN);
+    await page.getByRole("button", { name: /Set Compliance PIN/i }).click();
+    await expect(page.getByText(/Compliance PIN set for qa-alice/i)).toBeVisible();
+    await page
+      .locator("tr", { hasText: "qa-alice" })
+      .getByRole("button", { name: /Mint Token/i })
+      .click();
+    const qaSessionToken = (
+      await page.getByTestId("issued-user-session-token").innerText()
+    ).trim();
+    expect(qaSessionToken.length).toBeGreaterThan(0);
 
     // 3. Edge Fleet & HA: register active node + compromised node, mint Enrollment Token, revoke compromised node.
     await page.getByRole("tab", { name: /Edge Fleet & HA/i }).click();
@@ -189,7 +209,35 @@ test.describe("Zetik Hub embedded hub-ui Control Plane (Air-Gapped E2E)", () => 
       /Cryptographic Verification PASSED/i,
     );
 
-    // 6. SSO Providers (OIDC) + IdP Group Mapping + Internal CA + Sign Out discovery check.
+    // 6. Sanitary inspection: lot search answers well under the 10 s budget.
+    await page.getByRole("tab", { name: /Sanitary Inspection/i }).click();
+    await page.getByLabel("Inspection Query", { exact: true }).fill("LOT-E2E-NONE");
+    await page.getByRole("button", { name: /^Search$/ }).click();
+    await expect(page.getByTestId("inspection-summary")).toContainText(
+      /0 print record\(s\) found/i,
+      { timeout: 10_000 },
+    );
+
+    // 7. Qualification & homologation: IQ (<= 30 s, dev-unsigned badge), 45-check OQ, signed SBOM.
+    await page.getByRole("tab", { name: /Qualification & Homologation/i }).click();
+    await page.getByRole("button", { name: /Run IQ/i }).click();
+    await expect(page.getByTestId("iq-breakdown")).toContainText(/SKIPPED_DEV_UNSIGNED/, {
+      timeout: 30_000,
+    });
+    await expect(page.getByRole("button", { name: /Download IQ PDF/i })).toBeVisible();
+
+    await page.getByRole("button", { name: /Run OQ/i }).click();
+    await expect(page.getByTestId("oq-breakdown")).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId("oq-check")).toHaveCount(45);
+    await expect(page.getByRole("button", { name: /Download OQ PDF/i })).toBeVisible();
+
+    await page.getByRole("button", { name: /Export & Verify SBOM/i }).click();
+    await expect(page.getByTestId("sbom-verification")).toContainText(/SIGNATURE VALID/, {
+      timeout: 30_000,
+    });
+    await expect(page.getByTestId("sbom-card")).toContainText(/CycloneDX 1\.6/);
+
+    // 8. SSO Providers (OIDC) + IdP Group Mapping + Internal CA + Sign Out discovery check.
     await page.getByRole("tab", { name: /SSO & Trust Anchors/i }).click();
     await expect(page.getByText(/INTERNAL CA: Ed25519/i)).toBeVisible();
 
@@ -209,6 +257,31 @@ test.describe("Zetik Hub embedded hub-ui Control Plane (Air-Gapped E2E)", () => 
     await expect(
       page.getByRole("button", { name: /Start OIDC PKCE Flow/i }),
     ).toBeVisible();
+
+    // 9. Four-Eyes: the second person (QUALITY_APPROVER) reviews the lazy-loaded Wasm
+    // comparator, re-authenticates with the compliance PIN, and signs the publication.
+    await page.getByRole("button", { name: /^Session Token$/ }).click();
+    await page.getByLabel("Bearer Session Token").fill(qaSessionToken);
+    await page.getByRole("button", { name: /Sign In with Session Token/i }).click();
+    await expect(page.getByText(/QUALITY_APPROVER@TENANT/)).toBeVisible();
+
+    await page.getByRole("tab", { name: /Organization & RBAC/i }).click();
+    await page.getByRole("button", { name: /Approve \(APPROVED_PROD\)/i }).click();
+    await expect(page.getByTestId("four-eyes-comparator")).toBeVisible();
+    await expect(page.getByTestId("comparator-pixel-count")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByLabel("Signature Meaning")).toHaveValue("APPROVED_FOR_PRODUCTION");
+
+    const sign = page.getByRole("button", { name: /Signer & Publier PQC/i });
+    await page.getByLabel("Regulatory Reason").fill("  too short ");
+    await page.getByLabel("Step-up Credential").fill(QA_COMPLIANCE_PIN);
+    await expect(sign).toBeDisabled();
+    await page
+      .getByLabel("Regulatory Reason")
+      .fill("GS1 carton layout verified against the approved artwork");
+    await sign.click();
+    await expect(page.getByTestId("org-feedback-banner")).toContainText(
+      /signed \(APPROVED_FOR_PRODUCTION\) and moved to APPROVED_PROD/i,
+    );
 
     // Air-gap invariant: zero external network requests across the entire session.
     airgap.assertZeroExternalRequests();

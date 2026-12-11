@@ -9,12 +9,23 @@ import {
   UserPlus,
 } from "lucide-react";
 import { Badge, Button, SurfaceCard } from "@zetik/ui";
+import type { WasmClient } from "@zetik/wasm-client";
 import { HubApiError, type HubApiClient } from "../api.js";
-import { formatRbacDenialHint, isAuthorized } from "../rbac.js";
+import {
+  MIN_COMPLIANCE_PIN_CHARS,
+  SELF_APPROVAL_HINT,
+  transitionAction,
+  type FourEyesFeedback,
+} from "../four-eyes.js";
+import { formatRbacDenialHint, isAuthorized, type ScopeTarget } from "../rbac.js";
+import { FourEyesReview, type FourEyesReviewTarget } from "./FourEyesReview.js";
+import { MasterFragmentsCard } from "./MasterFragmentsCard.js";
 import {
   ALL_ROLES,
   ALL_SCOPE_TYPES,
   type AuthMeResponse,
+  type FragmentCommitRecord,
+  type FragmentRecord,
   type LifecycleState,
   type LineRecord,
   type RbacAssignmentRecord,
@@ -38,6 +49,8 @@ export interface OrgRbacPanelProps {
   onSelectSite: (id: string) => void;
   lines: LineRecord[];
   onHierarchyChanged: () => Promise<void>;
+  /** Factory for the Four-Eyes comparator Wasm client; defaults to the Web Worker client. */
+  createWasmClient?: (() => WasmClient) | undefined;
 }
 
 const LIFECYCLE_BADGE: Record<
@@ -61,6 +74,7 @@ export function OrgRbacPanel({
   onSelectSite,
   lines,
   onHierarchyChanged,
+  createWasmClient,
 }: OrgRbacPanelProps) {
   const [tenantSlug, setTenantSlug] = useState("");
   const [tenantName, setTenantName] = useState("");
@@ -80,6 +94,7 @@ export function OrgRbacPanel({
   const [assignScopeType, setAssignScopeType] = useState<ScopeType>("TENANT");
   const [assignScopeId, setAssignScopeId] = useState("");
   const [issuedSessionToken, setIssuedSessionToken] = useState<string | null>(null);
+  const [compliancePin, setCompliancePin] = useState("");
 
   const [templates, setTemplates] = useState<TemplateRecord[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
@@ -89,10 +104,9 @@ export function OrgRbacPanel({
   const [commitMessage, setCommitMessage] = useState("Initial label revision");
   const [irPayload, setIrPayload] = useState('{"schema_version":1,"name":"GS1 Carton"}');
 
-  const [feedback, setFeedback] = useState<{
-    kind: "ok" | "error" | "rbac";
-    text: string;
-  } | null>(null);
+  const [feedback, setFeedback] = useState<FourEyesFeedback | null>(null);
+  const [review, setReview] = useState<FourEyesReviewTarget | null>(null);
+  const [fragmentsRefreshKey, setFragmentsRefreshKey] = useState(0);
 
   const canManageRbac = me.assignments.some(
     (a) => a.role === "SUPER_ADMIN" || a.role === "SITE_ADMIN",
@@ -278,6 +292,21 @@ export function OrgRbacPanel({
     }
   }
 
+  async function handleSetCompliancePin(e: FormEvent) {
+    e.preventDefault();
+    if (!assignUserId || compliancePin.length < MIN_COMPLIANCE_PIN_CHARS) return;
+    setFeedback(null);
+    try {
+      await api.setCompliancePin(assignUserId, compliancePin);
+      const username = users.find((u) => u.id === assignUserId)?.username ?? assignUserId;
+      setFeedback({ kind: "ok", text: `Compliance PIN set for ${username}.` });
+    } catch (err) {
+      reportActionError(err, "ManageRbac");
+    } finally {
+      setCompliancePin("");
+    }
+  }
+
   async function handleIssueSession(userId: string) {
     setFeedback(null);
     try {
@@ -332,31 +361,108 @@ export function OrgRbacPanel({
     }
   }
 
-  async function handleTransitionCommit(
-    commitId: string,
+  /**
+   * Client-side Four-Eyes pre-checks, so an ineligible reviewer gets an
+   * actionable denial before any step-up prompt. The Hub re-checks both.
+   */
+  function fourEyesPrecheck(
+    authorId: string,
+    targetState: LifecycleState,
+    scope: ScopeTarget,
+  ): FourEyesFeedback | null {
+    const action = transitionAction(targetState);
+    if (!isAuthorized(me.assignments, action, scope)) {
+      return {
+        kind: "rbac",
+        text: formatRbacDenialHint(action, `principal ${me.username} lacks ${action} on this scope`),
+      };
+    }
+    if (authorId === me.user_id) {
+      return { kind: "rbac", text: SELF_APPROVAL_HINT };
+    }
+    return null;
+  }
+
+  async function handleTransitionCommit(commit: TemplateCommitRecord, targetState: LifecycleState) {
+    setFeedback(null);
+    if (targetState !== "QA_REVIEW") {
+      const template = templates.find((t) => t.id === commit.template_id);
+      const denial = fourEyesPrecheck(commit.author_id, targetState, {
+        tenantId: template?.tenant_id ?? selectedTenantId,
+        siteId: template?.site_id ?? null,
+        lineId: template?.line_id ?? null,
+      });
+      if (denial) {
+        setReview(null);
+        setFeedback(denial);
+        return;
+      }
+      const active = template?.active_commit_id;
+      setReview({
+        kind: "TEMPLATE_COMMIT",
+        ownerId: commit.template_id,
+        commitId: commit.id,
+        commitLabel: commit.commit_message || commit.id,
+        baselineCommitId: active && active !== commit.id ? active : commit.parent_commit_id,
+        targetState,
+      });
+      return;
+    }
+    try {
+      await api.transitionTemplateCommit(commit.id, targetState, `Transition to ${targetState} via hub-ui`);
+      await refreshTemplates();
+      setFeedback({ kind: "ok", text: `Commit ${commit.id} transitioned to ${targetState}.` });
+    } catch (err) {
+      reportActionError(err, "ManageTemplates");
+    }
+  }
+
+  function handleReviewFragment(
+    fragment: FragmentRecord,
+    commit: FragmentCommitRecord,
     targetState: LifecycleState,
   ) {
     setFeedback(null);
-    try {
-      await api.transitionTemplateCommit(
-        commitId,
-        targetState,
-        `Transition to ${targetState} via hub-ui`,
-      );
+    const denial = fourEyesPrecheck(commit.author_id, targetState, {
+      tenantId: fragment.tenant_id,
+      siteId: null,
+      lineId: null,
+    });
+    if (denial) {
+      setReview(null);
+      setFeedback(denial);
+      return;
+    }
+    const active = fragment.active_commit_id;
+    setReview({
+      kind: "FRAGMENT_COMMIT",
+      ownerId: fragment.id,
+      commitId: commit.id,
+      commitLabel: `${fragment.name} · ${commit.id}`,
+      baselineCommitId: active && active !== commit.id ? active : commit.parent_commit_id,
+      targetState,
+    });
+  }
+
+  async function refreshTemplates() {
+    if (selectedTemplateId) {
       setCommits(await api.listTemplateCommits(selectedTemplateId));
-      setTemplates(await api.listTemplates(selectedTenantId));
-      setFeedback({
-        kind: "ok",
-        text: `Commit ${commitId} transitioned to ${targetState}.`,
-      });
-    } catch (err) {
-      const action =
-        targetState === "APPROVED_PROD"
-          ? "ApproveTemplate"
-          : targetState === "RETIRED"
-            ? "RetireTemplate"
-            : "ManageTemplates";
-      reportActionError(err, action);
+    }
+    setTemplates(await api.listTemplates(selectedTenantId));
+  }
+
+  async function handleReviewSigned(result: FourEyesFeedback) {
+    const signed = review;
+    setReview(null);
+    setFeedback(result);
+    if (signed?.kind === "FRAGMENT_COMMIT") {
+      setFragmentsRefreshKey((k) => k + 1);
+    } else {
+      try {
+        await refreshTemplates();
+      } catch {
+        // The signature is recorded; a stale list refreshes on the next selection.
+      }
     }
   }
 
@@ -674,6 +780,26 @@ export function OrgRbacPanel({
             </div>
           </form>
 
+          <form onSubmit={handleSetCompliancePin} className="flex gap-2 border-t border-[var(--border-subtle)] pt-3">
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={compliancePin}
+              onChange={(e) => setCompliancePin(e.target.value)}
+              placeholder={`Compliance PIN (min ${MIN_COMPLIANCE_PIN_CHARS} chars) for selected user`}
+              aria-label="Compliance PIN"
+              className="min-w-0 flex-1 rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--surface-0)] px-2.5 py-1.5 text-sm"
+            />
+            <Button
+              type="submit"
+              size="sm"
+              variant="secondary"
+              disabled={!assignUserId || compliancePin.length < MIN_COMPLIANCE_PIN_CHARS}
+            >
+              Set Compliance PIN
+            </Button>
+          </form>
+
           {issuedSessionToken && (
             <div className="rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--surface-0)] p-2.5 text-xs">
               <div className="font-semibold text-[var(--text-primary)]">
@@ -844,7 +970,7 @@ export function OrgRbacPanel({
                           type="button"
                           size="sm"
                           variant="secondary"
-                          onClick={() => handleTransitionCommit(c.id, "QA_REVIEW")}
+                          onClick={() => void handleTransitionCommit(c, "QA_REVIEW")}
                         >
                           Submit QA_REVIEW
                         </Button>
@@ -855,9 +981,7 @@ export function OrgRbacPanel({
                             type="button"
                             size="sm"
                             variant="primary"
-                            onClick={() =>
-                              handleTransitionCommit(c.id, "APPROVED_PROD")
-                            }
+                            onClick={() => void handleTransitionCommit(c, "APPROVED_PROD")}
                           >
                             Approve (APPROVED_PROD)
                           </Button>
@@ -865,7 +989,7 @@ export function OrgRbacPanel({
                             type="button"
                             size="sm"
                             variant="outline"
-                            onClick={() => handleTransitionCommit(c.id, "DRAFT")}
+                            onClick={() => void handleTransitionCommit(c, "DRAFT")}
                           >
                             Reject to DRAFT
                           </Button>
@@ -876,7 +1000,7 @@ export function OrgRbacPanel({
                           type="button"
                           size="sm"
                           variant="danger"
-                          onClick={() => handleTransitionCommit(c.id, "RETIRED")}
+                          onClick={() => void handleTransitionCommit(c, "RETIRED")}
                         >
                           Retire
                         </Button>
@@ -888,21 +1012,44 @@ export function OrgRbacPanel({
             </div>
           )}
 
-          {/* Clean extension slot reserved for EPIC 3.2 Four-Eyes visual revision diff comparator */}
+          {/* Four-Eyes mount point: the Wasm comparator loads only when a review opens. */}
           <div
             data-testid="four-eyes-comparator-slot"
             className="rounded-[var(--radius-control)] border border-dashed border-[var(--border-strong)] bg-[var(--surface-0)] p-3 text-xs text-[var(--text-secondary)]"
           >
-            <div className="font-semibold text-[var(--text-primary)]">
-              Four-Eyes Revision Diff Comparator Slot (EPIC 3.2)
-            </div>
-            <p className="mt-1">
-              Reserved mount point for 21 CFR Part 11 side-by-side visual label
-              revision diff and dual-signature approval workflows.
-            </p>
+            {review ? (
+              <FourEyesReview
+                api={api}
+                target={review}
+                createWasmClient={createWasmClient}
+                onCancel={() => setReview(null)}
+                onSigned={(result) => void handleReviewSigned(result)}
+                onFeedback={setFeedback}
+              />
+            ) : (
+              <>
+                <div className="font-semibold text-[var(--text-primary)]">Four-Eyes Visual Review</div>
+                <p className="mt-1">
+                  Approve, reject, or retire a template or Master Fragment commit to open the side-by-side
+                  Wasm comparator and sign the transition (21 CFR Part 11).
+                </p>
+              </>
+            )}
           </div>
         </SurfaceCard>
       </div>
+
+      {selectedTenantId && (
+        <MasterFragmentsCard
+          api={api}
+          tenantId={selectedTenantId}
+          draftTemplateCommits={commits.filter((c) => c.lifecycle_state === "DRAFT")}
+          refreshKey={fragmentsRefreshKey}
+          onReview={handleReviewFragment}
+          onFeedback={setFeedback}
+          onDependencyAttached={() => setFragmentsRefreshKey((k) => k + 1)}
+        />
+      )}
     </div>
   );
 }

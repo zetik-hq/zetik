@@ -80,10 +80,10 @@
 - [x] Integrate Enterprise SSO (OIDC, SAML 2.0, LDAP/AD) and per-site/line RBAC.
 
 ### EPIC 3.2 — Four-Eyes Quality Governance, GHS/CLP Chemistry & IQ/OQ (`crates/enterprise/zetik-compliance`)
-- [ ] Build Four-Eyes visual revision diff comparator in `apps/studio`.
-- [ ] Implement `DRAFT -> QA_REVIEW -> APPROVED_PROD` workflow with 21 CFR Part 11 composite PQC signatures.
-- [ ] Implement GHS/CLP regulatory chemistry engine (BS 5609 bicolor, empty diamond suppression, multilingual H/P phrases).
-- [ ] Build one-click PDF/A IQ/OQ auto-qualification reports and signed CycloneDX SBOM export.
+- [x] Build Four-Eyes visual revision diff comparator in `apps/studio` (shared `@zetik/compliance-ui` `FourEyesComparator`, also lazy-loaded with `@zetik/wasm-client` in the embedded `apps/hub-ui` review slot).
+- [x] Implement `DRAFT -> QA_REVIEW -> APPROVED_PROD` workflow with 21 CFR Part 11 composite PQC signatures (step-up re-auth, enumerated `signature_meaning`, regulatory reason, self-approval and unapproved Master Fragment denials, for templates and Master Fragments).
+- [x] Implement GHS/CLP regulatory chemistry engine (BS 5609 bicolor, empty diamond suppression, multilingual H/P phrases).
+- [x] Build one-click PDF/A IQ/OQ auto-qualification reports and signed CycloneDX SBOM export (Hub "Qualification & Homologation" and "Sanitary Inspection" views with lot/SSCC search and PDF/A-2b dossier; covered by the Playwright air-gap suite).
 
 ### EPIC 3.3 — Full Air-Gap Diagnostics (`.zdiag`/`.zfix`), PQC Licenses & `Zetik OS` Appliance
 - [ ] Implement 50 MB Flight Recorder, encrypted `.zdiag` export with geometric PII Scrubber, `zetik assist replay`, and signed `.zfix` patches.
