@@ -23,10 +23,15 @@ tokio-util = { workspace = true }
 tracing = { workspace = true, features = ["std"] }
 yamux = { workspace = true }
 zetik-crypto = { workspace = true }
+zetik-gs1 = { workspace = true }
+zetik-ir = { workspace = true }
 
 [dev-dependencies]
 rcgen = { workspace = true }
+zetik-backends = { workspace = true }
+zetik-expr = { workspace = true }
 zetik-relay = { workspace = true }
+zetik-render = { workspace = true }
 
 [lints]
 workspace = true

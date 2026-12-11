@@ -5,6 +5,7 @@
 pub mod error;
 pub mod proxy;
 pub mod rpc;
+pub mod scrub;
 pub mod session;
 pub mod transport;
 
@@ -17,6 +18,8 @@ pub use rpc::{
     AssistLevel, AssistRpcFuture, AssistRpcHandler, AssistRpcRequest, AssistRpcResponse,
     DEFAULT_PRINTER_PORT, authorize_rpc,
 };
+#[doc(inline)]
+pub use scrub::{MAX_SCRUB_INPUT_BYTES, PiiScrubber, ScrubError};
 #[doc(inline)]
 pub use session::{
     AssistSessionSummary, EdgeAssistConfig, EdgeAssistSessionHandle, EncryptedPortForwardStream,

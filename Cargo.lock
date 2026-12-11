@@ -3245,8 +3245,13 @@ dependencies = [
  "tokio-util",
  "tracing",
  "yamux",
+ "zetik-backends",
  "zetik-crypto",
+ "zetik-expr",
+ "zetik-gs1",
+ "zetik-ir",
  "zetik-relay",
+ "zetik-render",
 ]
 
 [[package]]
