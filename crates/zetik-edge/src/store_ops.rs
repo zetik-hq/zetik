@@ -44,7 +44,7 @@ use crate::webhook::{
     OdooWebhookRecord, UpsertOdooWebhookRequest, collect_normalized_origins, parse_callback_url,
 };
 
-fn map_sqlite_err(context: &str, err: &rusqlite::Error) -> EdgeError {
+pub(crate) fn map_sqlite_err(context: &str, err: &rusqlite::Error) -> EdgeError {
     if let rusqlite::Error::SqliteFailure(code, _) = err
         && code.code == rusqlite::ErrorCode::ConstraintViolation
     {
@@ -132,7 +132,7 @@ const fn pool_role_as_db_str(role: PoolRole) -> &'static str {
     }
 }
 
-fn append_ledger_in_current_tx(
+pub(crate) fn append_ledger_in_current_tx(
     tx: &rusqlite::Transaction<'_>,
     head: &mut LedgerHeadState,
     event: LedgerEventInput,
@@ -951,6 +951,8 @@ impl EdgeStore {
                 created_at: now_str.clone(),
                 updated_at: now_str,
                 rfid: PrinterRfidCalibration::default(),
+                offset_x_um: 0,
+                offset_y_um: 0,
             })
         })
     }
@@ -970,13 +972,13 @@ impl EdgeStore {
                 "SELECT id, pool_id, name, host, port, protocol, role, dpi,
                         head_odometer_um, head_max_um, status, last_seen_at, created_at, updated_at,
                         rfid_capable, rfid_max_attempts, rfid_void_length_dots, rfid_write_power,
-                        rfid_encode_position, rfid_max_consecutive_voids
+                        rfid_encode_position, rfid_max_consecutive_voids, offset_x_um, offset_y_um
                  FROM printer_endpoints WHERE pool_id = ?1 ORDER BY created_at ASC, id ASC"
             } else {
                 "SELECT id, pool_id, name, host, port, protocol, role, dpi,
                         head_odometer_um, head_max_um, status, last_seen_at, created_at, updated_at,
                         rfid_capable, rfid_max_attempts, rfid_void_length_dots, rfid_write_power,
-                        rfid_encode_position, rfid_max_consecutive_voids
+                        rfid_encode_position, rfid_max_consecutive_voids, offset_x_um, offset_y_um
                  FROM printer_endpoints ORDER BY created_at ASC, id ASC"
             };
             let mut stmt = conn
@@ -985,7 +987,10 @@ impl EdgeStore {
 
             let decode = |r: &rusqlite::Row<'_>| {
                 Ok((
-                    decode_rfid_calibration(r, 14)?,
+                    (
+                        decode_rfid_calibration(r, 14)?,
+                        (r.get::<_, i64>(20)?, r.get::<_, i64>(21)?),
+                    ),
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
@@ -1013,7 +1018,7 @@ impl EdgeStore {
             let mut out = Vec::new();
             for row_res in rows {
                 let (
-                    rfid,
+                    (rfid, print_offsets_um),
                     id,
                     pool_id_val,
                     name,
@@ -1046,6 +1051,8 @@ impl EdgeStore {
                     created_at,
                     updated_at,
                     rfid,
+                    offset_x_um: print_offsets_um.0,
+                    offset_y_um: print_offsets_um.1,
                 });
             }
             Ok(out)
