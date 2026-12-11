@@ -30,6 +30,7 @@ tonic = { workspace = true, features = ["channel", "codegen", "tls-connect-info"
 tonic-prost = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 tracing = { workspace = true, features = ["std"] }
+zetik-assist = { workspace = true }
 zetik-compliance = { workspace = true }
 zetik-crypto = { workspace = true }
 zetik-edge = { workspace = true }
