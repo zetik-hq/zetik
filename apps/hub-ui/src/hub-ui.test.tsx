@@ -532,6 +532,7 @@ describe("Four-Eyes review in hub-ui", () => {
     await user.click(await screen.findByRole("button", { name: /Approve \(APPROVED_PROD\)/i }));
 
     expect(await screen.findByTestId("four-eyes-comparator")).toBeInTheDocument();
+    expect(screen.getByTestId("four-eyes-sample-data-note")).toHaveTextContent(/generated sample values/i);
     expect(screen.getByLabelText("Signature Meaning")).toHaveValue("APPROVED_FOR_PRODUCTION");
 
     const sign = screen.getByRole("button", { name: /Signer & Publier PQC/i });
