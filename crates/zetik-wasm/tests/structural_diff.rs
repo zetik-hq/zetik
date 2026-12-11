@@ -2,11 +2,6 @@
 
 // Rust guideline compliant 2026-12-11
 
-#![expect(
-    clippy::expect_used,
-    reason = "integration tests panic via expect on malformed fixtures"
-)]
-
 use serde_json::Value as JsonValue;
 use zetik_wasm::{WasmError, structural_diff_json_inner};
 
