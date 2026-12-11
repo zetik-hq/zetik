@@ -785,14 +785,21 @@ fn operation_to_cbor(op: &ZfixOperation) -> CborValue {
     match op {
         ZfixOperation::PrinterEndpointTuning(t) => {
             map.insert("printer_id".to_owned(), text(&t.printer_id));
-            insert_opt(&mut map, "dpi", t.dpi, |v| CborValue::Unsigned(u64::from(v)));
+            insert_opt(&mut map, "dpi", t.dpi, |v| {
+                CborValue::Unsigned(u64::from(v))
+            });
             insert_opt(&mut map, "offset_x_um", t.offset_x_um, CborValue::Integer);
             insert_opt(&mut map, "offset_y_um", t.offset_y_um, CborValue::Integer);
             insert_opt(&mut map, "protocol", t.protocol.as_deref(), text);
         }
         ZfixOperation::PoolFailoverTuning(t) => {
             map.insert("pool_id".to_owned(), text(&t.pool_id));
-            insert_opt(&mut map, "failover_policy", t.failover_policy.as_deref(), text);
+            insert_opt(
+                &mut map,
+                "failover_policy",
+                t.failover_policy.as_deref(),
+                text,
+            );
             insert_opt(&mut map, "max_in_flight", t.max_in_flight, |v| {
                 CborValue::Unsigned(u64::from(v))
             });
@@ -804,7 +811,9 @@ fn operation_to_cbor(op: &ZfixOperation) -> CborValue {
         }
         ZfixOperation::MqttTuning(t) => {
             map.insert("config_id".to_owned(), text(&t.config_id));
-            insert_opt(&mut map, "qos", t.qos, |v| CborValue::Unsigned(u64::from(v)));
+            insert_opt(&mut map, "qos", t.qos, |v| {
+                CborValue::Unsigned(u64::from(v))
+            });
             insert_opt(&mut map, "enabled", t.enabled, CborValue::Bool);
         }
         ZfixOperation::TemplateImportDraft(i) | ZfixOperation::FragmentImportDraft(i) => {
@@ -812,7 +821,10 @@ fn operation_to_cbor(op: &ZfixOperation) -> CborValue {
             map.insert("slug".to_owned(), text(&i.slug));
             map.insert("name".to_owned(), text(&i.name));
             insert_opt(&mut map, "description", i.description.as_deref(), text);
-            map.insert("ir_payload".to_owned(), CborValue::Bytes(i.ir_payload.clone()));
+            map.insert(
+                "ir_payload".to_owned(),
+                CborValue::Bytes(i.ir_payload.clone()),
+            );
             map.insert("lifecycle_state".to_owned(), text(ZFIX_DRAFT_STATE));
         }
     }

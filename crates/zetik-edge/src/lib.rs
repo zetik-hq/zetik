@@ -48,6 +48,8 @@ mod store_ops;
 mod ui_assets;
 pub mod watched_folder;
 pub mod webhook;
+pub mod zfix;
+mod zfix_routes;
 
 #[doc(inline)]
 pub use assist::{
@@ -214,3 +216,5 @@ pub use webhook::{
     WEBHOOK_DELIVERY_HEADER, WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER,
     WEBHOOK_SUBSCRIBED_EVENTS, WEBHOOK_TIMESTAMP_HEADER, sign_webhook_payload,
 };
+#[doc(inline)]
+pub use zfix::{ZFIX_APPLY_ACTION, ZfixApplyReport, ZfixChange, ZfixImportedCommit};

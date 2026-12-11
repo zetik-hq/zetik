@@ -2,7 +2,10 @@
 
 // Rust guideline compliant 2026-12-09
 
-#![expect(clippy::expect_used, reason = "tests fail loudly on fixture setup errors")]
+#![expect(
+    clippy::expect_used,
+    reason = "tests fail loudly on fixture setup errors"
+)]
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -98,8 +101,9 @@ fn verify(bytes: &[u8]) -> Result<VerifiedZfix, ZfixError> {
 
 fn payload_with_operation(op: CborValue) -> Vec<u8> {
     let (payload, _) = split(sealed_sample());
-    let mut value = zetik_crypto::cbor::decode(&payload, &zetik_crypto::cbor::DecodeLimits::DEFAULT)
-        .expect("decode sample payload");
+    let mut value =
+        zetik_crypto::cbor::decode(&payload, &zetik_crypto::cbor::DecodeLimits::DEFAULT)
+            .expect("decode sample payload");
     if let CborValue::Map(map) = &mut value {
         map.insert("operations".to_owned(), CborValue::Array(vec![op]));
     }
@@ -153,8 +157,8 @@ fn wildcard_target_matches_any_node() {
 
 #[test]
 fn rejects_patch_for_another_node() {
-    let err = verify_zfix(sealed_sample(), &root_vk(), NOW_MS, "edge-node-02")
-        .expect_err("wrong node");
+    let err =
+        verify_zfix(sealed_sample(), &root_vk(), NOW_MS, "edge-node-02").expect_err("wrong node");
     assert!(matches!(err, ZfixError::WrongTarget { .. }), "{err:?}");
 }
 
@@ -301,7 +305,10 @@ fn rejects_template_import_targeting_approved_prod() {
         ("slug", CborValue::Text("pallet".to_owned())),
         ("name", CborValue::Text("Pallet".to_owned())),
         ("ir_payload", CborValue::Bytes(vec![0xA0])),
-        ("lifecycle_state", CborValue::Text("APPROVED_PROD".to_owned())),
+        (
+            "lifecycle_state",
+            CborValue::Text("APPROVED_PROD".to_owned()),
+        ),
     ]));
     let sealed = seal_zfix_payload(&payload, cold_root()).expect("seal raw");
     assert_eq!(

@@ -644,7 +644,22 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "016_sha512_lifecycle_state_and_hub_pools",
         sql: MIGRATION_016_SHA512_LIFECYCLE_AND_HUB_POOLS,
     },
+    Migration {
+        version: 17,
+        name: "017_printer_print_offsets",
+        sql: MIGRATION_017_PRINTER_PRINT_OFFSETS,
+    },
 ];
+
+/// Migration v17: per-printer print origin offsets in micrometers, tunable by `.zfix` patches.
+const MIGRATION_017_PRINTER_PRINT_OFFSETS: &str = r"
+ALTER TABLE printer_endpoints
+    ADD COLUMN offset_x_um INTEGER NOT NULL DEFAULT 0
+        CHECK (offset_x_um BETWEEN -50000 AND 50000);
+ALTER TABLE printer_endpoints
+    ADD COLUMN offset_y_um INTEGER NOT NULL DEFAULT 0
+        CHECK (offset_y_um BETWEEN -50000 AND 50000);
+";
 
 /// Migration v16: align `templates`/`fragments` on `lifecycle_state`, upgrade commits to 64-byte `SHA-512`, and add `serial_pools.hub_managed`.
 const MIGRATION_016_SHA512_LIFECYCLE_AND_HUB_POOLS: &str = r"

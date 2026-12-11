@@ -29,7 +29,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tracing::{Level, event};
 use zetik_assist::TerminationReason;
 use zetik_backends::PrintJobConfig;
-use zetik_crypto::compute_content_hash;
+use zetik_crypto::{CompositeVerifyingKey, compute_content_hash};
 use zetik_spool::{
     DEFAULT_TCP_TIMEOUT, FailoverRecord, LabelUnit, PayloadFormat, PoolRole, PrinterConfig,
     PrinterHealth, PrinterPoolSpooler, PrinterSnapshot, SpoolEvent, SpoolerConfig, WearAlert,
@@ -111,6 +111,7 @@ use crate::webhook::{
     OdooWebhookConfigResponse, UpsertOdooWebhookRequest, WebhookDeliveryConfig,
     WebhookDispatcherHandle, spawn_webhook_dispatcher,
 };
+use crate::zfix_routes::{ZfixTokens, with_zfix_routes};
 
 /// Broadcast channel capacity for live SSE events.
 const SSE_CHANNEL_CAPACITY: usize = 512;
@@ -178,6 +179,10 @@ pub struct EdgeServerConfig {
     /// Files dropped in a watched folder are read, then deleted. While this is
     /// `None`, no watched folder can be set and none is scanned.
     pub shadow_drop_root: Option<PathBuf>,
+    /// Pinned Zetik Cold Root key that `.zfix` configuration patches must be signed with.
+    ///
+    /// While this is `None`, every `.zfix` preview and apply is refused.
+    pub zfix_cold_root: Option<CompositeVerifyingKey>,
 }
 
 impl Default for EdgeServerConfig {
@@ -207,6 +212,7 @@ impl Default for EdgeServerConfig {
             shadow_sink_max_sessions: DEFAULT_SHADOW_SINK_MAX_SESSIONS,
             shadow_sink_idle_timeout: DEFAULT_SHADOW_SINK_IDLE_TIMEOUT,
             shadow_drop_root: None,
+            zfix_cold_root: None,
         }
     }
 }
@@ -275,6 +281,7 @@ struct EdgeServerInner {
     rfid_reconciler: RfidReconciler,
     shadow_sinks: ShadowSinkManager,
     shadow_seen_files: std::sync::Mutex<SeenFiles>,
+    zfix_tokens: ZfixTokens,
 }
 
 impl std::fmt::Debug for EdgeServer {
@@ -369,6 +376,7 @@ impl EdgeServer {
                 rfid_reconciler: RfidReconciler::default(),
                 shadow_sinks: ShadowSinkManager::default(),
                 shadow_seen_files: std::sync::Mutex::new(SeenFiles::new()),
+                zfix_tokens: ZfixTokens::default(),
             }),
         };
         server.hydrate_existing_pools_sync()?;
@@ -414,6 +422,19 @@ impl EdgeServer {
 
     pub(crate) fn shadow_seen_files(&self) -> &std::sync::Mutex<SeenFiles> {
         &self.inner.shadow_seen_files
+    }
+
+    pub(crate) fn zfix_tokens(&self) -> &ZfixTokens {
+        &self.inner.zfix_tokens
+    }
+
+    pub(crate) fn zfix_cold_root(&self) -> Option<&CompositeVerifyingKey> {
+        self.inner.config.zfix_cold_root.as_ref()
+    }
+
+    /// Returns the node identifier `.zfix` targets and pairing payloads name.
+    pub(crate) fn node_id(&self) -> String {
+        resolve_node_id(self)
     }
 
     /// Returns whether the active license policy enables `capability`.
@@ -551,14 +572,14 @@ impl EdgeServer {
             &params.variables,
             idempotency_extra.as_bytes(),
         )?;
-        let pool_dpi = resolve_pool_dpi(self, &params.pool_id);
+        let pool_render = resolve_pool_render(self, &params.pool_id);
         let compiled_doc = load_compiled_template_doc(self, params.template_commit_id.as_deref())?;
         let label_count = usize::try_from(params.quantity).unwrap_or(1);
         let rfid_job = RfidPrintJob::plan(RfidPlanRequest {
             doc: compiled_doc.as_ref(),
             has_raw_payload: false,
             format: PayloadFormat::Zpl2,
-            dpi: pool_dpi,
+            dpi: pool_render.dpi,
             items: vec![params.variables.clone(); label_count],
             lock_secret: self.inner.config.rfid_lock_secret.as_ref(),
         })?;
@@ -578,7 +599,7 @@ impl EdgeServer {
                 &params.variables,
                 None,
                 PayloadFormat::Zpl2,
-                pool_dpi,
+                &pool_render,
                 DEFAULT_LABEL_HEIGHT_UM,
                 DEFAULT_LABEL_GAP_UM,
             )?);
@@ -742,17 +763,19 @@ impl EdgeServer {
                     .delete(delete_watched_folder_handler),
             )
             .route("/api/v1/events", get(events_sse_handler));
-        with_migrate_routes(with_shadow_routes(with_station_routes(base)))
-            .fallback(serve_spa_fallback)
-            .layer(middleware::from_fn_with_state(
-                self.clone(),
-                leadership_write_gate_middleware,
-            ))
-            .layer(middleware::from_fn_with_state(
-                self.clone(),
-                cors_pna_middleware,
-            ))
-            .with_state(self.clone())
+        with_zfix_routes(with_migrate_routes(with_shadow_routes(
+            with_station_routes(base),
+        )))
+        .fallback(serve_spa_fallback)
+        .layer(middleware::from_fn_with_state(
+            self.clone(),
+            leadership_write_gate_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            self.clone(),
+            cors_pna_middleware,
+        ))
+        .with_state(self.clone())
     }
 
     fn pool_routes() -> Router<Self> {
@@ -1256,7 +1279,7 @@ impl EdgeServer {
         Ok(())
     }
 
-    async fn rebuild_pool_spooler(&self, pool_id: &str) -> Result<(), EdgeError> {
+    pub(crate) async fn rebuild_pool_spooler(&self, pool_id: &str) -> Result<(), EdgeError> {
         let Some(pool) = self.inner.store.get_printer_pool(pool_id)? else {
             return Err(EdgeError::NotFound(format!(
                 "printer pool `{pool_id}` not found"
@@ -2888,18 +2911,38 @@ fn pool_rfid_calibrations(
         .unwrap_or_default()
 }
 
-fn resolve_pool_dpi(server: &EdgeServer, pool_id: &str) -> u32 {
-    let Ok(endpoints) = server.inner.store.list_printer_endpoints(Some(pool_id)) else {
-        return 203;
+/// Render parameters taken from the primary printer of a pool.
+struct PoolRender {
+    dpi: u32,
+    job_config: PrintJobConfig,
+}
+
+fn resolve_pool_render(server: &EdgeServer, pool_id: &str) -> PoolRender {
+    let fallback = || PoolRender {
+        dpi: 203,
+        job_config: PrintJobConfig::default(),
     };
-    let dpi = endpoints
+    let Ok(endpoints) = server.inner.store.list_printer_endpoints(Some(pool_id)) else {
+        return fallback();
+    };
+    let Some(primary) = endpoints
         .iter()
         .find(|ep| ep.role == PoolRole::Primary)
         .or_else(|| endpoints.first())
-        .map_or(203, |ep| ep.dpi);
-    match dpi {
-        203 | 300 | 600 => dpi,
+    else {
+        return fallback();
+    };
+    let dpi = match primary.dpi {
+        dpi @ (203 | 300 | 600) => dpi,
         _ => 203,
+    };
+    PoolRender {
+        dpi,
+        job_config: PrintJobConfig {
+            offset_x_um: primary.offset_x_um,
+            offset_y_um: primary.offset_y_um,
+            ..PrintJobConfig::default()
+        },
     }
 }
 
@@ -2927,7 +2970,7 @@ fn build_label_unit(
     variables: &serde_json::Value,
     raw_payload: Option<&str>,
     format: PayloadFormat,
-    dpi: u32,
+    render: &PoolRender,
     default_height_um: i64,
     default_gap_um: i64,
 ) -> Result<LabelUnit, EdgeError> {
@@ -2942,13 +2985,8 @@ fn build_label_unit(
         });
     }
     if let Some(label_doc) = doc {
-        let compiled = compile_label_stream(
-            label_doc,
-            variables,
-            dpi,
-            format,
-            &PrintJobConfig::default(),
-        )?;
+        let compiled =
+            compile_label_stream(label_doc, variables, render.dpi, format, &render.job_config)?;
         return Ok(LabelUnit {
             sequence: seq,
             format,
@@ -2994,7 +3032,7 @@ async fn print_single_handler(
         extra.as_bytes(),
     )?;
 
-    let pool_dpi = resolve_pool_dpi(&server, &req.pool_id);
+    let pool_render = resolve_pool_render(&server, &req.pool_id);
     let compiled_doc = if req.raw_payload.is_none() {
         load_compiled_template_doc(&server, req.template_commit_id.as_deref())?
     } else {
@@ -3006,7 +3044,7 @@ async fn print_single_handler(
         doc: compiled_doc.as_ref(),
         has_raw_payload: req.raw_payload.is_some(),
         format: req.format,
-        dpi: pool_dpi,
+        dpi: pool_render.dpi,
         items: vec![req.variables.clone(); label_count],
         lock_secret: server.inner.config.rfid_lock_secret.as_ref(),
     })?;
@@ -3022,7 +3060,7 @@ async fn print_single_handler(
                 &req.variables,
                 req.raw_payload.as_deref(),
                 req.format,
-                pool_dpi,
+                &pool_render,
                 req.height_um,
                 req.gap_um,
             )?);
@@ -3081,13 +3119,13 @@ async fn print_batch_handler(
 
     let quantity = u32::try_from(req.items.len())
         .map_err(|_| EdgeError::BadRequest("batch size exceeds u32::MAX".to_owned()))?;
-    let pool_dpi = resolve_pool_dpi(&server, &req.pool_id);
+    let pool_render = resolve_pool_render(&server, &req.pool_id);
     let compiled_doc = load_compiled_template_doc(&server, req.template_commit_id.as_deref())?;
     let rfid_job = RfidPrintJob::plan(RfidPlanRequest {
         doc: compiled_doc.as_ref(),
         has_raw_payload: req.items.iter().any(|item| item.raw_payload.is_some()),
         format: req.format,
-        dpi: pool_dpi,
+        dpi: pool_render.dpi,
         items: req
             .items
             .iter()
@@ -3107,7 +3145,7 @@ async fn print_batch_handler(
                 &item.variables,
                 item.raw_payload.as_deref(),
                 req.format,
-                pool_dpi,
+                &pool_render,
                 req.height_um,
                 req.gap_um,
             )?);
