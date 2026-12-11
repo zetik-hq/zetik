@@ -18,10 +18,13 @@ use zetik_crypto::{
     JwkPublicKey, JwsAlgorithm, compute_sha256, constant_time_eq_bytes, verify_jws_signature,
 };
 
+use zetik_compliance::ReauthMethod;
+
 use crate::error::HubError;
+use crate::four_eyes::{ReauthTarget, ReauthTokenResponse, validate_reauth_target};
 use crate::migrations::format_unix_secs_rfc3339;
 use crate::sso::{OidcProviderConfig, SsoAuthenticatedIdentity, SsoLoginResponse, SsoProviderType};
-use crate::store::{HubStore, generate_random_bytes, map_pg_err};
+use crate::store::{AuthenticatedPrincipal, HubStore, generate_random_bytes, map_pg_err};
 use crate::tls::parse_pem_root_store;
 
 /// Lifetime of an in-flight OIDC authorization `state`/PKCE transaction in seconds (5 minutes).
@@ -153,6 +156,89 @@ impl HubStore {
         provider_id: &str,
         req: &OidcAuthorizeRequest,
     ) -> Result<OidcAuthorizeResponse, HubError> {
+        self.begin_oidc_flow(provider_id, req, false).await
+    }
+
+    /// Starts an OIDC step-up re-authentication bound to a governed commit transition.
+    ///
+    /// The authorization URL forces a fresh login (`prompt=login`, `max_age=0`). The
+    /// returned `state` identifies a single-use re-authentication challenge bound to
+    /// `actor` and `target`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`HubStore::begin_oidc_authorization`], or
+    /// [`HubError::InvalidInput`] for a non-governed target state.
+    pub async fn begin_oidc_reauth(
+        &self,
+        actor: &AuthenticatedPrincipal,
+        provider_id: &str,
+        target: &ReauthTarget,
+    ) -> Result<OidcAuthorizeResponse, HubError> {
+        validate_reauth_target(target)?;
+        let resp = self
+            .begin_oidc_flow(provider_id, &OidcAuthorizeRequest::default(), true)
+            .await?;
+        self.create_reauth_challenge(&resp.state, provider_id, actor, target, ReauthMethod::Oidc)
+            .await?;
+        Ok(resp)
+    }
+
+    /// Completes an OIDC step-up re-authentication and issues a single-use re-authentication
+    /// token.
+    ///
+    /// Verifies the ID token like a login, then requires an `auth_time` claim no older than
+    /// the challenge and an `IdP` subject linked to `actor`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HubError::Unauthorized`] if the challenge, ID token, `auth_time` freshness,
+    /// or identity binding is invalid, or the errors of [`HubStore::complete_oidc_callback`].
+    pub async fn complete_oidc_reauth(
+        &self,
+        actor: &AuthenticatedPrincipal,
+        provider_id: &str,
+        req: &OidcCallbackRequest,
+    ) -> Result<ReauthTokenResponse, HubError> {
+        let result = async {
+            let (target, challenge_created) = self
+                .consume_reauth_challenge(req.state.trim(), provider_id, actor, ReauthMethod::Oidc)
+                .await?;
+            let (claims, identity) = self.verify_oidc_callback(provider_id, req).await?;
+            let auth_time = claims
+                .get("auth_time")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    HubError::Unauthorized("OIDC step-up ID token lacks auth_time".to_owned())
+                })?;
+            if auth_time.saturating_add(OIDC_CLOCK_SKEW_SECS) < challenge_created {
+                return Err(HubError::Unauthorized(
+                    "OIDC step-up auth_time predates the re-authentication challenge".to_owned(),
+                ));
+            }
+            self.require_sso_identity_binding(actor, &identity).await?;
+            Ok((target, auth_time))
+        }
+        .await;
+        match result {
+            Ok((target, auth_time)) => {
+                self.issue_reauth_token(actor, &target, ReauthMethod::Oidc, auth_time)
+                    .await
+            }
+            Err(err) => {
+                self.audit_reauth_failure(actor, ReauthMethod::Oidc, &err.to_string())
+                    .await?;
+                Err(err)
+            }
+        }
+    }
+
+    async fn begin_oidc_flow(
+        &self,
+        provider_id: &str,
+        req: &OidcAuthorizeRequest,
+        step_up: bool,
+    ) -> Result<OidcAuthorizeResponse, HubError> {
         let (provider, _) = self.get_sso_provider_with_secret(provider_id).await?;
         if !provider.enabled {
             return Err(HubError::Unauthorized(
@@ -212,7 +298,7 @@ impl HubStore {
         } else {
             '?'
         };
-        let authorization_url = format!(
+        let mut authorization_url = format!(
             "{}{sep}response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&nonce={}&code_challenge={}&code_challenge_method=S256",
             endpoints.authorization_endpoint,
             percent_encode(&oidc.client_id),
@@ -222,6 +308,10 @@ impl HubStore {
             percent_encode(&nonce),
             percent_encode(&code_challenge),
         );
+        if step_up {
+            // Force the IdP to re-prompt for credentials instead of reusing its session.
+            authorization_url.push_str("&prompt=login&max_age=0");
+        }
 
         Ok(OidcAuthorizeResponse {
             authorization_url,
@@ -248,6 +338,18 @@ impl HubStore {
         provider_id: &str,
         req: &OidcCallbackRequest,
     ) -> Result<SsoLoginResponse, HubError> {
+        let (_, identity) = self.verify_oidc_callback(provider_id, req).await?;
+        self.reconcile_sso_login(&identity).await
+    }
+
+    /// Consumes the OIDC `state`, exchanges the code, and verifies the ID token.
+    ///
+    /// Returns the validated ID token claims and the mapped `IdP` identity.
+    async fn verify_oidc_callback(
+        &self,
+        provider_id: &str,
+        req: &OidcCallbackRequest,
+    ) -> Result<(Value, SsoAuthenticatedIdentity), HubError> {
         let code = req.code.trim();
         let state = req.state.trim();
         if code.is_empty() || state.is_empty() {
@@ -351,7 +453,7 @@ impl HubStore {
         )?;
 
         let identity = extract_identity_from_claims(provider_id, &claims, &oidc.groups_claim)?;
-        self.reconcile_sso_login(&identity).await
+        Ok((claims, identity))
     }
 }
 

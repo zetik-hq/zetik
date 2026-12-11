@@ -2,6 +2,8 @@
 
 // Rust guideline compliant 2026-10-09
 
+mod compliance_api;
+
 use std::fmt::{Debug, Formatter};
 use std::net::SocketAddr;
 use std::sync::Mutex;
@@ -27,7 +29,7 @@ use crate::models::{
     AuthMeAssignment, AuthMeResponse, BreakGlassBootstrapRequest, BreakGlassLoginRequest,
     BreakGlassRotateRequest, CreateEdgeNodeRequest, CreateLineRequest, CreatePrinterPoolRequest,
     CreateRbacAssignmentRequest, CreateSiteRequest, CreateTemplateCommitRequest,
-    CreateTemplateRequest, CreateTenantRequest, CreateUserRequest, HealthResponse, LifecycleState,
+    CreateTemplateRequest, CreateTenantRequest, CreateUserRequest, HealthResponse,
     PublicAuthDiscoveryResponse, TransitionTemplateCommitRequest, UpdateEdgeNodeRequest,
     UpdateLineRequest, UpdatePrinterPoolRequest, UpdateSiteRequest, UpdateTenantRequest,
 };
@@ -250,6 +252,8 @@ fn build_router(state: HubAppState, max_body_bytes: usize) -> Router {
         .merge(sso_routes())
         // Hub PKI, enrollment tokens, revocations & BYO-CA trust anchors
         .merge(pki_routes())
+        // Four-Eyes compliance payloads, diffs, fragment lifecycle & step-up re-authentication
+        .merge(compliance_api::routes())
         .fallback(ui_assets::serve_spa_fallback)
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .with_state(state)
@@ -1117,20 +1121,7 @@ async fn handle_transition_template_commit(
     Json(req): Json<TransitionTemplateCommitRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let principal = authenticate(&state, &headers).await?;
-    let (current, scope) = state
-        .store
-        .get_template_commit_with_scope(&commit_id)
-        .await?;
-
-    let required_action = match (current.lifecycle_state, req.target_state) {
-        (_, LifecycleState::ApprovedProd) | (LifecycleState::QaReview, LifecycleState::Draft) => {
-            RbacAction::ApproveTemplate
-        }
-        (_, LifecycleState::Retired) => RbacAction::RetireTemplate,
-        _ => RbacAction::ManageTemplates,
-    };
-    require_rbac(&principal, required_action, &scope)?;
-
+    // The store enforces RBAC, Four-Eyes separation, and step-up re-authentication.
     let updated = state
         .store
         .transition_template_commit(&principal, &commit_id, &req)

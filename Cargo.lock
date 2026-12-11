@@ -3449,7 +3449,9 @@ dependencies = [
  "tonic-prost",
  "tower",
  "tracing",
+ "zetik-compliance",
  "zetik-crypto",
+ "zetik-ir",
 ]
 
 [[package]]

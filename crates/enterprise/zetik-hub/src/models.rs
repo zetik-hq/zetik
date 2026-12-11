@@ -5,6 +5,7 @@
 use std::fmt::{Debug, Display, Formatter};
 
 use serde::{Deserialize, Serialize};
+use zetik_compliance::SignatureMeaning;
 
 use crate::error::HubError;
 use crate::rbac::{Role, ScopeType};
@@ -417,13 +418,38 @@ pub struct CreateTemplateCommitRequest {
     pub commit_message: Option<String>,
 }
 
-/// Request payload to transition a template commit's lifecycle state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Request payload to transition a template or fragment commit's lifecycle state.
+///
+/// Governed transitions (`QA_REVIEW -> APPROVED_PROD`, `QA_REVIEW -> DRAFT`,
+/// `APPROVED_PROD -> RETIRED`) require `signature_meaning`, a `reason` of at least
+/// [`zetik_compliance::MIN_REGULATORY_REASON_CHARS`] trimmed characters, and a fresh
+/// single-use `reauth_token` bound to the actor, commit, and target state.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransitionTemplateCommitRequest {
     /// Desired target lifecycle state.
     pub target_state: LifecycleState,
-    /// Optional compliance justification or review reason.
+    /// Compliance justification or review reason (mandatory for governed transitions).
     pub reason: Option<String>,
+    /// Enumerated meaning of the electronic signature (mandatory for governed transitions).
+    #[serde(default)]
+    pub signature_meaning: Option<SignatureMeaning>,
+    /// Single-use step-up re-authentication token (redacted in `Debug` output).
+    #[serde(default)]
+    pub reauth_token: Option<String>,
+}
+
+impl Debug for TransitionTemplateCommitRequest {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TransitionTemplateCommitRequest")
+            .field("target_state", &self.target_state)
+            .field("reason", &self.reason)
+            .field("signature_meaning", &self.signature_meaning)
+            .field(
+                "reauth_token",
+                &self.reauth_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 /// Append-only central audit ledger record chained via 64-byte `SHA-512`.
@@ -577,6 +603,8 @@ pub struct FragmentCommitRecord {
     pub parent_commit_id: Option<String>,
     /// 128-character lowercase hex `SHA-512` content hash.
     pub content_hash_hex: String,
+    /// Four-state lifecycle of this fragment commit.
+    pub lifecycle_state: LifecycleState,
     /// Author user identifier.
     pub author_id: String,
     /// Commit message.

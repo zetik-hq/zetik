@@ -642,6 +642,94 @@ ALTER TABLE edge_sync_cursors
     ADD COLUMN active_lease_count INTEGER NOT NULL DEFAULT 0 CHECK (active_lease_count >= 0);
 ";
 
+/// Migration v10: Four-Eyes governance, Compliance PQC Authority Key, and step-up reauth tokens.
+const MIGRATION_010_FOUR_EYES_COMPLIANCE: &str = r"
+CREATE TABLE hub_compliance_keys (
+    key_id TEXT PRIMARY KEY,
+    suite_id INTEGER NOT NULL,
+    seed_nonce BYTEA NOT NULL CHECK (octet_length(seed_nonce) = 12),
+    seed_ciphertext BYTEA NOT NULL,
+    verifying_key BYTEA NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'RETIRED')),
+    created_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX idx_hub_compliance_keys_single_active
+    ON hub_compliance_keys(status) WHERE status = 'ACTIVE';
+
+CREATE TABLE reauth_tokens (
+    token_hash BYTEA PRIMARY KEY CHECK (octet_length(token_hash) = 32),
+    user_id TEXT NOT NULL REFERENCES hub_users(id) ON DELETE CASCADE,
+    commit_id TEXT NOT NULL,
+    target_kind TEXT NOT NULL CHECK (target_kind IN ('TEMPLATE_COMMIT', 'FRAGMENT_COMMIT')),
+    target_state TEXT NOT NULL
+        CHECK (target_state IN ('DRAFT', 'QA_REVIEW', 'APPROVED_PROD', 'RETIRED')),
+    reauth_method TEXT NOT NULL
+        CHECK (reauth_method IN ('OIDC', 'SAML', 'LDAP', 'LOCAL_COMPLIANCE')),
+    auth_instant_unix BIGINT NOT NULL,
+    created_at_unix BIGINT NOT NULL,
+    expires_at_unix BIGINT NOT NULL,
+    consumed_at_unix BIGINT
+);
+
+CREATE INDEX idx_reauth_tokens_user_id ON reauth_tokens(user_id);
+
+CREATE TABLE reauth_challenges (
+    challenge_id TEXT PRIMARY KEY,
+    provider_id TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES hub_users(id) ON DELETE CASCADE,
+    commit_id TEXT NOT NULL,
+    target_kind TEXT NOT NULL CHECK (target_kind IN ('TEMPLATE_COMMIT', 'FRAGMENT_COMMIT')),
+    target_state TEXT NOT NULL
+        CHECK (target_state IN ('DRAFT', 'QA_REVIEW', 'APPROVED_PROD', 'RETIRED')),
+    reauth_method TEXT NOT NULL CHECK (reauth_method IN ('OIDC', 'SAML')),
+    created_at_unix BIGINT NOT NULL,
+    expires_at_unix BIGINT NOT NULL,
+    consumed_at_unix BIGINT
+);
+
+CREATE TABLE hub_user_compliance_pins (
+    user_id TEXT PRIMARY KEY REFERENCES hub_users(id) ON DELETE CASCADE,
+    pin_salt BYTEA NOT NULL CHECK (octet_length(pin_salt) = 16),
+    pin_hash BYTEA NOT NULL CHECK (octet_length(pin_hash) = 32),
+    rotated_at TEXT NOT NULL
+);
+
+ALTER TABLE fragment_commits
+    ADD COLUMN lifecycle_state TEXT NOT NULL DEFAULT 'DRAFT'
+        CHECK (lifecycle_state IN ('DRAFT', 'QA_REVIEW', 'APPROVED_PROD', 'RETIRED'));
+
+-- Pre-v10 fragments were implicitly approved: keep their active commits releasable.
+UPDATE fragment_commits c
+SET lifecycle_state = 'APPROVED_PROD'
+FROM fragments f
+WHERE f.active_commit_id = c.id AND f.lifecycle_state = 'APPROVED_PROD';
+
+ALTER TABLE compliance_approvals
+    ALTER COLUMN template_commit_id DROP NOT NULL,
+    ADD COLUMN target_kind TEXT NOT NULL DEFAULT 'TEMPLATE_COMMIT'
+        CHECK (target_kind IN ('TEMPLATE_COMMIT', 'FRAGMENT_COMMIT')),
+    ADD COLUMN fragment_commit_id TEXT REFERENCES fragment_commits(id) ON DELETE RESTRICT,
+    ADD COLUMN signature_meaning TEXT,
+    ADD COLUMN key_id TEXT REFERENCES hub_compliance_keys(key_id) ON DELETE RESTRICT,
+    ADD COLUMN manifest_bytes BYTEA,
+    ADD COLUMN manifest_signature BYTEA,
+    ADD COLUMN reauth_method TEXT,
+    ADD CONSTRAINT compliance_approvals_single_target CHECK (
+        (template_commit_id IS NULL) <> (fragment_commit_id IS NULL)
+    );
+
+CREATE INDEX idx_compliance_approvals_fragment_commit_id
+    ON compliance_approvals(fragment_commit_id);
+
+ALTER TABLE s3_archive_outbox DROP CONSTRAINT s3_archive_outbox_artifact_kind_check;
+ALTER TABLE s3_archive_outbox ADD CONSTRAINT s3_archive_outbox_artifact_kind_check CHECK (
+    artifact_kind IN (
+        'LEDGER_SEGMENT', 'RENDERED_PREVIEW', 'TEMPLATE_COMMIT_SNAPSHOT', 'COMPLIANCE_REPORT'
+    )
+);
+";
+
 /// Ordered list of embedded PostgreSQL 17+ migrations applied on `zetik-hub` startup.
 pub const HUB_MIGRATIONS: &[HubMigration] = &[
     HubMigration {
@@ -688,6 +776,11 @@ pub const HUB_MIGRATIONS: &[HubMigration] = &[
         version: 9,
         name: "009_edge_raft_health",
         sql: MIGRATION_009_EDGE_RAFT_HEALTH,
+    },
+    HubMigration {
+        version: 10,
+        name: "010_four_eyes_compliance",
+        sql: MIGRATION_010_FOUR_EYES_COMPLIANCE,
     },
 ];
 

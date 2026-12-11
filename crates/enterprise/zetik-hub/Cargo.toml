@@ -38,7 +38,9 @@ tonic = { workspace = true, features = ["router", "transport", "codegen", "tls-c
 tonic-prost = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 tracing = { workspace = true, features = ["std"] }
+zetik-compliance = { workspace = true }
 zetik-crypto = { workspace = true }
+zetik-ir = { workspace = true }
 
 [dev-dependencies]
 rcgen = { workspace = true }

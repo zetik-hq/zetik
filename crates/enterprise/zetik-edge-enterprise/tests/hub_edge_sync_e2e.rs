@@ -33,11 +33,14 @@ use zetik_hub::{
     AllocateSerialLeaseRequest, AuthenticatedPrincipal, CreateFragmentCommitRequest,
     CreateFragmentRequest, CreateSerialPoolRequest, CreateSiteRequest, CreateTemplateCommitRequest,
     CreateTemplateRequest, CreateTenantRequest, HubConfig, HubGrpcSyncConfig, HubGrpcSyncHandle,
-    HubGrpcSyncServer, HubServer, HubServerHandle, HubStore, LifecycleState as HubLifecycleState,
-    MAX_GRPC_SYNC_MESSAGE_BYTES, MintEnrollmentTokenRequest, PgTlsMode, RevokeEdgeNodeRequest,
-    S3WormClient, S3WormConfig, S3WormFakeHandle, SerialScheme, TransitionTemplateCommitRequest,
+    HubGrpcSyncServer, HubServer, HubServerHandle, HubStore, MAX_GRPC_SYNC_MESSAGE_BYTES,
+    MintEnrollmentTokenRequest, PgTlsMode, RevokeEdgeNodeRequest, S3WormClient, S3WormConfig,
+    S3WormFakeHandle, SerialScheme,
 };
 use zetik_spool::{PayloadFormat, PoolRole, VirtualPrinter, VirtualPrinterConfig};
+
+#[path = "support/four_eyes.rs"]
+mod four_eyes;
 
 const DEFAULT_PG17_URL: &str = "postgres://zetik:zetik@127.0.0.1:55432/zetik";
 const WAIT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -143,13 +146,7 @@ fn loopback_ephemeral() -> SocketAddr {
 }
 
 fn admin_actor() -> AuthenticatedPrincipal {
-    AuthenticatedPrincipal {
-        user_id: "usr_e2e_admin".to_owned(),
-        username: "e2e-admin".to_owned(),
-        session_id: "ses_e2e_admin".to_owned(),
-        is_break_glass: true,
-        assignments: Vec::new(),
-    }
+    four_eyes::author_principal("usr_e2e_admin", "e2e-admin")
 }
 
 fn sample_label_ir_json(title: &str) -> String {
@@ -638,15 +635,12 @@ async fn cnsa_2_0_ml_kem_1024_mode_and_signed_transitive_templates_printable_e2e
         .await
         .expect("attach tpl -> frag_a");
 
+    let approver = four_eyes::provision_approver(&hub.store, &actor, "e2e-qa").await;
+    four_eyes::approve_fragment_commit(&hub.store, &actor, &approver, &frag_b_commit.id).await;
+    four_eyes::approve_fragment_commit(&hub.store, &actor, &approver, &parent_frag_commit.id).await;
+
     hub.store
-        .transition_template_commit(
-            &actor,
-            &tpl_commit.id,
-            &TransitionTemplateCommitRequest {
-                target_state: HubLifecycleState::QaReview,
-                reason: Some("ready for QA".to_owned()),
-            },
-        )
+        .transition_template_commit(&actor, &tpl_commit.id, &four_eyes::submit_request())
         .await
         .expect("transition to QA_REVIEW");
 
@@ -659,17 +653,7 @@ async fn cnsa_2_0_ml_kem_1024_mode_and_signed_transitive_templates_printable_e2e
     )
     .await;
 
-    hub.store
-        .transition_template_commit(
-            &actor,
-            &tpl_commit.id,
-            &TransitionTemplateCommitRequest {
-                target_state: HubLifecycleState::ApprovedProd,
-                reason: Some("QA approved".to_owned()),
-            },
-        )
-        .await
-        .expect("transition to APPROVED_PROD");
+    four_eyes::approve_template_commit(&hub.store, &approver, &tpl_commit.id).await;
     hub.store
         .sign_template_commit_approval(&tpl_commit.id, &approval_key)
         .await
@@ -1120,28 +1104,8 @@ async fn wan_cut_offline_virtual_printer_cursor_catchup_and_s3_worm_e2e() {
         )
         .await
         .expect("create commit");
-    hub.store
-        .transition_template_commit(
-            &actor,
-            &tpl_commit.id,
-            &TransitionTemplateCommitRequest {
-                target_state: HubLifecycleState::QaReview,
-                reason: None,
-            },
-        )
-        .await
-        .expect("qa review");
-    hub.store
-        .transition_template_commit(
-            &actor,
-            &tpl_commit.id,
-            &TransitionTemplateCommitRequest {
-                target_state: HubLifecycleState::ApprovedProd,
-                reason: None,
-            },
-        )
-        .await
-        .expect("approve prod");
+    let approver = four_eyes::provision_approver(&hub.store, &actor, "wancut-qa").await;
+    four_eyes::release_template_commit(&hub.store, &actor, &approver, &tpl_commit.id).await;
 
     let serial_pool = hub
         .store
@@ -1411,28 +1375,8 @@ async fn grpc_sync_enforces_max_frame_cap_and_rejects_over_cap() {
         )
         .await
         .expect("create oversized commit");
-    hub.store
-        .transition_template_commit(
-            &actor,
-            &tpl_commit.id,
-            &TransitionTemplateCommitRequest {
-                target_state: HubLifecycleState::QaReview,
-                reason: None,
-            },
-        )
-        .await
-        .expect("qa");
-    hub.store
-        .transition_template_commit(
-            &actor,
-            &tpl_commit.id,
-            &TransitionTemplateCommitRequest {
-                target_state: HubLifecycleState::ApprovedProd,
-                reason: None,
-            },
-        )
-        .await
-        .expect("approve");
+    let approver = four_eyes::provision_approver(&hub.store, &actor, "overcap-qa").await;
+    four_eyes::release_template_commit(&hub.store, &actor, &approver, &tpl_commit.id).await;
 
     let pool_policy = EnterpriseSerialPoolPolicy::hub_managed_all();
     let mutation_hook = EnterpriseMutationHook::new();
