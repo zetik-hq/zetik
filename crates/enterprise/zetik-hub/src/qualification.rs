@@ -306,7 +306,7 @@ impl HubStore {
 
         let key_row = client
             .query_opt(
-                "SELECT key_id, octet_length(seed_nonce), octet_length(seed_ciphertext)
+                "SELECT key_id, seed_nonce, seed_ciphertext
                  FROM hub_compliance_keys WHERE status = 'ACTIVE'",
                 &[],
             )
@@ -314,7 +314,12 @@ impl HubStore {
             .map_err(map_pg_err)?;
         let at_rest_probe = encryption_at_rest_probe(
             self.compliance_key_id(),
-            key_row.map(|row| (row.get::<_, String>(0), row.get(1), row.get(2))),
+            self.compliance_signer.sealed_seed(),
+            key_row.as_ref().map(|row| StoredSeed {
+                key_id: row.get(0),
+                nonce: row.get(1),
+                ciphertext: row.get(2),
+            }),
         );
 
         let outbox = client
@@ -430,42 +435,74 @@ impl HubStore {
     }
 }
 
-/// Checks the active compliance key seed is stored as AES-256-GCM ciphertext (`IQ-07`).
+/// The ACTIVE `hub_compliance_keys` row as stored.
+struct StoredSeed<'r> {
+    key_id: &'r str,
+    nonce: &'r [u8],
+    ciphertext: &'r [u8],
+}
+
+/// Checks the active compliance key seed is stored as AES-256-GCM ciphertext that decrypts
+/// under the master key (`IQ-07`).
+///
+/// The running signer was built by decrypting the ACTIVE row at startup, with AEAD
+/// authentication. A row whose nonce and ciphertext are byte-identical to what the signer
+/// decrypted therefore decrypts under the master key; any other row proves nothing.
 fn encryption_at_rest_probe(
     loaded_key_id: &str,
-    row: Option<(String, Option<i32>, Option<i32>)>,
+    loaded_seed: Option<(&[u8; 12], &[u8])>,
+    row: Option<StoredSeed<'_>>,
 ) -> IqProbe {
     const ID: &str = "IQ-07";
     const NAME: &str = "Encryption at rest (compliance key)";
-    match row {
-        Some((key_id, Some(12), Some(ciphertext_len)))
-            if key_id == loaded_key_id && ciphertext_len == 64 + 16 =>
-        {
-            IqProbe::new(
-                ID,
-                NAME,
-                ProbeStatus::Pass,
-                format!(
-                    "key {key_id} seed is AES-256-GCM ciphertext and decrypts under the master key"
-                ),
-            )
-        }
-        Some((key_id, _, _)) => IqProbe::new(
+    let Some(row) = row else {
+        return IqProbe::new(ID, NAME, ProbeStatus::Fail, "no ACTIVE compliance key row");
+    };
+    let key_id = row.key_id;
+    let Some((nonce, ciphertext)) = loaded_seed else {
+        return IqProbe::new(
             ID,
             NAME,
             ProbeStatus::Fail,
-            format!("key {key_id} row does not match a sealed 64-byte seed held by this Hub"),
-        ),
-        None => IqProbe::new(ID, NAME, ProbeStatus::Fail, "no ACTIVE compliance key row"),
+            format!("key {key_id}: the loaded signer exposes no sealed seed to compare"),
+        );
+    };
+    let sealed_seed_len = 64 + 16;
+    if key_id == loaded_key_id
+        && row.nonce == nonce.as_slice()
+        && row.ciphertext == ciphertext
+        && ciphertext.len() == sealed_seed_len
+    {
+        IqProbe::new(
+            ID,
+            NAME,
+            ProbeStatus::Pass,
+            format!(
+                "key {key_id} seed is AES-256-GCM ciphertext; this Hub decrypted these exact bytes \
+                 under its master key at startup"
+            ),
+        )
+    } else {
+        IqProbe::new(
+            ID,
+            NAME,
+            ProbeStatus::Fail,
+            format!(
+                "key {key_id} row is not the sealed 64-byte seed this Hub decrypted at startup"
+            ),
+        )
     }
 }
 
 /// Reports the WORM archive outbox backlog (`IQ-08`).
+///
+/// The counters cover upload outcomes only; they do not prove the bucket's Object Lock mode.
 fn worm_outbox_probe(pending: i64, archived: i64, failed: i64) -> IqProbe {
     const ID: &str = "IQ-08";
     const NAME: &str = "S3 WORM archive outbox";
-    let detail =
-        format!("pending={pending} archived={archived} failed={failed}; Object Lock COMPLIANCE");
+    let detail = format!(
+        "pending={pending} archived={archived} failed={failed}; bucket Object Lock mode not checked"
+    );
     let status = if failed == 0 {
         ProbeStatus::Pass
     } else {

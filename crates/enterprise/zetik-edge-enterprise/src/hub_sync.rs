@@ -1429,12 +1429,21 @@ fn verify_approval_manifest(
             "missing ApprovalManifest, signature, or verifying key".to_owned(),
         ));
     }
-    if let Some(pinned) = config.expected_approval_verifying_key.as_deref()
-        && evidence.verifying_key != pinned
-    {
-        return Err(reject(
-            "approval verifying key does not match the pinned Hub trust anchor".to_owned(),
-        ));
+    match config.expected_approval_verifying_key.as_deref() {
+        Some(pinned) if evidence.verifying_key != pinned => {
+            return Err(reject(
+                "approval verifying key does not match the pinned Hub trust anchor".to_owned(),
+            ));
+        }
+        Some(_) => {}
+        // The bundle carries its own key, so a valid signature proves integrity only, not
+        // that the Hub's Compliance PQC Authority Key approved the commit.
+        None => tracing::warn!(
+            target_kind = target,
+            commit_id,
+            "verifying ApprovalManifest against the bundle's own key: no Hub trust anchor is \
+             pinned (set expected_approval_verifying_key)"
+        ),
     }
 
     let vk = CompositeVerifyingKey::from_bytes(evidence.verifying_key)

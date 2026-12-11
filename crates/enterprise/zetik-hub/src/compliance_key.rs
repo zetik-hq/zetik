@@ -77,6 +77,13 @@ pub trait ComplianceSigner: Send + Sync + Debug {
     ///
     /// Returns [`ComplianceError`] if signing fails.
     fn sign_sbom(&self, sbom: &[u8]) -> Result<SbomSignatureEnvelope, ComplianceError>;
+
+    /// Returns the AEAD nonce and ciphertext this signer's seed was decrypted from.
+    ///
+    /// `None` for a signer whose key never leaves its device (an HSM backend).
+    fn sealed_seed(&self) -> Option<(&[u8; 12], &[u8])> {
+        None
+    }
 }
 
 /// Software composite signer whose 64-byte seed is AEAD-encrypted under the Hub master key.
@@ -190,6 +197,10 @@ impl ComplianceSigner for EncryptedCompositeComplianceSigner {
 
     fn sign_sbom(&self, sbom: &[u8]) -> Result<SbomSignatureEnvelope, ComplianceError> {
         sign_sbom(sbom, &self.sbom_key)
+    }
+
+    fn sealed_seed(&self) -> Option<(&[u8; 12], &[u8])> {
+        Some((&self.seed_nonce, &self.seed_ciphertext))
     }
 }
 
