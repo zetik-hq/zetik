@@ -8,6 +8,7 @@ mod config;
 mod error;
 mod four_eyes;
 mod grpc_sync;
+mod inspection;
 mod ledger_ingest;
 mod migrations;
 mod models;
@@ -56,6 +57,12 @@ pub use grpc_sync::{
     RenewCertificateMsg, RenewedCertificateMsg, RequestRangeLeaseMsg, ServerHelloMsg,
     ServerSyncPayload, SyncClientMessage, SyncErrorMsg, SyncServerMessage, UploadLedgerSegmentMsg,
     WireFrame, unwrap_cnsa_wire_frame, wrap_cnsa_wire_frame,
+};
+#[doc(inline)]
+pub use inspection::{
+    DUPLICATE_SOURCE_COMMIT_IR, DUPLICATE_SOURCE_RENDERED_PREVIEW, InspectionDossier,
+    InspectionRecord, InspectionSearchQuery, InspectionSearchResponse, LabelDuplicate,
+    LedgerAnchor, MAX_INSPECTION_RESULTS, VerifiedApproval,
 };
 #[doc(inline)]
 pub use ledger_ingest::{

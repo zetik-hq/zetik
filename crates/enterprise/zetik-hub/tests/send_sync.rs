@@ -61,6 +61,17 @@ fn four_eyes_types_are_send_and_sync() {
 }
 
 #[test]
+fn inspection_types_are_send_and_sync() {
+    assert_send_sync::<zetik_hub::InspectionDossier>();
+    assert_send_sync::<zetik_hub::InspectionRecord>();
+    assert_send_sync::<zetik_hub::InspectionSearchQuery>();
+    assert_send_sync::<zetik_hub::InspectionSearchResponse>();
+    assert_send_sync::<zetik_hub::LabelDuplicate>();
+    assert_send_sync::<zetik_hub::LedgerAnchor>();
+    assert_send_sync::<zetik_hub::VerifiedApproval>();
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "single comprehensive Send+Sync assertion table for all zetik-hub public types"
