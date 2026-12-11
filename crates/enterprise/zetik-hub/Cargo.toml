@@ -40,7 +40,9 @@ tower = { workspace = true, features = ["util"] }
 tracing = { workspace = true, features = ["std"] }
 zetik-compliance = { workspace = true }
 zetik-crypto = { workspace = true }
+zetik-edge = { workspace = true }
 zetik-ir = { workspace = true }
+zetik-license = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs", "std"] }

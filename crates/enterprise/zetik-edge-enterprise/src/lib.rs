@@ -10,6 +10,7 @@ mod error;
 mod ha_runtime;
 mod hub_sync;
 mod lease_manager;
+mod license_runtime;
 
 #[doc(inline)]
 pub use cnsa::CnsaEnvelopeCodec;
@@ -38,4 +39,9 @@ pub use hub_sync::{
 pub use lease_manager::{
     EdgeStoreSyncInstallAdapter, EnterpriseMutationHook, EnterpriseSerialPoolPolicy, OperatorAlert,
     compute_standalone_high_water_mark,
+};
+#[doc(inline)]
+pub use license_runtime::{
+    HostSignalSource, LICENSE_SYSTEM_ACTOR, ZlicLicenseConfig, ZlicLicensePort,
+    newest_ledger_unix_ms, spawn_license_upkeep,
 };

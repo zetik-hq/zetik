@@ -16,6 +16,7 @@ pub mod ledger;
 pub mod legacy_batch;
 pub mod legacy_import;
 pub mod license;
+mod license_routes;
 pub mod match_verify;
 mod match_verify_routes;
 mod migrate_routes;
@@ -96,10 +97,11 @@ pub use flight_recorder::{
 };
 #[doc(inline)]
 pub use ledger::{
-    DEFAULT_SEAL_EVERY_ENTRIES, DEFAULT_SEAL_INTERVAL_MS, LABEL_REPRINTED_EVENT_TYPE, LedgerEntry,
-    LedgerEventInput, LedgerSeal, LedgerVerificationReport, PRINT_PAUSED_EVENT_TYPE,
-    RFID_RECONCILIATION_DECIDED_EVENT_TYPE, RFID_RECONCILIATION_REQUIRED_EVENT_TYPE,
-    SEAL_CHECKPOINT_EVENT_TYPE, SUPPORT_ASSIST_ACTION_EVENT_TYPE, SealReason, VOID_RFID_EVENT_TYPE,
+    DEFAULT_SEAL_EVERY_ENTRIES, DEFAULT_SEAL_INTERVAL_MS, LABEL_REPRINTED_EVENT_TYPE,
+    LICENSE_EVENT_TYPE, LedgerEntry, LedgerEventInput, LedgerSeal, LedgerVerificationReport,
+    PRINT_PAUSED_EVENT_TYPE, RFID_RECONCILIATION_DECIDED_EVENT_TYPE,
+    RFID_RECONCILIATION_REQUIRED_EVENT_TYPE, SEAL_CHECKPOINT_EVENT_TYPE,
+    SUPPORT_ASSIST_ACTION_EVENT_TYPE, SealReason, VOID_RFID_EVENT_TYPE,
 };
 #[doc(inline)]
 pub use legacy_batch::{
@@ -109,7 +111,10 @@ pub use legacy_batch::{
 #[doc(inline)]
 pub use legacy_import::{LegacyImportOutcome, LegacyImportRequest, import_legacy_file};
 #[doc(inline)]
-pub use license::{GraceReason, LicensePort, LicenseStatus, NoopCommunityLicensePort};
+pub use license::{
+    FountainIngest, FountainReception, GraceReason, LicenseAdminError, LicenseAuditEvent,
+    LicenseDetails, LicensePort, LicenseStatus, NoopCommunityLicensePort,
+};
 #[doc(inline)]
 pub use match_verify::{
     MATCH_VERIFY_FAILED_EVENT_TYPE, MATCH_VERIFY_UNLOCKED_EVENT_TYPE, MatchVerifyClearedEvent,
@@ -223,6 +228,10 @@ pub use webhook::{
     WEBHOOK_SUBSCRIBED_EVENTS, WEBHOOK_TIMESTAMP_HEADER, sign_webhook_payload,
 };
 #[doc(inline)]
-pub use zdiag_routes::ZDIAG_MEDIA_TYPE;
+pub use zdiag_routes::{
+    ZDIAG_MEDIA_TYPE, ZDIAG_OPERATOR_RECIPIENT_ENV, parse_zdiag_recipient_spec,
+};
+#[doc(no_inline)]
+pub use zetik_assist::ZdiagRecipient;
 #[doc(inline)]
 pub use zfix::{ZFIX_APPLY_ACTION, ZfixApplyReport, ZfixChange, ZfixImportedCommit};

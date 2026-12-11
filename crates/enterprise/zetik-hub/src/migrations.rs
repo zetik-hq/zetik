@@ -776,6 +776,27 @@ CREATE TABLE reauth_failures (
 );
 ";
 
+/// Hub `.zlic` license state: one row holding the node seed, the Hardware Fingerprint
+/// binding, the installed license and the clock guard high-water mark, plus every
+/// trusted License Delegation Certificate in import order.
+const MIGRATION_013_HUB_LICENSE: &str = "
+CREATE TABLE hub_license_state (
+    id SMALLINT PRIMARY KEY CHECK (id = 1),
+    node_seed BYTEA NOT NULL,
+    binding BYTEA NOT NULL,
+    zlic BYTEA,
+    clock_high_water_unix_ms BIGINT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE hub_license_delegations (
+    seq BIGSERIAL PRIMARY KEY,
+    cert_id TEXT NOT NULL,
+    certificate BYTEA NOT NULL,
+    imported_at TEXT NOT NULL
+);
+";
+
 /// Ordered list of embedded PostgreSQL 17+ migrations applied on `zetik-hub` startup.
 pub const HUB_MIGRATIONS: &[HubMigration] = &[
     HubMigration {
@@ -837,6 +858,11 @@ pub const HUB_MIGRATIONS: &[HubMigration] = &[
         version: 12,
         name: "012_reauth_failure_lockout",
         sql: MIGRATION_012_REAUTH_FAILURE_LOCKOUT,
+    },
+    HubMigration {
+        version: 13,
+        name: "013_hub_license",
+        sql: MIGRATION_013_HUB_LICENSE,
     },
 ];
 

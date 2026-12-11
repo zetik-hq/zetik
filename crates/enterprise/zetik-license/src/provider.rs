@@ -305,13 +305,15 @@ impl EntitlementProvider for ZlicEntitlementProvider {
         };
         let locked = status.enterprise_features_locked();
         let enterprise = edition == Edition::Enterprise;
+        // Spec story 18: Expired locks only Enterprise authoring, new Hub
+        // enrollments and AirGapDiagnostics; runtime features keep working.
         match capability {
-            EdgeCapability::BatchImport => !locked,
-            // Existing sites keep syncing and signing records after expiry.
-            EdgeCapability::HubSync | EdgeCapability::CompliancePart11 => enterprise,
-            EdgeCapability::AirGapDiagnostics
+            EdgeCapability::BatchImport => true,
+            EdgeCapability::HubSync
+            | EdgeCapability::CompliancePart11
             | EdgeCapability::ShadowCampaigns
-            | EdgeCapability::TeleMaintenanceLevel3 => enterprise && !locked,
+            | EdgeCapability::TeleMaintenanceLevel3 => enterprise,
+            EdgeCapability::AirGapDiagnostics => enterprise && !locked,
             _ => false,
         }
     }

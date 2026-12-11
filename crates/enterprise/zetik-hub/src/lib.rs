@@ -10,6 +10,7 @@ mod four_eyes;
 mod grpc_sync;
 mod inspection;
 mod ledger_ingest;
+mod license;
 mod migrations;
 mod models;
 mod outbox;
@@ -72,6 +73,11 @@ pub use ledger_ingest::{
     EdgeLedgerVerificationReport, IngestLedgerSegmentResult, LedgerIngestionEvent,
     LedgerIngestionHook, LedgerSegmentPayload, MAX_LEDGER_SEGMENT_COMPRESSED_BYTES,
     MAX_LEDGER_SEGMENT_DECOMPRESSED_BYTES, compress_ledger_segment_zstd, decompress_zstd_bounded,
+};
+#[doc(inline)]
+pub use license::{
+    HUB_LICENSE_SYSTEM_ACTOR, HubDelegationResponse, HubFountainFrameResponse, HubFountainProgress,
+    HubHostSignalSource, HubLicense, HubLicenseConfig, HubLicenseView, spawn_hub_license_upkeep,
 };
 #[doc(inline)]
 pub use migrations::{HUB_MIGRATIONS, HubMigration};

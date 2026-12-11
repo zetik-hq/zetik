@@ -31,6 +31,11 @@ pub const SEAL_CHECKPOINT_EVENT_TYPE: &str = "PERIODIC_PQC_SEAL";
 /// Canonical event type for remote tele-maintenance session audit entries.
 pub const SUPPORT_ASSIST_ACTION_EVENT_TYPE: &str = "SUPPORT_ASSIST_ACTION";
 
+/// Canonical event type for license lifecycle audit entries.
+///
+/// Covers install, revocation, clock rollback, fingerprint drift and re-bind.
+pub const LICENSE_EVENT_TYPE: &str = "LICENSE_EVENT";
+
 /// Canonical event type for controlled reprint audit entries on Zetik Station.
 pub const LABEL_REPRINTED_EVENT_TYPE: &str = "LABEL_REPRINTED";
 
