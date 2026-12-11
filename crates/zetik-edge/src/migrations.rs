@@ -56,6 +56,8 @@ const EXPECTED_TABLES: &[&str] = &[
     "shadow_campaigns",
     "shadow_sinks",
     "shadow_captures",
+    // Epic 3.3 Flight Recorder (1)
+    "flight_recorder_frames",
 ];
 
 /// Migration v1: canonical `00.1` schema and append-only `print_ledger` triggers.
@@ -644,7 +646,22 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "016_sha512_lifecycle_state_and_hub_pools",
         sql: MIGRATION_016_SHA512_LIFECYCLE_AND_HUB_POOLS,
     },
+    Migration {
+        version: 17,
+        name: "017_flight_recorder_frames",
+        sql: MIGRATION_017_FLIGHT_RECORDER_FRAMES,
+    },
 ];
+
+/// Migration v17: bounded Flight Recorder ring of canonical CBOR frames (EPIC 3.3).
+const MIGRATION_017_FLIGHT_RECORDER_FRAMES: &str = r"
+CREATE TABLE flight_recorder_frames (
+    seq INTEGER PRIMARY KEY,
+    recorded_at TEXT NOT NULL,
+    frame_cbor BLOB NOT NULL,
+    size_bytes INTEGER NOT NULL CHECK (size_bytes > 0)
+);
+";
 
 /// Migration v16: align `templates`/`fragments` on `lifecycle_state`, upgrade commits to 64-byte `SHA-512`, and add `serial_pools.hub_managed`.
 const MIGRATION_016_SHA512_LIFECYCLE_AND_HUB_POOLS: &str = r"

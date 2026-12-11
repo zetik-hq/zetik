@@ -8,6 +8,7 @@ pub mod rpc;
 pub mod scrub;
 pub mod session;
 pub mod transport;
+pub mod zdiag;
 
 #[doc(inline)]
 pub use error::AssistError;
@@ -27,3 +28,10 @@ pub use session::{
 };
 #[doc(inline)]
 pub use transport::{AssistTlsConfig, RelayEndpoint};
+#[doc(inline)]
+pub use zdiag::{
+    FlightRecorderFrame, MAX_ZDIAG_BUNDLE_BYTES, MAX_ZDIAG_FRAMES, MAX_ZDIAG_HEADER_BYTES,
+    MAX_ZDIAG_PAYLOAD_BYTES, PrinterProfile, PrinterStatusSnapshot, ZDIAG_MAGIC,
+    ZDIAG_SCHEMA_VERSION, ZDIAG_SUITE, ZETIK_SUPPORT_ZDIAG_KEY_ID, ZdiagContents, ZdiagError,
+    ZdiagHeader, ZdiagRecipient, open_zdiag, read_zdiag_header, seal_zdiag,
+};
