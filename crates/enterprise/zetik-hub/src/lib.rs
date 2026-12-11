@@ -1,6 +1,6 @@
 //! Multi-site central control plane, PostgreSQL persistence, and offline serial leases.
 
-// Rust guideline compliant 2026-10-09
+// Rust guideline compliant 2026-12-11
 
 mod compliance_key;
 mod compliance_view;
@@ -15,6 +15,7 @@ mod models;
 mod outbox;
 mod pki;
 mod pki_store;
+mod qualification;
 mod rbac;
 mod s3_worm;
 mod serial_leases;

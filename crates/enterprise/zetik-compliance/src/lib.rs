@@ -13,8 +13,12 @@
 //!   [`SbomCatalog`] ([`embedded_sbom`]).
 //! - [`sign_sbom`] and [`verify_sbom`]: a detached composite PQC envelope over an SBOM,
 //!   signed under [`zetik_crypto::Domain::SbomRelease`].
+//! - [`InstallationQualification`]: offline IQ probes (binary hash, signed release manifest,
+//!   RAM, disk, local NTP, SBOM integrity), with a `NON-PRODUCTION` banner on dev builds.
+//! - [`run_operational_qualification`]: the 45 sandboxed OQ checks, reported as a
+//!   countersigned [`OperationalQualification`].
 
-// Rust guideline compliant 2026-12-10
+// Rust guideline compliant 2026-12-11
 
 #![deny(clippy::float_arithmetic)]
 #![deny(clippy::float_cmp)]
@@ -24,6 +28,7 @@ mod error;
 mod ghs;
 mod hex;
 mod manifest;
+mod qualification;
 mod report;
 mod sbom;
 
@@ -41,6 +46,17 @@ pub use ghs::{
 pub use manifest::{
     APPROVAL_MANIFEST_VERSION, ApprovalDecision, ApprovalManifest, ApprovalTargetKind,
     MIN_REGULATORY_REASON_CHARS, ReauthMethod, SignatureMeaning, SignedApprovalManifest,
+};
+#[doc(inline)]
+pub use qualification::iq::{
+    InstallationQualification, IqProbe, NON_PRODUCTION_BANNER, ProbeStatus, ReleaseEvidence,
+    ReleaseManifest, probe_binary_sha512, probe_disk, probe_memory, probe_ntp,
+    probe_release_manifest, probe_sbom_integrity,
+};
+#[doc(inline)]
+pub use qualification::oq::{
+    GovernanceOutcome, GovernanceSandbox, GovernanceScenario, OQ_CHECK_COUNT,
+    OperationalQualification, OqCheck, run_operational_qualification,
 };
 #[doc(inline)]
 pub use report::{ComplianceReport, ReportSection, SealedComplianceReport};

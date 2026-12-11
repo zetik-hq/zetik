@@ -3278,6 +3278,7 @@ dependencies = [
  "zetik-backends",
  "zetik-crypto",
  "zetik-expr",
+ "zetik-gs1",
  "zetik-ir",
  "zetik-render",
 ]
@@ -3435,6 +3436,7 @@ dependencies = [
  "rcgen",
  "roxmltree",
  "rust-embed",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "rustls-pure",
