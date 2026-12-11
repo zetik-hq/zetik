@@ -27,7 +27,7 @@ use tokio::task::JoinHandle;
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::BroadcastStream;
 use tracing::{Level, event};
-use zetik_assist::TerminationReason;
+use zetik_assist::{TerminationReason, ZdiagRecipient};
 use zetik_backends::PrintJobConfig;
 use zetik_crypto::compute_content_hash;
 use zetik_spool::{
@@ -111,6 +111,7 @@ use crate::webhook::{
     OdooWebhookConfigResponse, UpsertOdooWebhookRequest, WebhookDeliveryConfig,
     WebhookDispatcherHandle, spawn_webhook_dispatcher,
 };
+use crate::zdiag_routes::with_zdiag_routes;
 
 /// Broadcast channel capacity for live SSE events.
 const SSE_CHANNEL_CAPACITY: usize = 512;
@@ -178,6 +179,10 @@ pub struct EdgeServerConfig {
     /// Files dropped in a watched folder are read, then deleted. While this is
     /// `None`, no watched folder can be set and none is scanned.
     pub shadow_drop_root: Option<PathBuf>,
+    /// Key `.zdiag` exports are sealed to by default: Zetik Support's pinned key.
+    pub zdiag_support_recipient: ZdiagRecipient,
+    /// Optional customer or integrator key an export may be sealed to instead.
+    pub zdiag_operator_recipient: Option<ZdiagRecipient>,
 }
 
 impl Default for EdgeServerConfig {
@@ -207,6 +212,8 @@ impl Default for EdgeServerConfig {
             shadow_sink_max_sessions: DEFAULT_SHADOW_SINK_MAX_SESSIONS,
             shadow_sink_idle_timeout: DEFAULT_SHADOW_SINK_IDLE_TIMEOUT,
             shadow_drop_root: None,
+            zdiag_support_recipient: ZdiagRecipient::zetik_support(),
+            zdiag_operator_recipient: None,
         }
     }
 }
@@ -414,6 +421,14 @@ impl EdgeServer {
 
     pub(crate) fn shadow_seen_files(&self) -> &std::sync::Mutex<SeenFiles> {
         &self.inner.shadow_seen_files
+    }
+
+    pub(crate) fn zdiag_support_recipient(&self) -> &ZdiagRecipient {
+        &self.inner.config.zdiag_support_recipient
+    }
+
+    pub(crate) fn zdiag_operator_recipient(&self) -> Option<&ZdiagRecipient> {
+        self.inner.config.zdiag_operator_recipient.as_ref()
     }
 
     /// Returns whether the active license policy enables `capability`.
@@ -742,17 +757,19 @@ impl EdgeServer {
                     .delete(delete_watched_folder_handler),
             )
             .route("/api/v1/events", get(events_sse_handler));
-        with_migrate_routes(with_shadow_routes(with_station_routes(base)))
-            .fallback(serve_spa_fallback)
-            .layer(middleware::from_fn_with_state(
-                self.clone(),
-                leadership_write_gate_middleware,
-            ))
-            .layer(middleware::from_fn_with_state(
-                self.clone(),
-                cors_pna_middleware,
-            ))
-            .with_state(self.clone())
+        with_zdiag_routes(with_migrate_routes(with_shadow_routes(
+            with_station_routes(base),
+        )))
+        .fallback(serve_spa_fallback)
+        .layer(middleware::from_fn_with_state(
+            self.clone(),
+            leadership_write_gate_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            self.clone(),
+            cors_pna_middleware,
+        ))
+        .with_state(self.clone())
     }
 
     fn pool_routes() -> Router<Self> {
