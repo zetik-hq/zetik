@@ -2039,7 +2039,7 @@ impl HubStore {
         for fcm_id in discovery_order {
             let row = client
                 .query_one(
-                    "SELECT f.id, f.tenant_id, f.slug, f.name, f.lifecycle_state,
+                    "SELECT f.id, f.tenant_id, f.slug, f.name, c.lifecycle_state,
                             c.id, c.parent_commit_id, c.content_hash, c.ir_payload,
                             c.author_id, c.commit_message
                      FROM fragment_commits c

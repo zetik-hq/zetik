@@ -2,9 +2,13 @@
 
 // Rust guideline compliant 2026-10-09
 
+use zetik_compliance::ApprovalTargetKind;
 use zetik_crypto::{CompositeSigningKey, Domain, compute_content_hash};
 
 use crate::error::HubError;
+use crate::four_eyes::{
+    GovernedCommit, authorize_transition, first_unapproved_dependency, transition_audit_payload,
+};
 use crate::migrations::now_rfc3339;
 use crate::models::{
     CreateEdgeNodeRequest, CreateFragmentCommitRequest, CreateFragmentRequest, CreateLineRequest,
@@ -1240,10 +1244,19 @@ impl HubStore {
 
     /// Transitions a template commit across the 4-state lifecycle and audits the transition.
     ///
+    /// Governed transitions (`QA_REVIEW -> APPROVED_PROD`, `QA_REVIEW -> DRAFT`,
+    /// `APPROVED_PROD -> RETIRED`) enforce Four-Eyes separation, the approver role, an
+    /// enumerated signature meaning, a regulatory reason, and a single-use re-authentication
+    /// token, and record a PQC-signed approval manifest.
+    ///
     /// # Errors
     ///
     /// Returns [`HubError::NotFound`] if the commit does not exist, [`HubError::Conflict`] if
-    /// the requested state transition is invalid, or [`HubError::Database`] on PostgreSQL failure.
+    /// the requested state transition is invalid or a transitive fragment dependency is not
+    /// approved, [`HubError::Forbidden`] for self-approval or a missing role,
+    /// [`HubError::InvalidInput`] for an invalid governed request,
+    /// [`HubError::Unauthorized`] for a missing, expired, or replayed re-authentication
+    /// token, or [`HubError::Database`] on PostgreSQL failure.
     #[expect(
         clippy::too_many_lines,
         reason = "transactional lifecycle transition, approval record, sync log, and audit stay atomic"
@@ -1255,14 +1268,21 @@ impl HubStore {
         req: &TransitionTemplateCommitRequest,
     ) -> Result<TemplateCommitRecord, HubError> {
         let (current, scope) = self.get_template_commit_with_scope(commit_id).await?;
-        if !current.lifecycle_state.can_transition_to(req.target_state) {
-            return Err(HubError::Conflict(format!(
-                "invalid lifecycle transition from {} to {}",
-                current.lifecycle_state, req.target_state
-            )));
-        }
+        let from = current.lifecycle_state;
+        let governed = authorize_transition(actor, from, req, &current.author_id, &scope)?;
+        let tenant_id = scope
+            .tenant_id
+            .clone()
+            .ok_or_else(|| HubError::Internal("template missing tenant_id".to_owned()))?;
 
         let mut client = self.get_client().await?;
+        if req.target_state == LifecycleState::ApprovedProd
+            && let Some(blocking) = first_unapproved_dependency(&client, commit_id, true).await?
+        {
+            return Err(HubError::Conflict(format!(
+                "transitive fragment commit {blocking} is not APPROVED_PROD"
+            )));
+        }
         let tx = client
             .transaction()
             .await
@@ -1271,12 +1291,49 @@ impl HubStore {
         let target_str = req.target_state.as_str();
         let now = now_rfc3339();
 
-        tx.execute(
-            "UPDATE template_commits SET lifecycle_state = $2 WHERE id = $1",
-            &[&commit_id, &target_str],
-        )
-        .await
-        .map_err(map_pg_err)?;
+        let updated = tx
+            .execute(
+                "UPDATE template_commits SET lifecycle_state = $2
+                 WHERE id = $1 AND lifecycle_state = $3",
+                &[&commit_id, &target_str, &from.as_str()],
+            )
+            .await
+            .map_err(map_pg_err)?;
+        if updated != 1 {
+            return Err(HubError::Conflict(
+                "template commit changed state concurrently".to_owned(),
+            ));
+        }
+
+        let payload_row = tx
+            .query_one(
+                "SELECT ir_payload FROM template_commits WHERE id = $1",
+                &[&commit_id],
+            )
+            .await
+            .map_err(map_pg_err)?;
+        let ir_payload: Vec<u8> = payload_row.get(0);
+
+        let recorded = match &governed {
+            Some(g) => Some(
+                self.record_governed_decision_in_tx(
+                    &tx,
+                    actor,
+                    &GovernedCommit {
+                        kind: ApprovalTargetKind::TemplateCommit,
+                        target_id: &current.template_id,
+                        commit_id,
+                        tenant_id: &tenant_id,
+                        site_id: scope.site_id.as_deref(),
+                        ir_payload: &ir_payload,
+                        target_state: req.target_state,
+                    },
+                    g,
+                )
+                .await?,
+            ),
+            None => None,
+        };
 
         let mut approved_sync_seq: Option<u64> = None;
         if req.target_state == LifecycleState::ApprovedProd {
@@ -1289,21 +1346,7 @@ impl HubStore {
             .await
             .map_err(map_pg_err)?;
 
-            let approval_id = generate_id("apr")?;
-            let reason = req.reason.as_deref().unwrap_or("");
-            tx.execute(
-                "INSERT INTO compliance_approvals (
-                    id, template_commit_id, approver_id, approver_role, decision, reason, signed_at
-                 ) VALUES ($1, $2, $3, 'QUALITY_APPROVER', 'APPROVED', $4, $5)",
-                &[&approval_id, &commit_id, &actor.user_id, &reason, &now],
-            )
-            .await
-            .map_err(map_pg_err)?;
-
-            let tenant_id = scope
-                .tenant_id
-                .as_deref()
-                .ok_or_else(|| HubError::Internal("template missing tenant_id".to_owned()))?;
+            let tenant_id = tenant_id.as_str();
             let sync_row = tx
                 .query_one(
                     "INSERT INTO template_sync_log (
@@ -1324,14 +1367,6 @@ impl HubStore {
             let sync_seq_i64: i64 = sync_row.get(0);
             approved_sync_seq = Some(u64::try_from(sync_seq_i64).unwrap_or(0));
 
-            let payload_row = tx
-                .query_one(
-                    "SELECT ir_payload FROM template_commits WHERE id = $1",
-                    &[&commit_id],
-                )
-                .await
-                .map_err(map_pg_err)?;
-            let ir_payload: Vec<u8> = payload_row.get(0);
             let idempotency_key = format!("template-commit-snapshot:{commit_id}");
             let s3_object_key = format!(
                 "tenants/{tenant_id}/templates/{}/commits/{commit_id}-{}.json",
@@ -1361,14 +1396,15 @@ impl HubStore {
             .map_err(map_pg_err)?;
         }
 
-        let payload = serde_json::json!({
-            "template_id": current.template_id,
-            "commit_id": commit_id,
-            "from_state": current.lifecycle_state.as_str(),
-            "to_state": target_str,
-            "reason": req.reason,
-        })
-        .to_string();
+        let payload = transition_audit_payload(
+            "template_id",
+            &current.template_id,
+            commit_id,
+            from,
+            req,
+            governed.as_ref(),
+            recorded.as_ref(),
+        );
         let actor_kind = if actor.is_break_glass {
             "BREAK_GLASS"
         } else {
@@ -1427,7 +1463,7 @@ impl HubStore {
             .execute(
                 "INSERT INTO fragments (
                     id, tenant_id, slug, name, active_commit_id, lifecycle_state, created_at, updated_at
-                 ) VALUES ($1, $2, $3, $4, NULL, 'APPROVED_PROD', $5, $5)",
+                 ) VALUES ($1, $2, $3, $4, NULL, 'DRAFT', $5, $5)",
                 &[&id, &tenant_id, &slug, &name, &now],
             )
             .await
@@ -1439,7 +1475,7 @@ impl HubStore {
             slug: slug.to_owned(),
             name: name.to_owned(),
             active_commit_id: None,
-            lifecycle_state: LifecycleState::ApprovedProd,
+            lifecycle_state: LifecycleState::Draft,
             created_at: now.clone(),
             updated_at: now,
         })
@@ -1511,6 +1547,7 @@ impl HubStore {
             fragment_id: fragment_id.to_owned(),
             parent_commit_id: req.parent_commit_id.clone(),
             content_hash_hex: encode_hex(content_hash.as_bytes()),
+            lifecycle_state: LifecycleState::Draft,
             author_id: actor.user_id.clone(),
             commit_message: commit_message.to_owned(),
             created_at: now,

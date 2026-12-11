@@ -364,6 +364,9 @@ impl MockSamlIdp {
              <saml:Conditions NotBefore=\"{not_before}\" NotOnOrAfter=\"{not_on_or_after}\">\
              <saml:AudienceRestriction><saml:Audience>{}</saml:Audience></saml:AudienceRestriction>\
              </saml:Conditions>\
+             <saml:AuthnStatement AuthnInstant=\"{issue_instant}\">\
+             <saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef></saml:AuthnContext>\
+             </saml:AuthnStatement>\
              <saml:AttributeStatement>\
              <saml:Attribute Name=\"groups\">{group_values}</saml:Attribute>\
              <saml:Attribute Name=\"email\"><saml:AttributeValue>{email}</saml:AttributeValue></saml:Attribute>\
@@ -1151,6 +1154,77 @@ async fn saml2_sp_initiated_login_verifies_xmldsig_c14n_and_reconciles_rbac() {
     .await;
     assert_eq!(st, 200, "response-level signature should succeed: {login3}");
 
+    // 5. Four-Eyes step-up: ForceAuthn re-prompt bound to the signed-in user and commit.
+    let target = json!({
+        "commit_id": "tc_saml_step_up",
+        "target_kind": "TEMPLATE_COMMIT",
+        "target_state": "APPROVED_PROD"
+    });
+    let (st, step_up) = http_json(
+        hub.addr(),
+        "POST",
+        &format!("/api/v1/reauth/saml/{provider_id}/begin"),
+        Some(sso_tok),
+        Some(&target),
+    )
+    .await;
+    assert_eq!(st, 200, "SAML step-up begin: {step_up}");
+    let step_up_req = step_up["request_id"].as_str().expect("step-up request_id");
+    assert!(
+        step_up["authn_request_xml"]
+            .as_str()
+            .expect("step-up authn_request_xml")
+            .contains("ForceAuthn=\"true\""),
+        "step-up AuthnRequest must force re-authentication"
+    );
+    let (st, _) = http_json(
+        hub.addr(),
+        "POST",
+        &format!("/api/v1/reauth/saml/{provider_id}/begin"),
+        None,
+        Some(&target),
+    )
+    .await;
+    assert_eq!(st, 401, "step-up requires an authenticated session");
+
+    let step_up_xml = idp_primary.build_signed_assertion_response(
+        "_resp_step_up",
+        "_assert_step_up",
+        step_up_req,
+        "claire.martin",
+        "claire.martin@pharma.example",
+        "Claire Martin",
+        &["lyon-qa-approvers"],
+        &nb,
+        &nooa,
+        false,
+    );
+    let step_up_body = json!({"saml_response": BASE64_STANDARD.encode(step_up_xml.as_bytes())});
+    let (st, token) = http_json(
+        hub.addr(),
+        "POST",
+        &format!("/api/v1/reauth/saml/{provider_id}/complete"),
+        Some(sso_tok),
+        Some(&step_up_body),
+    )
+    .await;
+    assert_eq!(st, 200, "SAML step-up complete: {token}");
+    assert_eq!(token["reauth_method"], "SAML");
+    assert!(
+        token["reauth_token"]
+            .as_str()
+            .is_some_and(|t| !t.is_empty())
+    );
+    let (st, _) = http_json(
+        hub.addr(),
+        "POST",
+        &format!("/api/v1/reauth/saml/{provider_id}/complete"),
+        Some(sso_tok),
+        Some(&step_up_body),
+    )
+    .await;
+    assert_eq!(st, 401, "a replayed step-up assertion must be rejected");
+
     hub.shutdown().await;
 }
 
@@ -1635,6 +1709,54 @@ async fn ldap_ldaps_and_starttls_bind_group_lookup_and_negative_security_tests()
     )
     .await;
     assert_eq!(st, 401, "wrong LDAP password must return 401");
+
+    // Four-Eyes step-up: a fresh directory re-bind issues a token bound to the session user.
+    let step_up = |password: &str| {
+        json!({
+            "commit_id": "tc_ldap_step_up",
+            "target_kind": "TEMPLATE_COMMIT",
+            "target_state": "APPROVED_PROD",
+            "username": "jdoe",
+            "password": password
+        })
+    };
+    let reauth_path = format!("/api/v1/reauth/ldap/{ldaps_pid}");
+    let (st, token) = http_json(
+        hub.addr(),
+        "POST",
+        &reauth_path,
+        Some(jdoe_tok),
+        Some(&step_up("CorrectHorseBatteryStaple!42")),
+    )
+    .await;
+    assert_eq!(st, 200, "LDAP re-bind step-up: {token}");
+    assert_eq!(token["reauth_method"], "LDAP");
+    assert!(
+        token["reauth_token"]
+            .as_str()
+            .is_some_and(|t| !t.is_empty())
+    );
+    let (st, _) = http_json(
+        hub.addr(),
+        "POST",
+        &reauth_path,
+        Some(jdoe_tok),
+        Some(&step_up("WrongPassword!")),
+    )
+    .await;
+    assert_eq!(st, 401, "a failed LDAP re-bind must not issue a token");
+    let (st, _) = http_json(
+        hub.addr(),
+        "POST",
+        &reauth_path,
+        Some(&admin_tok),
+        Some(&step_up("CorrectHorseBatteryStaple!42")),
+    )
+    .await;
+    assert_eq!(
+        st, 401,
+        "another user's directory credentials must not step up"
+    );
 
     // Negative: RFC 4515 filter & RFC 4514 DN injection attempts -> 400.
     for injected_user in [

@@ -2,8 +2,11 @@
 
 // Rust guideline compliant 2026-10-09
 
+mod compliance_key;
+mod compliance_view;
 mod config;
 mod error;
+mod four_eyes;
 mod grpc_sync;
 mod ledger_ingest;
 mod migrations;
@@ -25,6 +28,13 @@ mod tls;
 mod ui_assets;
 
 #[doc(inline)]
+pub use compliance_key::{ComplianceSigner, EncryptedCompositeComplianceSigner};
+#[doc(inline)]
+pub use compliance_view::{
+    BoundingBoxView, ComplianceChangeView, ComplianceDiffResponse, FragmentCommitPayloadResponse,
+    TemplateCommitPayloadResponse,
+};
+#[doc(inline)]
 pub use config::{
     DEFAULT_ENROLLMENT_TOKEN_TTL_SECS, DEFAULT_HUB_BIND_ADDR, DEFAULT_LEAF_CERT_VALIDITY_DAYS,
     DEFAULT_MAX_POOL_SIZE, DEFAULT_MAX_REQUEST_BODY_BYTES, DEFAULT_RENEWAL_WINDOW_DAYS,
@@ -32,6 +42,11 @@ pub use config::{
 };
 #[doc(inline)]
 pub use error::HubError;
+#[doc(inline)]
+pub use four_eyes::{
+    LocalReauthRequest, MIN_COMPLIANCE_PIN_LEN, REAUTH_TOKEN_TTL_SECS, ReauthTarget,
+    ReauthTokenResponse, SetCompliancePinRequest,
+};
 #[doc(inline)]
 pub use grpc_sync::{
     ClientHelloMsg, ClientSyncPayload, CursorAckMsg, EDGE_SYNC_GRPC_PATH, EdgeSyncCursorRecord,
@@ -120,3 +135,5 @@ pub use sso_saml::{
 pub use store::{AuthenticatedPrincipal, HubStore, MIN_BREAK_GLASS_PASSWORD_LEN};
 #[doc(inline)]
 pub use tls::{PureRustTlsSummary, verify_pure_rust_tls_provider};
+#[doc(inline)]
+pub use zetik_compliance::{ApprovalTargetKind, ReauthMethod, SignatureMeaning};

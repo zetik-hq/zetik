@@ -13,10 +13,11 @@ use tokio::sync::broadcast;
 use tokio_postgres::config::SslMode;
 use tokio_postgres::{Config as PgConfig, NoTls, Transaction};
 use zetik_crypto::{
-    AUDIT_HASH_LEN, AuditHash, compute_audit_entry_hash, compute_sha256, hash_password,
-    verify_password,
+    AUDIT_HASH_LEN, AuditHash, CompositeVerifyingKey, compute_audit_entry_hash, compute_sha256,
+    hash_password, verify_password,
 };
 
+use crate::compliance_key::{ComplianceSigner, initialize_compliance_key};
 use crate::config::{HubConfig, PgTlsMode};
 use crate::error::HubError;
 use crate::ledger_ingest::LedgerIngestionHook;
@@ -81,6 +82,7 @@ pub struct HubStore {
     pub(crate) leaf_cert_validity_days: u32,
     pub(crate) renewal_window_days: u32,
     pub(crate) sync_events: broadcast::Sender<HubSyncEvent>,
+    pub(crate) compliance_signer: Arc<dyn ComplianceSigner>,
 }
 
 impl Debug for HubStore {
@@ -139,6 +141,7 @@ impl HubStore {
 
         let applied_migrations = run_migrations(&mut client).await?;
         let pki_state = initialize_pki_state(&mut client, config).await?;
+        let compliance_signer = initialize_compliance_key(&mut client, config).await?;
         let (sync_events, _) = broadcast::channel(256);
 
         Ok(Self {
@@ -152,7 +155,20 @@ impl HubStore {
             leaf_cert_validity_days: config.leaf_cert_validity_days,
             renewal_window_days: config.renewal_window_days,
             sync_events,
+            compliance_signer,
         })
+    }
+
+    /// Returns the identifier of the active Compliance PQC Authority Key.
+    #[must_use]
+    pub fn compliance_key_id(&self) -> &str {
+        self.compliance_signer.key_id()
+    }
+
+    /// Returns the public verifying key of the active Compliance PQC Authority Key.
+    #[must_use]
+    pub fn compliance_verifying_key(&self) -> CompositeVerifyingKey {
+        self.compliance_signer.verifying_key()
     }
 
     pub(crate) fn set_ledger_hook(&mut self, hook: Option<Arc<dyn LedgerIngestionHook>>) {
@@ -1202,13 +1218,16 @@ pub(crate) fn map_pg_err(err: tokio_postgres::Error) -> HubError {
     HubError::Database(err.to_string())
 }
 
-async fn hash_password_blocking(password: String, salt: [u8; 16]) -> Result<[u8; 32], HubError> {
+pub(crate) async fn hash_password_blocking(
+    password: String,
+    salt: [u8; 16],
+) -> Result<[u8; 32], HubError> {
     tokio::task::spawn_blocking(move || hash_password(&password, &salt))
         .await
         .map_err(|err| HubError::Internal(format!("password hashing task failed: {err}")))
 }
 
-async fn verify_password_blocking(
+pub(crate) async fn verify_password_blocking(
     password: String,
     salt: [u8; 16],
     expected_hash: [u8; 32],

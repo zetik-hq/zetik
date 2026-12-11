@@ -26,6 +26,8 @@ pub enum OutboxArtifactKind {
     RenderedPreview,
     /// Immutable canonical template commit snapshot (`ir_payload`).
     TemplateCommitSnapshot,
+    /// PQC-signed Four-Eyes `ApprovalManifest` envelope sealing one governed transition.
+    ComplianceReport,
 }
 
 impl OutboxArtifactKind {
@@ -36,6 +38,7 @@ impl OutboxArtifactKind {
             Self::LedgerSegment => "LEDGER_SEGMENT",
             Self::RenderedPreview => "RENDERED_PREVIEW",
             Self::TemplateCommitSnapshot => "TEMPLATE_COMMIT_SNAPSHOT",
+            Self::ComplianceReport => "COMPLIANCE_REPORT",
         }
     }
 
@@ -49,6 +52,7 @@ impl OutboxArtifactKind {
             "LEDGER_SEGMENT" => Ok(Self::LedgerSegment),
             "RENDERED_PREVIEW" => Ok(Self::RenderedPreview),
             "TEMPLATE_COMMIT_SNAPSHOT" => Ok(Self::TemplateCommitSnapshot),
+            "COMPLIANCE_REPORT" => Ok(Self::ComplianceReport),
             other => Err(HubError::InvalidInput(format!(
                 "unknown outbox artifact_kind: {other}"
             ))),
