@@ -50,6 +50,8 @@ mod ui_assets;
 pub mod watched_folder;
 pub mod webhook;
 mod zdiag_routes;
+pub mod zfix;
+mod zfix_routes;
 
 #[doc(inline)]
 pub use assist::{
@@ -222,3 +224,5 @@ pub use webhook::{
 };
 #[doc(inline)]
 pub use zdiag_routes::ZDIAG_MEDIA_TYPE;
+#[doc(inline)]
+pub use zfix::{ZFIX_APPLY_ACTION, ZfixApplyReport, ZfixChange, ZfixImportedCommit};
