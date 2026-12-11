@@ -3245,8 +3245,13 @@ dependencies = [
  "tokio-util",
  "tracing",
  "yamux",
+ "zetik-backends",
  "zetik-crypto",
+ "zetik-expr",
+ "zetik-gs1",
+ "zetik-ir",
  "zetik-relay",
+ "zetik-render",
 ]
 
 [[package]]
@@ -3466,6 +3471,16 @@ dependencies = [
  "serde_json",
  "thiserror",
  "zetik-crypto",
+]
+
+[[package]]
+name = "zetik-license"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "thiserror",
+ "zetik-crypto",
+ "zetik-edge",
 ]
 
 [[package]]

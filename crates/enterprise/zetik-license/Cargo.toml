@@ -1,0 +1,19 @@
+[package]
+name = "zetik-license"
+description = "Commercial offline PQC license verifier, grace state machine, clock guard, and Hardware Fingerprint."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file = "../LICENSE-COMMERCIAL"
+publish = false
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+getrandom = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
+zetik-crypto = { workspace = true }
+zetik-edge = { workspace = true }
+
+[lints]
+workspace = true
