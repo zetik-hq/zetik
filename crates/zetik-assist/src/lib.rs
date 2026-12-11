@@ -7,6 +7,7 @@ pub mod proxy;
 pub mod rpc;
 pub mod session;
 pub mod transport;
+pub mod zfix;
 
 #[doc(inline)]
 pub use error::AssistError;
@@ -24,3 +25,5 @@ pub use session::{
 };
 #[doc(inline)]
 pub use transport::{AssistTlsConfig, RelayEndpoint};
+#[doc(inline)]
+pub use zfix::{VerifiedZfix, ZfixError, ZfixOperation, ZfixPatch, seal_zfix, verify_zfix};
