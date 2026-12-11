@@ -930,8 +930,13 @@ async fn master_fragment_rest_routes_author_list_and_gate_templates() {
         &[("DESIGNER", "TENANT", tenant_id)],
     )
     .await;
-    let (_, auditor_tok) =
-        create_user(addr, &admin_tok, "auditor", &[("AUDITOR", "TENANT", tenant_id)]).await;
+    let (_, auditor_tok) = create_user(
+        addr,
+        &admin_tok,
+        "auditor",
+        &[("AUDITOR", "TENANT", tenant_id)],
+    )
+    .await;
     let (_, outsider_tok) = create_user(
         addr,
         &admin_tok,
@@ -1019,7 +1024,8 @@ async fn master_fragment_rest_routes_author_list_and_gate_templates() {
     .await;
     assert_eq!(st, 201, "{tpl}");
     let tpl_id = tpl["id"].as_str().expect("tpl id").to_owned();
-    let tpl_commit = create_template_commit(addr, &designer_tok, &tpl_id, &label_json(10_000)).await;
+    let tpl_commit =
+        create_template_commit(addr, &designer_tok, &tpl_id, &label_json(10_000)).await;
     let deps_path = format!("/api/v1/template-commits/{tpl_commit}/fragment-dependencies");
     let (st, _) = http_json(
         addr,
@@ -1069,7 +1075,10 @@ async fn master_fragment_rest_routes_author_list_and_gate_templates() {
         Some(&json!({"fragment_commit_id": foreign_commit["id"], "alias": "foreign"})),
     )
     .await;
-    assert_eq!(st, 403, "a cross-tenant fragment dependency must be refused");
+    assert_eq!(
+        st, 403,
+        "a cross-tenant fragment dependency must be refused"
+    );
 
     let (_, qa_tok) = {
         let (qa_id, qa_tok) = create_user(
@@ -1082,9 +1091,23 @@ async fn master_fragment_rest_routes_author_list_and_gate_templates() {
         set_pin(addr, &admin_tok, &qa_id).await;
         (qa_id, qa_tok)
     };
-    let (st, _) = transition(addr, &designer_tok, "TEMPLATE_COMMIT", &tpl_commit, &submit()).await;
+    let (st, _) = transition(
+        addr,
+        &designer_tok,
+        "TEMPLATE_COMMIT",
+        &tpl_commit,
+        &submit(),
+    )
+    .await;
     assert_eq!(st, 200);
-    let token = reauth_token(addr, &qa_tok, &tpl_commit, "TEMPLATE_COMMIT", "APPROVED_PROD").await;
+    let token = reauth_token(
+        addr,
+        &qa_tok,
+        &tpl_commit,
+        "TEMPLATE_COMMIT",
+        "APPROVED_PROD",
+    )
+    .await;
     let (st, body) = transition(
         addr,
         &qa_tok,

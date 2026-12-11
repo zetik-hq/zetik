@@ -130,8 +130,10 @@ async fn handle_attach_template_fragment_dependency(
     Json(req): Json<AttachFragmentDependencyRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let principal = authenticate(&state, &headers).await?;
-    let (template_commit, template_scope) =
-        state.store.get_template_commit_with_scope(&commit_id).await?;
+    let (template_commit, template_scope) = state
+        .store
+        .get_template_commit_with_scope(&commit_id)
+        .await?;
     require_rbac(&principal, RbacAction::ManageTemplates, &template_scope)?;
     if template_commit.lifecycle_state != LifecycleState::Draft {
         return Err(HubError::Conflict(format!(
