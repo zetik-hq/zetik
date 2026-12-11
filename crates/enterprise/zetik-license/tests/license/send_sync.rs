@@ -4,9 +4,10 @@
 
 use zetik_license::{
     BindingCheck, ClockGuard, ClockReading, ClockRollback, Edition, FingerprintBinding,
-    HardwareFingerprint, HostSignals, LicenseDelegationCertificate, LicenseError, LicenseEvent,
-    LicensePayload, LicenseVerifier, NodeSeed, RebindRecord, StatusSignals, SystemLicenseClock,
-    TrustAnchor, VerifiedLicense, ZlicEntitlementProvider,
+    FountainDecoder, FountainEncoder, FountainError, FountainPreset, FountainProgress,
+    FountainSession, HardwareFingerprint, HostSignals, LicenseDelegationCertificate, LicenseError,
+    LicenseEvent, LicensePayload, LicenseVerifier, NodeSeed, RebindRecord, StatusSignals,
+    SystemLicenseClock, TrustAnchor, VerifiedLicense, ZlicEntitlementProvider,
 };
 
 const fn assert_send_sync<T: Send + Sync>() {}
@@ -33,4 +34,10 @@ fn public_types_are_send_and_sync() {
     assert_send_sync::<VerifiedLicense>();
     assert_send_sync::<Edition>();
     assert_send_sync::<LicensePayload>();
+    assert_send_sync::<FountainDecoder>();
+    assert_send_sync::<FountainEncoder>();
+    assert_send_sync::<FountainError>();
+    assert_send_sync::<FountainPreset>();
+    assert_send_sync::<FountainProgress>();
+    assert_send_sync::<FountainSession>();
 }

@@ -3478,6 +3478,7 @@ name = "zetik-license"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
+ "qrcodegen",
  "thiserror",
  "zetik-crypto",
  "zetik-edge",
