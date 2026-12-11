@@ -6,7 +6,10 @@ use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
 
 use tokio_postgres::{Client, Transaction};
-use zetik_compliance::{ApprovalManifest, ComplianceError, SignedApprovalManifest};
+use zetik_compliance::{
+    ApprovalManifest, ComplianceError, ComplianceReport, SealedComplianceReport,
+    SignedApprovalManifest,
+};
 use zetik_crypto::{
     CompositeSigningKey, CompositeVerifyingKey, SuiteId, SymmetricKey, compute_sha256,
     decrypt_aead, encrypt_aead,
@@ -45,6 +48,16 @@ pub trait ComplianceSigner: Send + Sync + Debug {
         &self,
         manifest: &ApprovalManifest,
     ) -> Result<SignedApprovalManifest, ComplianceError>;
+
+    /// Renders `report` as `PDF/A-2b` and seals the bytes under `Domain::ComplianceReport`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ComplianceError`] if the report text is invalid or signing fails.
+    fn seal_report(
+        &self,
+        report: &ComplianceReport,
+    ) -> Result<SealedComplianceReport, ComplianceError>;
 }
 
 /// Software composite signer whose 64-byte seed is AEAD-encrypted under the Hub master key.
@@ -137,6 +150,13 @@ impl ComplianceSigner for EncryptedCompositeComplianceSigner {
         manifest: &ApprovalManifest,
     ) -> Result<SignedApprovalManifest, ComplianceError> {
         manifest.sign(&self.key)
+    }
+
+    fn seal_report(
+        &self,
+        report: &ComplianceReport,
+    ) -> Result<SealedComplianceReport, ComplianceError> {
+        report.seal(&self.key)
     }
 }
 

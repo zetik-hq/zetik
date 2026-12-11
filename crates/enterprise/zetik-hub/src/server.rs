@@ -3,6 +3,7 @@
 // Rust guideline compliant 2026-10-09
 
 mod compliance_api;
+mod inspection_api;
 
 use std::fmt::{Debug, Formatter};
 use std::net::SocketAddr;
@@ -254,6 +255,7 @@ fn build_router(state: HubAppState, max_body_bytes: usize) -> Router {
         .merge(pki_routes())
         // Four-Eyes compliance payloads, diffs, fragment lifecycle & step-up re-authentication
         .merge(compliance_api::routes())
+        .merge(inspection_api::routes())
         .fallback(ui_assets::serve_spa_fallback)
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .with_state(state)

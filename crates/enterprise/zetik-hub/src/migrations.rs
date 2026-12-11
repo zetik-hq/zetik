@@ -730,6 +730,41 @@ ALTER TABLE s3_archive_outbox ADD CONSTRAINT s3_archive_outbox_artifact_kind_che
 );
 ";
 
+/// Sanitary Inspection / EBR index: one row per printed label identifier extracted from an
+/// ingested Edge `print_ledger` entry, filled in the same transaction as the ledger insert.
+const MIGRATION_011_PRINT_INSPECTION_INDEX: &str = "
+CREATE TABLE print_inspection_index (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE RESTRICT,
+    line_id TEXT REFERENCES lines(id) ON DELETE RESTRICT,
+    edge_node_id TEXT NOT NULL,
+    seq_no BIGINT NOT NULL CHECK (seq_no >= 1),
+    label_index INTEGER NOT NULL CHECK (label_index >= 0),
+    segment_id TEXT NOT NULL REFERENCES edge_ledger_segments(id) ON DELETE RESTRICT,
+    event_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    lot_number TEXT,
+    sscc TEXT,
+    gtin TEXT,
+    template_commit_id TEXT,
+    rendered_preview_s3_key TEXT,
+    indexed_at TEXT NOT NULL,
+    UNIQUE (edge_node_id, seq_no, label_index),
+    FOREIGN KEY (edge_node_id, seq_no)
+        REFERENCES edge_ledger_entries(edge_node_id, seq_no) ON DELETE RESTRICT,
+    CHECK (lot_number IS NOT NULL OR sscc IS NOT NULL OR gtin IS NOT NULL)
+);
+
+CREATE INDEX idx_print_inspection_tenant_lot
+    ON print_inspection_index(tenant_id, lot_number);
+CREATE INDEX idx_print_inspection_tenant_sscc
+    ON print_inspection_index(tenant_id, sscc);
+CREATE INDEX idx_print_inspection_tenant_gtin_occurred
+    ON print_inspection_index(tenant_id, gtin, occurred_at);
+";
+
 /// Ordered list of embedded PostgreSQL 17+ migrations applied on `zetik-hub` startup.
 pub const HUB_MIGRATIONS: &[HubMigration] = &[
     HubMigration {
@@ -781,6 +816,11 @@ pub const HUB_MIGRATIONS: &[HubMigration] = &[
         version: 10,
         name: "010_four_eyes_compliance",
         sql: MIGRATION_010_FOUR_EYES_COMPLIANCE,
+    },
+    HubMigration {
+        version: 11,
+        name: "011_print_inspection_index",
+        sql: MIGRATION_011_PRINT_INSPECTION_INDEX,
     },
 ];
 
