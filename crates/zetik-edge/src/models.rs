@@ -188,6 +188,12 @@ pub struct PrinterEndpointRecord {
     /// Per-printer RFID calibration (defaults when the printer has none).
     #[serde(default)]
     pub rfid: PrinterRfidCalibration,
+    /// Horizontal print origin offset in micrometers (`0` when untuned).
+    #[serde(default)]
+    pub offset_x_um: i64,
+    /// Vertical print origin offset in micrometers (`0` when untuned).
+    #[serde(default)]
+    pub offset_y_um: i64,
 }
 
 /// Per-printer RFID calibration stored on the printer profile.

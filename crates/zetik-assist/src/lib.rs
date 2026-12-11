@@ -9,6 +9,7 @@ pub mod scrub;
 pub mod session;
 pub mod transport;
 pub mod zdiag;
+pub mod zfix;
 
 #[doc(inline)]
 pub use error::AssistError;
@@ -35,3 +36,5 @@ pub use zdiag::{
     ZDIAG_SCHEMA_VERSION, ZDIAG_SUITE, ZETIK_SUPPORT_ZDIAG_KEY_ID, ZdiagContents, ZdiagError,
     ZdiagHeader, ZdiagRecipient, open_zdiag, read_zdiag_header, seal_zdiag,
 };
+#[doc(inline)]
+pub use zfix::{VerifiedZfix, ZfixError, ZfixOperation, ZfixPatch, seal_zfix, verify_zfix};

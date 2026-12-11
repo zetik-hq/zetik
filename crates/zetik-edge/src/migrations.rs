@@ -651,7 +651,22 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "017_flight_recorder_frames",
         sql: MIGRATION_017_FLIGHT_RECORDER_FRAMES,
     },
+    Migration {
+        version: 18,
+        name: "018_printer_print_offsets",
+        sql: MIGRATION_018_PRINTER_PRINT_OFFSETS,
+    },
 ];
+
+/// Migration v18: per-printer print origin offsets in micrometers, tunable by `.zfix` patches.
+const MIGRATION_018_PRINTER_PRINT_OFFSETS: &str = r"
+ALTER TABLE printer_endpoints
+    ADD COLUMN offset_x_um INTEGER NOT NULL DEFAULT 0
+        CHECK (offset_x_um BETWEEN -50000 AND 50000);
+ALTER TABLE printer_endpoints
+    ADD COLUMN offset_y_um INTEGER NOT NULL DEFAULT 0
+        CHECK (offset_y_um BETWEEN -50000 AND 50000);
+";
 
 /// Migration v17: bounded Flight Recorder ring of canonical CBOR frames (EPIC 3.3).
 const MIGRATION_017_FLIGHT_RECORDER_FRAMES: &str = r"

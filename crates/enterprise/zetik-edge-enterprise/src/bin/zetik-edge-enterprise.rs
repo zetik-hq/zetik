@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use zetik_crypto::CompositeVerifyingKey;
 use zetik_edge::{EdgeServer, EdgeServerConfig, EdgeStore, EdgeStoreConfig, SystemClock};
 use zetik_edge_enterprise::{
     EnrollOptions, EnterpriseEntitlementProvider, EnterpriseMutationHook,
@@ -49,6 +50,7 @@ struct ServeCliOptions {
     hub_server_name: String,
     cnsa_mode: bool,
     hub_kem_ek_hex: Option<String>,
+    zfix_cold_root: Option<CompositeVerifyingKey>,
     ha: Option<HaCliOptions>,
 }
 
@@ -171,6 +173,9 @@ where
     let mut hub_server_name = "localhost".to_owned();
     let mut cnsa_mode = false;
     let mut hub_kem_ek_hex: Option<String> = None;
+    let mut zfix_cold_root_hex: Option<String> = std::env::var("ZETIK_ZFIX_COLD_ROOT")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
 
     let mut ha_role: Option<NodeRole> = None;
     let mut ha_cluster = DEFAULT_HA_CLUSTER_NAME.to_owned();
@@ -220,6 +225,10 @@ where
             }
             "--hub-kem-ek-hex" => {
                 hub_kem_ek_hex = Some(iter.next().ok_or("--hub-kem-ek-hex requires a value")?);
+            }
+            "--zfix-cold-root-hex" => {
+                zfix_cold_root_hex =
+                    Some(iter.next().ok_or("--zfix-cold-root-hex requires a value")?);
             }
             "--ha-role" => {
                 let raw = iter
@@ -325,8 +334,19 @@ where
         hub_server_name,
         cnsa_mode,
         hub_kem_ek_hex,
+        zfix_cold_root: zfix_cold_root_hex
+            .as_deref()
+            .map(parse_zfix_cold_root)
+            .transpose()?,
         ha,
     })))
+}
+
+/// Decodes the hex-encoded Cold Root composite verifying key that authorizes `.zfix` patches.
+fn parse_zfix_cold_root(hex: &str) -> Result<CompositeVerifyingKey, String> {
+    let bytes = decode_hex_bytes(hex)?;
+    CompositeVerifyingKey::from_bytes(bytes)
+        .map_err(|err| format!("invalid .zfix Cold Root verifying key: {err}"))
 }
 
 fn decode_hex_bytes(hex: &str) -> Result<Vec<u8>, String> {
@@ -371,7 +391,10 @@ fn print_usage() {
         "  zetik-edge-enterprise enroll --hub-url <url> --token <token> --credentials <path> [--root <dir>] [--hostname <name>] [--display-name <name>]"
     );
     println!(
-        "  zetik-edge-enterprise serve --hub-grpc <addr> --credentials <path> [--db <path>] [--bind 127.0.0.1:4175] [--root <dir>] [--cursor-file <path>] [--cnsa-mode --hub-kem-ek-hex <hex>]"
+        "  zetik-edge-enterprise serve --hub-grpc <addr> --credentials <path> [--db <path>] [--bind 127.0.0.1:4175] [--root <dir>] [--cursor-file <path>] [--cnsa-mode --hub-kem-ek-hex <hex>] [--zfix-cold-root-hex <hex>]"
+    );
+    println!(
+        "  (the .zfix Cold Root verifying key can also come from ZETIK_ZFIX_COLD_ROOT; without it .zfix patches are refused)"
     );
     println!(
         "  zetik-edge-enterprise serve --ha-role edge|witness --ha-node-id <id> [--ha-cluster <name>] [--ha-raft-bind 127.0.0.1:4190] [--ha-peer <id>=<raft_addr>[=<http_url>|witness]] [--ha-bootstrap] [--ha-proxy-bind <addr>] [--hub-grpc <addr> --credentials <path>]"
@@ -557,6 +580,7 @@ async fn main() -> ExitCode {
                 hub_server_name,
                 cnsa_mode,
                 hub_kem_ek_hex,
+                zfix_cold_root,
                 ha: _,
             } = *serve_opts;
             let Some(hub_grpc_addr) = hub_grpc_addr else {
@@ -612,6 +636,7 @@ async fn main() -> ExitCode {
 
             let server_cfg = EdgeServerConfig {
                 entitlement: Arc::new(EnterpriseEntitlementProvider),
+                zfix_cold_root,
                 ..Default::default()
             };
 
