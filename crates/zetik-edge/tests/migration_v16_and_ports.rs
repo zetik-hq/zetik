@@ -295,7 +295,8 @@ fn migration_v16_upgrades_v15_database_in_place_preserving_foreign_keys() {
     )
     .expect("open EdgeStore and upgrade v15 -> v16");
 
-    assert_eq!(store.schema_version().expect("schema_version"), 16);
+    let latest = MIGRATIONS.last().expect("at least one migration").version;
+    assert_eq!(store.schema_version().expect("schema_version"), latest);
 
     let conn = Connection::open(&db_path).expect("reopen raw sqlite");
     let fk_violations: usize = conn

@@ -11,6 +11,7 @@ pub mod cloud_tunnel;
 pub mod entitlement;
 pub mod error;
 pub mod events;
+pub mod flight_recorder;
 pub mod ledger;
 pub mod legacy_batch;
 pub mod legacy_import;
@@ -48,6 +49,7 @@ mod store_ops;
 mod ui_assets;
 pub mod watched_folder;
 pub mod webhook;
+mod zdiag_routes;
 
 #[doc(inline)]
 pub use assist::{
@@ -86,6 +88,10 @@ pub use entitlement::{CommunityEntitlementProvider, EdgeCapability, EntitlementP
 pub use error::EdgeError;
 #[doc(inline)]
 pub use events::{AutoPrintTriggeredEvent, EdgeEvent, OdometerEvent, PoolStateEvent};
+#[doc(inline)]
+pub use flight_recorder::{
+    FLIGHT_RECORDER_MAX_BYTES, FLIGHT_RECORDER_MAX_FRAMES, FlightRecorderUsage,
+};
 #[doc(inline)]
 pub use ledger::{
     DEFAULT_SEAL_EVERY_ENTRIES, DEFAULT_SEAL_INTERVAL_MS, LABEL_REPRINTED_EVENT_TYPE, LedgerEntry,
@@ -214,3 +220,5 @@ pub use webhook::{
     WEBHOOK_DELIVERY_HEADER, WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER,
     WEBHOOK_SUBSCRIBED_EVENTS, WEBHOOK_TIMESTAMP_HEADER, sign_webhook_payload,
 };
+#[doc(inline)]
+pub use zdiag_routes::ZDIAG_MEDIA_TYPE;
