@@ -124,16 +124,18 @@ fn expired_license_keeps_printing_and_sync_but_locks_authoring() {
     for capability in COMMUNITY {
         assert!(provider.is_enabled(capability), "{capability:?}");
     }
-    assert!(provider.is_enabled(EdgeCapability::HubSync));
-    assert!(provider.is_enabled(EdgeCapability::CompliancePart11));
+    // Spec story 18: Expired locks only Enterprise authoring, new Hub
+    // enrollments and AirGapDiagnostics; every runtime feature keeps working.
     for capability in [
-        EdgeCapability::AirGapDiagnostics,
+        EdgeCapability::HubSync,
+        EdgeCapability::CompliancePart11,
         EdgeCapability::TeleMaintenanceLevel3,
         EdgeCapability::ShadowCampaigns,
         EdgeCapability::BatchImport,
     ] {
-        assert!(!provider.is_enabled(capability), "{capability:?}");
+        assert!(provider.is_enabled(capability), "{capability:?}");
     }
+    assert!(!provider.is_enabled(EdgeCapability::AirGapDiagnostics));
     assert!(!provider.allows_enterprise_authoring());
     assert!(!provider.allows_new_hub_enrollment());
 }
