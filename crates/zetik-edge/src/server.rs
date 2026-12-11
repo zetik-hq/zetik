@@ -53,6 +53,8 @@ use crate::cloud_tunnel::{
     CloudTunnelConfig, CloudTunnelHandle, CloudTunnelStatus, spawn_cloud_tunnel,
 };
 use crate::entitlement::{CommunityEntitlementProvider, EdgeCapability, EntitlementProvider};
+use crate::license::{LicensePort, NoopCommunityLicensePort};
+use crate::license_routes::with_license_routes;
 use crate::error::EdgeError;
 use crate::events::{EdgeEvent, OdometerEvent, PoolStateEvent};
 use crate::ledger::{
@@ -161,6 +163,11 @@ pub struct EdgeServerConfig {
     pub rfid_lock_secret: Option<RfidLockSecret>,
     /// License policy deciding which capabilities this edge serves.
     pub entitlement: Arc<dyn EntitlementProvider>,
+    /// License runtime serving status and the `.zlic` administration routes.
+    ///
+    /// Enterprise builds pass the same object as [`Self::entitlement`], so a license
+    /// installed over HTTP gates capabilities at once.
+    pub license: Arc<dyn LicensePort>,
     /// Neutral leadership gate rejecting mutating requests on passive followers.
     pub leadership_gate: Arc<dyn LeadershipGate>,
     /// Optional consensus replication port for shop-floor write mutations (`None` in standalone).
@@ -209,6 +216,7 @@ impl Default for EdgeServerConfig {
             cloud_tunnel: None,
             rfid_lock_secret: None,
             entitlement: Arc::new(CommunityEntitlementProvider),
+            license: Arc::new(NoopCommunityLicensePort),
             leadership_gate: Arc::new(StandaloneLeadershipGate),
             replicated_write_port: None,
             shadow_sink_bind_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
@@ -445,6 +453,14 @@ impl EdgeServer {
 
     pub(crate) fn zfix_cold_root(&self) -> Option<&CompositeVerifyingKey> {
         self.inner.config.zfix_cold_root.as_ref()
+    }
+
+    pub(crate) fn license_port(&self) -> Arc<dyn LicensePort> {
+        Arc::clone(&self.inner.config.license)
+    }
+
+    pub(crate) fn replicated_write_port(&self) -> Option<Arc<dyn ReplicatedWritePort>> {
+        self.inner.config.replicated_write_port.clone()
     }
 
     /// Returns the node identifier `.zfix` targets and pairing payloads name.
@@ -778,8 +794,8 @@ impl EdgeServer {
                     .delete(delete_watched_folder_handler),
             )
             .route("/api/v1/events", get(events_sse_handler));
-        with_zfix_routes(with_zdiag_routes(with_migrate_routes(with_shadow_routes(
-            with_station_routes(base),
+        with_license_routes(with_zfix_routes(with_zdiag_routes(with_migrate_routes(
+            with_shadow_routes(with_station_routes(base)),
         ))))
         .fallback(serve_spa_fallback)
         .layer(middleware::from_fn_with_state(
