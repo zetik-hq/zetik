@@ -21,6 +21,7 @@ members = [
     "crates/enterprise/zetik-compliance",
     "crates/enterprise/zetik-ot",
     "crates/enterprise/zetik-erp",
+    "crates/enterprise/zetik-license",
 ]
 
 [workspace.package]
