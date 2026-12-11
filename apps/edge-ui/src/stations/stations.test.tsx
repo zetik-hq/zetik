@@ -384,6 +384,28 @@ function createStationsMockClient(
         sseListener = null;
       };
     }),
+    getLicense: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
+    uploadZlic: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
+    importDelegation: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
+    submitFountainFrame: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
+    resetFountain: vi.fn(async () => {}),
+    exportZdiag: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
+    previewZfix: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
+    applyZfix: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
   };
 
   return {

@@ -370,6 +370,32 @@ async fn fountain_frames_report_progress_then_install_once_complete() {
 }
 
 #[tokio::test]
+async fn fountain_frame_keeps_a_trailing_base45_space_and_drops_only_line_breaks() {
+    let port = Arc::new(ScriptedPort::default());
+    let rig = rig(Some(port.clone()));
+    let handle = rig
+        .server
+        .spawn(SocketAddr::new(LOOPBACK, 0))
+        .await
+        .expect("spawn");
+    let addr = handle.local_addr();
+
+    let resp = call(
+        addr,
+        "POST",
+        "/api/v1/license/fountain/frames",
+        &rig.admin,
+        b"ZF1:a \r\n",
+    )
+    .await;
+    handle.shutdown().await;
+
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    let frames = port.state.lock().expect("lock").frames.clone();
+    assert_eq!(frames, vec!["ZF1:a ".to_owned()]);
+}
+
+#[tokio::test]
 async fn delegation_import_and_rebind_answer_identifiers_and_are_audited() {
     let rig = rig(Some(Arc::new(ScriptedPort::default())));
     let handle = rig

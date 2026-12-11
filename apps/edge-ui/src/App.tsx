@@ -5,6 +5,7 @@ import {
   KeyRound,
   LogOut,
   MonitorSmartphone,
+  QrCode,
   Radio,
   ShieldAlert,
   ShieldCheck,
@@ -24,6 +25,8 @@ import {
   type CreateWatchedFolderInput,
   type EdgeApiClient,
 } from "./api.js";
+import { AirGapPanel } from "./airgap/AirGapPanel.js";
+import { LicenseBanner } from "./airgap/LicenseBanner.js";
 import { ApiKeysPanel } from "./components/ApiKeysPanel.js";
 import { AssistBanner } from "./components/AssistBanner.js";
 import { AssistStartModal } from "./components/AssistStartModal.js";
@@ -40,6 +43,7 @@ import type {
   CreateStationOperatorInput,
   EdgeEvent,
   LedgerVerifyResponse,
+  LicenseView,
   PoolOverview,
   PrinterRfidCalibration,
   PrinterSnapshot,
@@ -184,6 +188,7 @@ function EdgeCockpitInner({ api }: { api: EdgeApiClient }) {
   >({});
   const [assistStatus, setAssistStatus] = useState<AssistStatusResponse>(INACTIVE_ASSIST);
   const [ledger, setLedger] = useState<LedgerVerifyResponse | null>(null);
+  const [license, setLicense] = useState<LicenseView | null>(null);
   const [failoverFeed, setFailoverFeed] = useState<FailoverFeedItem[]>([]);
   const [sseConnected, setSseConnected] = useState(false);
 
@@ -209,14 +214,16 @@ function EdgeCockpitInner({ api }: { api: EdgeApiClient }) {
   }, [api]);
 
   const loadWorkspaceData = useCallback(async () => {
-    const [poolsRes, templatesRes, ledgerRes] = await Promise.allSettled([
+    const [poolsRes, templatesRes, ledgerRes, licenseRes] = await Promise.allSettled([
       api.listPools(),
       api.listTemplates(),
       api.verifyLedger(),
+      api.getLicense(),
     ]);
     if (poolsRes.status === "fulfilled") setPools(poolsRes.value);
     if (templatesRes.status === "fulfilled") setTemplates(templatesRes.value);
     if (ledgerRes.status === "fulfilled") setLedger(ledgerRes.value);
+    if (licenseRes.status === "fulfilled") setLicense(licenseRes.value);
 
     // Admin-scoped resources fail gracefully for `supervise`-only principals.
     const [
@@ -664,6 +671,7 @@ function EdgeCockpitInner({ api }: { api: EdgeApiClient }) {
 
   return (
     <div className="min-h-screen bg-[var(--surface-0)] text-[var(--text-primary)]">
+      <LicenseBanner license={license} />
       <AssistBanner
         status={assistStatus}
         printerLabel={lockedPrinterLabel}
@@ -761,6 +769,10 @@ function EdgeCockpitInner({ api }: { api: EdgeApiClient }) {
               <KeyRound className="mr-1.5 h-3.5 w-3.5" />
               API Keys
             </TabsTrigger>
+            <TabsTrigger value="air-gap" data-testid="tab-air-gap">
+              <QrCode className="mr-1.5 h-3.5 w-3.5" />
+              Air-Gap
+            </TabsTrigger>
           </TabsList>
 
           <TabsContent value="pools">
@@ -826,6 +838,10 @@ function EdgeCockpitInner({ api }: { api: EdgeApiClient }) {
               onRotateKey={handleRotateApiKey}
               onRevokeKey={handleRevokeApiKey}
             />
+          </TabsContent>
+
+          <TabsContent value="air-gap">
+            <AirGapPanel license={license} api={api} onLicenseChange={setLicense} />
           </TabsContent>
         </Tabs>
       </main>

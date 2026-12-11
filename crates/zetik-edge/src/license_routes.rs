@@ -268,7 +268,8 @@ async fn fountain_frame_handler(
     let principal = authorize_admin(&server, &headers)?;
     let frame = std::str::from_utf8(&body)
         .map_err(|_| EdgeError::BadRequest("Fountain Code frame must be UTF-8 text".to_owned()))?
-        .trim()
+        // A Base45 payload may end with a significant space: drop line breaks only.
+        .trim_end_matches(['\r', '\n'])
         .to_owned();
     let actor = principal.actor_id;
     let ingest = admin_call(&server, move |port| {

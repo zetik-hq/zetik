@@ -93,8 +93,9 @@ async fn handle_fountain_frame(
             "Fountain Code frame must be UTF-8 text".to_owned(),
         ))
     })?;
+    // A Base45 payload may end with a significant space: drop line breaks only.
     let response = license
-        .push_fountain_frame(frame.trim(), &principal.user_id)
+        .push_fountain_frame(frame.trim_end_matches(['\r', '\n']), &principal.user_id)
         .await?;
     Ok(Json(response))
 }
