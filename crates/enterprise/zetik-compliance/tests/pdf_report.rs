@@ -3,7 +3,9 @@
 // Rust guideline compliant 2026-12-10
 
 use miniz_oxide::inflate::decompress_to_vec_zlib;
-use zetik_compliance::{ComplianceError, ComplianceReport, ReportSection, SealedComplianceReport};
+use zetik_compliance::{
+    ComplianceError, ComplianceReport, MAX_REPORT_PAGES, ReportSection, SealedComplianceReport,
+};
 use zetik_crypto::{CompositeSignature, CompositeSigningKey, CryptoError, Domain, SuiteId};
 
 const fn assert_send_sync<T: Send + Sync>() {}
@@ -191,6 +193,57 @@ fn report_rejects_empty_title_and_control_characters() {
     assert!(matches!(
         report.to_pdf_a2b(),
         Err(ComplianceError::InvalidReport(_))
+    ));
+}
+
+#[test]
+fn report_rejects_text_the_embedded_font_cannot_draw() {
+    // Inter has no CJK glyphs: drawing them would print blank boxes in an archival record.
+    for (field, mutate) in [
+        (
+            "title",
+            (|report: &mut ComplianceReport| report.title.push('批')) as fn(&mut _),
+        ),
+        ("banner", |report| {
+            report.banner = Some("NOT FOR PRODUCTION 批".to_owned());
+        }),
+        ("heading", |report| report.sections[0].heading.push('号')),
+        ("line", |report| {
+            report.sections[0].lines.push("Lot 批号".to_owned());
+        }),
+    ] {
+        let mut report = sample_report();
+        mutate(&mut report);
+        let err = report.to_pdf_a2b().expect_err(field);
+        assert!(
+            matches!(&err, ComplianceError::InvalidReport(msg) if msg.contains("U+")),
+            "{field}: {err}"
+        );
+    }
+
+    // Latin-1 accents and the typographic dash used in report lines stay drawable.
+    let mut report = sample_report();
+    report.sections[0]
+        .lines
+        .push("Contrôle réussi – Prüfung bestanden".to_owned());
+    report.to_pdf_a2b().expect("Latin text composes");
+}
+
+#[test]
+fn report_rejects_bodies_over_the_page_cap() {
+    // Page 1 holds 47 body rows and every later page 51 (see the pagination test).
+    // One-glyph rows keep composing hundreds of pages cheap.
+    let rows_at_cap = 47 + (MAX_REPORT_PAGES - 1) * 51;
+    let lines = |count: usize| std::iter::repeat_n(".".to_owned(), count);
+    let mut report = sample_report();
+
+    report.sections = vec![section("Results", lines(rows_at_cap))];
+    assert_eq!(page_count(&compose(&report)), MAX_REPORT_PAGES);
+
+    report.sections = vec![section("Results", lines(rows_at_cap + 1))];
+    assert!(matches!(
+        report.to_pdf_a2b(),
+        Err(ComplianceError::InvalidReport(msg)) if msg.contains("pages")
     ));
 }
 

@@ -42,6 +42,9 @@ const BODY_STYLE: TextStyle = style(FontWeight::Regular, 3_500);
 const FOOTER_STYLE: TextStyle = style(FontWeight::Regular, 3_000);
 const BANNER_STYLE: TextStyle = style(FontWeight::Bold, 4_000);
 
+/// Most pages one report may span; longer reports are rejected.
+pub const MAX_REPORT_PAGES: usize = 500;
+
 /// Flate level shared with the label `PDF/A-2b` backend.
 const FLATE_LEVEL: u8 = 6;
 
@@ -86,10 +89,12 @@ impl ComplianceReport {
     ///
     /// # Errors
     /// Returns [`ComplianceError::InvalidReport`] when the title, a heading, or the
-    /// banner is blank, or any text holds a control character such as a line break.
+    /// banner is blank, any text holds a control character such as a line break or a
+    /// character the embedded Inter font has no glyph for, or the body would span more
+    /// than [`MAX_REPORT_PAGES`] pages.
     pub fn to_pdf_a2b(&self) -> Result<Vec<u8>, ComplianceError> {
         self.validate()?;
-        let pages = self.layout();
+        let pages = self.layout()?;
         Ok(self.write_pdf(&pages))
     }
 
@@ -110,35 +115,35 @@ impl ComplianceReport {
     }
 
     fn validate(&self) -> Result<(), ComplianceError> {
-        require_text("title", &self.title)?;
+        require_text("title", &self.title, TITLE_STYLE)?;
         if let Some(banner) = &self.banner {
-            require_text("banner", banner)?;
+            require_text("banner", banner, BANNER_STYLE)?;
         }
         for section in &self.sections {
-            require_text("section heading", &section.heading)?;
+            require_text("section heading", &section.heading, HEADING_STYLE)?;
             for line in &section.lines {
-                reject_controls("section line", line)?;
+                reject_undrawable("section line", line, BODY_STYLE)?;
             }
         }
         Ok(())
     }
 
-    fn layout(&self) -> Vec<Vec<PlacedRow>> {
+    fn layout(&self) -> Result<Vec<Vec<PlacedRow>>, ComplianceError> {
         let mut pages = PageFlow::new();
-        pages.place(Row::new(&self.title, TITLE_STYLE, TITLE_ROW_UM), 0);
+        pages.place(Row::new(&self.title, TITLE_STYLE, TITLE_ROW_UM), 0)?;
         pages.advance(TITLE_GAP_UM);
         for section in &self.sections {
             pages.place(
                 Row::new(&section.heading, HEADING_STYLE, HEADING_ROW_UM),
                 BODY_ROW_UM,
-            );
+            )?;
             for line in &section.lines {
                 for wrapped in wrap(line, BODY_STYLE, TEXT_WIDTH_UM) {
-                    pages.place(Row::new(&wrapped, BODY_STYLE, BODY_ROW_UM), 0);
+                    pages.place(Row::new(&wrapped, BODY_STYLE, BODY_ROW_UM), 0)?;
                 }
             }
         }
-        pages.pages
+        Ok(pages.pages)
     }
 
     fn write_pdf(&self, pages: &[Vec<PlacedRow>]) -> Vec<u8> {
@@ -360,10 +365,18 @@ impl PageFlow {
     }
 
     /// Places `row`, keeping `keep_with_next_um` free below it on the same page.
-    fn place(&mut self, row: Row, keep_with_next_um: i64) {
+    ///
+    /// Fails as soon as the row would open page [`MAX_REPORT_PAGES`] + 1, so an
+    /// oversized body costs no more layout work than the cap.
+    fn place(&mut self, row: Row, keep_with_next_um: i64) -> Result<(), ComplianceError> {
         let needed = row.height_um.saturating_add(keep_with_next_um);
         let page_has_rows = self.pages.last().is_some_and(|page| !page.is_empty());
         if page_has_rows && self.cursor_um.saturating_add(needed) > CONTENT_BOTTOM_UM {
+            if self.pages.len() >= MAX_REPORT_PAGES {
+                return Err(ComplianceError::InvalidReport(format!(
+                    "report body exceeds {MAX_REPORT_PAGES} pages"
+                )));
+            }
             self.pages.push(Vec::new());
             self.cursor_um = MARGIN_UM;
         }
@@ -372,6 +385,7 @@ impl PageFlow {
         if let Some(page) = self.pages.last_mut() {
             page.push(PlacedRow { top_um, row });
         }
+        Ok(())
     }
 
     fn advance(&mut self, gap_um: i64) {
@@ -415,17 +429,24 @@ fn push_str(payload: &mut Vec<u8>, value: &str) {
     payload.extend_from_slice(value.as_bytes());
 }
 
-fn require_text(field: &str, value: &str) -> Result<(), ComplianceError> {
+fn require_text(field: &str, value: &str, style: TextStyle) -> Result<(), ComplianceError> {
     if value.trim().is_empty() {
         return Err(ComplianceError::InvalidReport(format!("{field} is blank")));
     }
-    reject_controls(field, value)
+    reject_undrawable(field, value, style)
 }
 
-fn reject_controls(field: &str, value: &str) -> Result<(), ComplianceError> {
+/// Rejects control characters and characters the embedded font cannot draw.
+fn reject_undrawable(field: &str, value: &str, style: TextStyle) -> Result<(), ComplianceError> {
     if value.chars().any(char::is_control) {
         return Err(ComplianceError::InvalidReport(format!(
             "{field} contains a control character"
+        )));
+    }
+    if let Some(ch) = pdfa::first_unmapped_char(value, style) {
+        return Err(ComplianceError::InvalidReport(format!(
+            "{field} contains U+{:04X}, which the embedded Inter font cannot draw",
+            u32::from(ch)
         )));
     }
     Ok(())

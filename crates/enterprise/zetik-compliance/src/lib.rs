@@ -59,7 +59,7 @@ pub use qualification::oq::{
     OperationalQualification, OqCheck, run_operational_qualification,
 };
 #[doc(inline)]
-pub use report::{ComplianceReport, ReportSection, SealedComplianceReport};
+pub use report::{ComplianceReport, MAX_REPORT_PAGES, ReportSection, SealedComplianceReport};
 #[doc(inline)]
 pub use sbom::catalog::{EMBEDDED_SBOM, SbomCatalog, SbomComponent, embedded_sbom};
 #[doc(inline)]

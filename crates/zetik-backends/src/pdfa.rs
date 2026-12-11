@@ -99,6 +99,19 @@ pub fn text_width_um(text: &str, style: TextStyle) -> i64 {
     width
 }
 
+/// Returns the first character of `text` that the `style` font cannot draw.
+///
+/// [`draw_text_line`] cannot draw such a character, so archival composers reject text
+/// that holds one instead of printing a blank gap into a record.
+#[must_use]
+pub fn first_unmapped_char(text: &str, style: TextStyle) -> Option<char> {
+    let Ok(font) = FontRef::new(style.family.font_bytes(style.weight)) else {
+        return text.chars().next();
+    };
+    let charmap = font.charmap();
+    text.chars().find(|&ch| charmap.map(ch).is_none())
+}
+
 /// Draws one line of filled vector glyph outlines inside `bounds`.
 ///
 /// Glyphs are emitted as Bézier paths, so the page embeds no font program and no

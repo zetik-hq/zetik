@@ -473,6 +473,24 @@ fn unresolvable_master_fragment_is_rejected() {
 }
 
 #[test]
+fn ink_channel_switch_is_its_own_category_on_the_layer_box() {
+    let old = base();
+    let mut new = base();
+    rich_text_mut(&mut new, "title").ink_channel = InkChannel::SpotRed;
+
+    let result = diff(&old, &new);
+    let change = only_change(&result);
+    assert_eq!(change.category, ChangeCategory::InkChannel);
+    assert_eq!(change.category.as_str(), "ink_channel");
+    assert_eq!(change.path, "layers.title.ink_channel");
+    assert_eq!(change.layer_id.as_deref(), Some("title"));
+    assert_eq!(
+        change.bounding_box,
+        Some(bbox(10_000, 5_000, 60_000, 8_000))
+    );
+}
+
+#[test]
 fn polygon_layer_is_boxed_by_its_vertices_padded_by_half_the_stroke() {
     let diamond = PolygonLayer::diamond(
         "ghs",
