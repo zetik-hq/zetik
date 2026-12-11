@@ -1,2 +1,3 @@
 @import "@zetik/ui/styles.css";
 @source "../../../packages/ui/src";
+@source "../../../packages/compliance-ui/src";

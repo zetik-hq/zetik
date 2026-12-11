@@ -4,6 +4,9 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  worker: {
+    format: "es",
+  },
   server: {
     fs: {
       allow: ["../.."],

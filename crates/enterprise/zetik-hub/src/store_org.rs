@@ -1481,6 +1481,82 @@ impl HubStore {
         })
     }
 
+    /// Lists the reusable fragments of `tenant_id`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HubError::Database`] on PostgreSQL failure.
+    pub async fn list_fragments(&self, tenant_id: &str) -> Result<Vec<FragmentRecord>, HubError> {
+        let client = self.get_client().await?;
+        let rows = client
+            .query(
+                "SELECT id, tenant_id, slug, name, active_commit_id, lifecycle_state,
+                        created_at, updated_at
+                 FROM fragments WHERE tenant_id = $1 ORDER BY created_at, id",
+                &[&tenant_id],
+            )
+            .await
+            .map_err(map_pg_err)?;
+        rows.iter().map(row_to_fragment).collect()
+    }
+
+    /// Fetches a fragment by identifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HubError::NotFound`] if the fragment does not exist, or
+    /// [`HubError::Database`] on PostgreSQL failure.
+    pub async fn get_fragment(&self, fragment_id: &str) -> Result<FragmentRecord, HubError> {
+        let client = self.get_client().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, tenant_id, slug, name, active_commit_id, lifecycle_state,
+                        created_at, updated_at
+                 FROM fragments WHERE id = $1",
+                &[&fragment_id],
+            )
+            .await
+            .map_err(map_pg_err)?
+            .ok_or_else(|| HubError::NotFound(format!("fragment not found: {fragment_id}")))?;
+        row_to_fragment(&row)
+    }
+
+    /// Lists the commits of `fragment_id`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HubError::Database`] on PostgreSQL failure.
+    pub async fn list_fragment_commits(
+        &self,
+        fragment_id: &str,
+    ) -> Result<Vec<FragmentCommitRecord>, HubError> {
+        let client = self.get_client().await?;
+        let rows = client
+            .query(
+                "SELECT id, fragment_id, parent_commit_id, content_hash, lifecycle_state,
+                        author_id, commit_message, created_at
+                 FROM fragment_commits WHERE fragment_id = $1 ORDER BY created_at, id",
+                &[&fragment_id],
+            )
+            .await
+            .map_err(map_pg_err)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            let hash_bytes: Vec<u8> = r.get(3);
+            out.push(FragmentCommitRecord {
+                id: r.get(0),
+                fragment_id: r.get(1),
+                parent_commit_id: r.get(2),
+                content_hash_hex: encode_hex(&hash_bytes),
+                lifecycle_state: LifecycleState::parse(r.get::<_, &str>(4))?,
+                author_id: r.get(5),
+                commit_message: r.get(6),
+                created_at: r.get(7),
+            });
+        }
+        Ok(out)
+    }
+
     /// Creates an immutable fragment commit addressed by its 64-byte `SHA-512` `content_hash`.
     ///
     /// # Errors
@@ -1624,4 +1700,17 @@ impl HubStore {
             .map_err(map_pg_err)?;
         Ok(())
     }
+}
+
+fn row_to_fragment(r: &tokio_postgres::Row) -> Result<FragmentRecord, HubError> {
+    Ok(FragmentRecord {
+        id: r.get(0),
+        tenant_id: r.get(1),
+        slug: r.get(2),
+        name: r.get(3),
+        active_commit_id: r.get(4),
+        lifecycle_state: LifecycleState::parse(r.get::<_, &str>(5))?,
+        created_at: r.get(6),
+        updated_at: r.get(7),
+    })
 }

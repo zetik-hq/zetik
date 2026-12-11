@@ -3,6 +3,7 @@
 // Rust guideline compliant 2026-12-11
 
 mod compliance_api;
+mod fragment_api;
 mod inspection_api;
 mod qualification_api;
 
@@ -256,6 +257,7 @@ fn build_router(state: HubAppState, max_body_bytes: usize) -> Router {
         .merge(pki_routes())
         // Four-Eyes compliance payloads, diffs, fragment lifecycle & step-up re-authentication
         .merge(compliance_api::routes())
+        .merge(fragment_api::routes())
         .merge(inspection_api::routes())
         .merge(qualification_api::routes())
         .fallback(ui_assets::serve_spa_fallback)

@@ -86,9 +86,15 @@ importers:
 
   apps/hub-ui:
     dependencies:
+      '@zetik/compliance-ui':
+        specifier: workspace:*
+        version: link:../../packages/compliance-ui
       '@zetik/ui':
         specifier: workspace:*
         version: link:../../packages/ui
+      '@zetik/wasm-client':
+        specifier: workspace:*
+        version: link:../../packages/wasm-client
       lucide-react:
         specifier: ^0.563.0
         version: 0.563.0(react@19.3.1)

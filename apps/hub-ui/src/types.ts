@@ -440,6 +440,189 @@ export interface RevokedNodeRecord {
   revoked_at: string;
 }
 
+/** 21 CFR Part 11 §11.50 signature meanings accepted by governed transitions. */
+export type SignatureMeaning =
+  | "APPROVED_FOR_PRODUCTION"
+  | "REJECTED_QA"
+  | "RETIRED_OBSOLETE";
+
+export const ALL_SIGNATURE_MEANINGS: readonly SignatureMeaning[] = [
+  "APPROVED_FOR_PRODUCTION",
+  "REJECTED_QA",
+  "RETIRED_OBSOLETE",
+];
+
+export type ApprovalTargetKind = "TEMPLATE_COMMIT" | "FRAGMENT_COMMIT";
+
+export interface FragmentRecord {
+  id: string;
+  tenant_id: string;
+  slug: string;
+  name: string;
+  active_commit_id: string | null;
+  lifecycle_state: LifecycleState;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FragmentCommitRecord {
+  id: string;
+  fragment_id: string;
+  parent_commit_id: string | null;
+  content_hash_hex: string;
+  lifecycle_state: LifecycleState;
+  author_id: string;
+  commit_message: string;
+  created_at: string;
+}
+
+export interface CommitPayloadResponse<C> {
+  commit: C;
+  ir_payload: string;
+}
+
+export interface ComplianceBoundingBox {
+  x_um: number;
+  y_um: number;
+  width_um: number;
+  height_um: number;
+}
+
+export interface ComplianceChangeRecord {
+  category: string;
+  section: string;
+  kind: string;
+  path: string;
+  layer_id: string | null;
+  before: string | null;
+  after: string | null;
+  bounding_box: ComplianceBoundingBox | null;
+}
+
+export interface ComplianceDiffResponse {
+  from_commit_id: string;
+  to_commit_id: string;
+  changes: ComplianceChangeRecord[];
+  changed_region: ComplianceBoundingBox | null;
+}
+
+export interface ReauthTokenResponse {
+  reauth_token: string;
+  reauth_method: string;
+  expires_at_unix: number;
+}
+
+export interface InspectionLabelDuplicate {
+  source: string;
+  content_type: string;
+  s3_object_key: string | null;
+  archive_status: string | null;
+  sha256_hex: string;
+  content_b64: string;
+  variables?: unknown;
+}
+
+export interface InspectionApproval {
+  approval_id: string;
+  target_kind: string;
+  commit_id: string;
+  decision: string;
+  signature_meaning: string | null;
+  approver_id: string;
+  approver_role: string;
+  signed_at: string;
+  key_id: string;
+  verified: boolean;
+}
+
+export interface InspectionRecord {
+  entry_id: string;
+  tenant_id: string;
+  site_id: string;
+  line_id: string | null;
+  edge_node_id: string;
+  seq_no: number;
+  label_index: number;
+  event_type: string;
+  occurred_at: string;
+  lot_number: string | null;
+  sscc: string | null;
+  gtin: string | null;
+  template_commit_id: string | null;
+  label_duplicate: InspectionLabelDuplicate | null;
+  ledger_anchor: {
+    segment_id: string;
+    entry_hash_hex: string;
+    seal_seq_no: number | null;
+  };
+  approval_chain: InspectionApproval[];
+}
+
+export interface InspectionSearchResponse {
+  records: InspectionRecord[];
+}
+
+export type IqProbeStatus = "PASS" | "FAIL" | "WARN" | "SKIPPED_DEV_UNSIGNED";
+
+export interface IqProbeRecord {
+  id: string;
+  name: string;
+  status: IqProbeStatus;
+  detail: string;
+}
+
+export interface OqCheckRecord {
+  id: string;
+  name: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface ArchivedQualificationReport {
+  run_id: string;
+  key_id: string;
+  pdf_sha512: string;
+  pdf_base64: string;
+  signature_base64: string;
+}
+
+export interface QualificationRun<Q> {
+  qualification: Q;
+  report: ArchivedQualificationReport;
+  duration_ms: number;
+}
+
+export interface InstallationQualificationRecord {
+  probes: IqProbeRecord[];
+  passed: boolean;
+  non_production: boolean;
+  environment: string;
+}
+
+export interface OperationalQualificationRecord {
+  checks: OqCheckRecord[];
+  passed: boolean;
+}
+
+export interface SbomExportResponse {
+  format: string;
+  spec_version: string;
+  sbom_sha512: string;
+  sbom_base64: string;
+  envelope_base64: string;
+  verifying_key_base64: string;
+}
+
+export interface SbomVerificationCheck {
+  kind: string;
+  status: string;
+}
+
+export interface SbomVerificationResponse {
+  checks: SbomVerificationCheck[];
+  valid: boolean;
+}
+
 export interface ByoCaAnchorRecord {
   id: string;
   name: string;
