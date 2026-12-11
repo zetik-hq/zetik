@@ -20,7 +20,10 @@ describe("templates-catalog (25 pre-certified templates)", () => {
     expect(catalog.templates).toHaveLength(25);
 
     for (const entry of catalog.templates) {
-      expect(entry.document.ir_version).toBe("1.0");
+      // GHS/CLP bicolor templates carry IR 1.1 polygon pictograms.
+      const expectedVersion =
+        entry.document.canvas.media_type === "die_cut_bicolor_ghs" ? "1.1" : "1.0";
+      expect(entry.document.ir_version).toBe(expectedVersion);
       expect(entry.document.canvas.width_um).toBe(entry.width_mm * 1_000);
       expect(entry.document.canvas.height_um).toBe(entry.height_mm * 1_000);
       expect(entry.document.layers.length).toBeGreaterThan(0);

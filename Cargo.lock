@@ -3277,6 +3277,7 @@ dependencies = [
  "thiserror",
  "zetik-backends",
  "zetik-crypto",
+ "zetik-expr",
  "zetik-ir",
  "zetik-render",
 ]

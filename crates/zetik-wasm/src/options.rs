@@ -6,7 +6,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as JsonValue};
-use zetik_backends::{BackendTarget, PrintJobConfig, SheetLayout};
+use zetik_backends::{BackendTarget, BicolorMode, PrintJobConfig, SheetLayout};
 use zetik_expr::{CivilDate, CountryCode, EvalContext, FixedDecimal, Value as ExprValue};
 use zetik_gs1::{Gs1InputFormat, RegulatoryProfile};
 use zetik_ir::ValidationProfile;
@@ -88,6 +88,10 @@ pub struct CompileOptions {
     /// Optional two-letter European holiday country code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holiday_country: Option<String>,
+    /// Spot-red ink strategy (`{"mode": "monochrome"}` by default, `dual_head`, or
+    /// `preprinted_stock` with `slots`).
+    #[serde(default)]
+    pub bicolor: BicolorMode,
 }
 
 impl CompileOptions {
@@ -113,7 +117,7 @@ impl CompileOptions {
             force_full_raster: self.force_full_raster,
             sheet_layout: self.sheet_layout,
             rfid: None,
-            ..PrintJobConfig::default()
+            bicolor: self.bicolor.clone(),
         }
     }
 }

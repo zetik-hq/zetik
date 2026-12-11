@@ -808,8 +808,8 @@
         "fr": "Etiquette Bicolore GHS/CLP Bidon 20 L (A6)"
       },
       "description": {
-        "en": "A6 bicolor red/black GHS/CLP jerrycan label with corrosive/irritant pictogram slot, UFI, H/P statements, and GS1 DataMatrix.",
-        "fr": "Etiquette A6 bicolore rouge/noir GHS/CLP pour bidon 20 L avec pictogramme corrosif, UFI, phrases H/P et DataMatrix GS1."
+        "en": "A6 bicolor red/black GHS/CLP jerrycan label with engine-generated GHS05 corrosive pictogram, UFI, H/P statements, and GS1 DataMatrix.",
+        "fr": "Etiquette A6 bicolore rouge/noir GHS/CLP pour bidon 20 L avec pictogramme corrosif GHS05 genere, UFI, phrases H/P et DataMatrix GS1."
       },
       "width_mm": 105,
       "height_mm": 148,
@@ -845,8 +845,8 @@
         "fr": "Etiquette Bicolore GHS/CLP Flacon 1 L (A7)"
       },
       "description": {
-        "en": "Compact A7 bicolor GHS/CLP laboratory reagent bottle label with hazard diamond slot, signal word, and GS1 DataMatrix.",
-        "fr": "Etiquette compacte A7 bicolore GHS/CLP pour flacon reactif 1 L avec pictogramme, mention de danger et DataMatrix GS1."
+        "en": "Compact A7 bicolor GHS/CLP laboratory reagent bottle label with engine-generated GHS02/GHS07 pictograms, signal word, and GS1 DataMatrix.",
+        "fr": "Etiquette compacte A7 bicolore GHS/CLP pour flacon reactif 1 L avec pictogrammes GHS02/GHS07 generes, mention de danger et DataMatrix GS1."
       },
       "width_mm": 74,
       "height_mm": 105,

@@ -165,10 +165,15 @@ fn verify_template_entry(root: &Path, entry: &TemplateEntry) -> zetik_ir::Docume
         )
     });
 
+    // GHS/CLP bicolor templates carry IR 1.1 polygon pictograms; every other template stays 1.0.
+    let expected_version = if doc.canvas.media_type == MediaType::DieCutBicolorGhs {
+        IrVersion::V1_1
+    } else {
+        IrVersion::V1_0
+    };
     assert_eq!(
-        doc.ir_version,
-        IrVersion::V1_0,
-        "{}: ir_version must be 1.0",
+        doc.ir_version, expected_version,
+        "{}: unexpected ir_version",
         entry.id
     );
     assert_eq!(
@@ -256,7 +261,13 @@ fn certify_template_grade_a(entry: &TemplateEntry, doc_json: &str, data_json: &s
     }
 }
 
+fn is_ghs_bicolor(doc_json: &str) -> bool {
+    LabelDocument::from_json(doc_json)
+        .is_ok_and(|doc| doc.canvas.media_type == MediaType::DieCutBicolorGhs)
+}
+
 fn verify_template_compiles(entry: &TemplateEntry, doc_json: &str, data_json: &str) {
+    let bicolor = is_ghs_bicolor(doc_json);
     for target in ["zpl2", "tspl2", "pdf_a2b"] {
         let mut compile_opts = json!({
             "target": target,
@@ -268,6 +279,23 @@ fn verify_template_compiles(entry: &TemplateEntry, doc_json: &str, data_json: &s
         }
         if let Some(country) = &entry.holiday_country {
             compile_opts["holiday_country"] = JsonValue::String(country.clone());
+        }
+        if bicolor && target != "pdf_a2b" {
+            // Spot-red pictograms fail closed on a single black head.
+            let Err(err) =
+                compile_to_printer_lang_inner(doc_json, data_json, &compile_opts.to_string())
+            else {
+                panic!(
+                    "template `{}` printed spot red on monochrome `{target}`",
+                    entry.id
+                );
+            };
+            assert!(
+                err.to_string().contains("spot"),
+                "template `{}` on monochrome `{target}`: {err}",
+                entry.id
+            );
+            compile_opts["bicolor"] = json!({ "mode": "dual_head" });
         }
 
         let bytes = compile_to_printer_lang_inner(doc_json, data_json, &compile_opts.to_string())
