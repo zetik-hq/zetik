@@ -977,7 +977,7 @@ async fn master_fragment_rest_routes_author_list_and_gate_templates() {
 
     // Commits: authored by the designer, listed newest first, scoped to the tenant.
     let commits_path = format!("/api/v1/fragments/{fragment_id}/commits");
-    let fragment_ir = json!({"ir_version": "1.0", "id": "frag", "width_um": 40_000,
+    let master_payload = json!({"ir_version": "1.0", "id": "frag", "width_um": 40_000,
         "height_um": 10_000, "layers": []})
     .to_string();
     let (st, _) = http_json(
@@ -985,7 +985,7 @@ async fn master_fragment_rest_routes_author_list_and_gate_templates() {
         "POST",
         &commits_path,
         Some(&outsider_tok),
-        Some(&json!({"ir_payload": fragment_ir, "commit_message": "v1"})),
+        Some(&json!({"ir_payload": master_payload, "commit_message": "v1"})),
     )
     .await;
     assert_eq!(st, 403, "an outsider must not commit to the fragment");
@@ -994,7 +994,7 @@ async fn master_fragment_rest_routes_author_list_and_gate_templates() {
         "POST",
         &commits_path,
         Some(&designer_tok),
-        Some(&json!({"ir_payload": fragment_ir, "commit_message": "v1"})),
+        Some(&json!({"ir_payload": master_payload, "commit_message": "v1"})),
     )
     .await;
     assert_eq!(st, 201, "{commit}");
@@ -1063,7 +1063,7 @@ async fn master_fragment_rest_routes_author_list_and_gate_templates() {
             other_frag["id"].as_str().expect("foreign fragment")
         ),
         Some(&outsider_tok),
-        Some(&json!({"ir_payload": fragment_ir})),
+        Some(&json!({"ir_payload": master_payload})),
     )
     .await;
     assert_eq!(st, 201, "{foreign_commit}");

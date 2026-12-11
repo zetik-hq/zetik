@@ -255,14 +255,20 @@ fn build_router(state: HubAppState, max_body_bytes: usize) -> Router {
         .merge(sso_routes())
         // Hub PKI, enrollment tokens, revocations & BYO-CA trust anchors
         .merge(pki_routes())
-        // Four-Eyes compliance payloads, diffs, fragment lifecycle & step-up re-authentication
+        .merge(compliance_routes())
+        .fallback(ui_assets::serve_spa_fallback)
+        .layer(DefaultBodyLimit::max(max_body_bytes))
+        .with_state(state)
+}
+
+/// Four-Eyes compliance payloads, diffs, fragment lifecycle, step-up
+/// re-authentication, sanitary inspection and IQ/OQ qualification.
+fn compliance_routes() -> Router<HubAppState> {
+    Router::new()
         .merge(compliance_api::routes())
         .merge(fragment_api::routes())
         .merge(inspection_api::routes())
         .merge(qualification_api::routes())
-        .fallback(ui_assets::serve_spa_fallback)
-        .layer(DefaultBodyLimit::max(max_body_bytes))
-        .with_state(state)
 }
 
 fn audit_and_ledger_routes() -> Router<HubAppState> {
