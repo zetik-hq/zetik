@@ -125,6 +125,13 @@ pub enum Domain {
     ComplianceReport,
     /// Signatures over release Software Bills of Materials (`SBOM`).
     SbomRelease,
+    /// Cold root signatures over License Delegation Certificates.
+    ///
+    /// The pinned Zetik Cold Root (`Ed25519 + SLH-DSA-SHA2-256s`) signs each certificate
+    /// under this domain; the delegated key then signs `.zlic` tokens under
+    /// [`Domain::License`]. The separate label prevents a delegation signature from being
+    /// replayed as a license or cold-release signature.
+    LicenseDelegation,
 }
 
 impl Domain {
@@ -142,6 +149,7 @@ impl Domain {
             Self::AssistStream => b"zetik.v1.assist.stream",
             Self::ComplianceReport => b"zetik.v1.sig.compliance-report",
             Self::SbomRelease => b"zetik.v1.sig.sbom-release",
+            Self::LicenseDelegation => b"zetik.v1.sig.license-delegation",
         }
     }
 }
