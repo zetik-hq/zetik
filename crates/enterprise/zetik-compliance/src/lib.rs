@@ -8,6 +8,11 @@
 //!   [`zetik_crypto::Domain::ComplianceReport`] as a [`SealedComplianceReport`].
 //! - [`GhsEngine`]: CLP pictogram precedence, localized H/P/EUH phrases, UFI and pictogram
 //!   size checks, and a compacting [`GhsPictogramGrid`] that never emits an empty diamond.
+//! - [`generate_cyclonedx_sbom`]: a deterministic `CycloneDX` 1.6 SBOM of every Rust and
+//!   frontend component, with Open Core classification, embedded as the Air-Gap
+//!   [`SbomCatalog`] ([`embedded_sbom`]).
+//! - [`sign_sbom`] and [`verify_sbom`]: a detached composite PQC envelope over an SBOM,
+//!   signed under [`zetik_crypto::Domain::SbomRelease`].
 
 // Rust guideline compliant 2026-12-10
 
@@ -20,6 +25,7 @@ mod ghs;
 mod hex;
 mod manifest;
 mod report;
+mod sbom;
 
 #[doc(inline)]
 pub use diff::{BoundingBoxUm, ChangeCategory, ComplianceChange, ComplianceDiff, compliance_diff};
@@ -38,3 +44,21 @@ pub use manifest::{
 };
 #[doc(inline)]
 pub use report::{ComplianceReport, ReportSection, SealedComplianceReport};
+#[doc(inline)]
+pub use sbom::catalog::{EMBEDDED_SBOM, SbomCatalog, SbomComponent, embedded_sbom};
+#[doc(inline)]
+pub use sbom::cyclonedx::{
+    CLASSIFICATION_PROPERTY, COMMERCIAL_LICENSE_REF, COMMUNITY_LICENSE_ID, CYCLONEDX_SPEC_VERSION,
+    ComponentClassification, ECOSYSTEM_PROPERTY, FirstPartyNpmPackage, SbomSources,
+    generate_cyclonedx_sbom,
+};
+#[doc(inline)]
+pub use sbom::envelope::{
+    SBOM_ENVELOPE_VERSION, SbomCheck, SbomCheckKind, SbomCheckStatus, SbomSignatureEnvelope,
+    SbomVerification, sign_sbom, verify_sbom,
+};
+#[doc(inline)]
+pub use sbom::lockfile::{
+    ComponentHash, Ecosystem, HashAlgorithm, LockedPackage, package_url, parse_cargo_lock,
+    parse_pnpm_lock,
+};

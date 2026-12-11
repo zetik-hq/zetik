@@ -6,7 +6,7 @@ use zetik_crypto::{CryptoError, SuiteId};
 
 use crate::ghs::GhsDiagnostic;
 
-/// Failure raised by approval manifests, structural diffs, and report composition.
+/// Failure raised by approval manifests, structural diffs, report composition, and SBOMs.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ComplianceError {
@@ -31,6 +31,9 @@ pub enum ComplianceError {
     /// A GHS phrase language pack is malformed or out of bounds.
     #[error("invalid GHS language pack: {0}")]
     InvalidLanguagePack(String),
+    /// A lockfile, `CycloneDX` SBOM, or SBOM signature envelope is malformed.
+    #[error("invalid SBOM: {0}")]
+    InvalidSbom(String),
     /// Signing or verification failed inside `zetik-crypto`.
     #[error(transparent)]
     Crypto(#[from] CryptoError),
