@@ -532,6 +532,7 @@ describe("Four-Eyes review in hub-ui", () => {
     await user.click(await screen.findByRole("button", { name: /Approve \(APPROVED_PROD\)/i }));
 
     expect(await screen.findByTestId("four-eyes-comparator")).toBeInTheDocument();
+    expect(screen.getByTestId("four-eyes-sample-data-note")).toHaveTextContent(/generated sample values/i);
     expect(screen.getByLabelText("Signature Meaning")).toHaveValue("APPROVED_FOR_PRODUCTION");
 
     const sign = screen.getByRole("button", { name: /Signer & Publier PQC/i });
@@ -737,6 +738,44 @@ describe("Sanitary Inspection and Qualification tabs", () => {
     await user.type(screen.getByLabelText("Inspection Query"), "00376123450000000018");
     await user.click(screen.getByRole("button", { name: /^Search$/i }));
     expect(searchInspection).toHaveBeenLastCalledWith("ten-1", { sscc: "00376123450000000018" });
+  });
+
+  it("loads the next inspection page with the cursor the Hub returned", async () => {
+    const user = userEvent.setup();
+    const record = (entryId: string) => ({
+      entry_id: entryId,
+      tenant_id: "ten-1",
+      site_id: "site-1",
+      line_id: null,
+      edge_node_id: "edge-1",
+      seq_no: 1,
+      label_index: 0,
+      event_type: "PRINT_COMPLETED",
+      occurred_at: "2026-12-10T08:00:00Z",
+      lot_number: "LOT-BULK",
+      sscc: null,
+      gtin: null,
+      template_commit_id: null,
+      label_duplicate: null,
+      ledger_anchor: { segment_id: "seg-1", entry_hash_hex: "f".repeat(128), seal_seq_no: null },
+      approval_chain: [],
+    });
+    const searchInspection = vi
+      .fn()
+      .mockResolvedValueOnce({ records: [record("ent-1")], next_cursor: "ent-1" })
+      .mockResolvedValueOnce({ records: [record("ent-2")], next_cursor: null });
+    const api = createMockHubApi({ searchInspection });
+    render(<HubControlPlaneApp apiClient={api} />);
+
+    await user.click(await screen.findByRole("tab", { name: /Sanitary Inspection/i }));
+    await user.type(screen.getByLabelText("Inspection Query"), "LOT-BULK");
+    await user.click(screen.getByRole("button", { name: /^Search$/i }));
+    expect(await screen.findByTestId("inspection-summary")).toHaveTextContent(/more records match/);
+
+    await user.click(screen.getByTestId("inspection-load-more"));
+    expect(searchInspection).toHaveBeenLastCalledWith("ten-1", { lot: "LOT-BULK", cursor: "ent-1" });
+    await waitFor(() => expect(screen.getAllByTestId("inspection-record")).toHaveLength(2));
+    expect(screen.queryByTestId("inspection-load-more")).not.toBeInTheDocument();
   });
 
   it("runs IQ and OQ with status breakdowns, then exports and verifies the SBOM", async () => {

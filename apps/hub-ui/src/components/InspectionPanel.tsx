@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { BadgeCheck, Download, Search, ShieldAlert } from "lucide-react";
 import { Badge, Button, SurfaceCard } from "@zetik/ui";
 import type { HubApiClient } from "../api.js";
-import type { InspectionRecord } from "../types.js";
+import type { InspectionRecord, InspectionSearchQuery } from "../types.js";
 
 export interface InspectionPanelProps {
   api: HubApiClient;
@@ -66,6 +66,8 @@ export function InspectionPanel({ api, selectedTenantId }: InspectionPanelProps)
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [downloading, setDownloading] = useState<string | null>(null);
+  const [lastQuery, setLastQuery] = useState<InspectionSearchQuery | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
 
   async function handleSearch(e: FormEvent) {
     e.preventDefault();
@@ -74,12 +76,31 @@ export function InspectionPanel({ api, selectedTenantId }: InspectionPanelProps)
     setBusy(true);
     setError(null);
     const started = performance.now();
+    const search: InspectionSearchQuery = kind === "lot" ? { lot: query } : { sscc: query };
     try {
-      const res = await api.searchInspection(selectedTenantId, kind === "lot" ? { lot: query } : { sscc: query });
+      const res = await api.searchInspection(selectedTenantId, search);
       setRecords(res.records);
+      setLastQuery(search);
+      setNextCursor(res.next_cursor ?? null);
       setElapsedMs(Math.round(performance.now() - started));
     } catch (err) {
       setRecords(null);
+      setNextCursor(null);
+      setError(err instanceof Error ? err.message : "Inspection search failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleLoadMore() {
+    if (!lastQuery || !nextCursor || !selectedTenantId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.searchInspection(selectedTenantId, { ...lastQuery, cursor: nextCursor });
+      setRecords((prev) => [...(prev ?? []), ...res.records]);
+      setNextCursor(res.next_cursor ?? null);
+    } catch (err) {
       setError(err instanceof Error ? err.message : "Inspection search failed.");
     } finally {
       setBusy(false);
@@ -137,7 +158,8 @@ export function InspectionPanel({ api, selectedTenantId }: InspectionPanelProps)
         )}
         {records && (
           <p data-testid="inspection-summary" className="text-xs text-[var(--text-secondary)]">
-            {records.length} print record(s) found in {elapsedMs} ms.
+            {records.length} print record(s) found in {elapsedMs} ms
+            {nextCursor ? "; more records match." : "."}
           </p>
         )}
       </SurfaceCard>
@@ -204,6 +226,19 @@ export function InspectionPanel({ api, selectedTenantId }: InspectionPanelProps)
           </div>
         </SurfaceCard>
       ))}
+
+      {nextCursor && (
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          disabled={busy}
+          onClick={() => void handleLoadMore()}
+          data-testid="inspection-load-more"
+        >
+          Load more records
+        </Button>
+      )}
     </div>
   );
 }

@@ -49,6 +49,8 @@ pub struct InspectionSearchQuery {
     pub lot: Option<String>,
     /// GS1 AI (00) Serial Shipping Container Code.
     pub sscc: Option<String>,
+    /// `next_cursor` of the previous page; omit for the first page.
+    pub cursor: Option<String>,
 }
 
 /// Exact duplicate of a printed label.
@@ -160,8 +162,11 @@ pub struct InspectionRecord {
 /// Result of `GET /api/v1/compliance/inspection/search`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InspectionSearchResponse {
-    /// Matching labels in the caller's scope, oldest print first.
+    /// Matching labels in the caller's scope, oldest print first, at most
+    /// [`MAX_INSPECTION_RESULTS`] per page.
     pub records: Vec<InspectionRecord>,
+    /// Cursor of the next page, or `None` on the last page.
+    pub next_cursor: Option<String>,
 }
 
 /// Sealed `PDF/A-2b` audit dossier of one print record.
@@ -309,14 +314,28 @@ pub(crate) struct IndexedLedgerEntry<'a> {
     pub(crate) indexed_at: &'a str,
 }
 
+/// Edge ledger event types that record labels physically produced, and so are indexed.
+///
+/// - `PRINT_COMPLETED`: a finished print burst.
+/// - `LABEL_REPRINTED`: a controlled reprint. It is a second physical label carrying the same
+///   identifiers, so an inspector must see it next to the original print.
+/// - `PRINT_PAUSED`: a burst stopped early. The Edge still seals the labels it verified before the
+///   pause, and no later completion event repeats them.
+///
+/// `PRINT_DISPATCHED` only records intent (its completion follows), and dispatch errors, defects,
+/// and printhead alerts produce no label, so none of them is indexed.
+pub const INDEXED_PRINT_EVENT_TYPES: [&str; 3] =
+    ["PRINT_COMPLETED", "LABEL_REPRINTED", "PRINT_PAUSED"];
+
 /// Indexes the labels of one print ledger entry inside the ingestion transaction.
 ///
-/// Entries that are not print events, or whose payload carries no GS1 identifier, add no row.
+/// Entries whose type is not in [`INDEXED_PRINT_EVENT_TYPES`], or whose payload carries no GS1
+/// identifier, add no row.
 pub(crate) async fn index_print_entry_in_tx(
     tx: &Transaction<'_>,
     entry: &IndexedLedgerEntry<'_>,
 ) -> Result<(), HubError> {
-    if !entry.event_type.contains("PRINT") {
+    if !INDEXED_PRINT_EVENT_TYPES.contains(&entry.event_type) {
         return Ok(());
     }
     let ids = extract_print_identifiers(entry.payload_cbor);
@@ -470,49 +489,84 @@ fn verify_approval(
 impl HubStore {
     /// Searches the Sanitary Inspection index by lot or SSCC within the caller's scope.
     ///
-    /// Answers from Hub state only, so it does not depend on the printing Edge node.
+    /// Answers from Hub state only, so it does not depend on the printing Edge node. Returns
+    /// at most [`MAX_INSPECTION_RESULTS`] in-scope records per page; pass the returned
+    /// `next_cursor` as `cursor` to read the next page.
     ///
     /// # Errors
     ///
     /// Returns [`HubError::InvalidInput`] unless `tenant_id` and exactly one of `lot` or
-    /// `sscc` are set, [`HubError::Forbidden`] when the principal holds no role allowed to
-    /// read the audit ledger or no scope covering the tenant or a match, or
+    /// `sscc` are set, or when `cursor` names no record of the tenant,
+    /// [`HubError::Forbidden`] when the principal holds no role allowed to read the audit
+    /// ledger, no grant inside the tenant, or no scope covering any match, or
     /// [`HubError::Database`] on PostgreSQL failure.
     pub async fn search_print_inspection(
         &self,
         principal: &AuthenticatedPrincipal,
         query: &InspectionSearchQuery,
     ) -> Result<InspectionSearchResponse, HubError> {
-        let tenant_id = search_value(query.tenant_id.as_deref())
-            .ok_or_else(|| HubError::InvalidInput("tenant_id is required".to_owned()))?;
-        let (column, value) = match (
-            search_value(query.lot.as_deref()),
-            search_value(query.sscc.as_deref()),
-        ) {
-            (Some(lot), None) => ("lot_number", lot),
-            (None, Some(sscc)) => ("sscc", sscc),
-            _ => {
-                return Err(HubError::InvalidInput(
-                    "exactly one of `lot` or `sscc` is required".to_owned(),
-                ));
-            }
-        };
-        if value.chars().count() > MAX_IDENTIFIER_CHARS {
-            return Err(HubError::InvalidInput(format!(
-                "search value exceeds {MAX_IDENTIFIER_CHARS} characters"
-            )));
-        }
+        let SearchParams {
+            tenant_id,
+            column,
+            value,
+            cursor,
+        } = SearchParams::parse(query)?;
         require_inspection_role(principal)?;
+        let scopes = AuditScopes::of(principal);
 
         let client = self.get_client().await?;
+        // Checked before any lookup, so the answer is the same whether or not the lot exists.
+        if !scopes.reaches_tenant(&**client, tenant_id).await? {
+            return Err(forbidden(principal));
+        }
+        if let Some(cursor) = cursor {
+            let known = client
+                .query_opt(
+                    "SELECT 1 FROM print_inspection_index WHERE id = $1 AND tenant_id = $2",
+                    &[&cursor, &tenant_id],
+                )
+                .await
+                .map_err(map_pg_err)?;
+            if known.is_none() {
+                return Err(HubError::InvalidInput("unknown search cursor".to_owned()));
+            }
+        }
+
+        // The scope filter runs in SQL before the LIMIT, so out-of-scope matches cannot fill
+        // the page. One extra row tells whether another page follows.
         let sql = format!(
-            "SELECT {RECORD_COLUMNS} WHERE i.tenant_id = $1 AND i.{column} = $2{SEARCH_ORDER} \
-             LIMIT {MAX_INSPECTION_RESULTS}"
+            "SELECT {RECORD_COLUMNS}
+             WHERE i.tenant_id = $1 AND i.{column} = $2
+               AND ($3 OR i.tenant_id = ANY($4) OR i.site_id = ANY($5) OR i.line_id = ANY($6))
+               AND ($7::TEXT IS NULL
+                    OR (i.occurred_at, i.edge_node_id, i.seq_no, i.label_index) >
+                       (SELECT c.occurred_at, c.edge_node_id, c.seq_no, c.label_index
+                        FROM print_inspection_index c WHERE c.id = $7))
+             {SEARCH_ORDER} LIMIT {}",
+            MAX_INSPECTION_RESULTS + 1
         );
-        let rows = client
-            .query(&sql, &[&tenant_id, &value])
+        let mut rows = client
+            .query(
+                &sql,
+                &[
+                    &tenant_id,
+                    &value,
+                    &scopes.global,
+                    &scopes.tenants,
+                    &scopes.sites,
+                    &scopes.lines,
+                    &cursor,
+                ],
+            )
             .await
             .map_err(map_pg_err)?;
+        let next_cursor = if rows.len() > MAX_INSPECTION_RESULTS {
+            rows.truncate(MAX_INSPECTION_RESULTS);
+            rows.last().map(|row| row.get::<_, String>(0))
+        } else {
+            None
+        };
+        // Defense in depth: the SQL filter above mirrors `scope_covers`.
         let visible: Vec<IndexRow> = rows
             .iter()
             .map(IndexRow::from_row)
@@ -524,23 +578,32 @@ impl HubStore {
                 )
             })
             .collect();
-        // Matches that all lie outside the caller's scope, or a tenant the caller cannot reach.
-        let reaches_tenant = principal
-            .assignments
-            .iter()
-            .any(|(role, scope_type, scope_id)| {
-                role.permits(RbacAction::ReadAuditLedger)
-                    && scope_within_tenant(*scope_type, scope_id, tenant_id)
-            });
-        if visible.is_empty() && (!rows.is_empty() || !reaches_tenant) {
-            return Err(forbidden(principal));
+        // Matches exist in the tenant but all lie outside the caller's sites and lines.
+        if visible.is_empty() && cursor.is_none() {
+            let any_match = client
+                .query_one(
+                    &format!(
+                        "SELECT EXISTS (SELECT 1 FROM print_inspection_index i
+                         WHERE i.tenant_id = $1 AND i.{column} = $2)"
+                    ),
+                    &[&tenant_id, &value],
+                )
+                .await
+                .map_err(map_pg_err)?
+                .get::<_, bool>(0);
+            if any_match {
+                return Err(forbidden(principal));
+            }
         }
 
         let mut records = Vec::with_capacity(visible.len());
         for row in visible {
             records.push(self.complete_record(&**client, row).await?);
         }
-        Ok(InspectionSearchResponse { records })
+        Ok(InspectionSearchResponse {
+            records,
+            next_cursor,
+        })
     }
 
     /// Builds the sealed `PDF/A-2b` audit dossier of one indexed print record.
@@ -676,22 +739,179 @@ impl HubStore {
     }
 }
 
-/// Whether a grant of `scope_type`/`scope_id` lies inside `tenant_id`.
-fn scope_within_tenant(scope_type: ScopeType, scope_id: &str, tenant_id: &str) -> bool {
-    match scope_type {
-        ScopeType::Global => scope_id == "*",
-        ScopeType::Tenant => scope_id == tenant_id,
-        // Site and line grants are checked per record; with no match there is nothing to leak.
-        ScopeType::Site | ScopeType::Line => true,
+/// A validated [`InspectionSearchQuery`].
+struct SearchParams<'q> {
+    tenant_id: &'q str,
+    /// Indexed column searched: `lot_number` or `sscc`.
+    column: &'static str,
+    value: &'q str,
+    cursor: Option<&'q str>,
+}
+
+impl<'q> SearchParams<'q> {
+    fn parse(query: &'q InspectionSearchQuery) -> Result<Self, HubError> {
+        let tenant_id = search_value(query.tenant_id.as_deref())
+            .ok_or_else(|| HubError::InvalidInput("tenant_id is required".to_owned()))?;
+        let (column, value) = match (
+            search_value(query.lot.as_deref()),
+            search_value(query.sscc.as_deref()),
+        ) {
+            (Some(lot), None) => ("lot_number", lot),
+            (None, Some(sscc)) => ("sscc", sscc),
+            _ => {
+                return Err(HubError::InvalidInput(
+                    "exactly one of `lot` or `sscc` is required".to_owned(),
+                ));
+            }
+        };
+        if value.chars().count() > MAX_IDENTIFIER_CHARS {
+            return Err(HubError::InvalidInput(format!(
+                "search value exceeds {MAX_IDENTIFIER_CHARS} characters"
+            )));
+        }
+        let cursor = search_value(query.cursor.as_deref());
+        if cursor.is_some_and(|c| c.chars().count() > MAX_IDENTIFIER_CHARS) {
+            return Err(HubError::InvalidInput(format!(
+                "cursor exceeds {MAX_IDENTIFIER_CHARS} characters"
+            )));
+        }
+        Ok(Self {
+            tenant_id,
+            column,
+            value,
+            cursor,
+        })
     }
 }
 
+/// The principal's `ReadAuditLedger` grants, split by scope level.
+#[derive(Debug, Default)]
+struct AuditScopes {
+    global: bool,
+    tenants: Vec<String>,
+    sites: Vec<String>,
+    lines: Vec<String>,
+}
+
+impl AuditScopes {
+    fn of(principal: &AuthenticatedPrincipal) -> Self {
+        let mut scopes = Self::default();
+        for (role, scope_type, scope_id) in &principal.assignments {
+            if !role.permits(RbacAction::ReadAuditLedger) {
+                continue;
+            }
+            match scope_type {
+                ScopeType::Global => scopes.global |= scope_id == "*",
+                ScopeType::Tenant => scopes.tenants.push(scope_id.clone()),
+                ScopeType::Site => scopes.sites.push(scope_id.clone()),
+                ScopeType::Line => scopes.lines.push(scope_id.clone()),
+            }
+        }
+        scopes
+    }
+
+    /// Whether any grant lies inside `tenant_id`; site and line grants resolve to their tenant.
+    async fn reaches_tenant<C: GenericClient + Sync>(
+        &self,
+        client: &C,
+        tenant_id: &str,
+    ) -> Result<bool, HubError> {
+        if self.global || self.tenants.iter().any(|t| t == tenant_id) {
+            return Ok(true);
+        }
+        if self.sites.is_empty() && self.lines.is_empty() {
+            return Ok(false);
+        }
+        let row = client
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM sites WHERE tenant_id = $1 AND id = ANY($2))
+                     OR EXISTS (SELECT 1 FROM lines WHERE tenant_id = $1 AND id = ANY($3))",
+                &[&tenant_id, &self.sites, &self.lines],
+            )
+            .await
+            .map_err(map_pg_err)?;
+        Ok(row.get(0))
+    }
+}
+
+/// Whether `text` is an RFC 3339 date-time (`YYYY-MM-DDTHH:MM:SS[.f]` then `Z` or `±HH:MM`)
+/// that PostgreSQL can cast to `TIMESTAMPTZ`.
+///
+/// Edge timestamps are signed but otherwise unchecked, so this guard keeps a malformed one
+/// from failing the cast (and the whole search). PostgreSQL also accepts words such as `now`,
+/// which must never stand for a print time.
+fn is_rfc3339_timestamp(text: &str) -> bool {
+    let b = text.as_bytes();
+    if b.len() < 20 {
+        return false;
+    }
+    let num = |range: std::ops::Range<usize>| -> Option<u32> {
+        b.get(range)?.iter().try_fold(0_u32, |acc, d| {
+            d.is_ascii_digit().then(|| acc * 10 + u32::from(d - b'0'))
+        })
+    };
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
+        num(0..4),
+        num(5..7),
+        num(8..10),
+        num(11..13),
+        num(14..16),
+        num(17..19),
+    ) else {
+        return false;
+    };
+    let separators = b[4] == b'-'
+        && b[7] == b'-'
+        && matches!(b[10], b'T' | b't')
+        && b[13] == b':'
+        && b[16] == b':';
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => 0,
+    };
+    let in_range =
+        year >= 1 && (1..=days_in_month).contains(&day) && hour < 24 && minute < 60 && second < 60;
+
+    let mut zone = &b[19..];
+    if let Some((b'.', fraction)) = zone.split_first() {
+        let digits = fraction.iter().take_while(|d| d.is_ascii_digit()).count();
+        if !(1..=9).contains(&digits) {
+            return false;
+        }
+        zone = &fraction[digits..];
+    }
+    let zone_ok = match zone {
+        [b'Z' | b'z'] => true,
+        [b'+' | b'-', h1, h2, b':', m1, m2] => {
+            let digits = [h1, h2, m1, m2].iter().all(|d| d.is_ascii_digit());
+            let offset_hours =
+                u32::from(h1.wrapping_sub(b'0')) * 10 + u32::from(h2.wrapping_sub(b'0'));
+            let offset_minutes =
+                u32::from(m1.wrapping_sub(b'0')) * 10 + u32::from(m2.wrapping_sub(b'0'));
+            digits && offset_hours <= 15 && offset_minutes < 60
+        }
+        _ => false,
+    };
+    separators && in_range && zone_ok
+}
+
 /// Approvals of `commit_id` and of every fragment it includes, signed at or before `at`.
+///
+/// Instants are compared as `TIMESTAMPTZ`, not as text: `10:00:00.500Z` sorts before
+/// `10:00:00Z` as a string, and offsets such as `+01:00` do not sort at all. A print time that
+/// is not RFC 3339 proves no approval in effect, so the chain is empty.
 async fn approval_chain<C: GenericClient + Sync>(
     client: &C,
     commit_id: &str,
     at: &str,
 ) -> Result<Vec<VerifiedApproval>, HubError> {
+    if !is_rfc3339_timestamp(at) {
+        return Ok(Vec::new());
+    }
     let rows = client
         .query(
             "WITH RECURSIVE frags(fid) AS (
@@ -706,8 +926,8 @@ async fn approval_chain<C: GenericClient + Sync>(
              FROM compliance_approvals a
              LEFT JOIN hub_compliance_keys k ON k.key_id = a.key_id
              WHERE (a.template_commit_id = $1 OR a.fragment_commit_id IN (SELECT fid FROM frags))
-               AND a.signed_at <= $2
-             ORDER BY a.signed_at, a.id",
+               AND a.signed_at::TIMESTAMPTZ <= $2::TEXT::TIMESTAMPTZ
+             ORDER BY a.signed_at::TIMESTAMPTZ, a.id",
             &[&commit_id, &at],
         )
         .await

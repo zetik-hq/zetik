@@ -395,6 +395,7 @@ impl IntoResponse for ApiError {
             HubError::InvalidInput(_) => StatusCode::BAD_REQUEST,
             HubError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             HubError::Forbidden(_) => StatusCode::FORBIDDEN,
+            HubError::TooManyAttempts(_) => StatusCode::TOO_MANY_REQUESTS,
             HubError::NotFound(_) => StatusCode::NOT_FOUND,
             HubError::Conflict(_) => StatusCode::CONFLICT,
             HubError::Database(_) | HubError::Tls(_) | HubError::Io(_) | HubError::Internal(_) => {

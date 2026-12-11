@@ -11,12 +11,15 @@ use std::env;
 use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, Once, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tokio::sync::{broadcast, watch};
 use tokio_postgres::NoTls;
+use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id, Record};
+use tracing::{Event, Level, Metadata, Subscriber};
 use zetik_compliance::{ApprovalDecision, ApprovalManifest};
 use zetik_crypto::{CompositeSigningKey, SuiteId};
 use zetik_edge::{
@@ -1157,6 +1160,154 @@ async fn tampered_or_untrusted_approval_manifests_are_rejected_before_activation
     );
 
     handle.stop().await;
+    hub.shutdown().await;
+}
+
+/// Commit ids named by "no Hub trust anchor is pinned" WARN events, across this test binary.
+static UNPINNED_ANCHOR_WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static INSTALL_WARN_SUBSCRIBER: Once = Once::new();
+
+/// Global subscriber that records unpinned-anchor warnings raised by Edge sync tasks.
+struct UnpinnedAnchorWarnings;
+
+#[derive(Default)]
+struct WarnFields {
+    message: String,
+    commit_id: String,
+}
+
+impl Visit for WarnFields {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "commit_id" {
+            value.clone_into(&mut self.commit_id);
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.message = format!("{value:?}");
+        }
+    }
+}
+
+impl Subscriber for UnpinnedAnchorWarnings {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        *metadata.level() == Level::WARN
+    }
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+    fn event(&self, event: &Event<'_>) {
+        let mut fields = WarnFields::default();
+        event.record(&mut fields);
+        if fields.message.contains("no Hub trust anchor is pinned") {
+            UNPINNED_ANCHOR_WARNINGS
+                .lock()
+                .expect("warning log lock")
+                .push(fields.commit_id);
+        }
+    }
+    fn enter(&self, _: &Id) {}
+    fn exit(&self, _: &Id) {}
+}
+
+fn unpinned_anchor_warnings() -> Vec<String> {
+    UNPINNED_ANCHOR_WARNINGS
+        .lock()
+        .expect("warning log lock")
+        .clone()
+}
+
+/// Starts an unrequired-signature Edge sync session in `root/label`, pinning `pinned_key` if set.
+fn start_edge_sync(
+    hub: &TestHubStack,
+    root: &Path,
+    label: &str,
+    seed_byte: u8,
+    pinned_key: Option<Vec<u8>>,
+) -> (HubSyncHandle, EdgeStore) {
+    let dir = root.join(label);
+    std::fs::create_dir_all(&dir).expect("create Edge dir");
+    let pool_policy = EnterpriseSerialPoolPolicy::hub_managed_all();
+    let mutation_hook = EnterpriseMutationHook::new();
+    let (edge_store, _) =
+        open_test_edge_store(&dir, seed_byte, pool_policy.clone(), mutation_hook.clone());
+    let mut cfg = HubSyncConfig::new(
+        hub.grpc_addr(),
+        root,
+        "creds.json",
+        format!("cursors_{label}.json"),
+    );
+    cfg.require_approval_signature = false;
+    cfg.expected_approval_verifying_key = pinned_key;
+    let handle = HubSyncSession::start(cfg, edge_store.clone(), pool_policy, mutation_hook)
+        .expect("start Edge sync");
+    (handle, edge_store)
+}
+
+#[tokio::test]
+async fn unpinned_approval_key_warns_for_every_verified_commit_e2e() {
+    INSTALL_WARN_SUBSCRIBER.call_once(|| {
+        tracing::subscriber::set_global_default(UnpinnedAnchorWarnings)
+            .expect("install the global tracing subscriber");
+    });
+    let tmp = TempDirGuard::create("zetik_e2e_unpinned_warn");
+    let hub = TestHubStack::start(HubGrpcSyncConfig::default()).await;
+    let _creds = hub
+        .enroll_edge(tmp.path(), Path::new("creds.json"), "unpinned-edge")
+        .await;
+    let actor = admin_actor();
+    let approver = four_eyes::provision_approver(&hub.store, &actor, "unpinned-qa").await;
+    let hub_vk = hub.store.compliance_verifying_key().to_bytes();
+
+    // Without a pinned key the Edge checks the signature against the bundle's own key: the
+    // commit installs, but each verified commit is flagged.
+    let unpinned = create_approved_bundle(&hub, &approver, "unpinned").await;
+    let (handle, edge_store) = start_edge_sync(&hub, tmp.path(), "unpinned", 0x45, None);
+    let mut status_rx = handle.subscribe_status();
+    let _ = wait_for_status(
+        &mut status_rx,
+        |s| s.template_cursor >= 1,
+        "unpinned bundle synced",
+    )
+    .await;
+    handle.stop().await;
+    assert!(
+        edge_store
+            .get_template(&unpinned.template_id)
+            .expect("query Edge template")
+            .is_some(),
+        "the unpinned Edge still installs the approved template"
+    );
+    let warned = unpinned_anchor_warnings();
+    for commit_id in [&unpinned.template_commit_id, &unpinned.fragment_commit_id] {
+        assert!(
+            warned.contains(commit_id),
+            "no unpinned-anchor warning for `{commit_id}`: {warned:?}"
+        );
+    }
+
+    // With the Hub key pinned, verifying the next bundle raises no such warning.
+    let pinned = create_approved_bundle(&hub, &approver, "pinned").await;
+    let (handle, _) = start_edge_sync(&hub, tmp.path(), "pinned", 0x46, Some(hub_vk));
+    let mut status_rx = handle.subscribe_status();
+    let _ = wait_for_status(
+        &mut status_rx,
+        |s| s.template_cursor >= 2,
+        "pinned bundles synced",
+    )
+    .await;
+    handle.stop().await;
+    let warned = unpinned_anchor_warnings();
+    for commit_id in [&pinned.template_commit_id, &pinned.fragment_commit_id] {
+        assert!(
+            !warned.contains(commit_id),
+            "pinned Edge warned for `{commit_id}`"
+        );
+    }
+
     hub.shutdown().await;
 }
 

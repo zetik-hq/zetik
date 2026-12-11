@@ -128,6 +128,8 @@ pub enum ChangeCategory {
     LayerStructure,
     /// Any other visual attribute such as font family or alignment.
     Style,
+    /// Ink channel of a layer, such as a switch from black to a red spot ribbon.
+    InkChannel,
 }
 
 impl ChangeCategory {
@@ -149,6 +151,7 @@ impl ChangeCategory {
             Self::Document => "document",
             Self::LayerStructure => "layer_structure",
             Self::Style => "style",
+            Self::InkChannel => "ink_channel",
         }
     }
 }
@@ -215,6 +218,11 @@ impl ComplianceDiff {
 /// resolved layer under the alias. Every other change is computed on the flattened
 /// documents, so an edit inside a fragment is reported on its resolved `<alias>/<id>`
 /// layer. All coordinates are `i64` micrometers.
+///
+/// Text edits are boxed by their layer. Formula, variable, RFID, translation, and
+/// document changes carry no box: locating them would mean tracing which layer
+/// expressions read the changed name, which this diff does not do yet. Reviewers see
+/// them as unboxed rows instead of a highlighted label region.
 ///
 /// # Errors
 /// Returns [`ComplianceError::InvalidDocument`] when either revision fails fragment resolution.
@@ -360,6 +368,7 @@ fn layer_field_category(kind: DiffKind, field: &str) -> ChangeCategory {
         "inco_formatter" => ChangeCategory::AllergenEmphasis,
         "gs1_elements" | "digital_link_domain" => ChangeCategory::Gs1Binding,
         "text_expr" => ChangeCategory::Text,
+        "ink_channel" => ChangeCategory::InkChannel,
         "columns" if last == "header" => ChangeCategory::Text,
         "data_expr" | "symbology" | "quiet_zone_modules" | "show_human_readable" => {
             ChangeCategory::Barcode

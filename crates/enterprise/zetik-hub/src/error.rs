@@ -19,6 +19,10 @@ pub enum HubError {
     #[error("forbidden: {0}")]
     Forbidden(String),
 
+    /// Too many failed attempts: the operation is locked out until a cool-down expires.
+    #[error("too many attempts: {0}")]
+    TooManyAttempts(String),
+
     /// Requested domain resource does not exist.
     #[error("not found: {0}")]
     NotFound(String),

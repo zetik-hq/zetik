@@ -524,6 +524,70 @@ async fn iq_fails_on_failed_worm_uploads_and_leaderless_raft_clusters() {
     assert_eq!(st, 200, "{second}");
     assert_eq!(probe_status(&second, "IQ-08"), json!("FAIL"));
     assert_eq!(probe_status(&second, "IQ-09"), json!("FAIL"));
+    // The outbox counters say nothing about the bucket's retention mode.
+    let worm_detail = probe(&second, "IQ-08")["detail"]
+        .as_str()
+        .expect("IQ-08 detail")
+        .to_owned();
+    assert!(!worm_detail.contains("COMPLIANCE"), "{worm_detail}");
+
+    hub.shutdown().await;
+}
+
+fn probe(resp: &Value, id: &str) -> Value {
+    resp["qualification"]["probes"]
+        .as_array()
+        .expect("probes")
+        .iter()
+        .find(|p| p["id"] == json!(id))
+        .unwrap_or_else(|| panic!("probe {id} missing"))
+        .clone()
+}
+
+#[tokio::test]
+async fn iq_fails_when_the_stored_compliance_seed_is_not_the_one_the_hub_decrypted() {
+    let hub = TestHub::start().await;
+    let addr = hub.addr();
+    let admin_tok = bootstrap_admin(addr).await;
+    let tenant_id = create_tenant(addr, &admin_tok, "iq-key").await;
+    let qa = user_token(
+        addr,
+        &admin_tok,
+        "qa-key",
+        ("QUALITY_APPROVER", "GLOBAL", "*"),
+    )
+    .await;
+    let body = json!({"tenant_id": tenant_id});
+
+    let (st, first) = http_json(addr, "POST", IQ_PATH, Some(&qa), Some(&body)).await;
+    assert_eq!(st, 200, "{first}");
+    assert_eq!(
+        probe_status(&first, "IQ-07"),
+        json!("PASS"),
+        "{}",
+        probe(&first, "IQ-07")
+    );
+
+    // Same length and nonce, different bytes: the row no longer holds the sealed seed this
+    // Hub decrypted under its master key, so nothing proves it decrypts.
+    let db = hub.sql().await;
+    let replaced = db
+        .execute(
+            "UPDATE hub_compliance_keys SET seed_ciphertext = $1 WHERE status = 'ACTIVE'",
+            &[&vec![0_u8; 80]],
+        )
+        .await
+        .expect("replace sealed seed");
+    assert_eq!(replaced, 1);
+
+    let (st, second) = http_json(addr, "POST", IQ_PATH, Some(&qa), Some(&body)).await;
+    assert_eq!(st, 200, "{second}");
+    assert_eq!(
+        probe_status(&second, "IQ-07"),
+        json!("FAIL"),
+        "{}",
+        probe(&second, "IQ-07")
+    );
 
     hub.shutdown().await;
 }

@@ -4,6 +4,7 @@ import type {
   ComplianceDiffResponse,
   FragmentCommitRecord,
   FragmentRecord,
+  InspectionSearchQuery,
   InspectionSearchResponse,
   InstallationQualificationRecord,
   OperationalQualificationRecord,
@@ -222,7 +223,7 @@ export interface HubApiClient {
   // Sanitary Inspection
   searchInspection: (
     tenantId: string,
-    query: { lot?: string; sscc?: string },
+    query: InspectionSearchQuery,
   ) => Promise<InspectionSearchResponse>;
   downloadInspectionDossier: (entryId: string) => Promise<Blob>;
 
@@ -680,6 +681,7 @@ export function createHubApiClient(baseUrl = ""): HubApiClient {
       const sp = new URLSearchParams({ tenant_id: tenantId });
       if (query.lot) sp.set("lot", query.lot);
       if (query.sscc) sp.set("sscc", query.sscc);
+      if (query.cursor) sp.set("cursor", query.cursor);
       return request<InspectionSearchResponse>(
         `/api/v1/compliance/inspection/search?${sp.toString()}`,
       );

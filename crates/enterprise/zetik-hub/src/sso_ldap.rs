@@ -137,6 +137,7 @@ impl HubStore {
     ///
     /// Returns [`HubError::Unauthorized`] if the bind fails or the directory identity is
     /// not linked to `actor`, [`HubError::InvalidInput`] for a non-governed target state,
+    /// [`HubError::TooManyAttempts`] during a step-up lockout,
     /// or the errors of [`HubStore::authenticate_ldap`].
     pub async fn reauth_ldap(
         &self,
@@ -146,6 +147,7 @@ impl HubStore {
         req: &LdapLoginRequest,
     ) -> Result<ReauthTokenResponse, HubError> {
         validate_reauth_target(target)?;
+        self.ensure_reauth_not_locked(actor).await?;
         let result = async {
             let identity = self.verify_ldap_credentials(provider_id, req).await?;
             self.require_sso_identity_binding(actor, &identity).await

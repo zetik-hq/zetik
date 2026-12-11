@@ -270,16 +270,22 @@ export function FourEyesReview({
             {loadError}
           </p>
         ) : docs ? (
-          <Suspense fallback={<p data-testid="four-eyes-comparator-loading">Loading Wasm visual comparator...</p>}>
-            <LazyComparator
-              {...(createWasmClient ? { createClient: createWasmClient } : {})}
-              beforeDocJson={docs.before}
-              afterDocJson={docs.after}
-              dataJson={dataJson}
-              referenceDate={referenceDate}
-              {...(docs.changes ? { changes: docs.changes } : {})}
-            />
-          </Suspense>
+          <>
+            <p data-testid="four-eyes-sample-data-note" className="mb-2 text-[var(--text-secondary)]">
+              Both revisions render with generated sample values for their declared variables, not a production ERP
+              record.
+            </p>
+            <Suspense fallback={<p data-testid="four-eyes-comparator-loading">Loading Wasm visual comparator...</p>}>
+              <LazyComparator
+                {...(createWasmClient ? { createClient: createWasmClient } : {})}
+                beforeDocJson={docs.before}
+                afterDocJson={docs.after}
+                dataJson={dataJson}
+                referenceDate={referenceDate}
+                {...(docs.changes ? { changes: docs.changes } : {})}
+              />
+            </Suspense>
+          </>
         ) : (
           <p data-testid="four-eyes-comparator-loading">Loading commit payloads...</p>
         )}
