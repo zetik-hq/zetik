@@ -7,6 +7,7 @@
 
 mod assist_channel;
 mod audit;
+pub mod cbor;
 mod content_hash;
 mod envelope;
 mod error;

@@ -59,6 +59,7 @@ fn domains_have_unique_non_empty_tags() {
         Domain::AssistStream,
         Domain::ComplianceReport,
         Domain::SbomRelease,
+        Domain::LicenseDelegation,
     ];
 
     let mut seen = BTreeSet::new();

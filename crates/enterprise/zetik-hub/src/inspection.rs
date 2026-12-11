@@ -7,8 +7,6 @@
 
 // Rust guideline compliant 2026-12-11
 
-mod cbor;
-
 use std::collections::BTreeMap;
 
 use base64::Engine as _;
@@ -18,9 +16,9 @@ use tokio_postgres::{GenericClient, Row, Transaction};
 use zetik_compliance::{
     ComplianceReport, ReportSection, SealedComplianceReport, SignedApprovalManifest,
 };
+use zetik_crypto::cbor::{CborValue, DecodeLimits};
 use zetik_crypto::{CompositeSignature, CompositeVerifyingKey, compute_sha256};
 
-use self::cbor::CborValue;
 use crate::error::HubError;
 use crate::rbac::{RbacAction, ScopeTarget, ScopeType, is_authorized};
 use crate::store::{AuthenticatedPrincipal, HubStore, encode_hex, generate_id, map_pg_err};
@@ -210,8 +208,24 @@ struct PrintIdentifiers {
     labels: Vec<LabelIds>,
 }
 
+/// Decodes a ledger payload with the shared bounded codec; malformed input yields `None`.
+fn decode_payload(payload: &[u8]) -> Option<CborValue> {
+    zetik_crypto::cbor::decode(payload, &DecodeLimits::DEFAULT).ok()
+}
+
+/// Renders a scalar as text: strings as-is, integers and booleans in decimal form.
+fn scalar_text(value: &CborValue) -> Option<String> {
+    match value {
+        CborValue::Text(text) => Some(text.clone()),
+        CborValue::Unsigned(n) => Some(n.to_string()),
+        CborValue::Integer(n) => Some(n.to_string()),
+        CborValue::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
 fn identifier(value: Option<&CborValue>) -> Option<String> {
-    let text = value?.scalar_text()?;
+    let text = scalar_text(value?)?;
     let trimmed = text.trim();
     let valid = !trimmed.is_empty()
         && trimmed.chars().count() <= MAX_IDENTIFIER_CHARS
@@ -240,7 +254,7 @@ fn gs1_label(gs1: &CborValue) -> LabelIds {
 /// Top-level and `variables` keys (`lot`, `lot_number`, `sscc`, `gtin`) fill gaps, and
 /// each `rfid[].sscc` tag not already covered adds a label. Non-CBOR payloads yield nothing.
 fn extract_print_identifiers(payload: &[u8]) -> PrintIdentifiers {
-    let Some(root @ CborValue::Map(_)) = cbor::decode(payload) else {
+    let Some(root @ CborValue::Map(_)) = decode_payload(payload) else {
         return PrintIdentifiers::default();
     };
     let scopes = [Some(&root), root.get("variables")];
@@ -279,7 +293,7 @@ fn extract_print_identifiers(payload: &[u8]) -> PrintIdentifiers {
         template_commit_id: first_identifier(&[Some(&root)], &["template_commit_id", "commit_id"]),
         rendered_preview_s3_key: root
             .get("rendered_preview_s3_key")
-            .and_then(CborValue::scalar_text)
+            .and_then(scalar_text)
             .filter(|key| !key.is_empty() && !key.chars().any(char::is_control)),
         labels,
     }
@@ -287,13 +301,13 @@ fn extract_print_identifiers(payload: &[u8]) -> PrintIdentifiers {
 
 /// Text-valued print variables recorded in the payload's `variables` map.
 fn recorded_variables(payload: &[u8]) -> BTreeMap<String, String> {
-    match cbor::decode(payload)
+    match decode_payload(payload)
         .as_ref()
         .and_then(|root| root.get("variables"))
     {
         Some(CborValue::Map(map)) => map
             .iter()
-            .filter_map(|(k, v)| v.scalar_text().map(|text| (k.clone(), text)))
+            .filter_map(|(k, v)| scalar_text(v).map(|text| (k.clone(), text)))
             .collect(),
         _ => BTreeMap::new(),
     }

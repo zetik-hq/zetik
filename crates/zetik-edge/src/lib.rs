@@ -14,6 +14,7 @@ pub mod events;
 pub mod ledger;
 pub mod legacy_batch;
 pub mod legacy_import;
+pub mod license;
 pub mod match_verify;
 mod match_verify_routes;
 mod migrate_routes;
@@ -69,7 +70,9 @@ pub use auto_print::{
     format_mg_as_kg, inject_scale_weight_variables,
 };
 #[doc(inline)]
-pub use cbor::{CborValue, decode_deterministic_cbor, encode_deterministic_cbor};
+pub use cbor::{
+    CborValue, cbor_from_json, cbor_to_json, decode_deterministic_cbor, encode_deterministic_cbor,
+};
 #[doc(inline)]
 pub use clock::{Clock, ManualClock, SystemClock, format_unix_ms_rfc3339};
 #[doc(inline)]
@@ -97,6 +100,8 @@ pub use legacy_batch::{
 };
 #[doc(inline)]
 pub use legacy_import::{LegacyImportOutcome, LegacyImportRequest, import_legacy_file};
+#[doc(inline)]
+pub use license::{GraceReason, LicensePort, LicenseStatus, NoopCommunityLicensePort};
 #[doc(inline)]
 pub use match_verify::{
     MATCH_VERIFY_FAILED_EVENT_TYPE, MATCH_VERIFY_UNLOCKED_EVENT_TYPE, MatchVerifyClearedEvent,

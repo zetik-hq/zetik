@@ -16,7 +16,7 @@ use zetik_render::{
 };
 use zetik_spool::PayloadFormat;
 
-use crate::cbor::decode_deterministic_cbor;
+use crate::cbor::{cbor_to_json, decode_deterministic_cbor};
 use crate::error::EdgeError;
 use crate::models::TemplateRecord;
 use crate::pairing::encode_base64_std;
@@ -143,7 +143,7 @@ pub(crate) struct CompiledLabelStream {
 /// `LabelDocument` v1.0.
 pub fn decode_label_document(ir_payload: &[u8]) -> Result<LabelDocument, EdgeError> {
     if let Ok(cbor) = decode_deterministic_cbor(ir_payload) {
-        let json = cbor.to_json();
+        let json = cbor_to_json(&cbor);
         if let Ok(doc) = serde_json::from_value::<LabelDocument>(json) {
             return Ok(doc);
         }

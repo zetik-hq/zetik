@@ -16,12 +16,12 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use zetik_crypto::{CompositeSigningKey, SuiteId};
 use zetik_edge::{
-    ApiKeyScope, CborValue, DEFAULT_PAIRING_KEY_TTL_MS, EdgeServer, EdgeServerConfig, EdgeStore,
+    ApiKeyScope, DEFAULT_PAIRING_KEY_TTL_MS, EdgeServer, EdgeServerConfig, EdgeStore,
     EdgeStoreConfig, IssuedPairingKey, LedgerEntryView, ManualClock, PAIRING_KEY_PREFIX,
     PairExchangeResponse, PairingPayload, PreviewDiagnostic, PreviewResponse, PrintJobRecord,
     PrintJobResponse, SystemClock, TemplateCanvasSchema, TemplateSchemaResponse,
-    TemplateVariableSchema, decode_deterministic_cbor, decode_pairing_key,
-    encode_deterministic_cbor,
+    TemplateVariableSchema, cbor_from_json, cbor_to_json, decode_deterministic_cbor,
+    decode_pairing_key, encode_deterministic_cbor,
 };
 use zetik_spool::{VirtualPrinter, VirtualPrinterConfig};
 
@@ -121,10 +121,10 @@ fn cbor_roundtrips_label_document_json() {
         },
         "layers": []
     });
-    let cbor = CborValue::from_json(&original).expect("to cbor");
+    let cbor = cbor_from_json(&original).expect("to cbor");
     let bytes = encode_deterministic_cbor(&cbor);
     let decoded = decode_deterministic_cbor(&bytes).expect("decode cbor");
-    assert_eq!(decoded.to_json(), original);
+    assert_eq!(cbor_to_json(&decoded), original);
 }
 
 #[tokio::test]
