@@ -285,6 +285,7 @@ async fn community_status_is_readable_and_every_mutation_names_enterprise() {
     assert_eq!(status.status, 200, "{}", status.body);
     assert_eq!(status.json()["status"], "community");
     assert_eq!(status.json()["edition"], "community");
+    assert!(status.json()["hardware_fingerprint_qr_svg"].is_null());
     for refusal in refusals {
         assert_eq!(refusal.status, 403, "{}", refusal.body);
         assert!(refusal.body.contains("Enterprise"), "{}", refusal.body);
@@ -321,6 +322,12 @@ async fn zlic_upload_needs_admin_installs_and_is_audited() {
     assert_eq!(installed.json()["max_sites"], 12);
     assert_eq!(installed.json()["expires_at_unix_ms"], EXPIRES_MS);
     assert_eq!(status.json()["edition"], "enterprise");
+    let qr = status.json()["hardware_fingerprint_qr_svg"]
+        .as_str()
+        .expect("fingerprint QR SVG")
+        .to_owned();
+    assert!(qr.starts_with("<svg"), "{qr}");
+    assert!(qr.contains("<path"), "{qr}");
     let rows = license_rows(&rig.store);
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(rows[0].contains("LICENSE_INSTALLED"), "{rows:?}");
