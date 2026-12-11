@@ -3278,6 +3278,7 @@ dependencies = [
  "zetik-backends",
  "zetik-crypto",
  "zetik-expr",
+ "zetik-gs1",
  "zetik-ir",
  "zetik-render",
 ]
