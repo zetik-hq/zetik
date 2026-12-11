@@ -524,6 +524,9 @@ async fn three_voter_ha_cluster_wan_cut_and_leader_failover_under_500ms_e2e() {
         let mut sync_cfg = HubSyncConfig::new(grpc_addr, &node_dir, "creds.json", "cursors.json");
         sync_cfg.reconnect_initial_backoff = Duration::from_millis(50);
         sync_cfg.reconnect_max_backoff = Duration::from_millis(150);
+        sync_cfg.require_approval_signature = true;
+        sync_cfg.expected_approval_verifying_key =
+            Some(hub.store.compliance_verifying_key().to_bytes());
 
         let mut ha_cfg = HaNodeConfig::edge("ha-site-alpha", node_id);
         ha_cfg.raft_bind_addr = loopback_ephemeral();
