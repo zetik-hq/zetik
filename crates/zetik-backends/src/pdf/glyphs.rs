@@ -6,12 +6,12 @@ use pdf_writer::Content;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, MetadataProvider};
-use zetik_ir::{Orientation, TextAlign};
+use zetik_ir::{InkChannel, Orientation, TextAlign};
 use zetik_render::{
     EmbeddedFontFamily, FontWeight, QuantizedRichText, StyledTextSpan, oriented_dimensions,
 };
 
-use crate::pdf::draw::LabelCoords;
+use crate::pdf::draw::{LabelCoords, set_ink_fill};
 use crate::pdf::um_to_pt;
 
 /// Line-height multiplier relative to font em-size (`1.2x`).
@@ -123,12 +123,15 @@ struct WrappedLine {
     is_paragraph_end: bool,
 }
 
-/// Sets the fill color of the glyphs: black, or white for reverse text.
+/// Sets the fill color of the glyphs: their ink, or white for reverse text.
 ///
-/// PDF has no inverting fill here. Reverse text sits on black, so white matches.
-fn set_glyph_fill(content: &mut Content, reverse: bool) {
-    let level = if reverse { 1.0 } else { 0.0 };
-    content.set_fill_rgb(level, level, level);
+/// PDF has no inverting fill here. Reverse text sits on ink, so white matches.
+fn set_glyph_fill(content: &mut Content, reverse: bool, channel: InkChannel) {
+    if reverse {
+        content.set_fill_rgb(1.0, 1.0, 1.0);
+    } else {
+        set_ink_fill(content, channel);
+    }
 }
 
 /// Emits pure-vector glyph outlines and EU INCO underlines for a [`QuantizedRichText`] layer.
@@ -188,7 +191,7 @@ pub(crate) fn draw_rich_text(
         box_h,
         rich_text.effective_rotation,
     );
-    set_glyph_fill(content, rich_text.reverse);
+    set_glyph_fill(content, rich_text.reverse, rich_text.ink_channel);
 
     let underline_thickness = (font_size_pt * UNDERLINE_THICKNESS_FACTOR).max(MIN_UNDERLINE_PT);
     let underline_offset = font_size_pt * UNDERLINE_OFFSET_FACTOR;

@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use zetik_expr::EvalContext;
 use zetik_ir::{
-    Canvas, DocumentId, DynamicTableLayer, IrVersion, LabelDocument, Layer, MediaType, Orientation,
-    ShapeBoxLayer, TableColumn, TextAlign,
+    Canvas, DocumentId, DynamicTableLayer, InkChannel, IrVersion, LabelDocument, Layer, MediaType,
+    Orientation, ShapeBoxLayer, TableColumn, TextAlign,
 };
 use zetik_render::{
     EmptyAssetResolver, OverlayKind, QuantizedLayer, RenderError, ThermalHeadProfile,
@@ -41,6 +41,7 @@ fn sample_table_doc(height_um: i64, orientation: Orientation) -> LabelDocument {
                 stroke_um: 250,
                 corner_radius_um: 0,
                 filled: false,
+                ink_channel: InkChannel::Black,
             }),
             Layer::DynamicTable(DynamicTableLayer {
                 layer_id: "manifest".to_owned(),

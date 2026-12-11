@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use zetik_expr::EvalContext;
 use zetik_ir::{
-    AllergenEmphasis, Canvas, DocumentId, IncoFormatterConfig, IrVersion, LabelDocument, Layer,
-    MediaType, Orientation, RichTextLayer, ShapeBoxLayer, TextAlign,
+    AllergenEmphasis, Canvas, DocumentId, IncoFormatterConfig, InkChannel, IrVersion,
+    LabelDocument, Layer, MediaType, Orientation, RichTextLayer, ShapeBoxLayer, TextAlign,
 };
 use zetik_render::{
     EmptyAssetResolver, OverlayKind, QuantizedLayer, RenderDiagnosticCode, RenderError,
@@ -50,6 +50,7 @@ fn base_rich_text(text_expr: &str) -> RichTextLayer {
         inco_formatter: None,
         rotation: Orientation::Deg0,
         reverse: false,
+        ink_channel: InkChannel::Black,
     }
 }
 
@@ -435,6 +436,7 @@ fn reverse_text_inverts_the_dots_earlier_layers_drew() {
             stroke_um: 0,
             corner_radius_um: 0,
             filled: true,
+            ink_channel: InkChannel::Black,
         }),
     );
 

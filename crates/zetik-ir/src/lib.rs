@@ -71,8 +71,9 @@ pub use id::{CommitId, DocumentId, FragmentRef, IR_VERSION_V1_0, IR_VERSION_V1_1
 #[doc(inline)]
 pub use layer::{
     AllergenEmphasis, Barcode1dLayer, Barcode1dSymbology, Barcode2dLayer, Barcode2dSymbology,
-    DitherMode, DynamicTableLayer, Gs1Element, IncoFormatterConfig, Layer, LineLayer,
-    MonochromeGraphicLayer, RichTextLayer, ShapeBoxLayer, TableColumn, TextAlign,
+    DitherMode, DynamicTableLayer, Gs1Element, IncoFormatterConfig, InkChannel, Layer, LineLayer,
+    MonochromeGraphicLayer, PointUm, PolygonLayer, RichTextLayer, ShapeBoxLayer, TableColumn,
+    TextAlign,
 };
 #[doc(inline)]
 pub use rfid::{MAX_RFID_FILTER_VALUE, RfidConfig, RfidScheme};

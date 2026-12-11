@@ -24,8 +24,8 @@ pub struct BoundingBoxUm {
 impl BoundingBoxUm {
     /// Returns the declared layout box of `layer`, before rotation.
     ///
-    /// A line layer is boxed by its endpoints padded by half its stroke, rounded up,
-    /// on every side.
+    /// A line layer is boxed by its endpoints, and a polygon layer by its vertices,
+    /// padded by half the stroke, rounded up, on every side.
     #[must_use]
     pub fn of_layer(layer: &Layer) -> Self {
         let (x_um, y_um, width_um, height_um) = match layer {
@@ -41,6 +41,21 @@ impl BoundingBoxUm {
                 let top = l.y1_um.min(l.y2_um).saturating_sub(pad);
                 let right = l.x1_um.max(l.x2_um).saturating_add(pad);
                 let bottom = l.y1_um.max(l.y2_um).saturating_add(pad);
+                (
+                    left,
+                    top,
+                    right.saturating_sub(left),
+                    bottom.saturating_sub(top),
+                )
+            }
+            Layer::Polygon(l) => {
+                let pad = l.stroke_um.max(0).saturating_add(1) / 2;
+                let xs = l.points.iter().map(|p| p.x_um);
+                let ys = l.points.iter().map(|p| p.y_um);
+                let left = xs.clone().min().unwrap_or(0).saturating_sub(pad);
+                let top = ys.clone().min().unwrap_or(0).saturating_sub(pad);
+                let right = xs.max().unwrap_or(0).saturating_add(pad);
+                let bottom = ys.max().unwrap_or(0).saturating_add(pad);
                 (
                     left,
                     top,

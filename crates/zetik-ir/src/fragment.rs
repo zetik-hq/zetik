@@ -79,9 +79,12 @@ impl FragmentDocument {
     ///
     /// Returns [`IrError::UnsupportedIrVersion`] when `ir_version` is present with a
     /// string value other than `"1.0"`, or [`IrError::JsonDeserialization`] for any
-    /// JSON syntax, type, missing-field, or unknown-field violation.
+    /// JSON syntax, type, missing-field, or unknown-field violation, including a
+    /// polygon layer or a non-black `ink_channel` under `ir_version` `"1.0"`.
     pub fn from_json(json: impl AsRef<str>) -> Result<Self, IrError> {
-        deserialize_ir_json(json.as_ref())
+        let fragment: Self = deserialize_ir_json(json.as_ref())?;
+        crate::layer::check_layers_for_version(fragment.ir_version, &fragment.layers)?;
+        Ok(fragment)
     }
 
     /// Serializes this fragment to compact, key-sorted canonical UTF-8 JSON.

@@ -164,6 +164,10 @@ fn emit_layer(out: &mut String, layer: &QuantizedLayer) -> Result<(), BackendErr
             emit_gfa_bitmap(out, graphic.bounds.x, graphic.bounds.y, &graphic.bitmap);
             Ok(())
         }
+        QuantizedLayer::Polygon(polygon) => {
+            emit_gfa_bitmap(out, polygon.bounds.x, polygon.bounds.y, &polygon.raster);
+            Ok(())
+        }
         QuantizedLayer::Barcode1d(barcode) => {
             emit_barcode_1d(out, barcode);
             Ok(())
