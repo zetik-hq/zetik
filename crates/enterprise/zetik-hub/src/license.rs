@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use deadpool_postgres::Pool;
 use serde::{Deserialize, Serialize};
+use zetik_crypto::{SymmetricKey, decrypt_aead, encrypt_aead};
 use zetik_edge::{LicensePort as _, LicenseStatus};
 use zetik_license::{
     FingerprintBinding, FountainDecoder, FountainError, FountainProgress, HostSignals,
@@ -24,10 +25,13 @@ use zetik_license::{
 
 use crate::error::HubError;
 use crate::migrations::now_rfc3339;
-use crate::store::{HubStore, append_audit_in_tx};
+use crate::store::{HubStore, append_audit_in_tx, generate_random_bytes};
 
 /// Actor recorded on license events raised outside an administrative call.
 pub const HUB_LICENSE_SYSTEM_ACTOR: &str = "system:license";
+
+/// Associated data bound to the license node seed encrypted under the CA master key.
+const NODE_SEED_AAD: &[u8] = b"zetik-hub-license-node-seed-v1";
 
 /// Reads the host identity signals the Hub Hardware Fingerprint is bound to.
 pub type HubHostSignalSource = Arc<dyn Fn() -> HostSignals + Send + Sync>;
@@ -291,7 +295,8 @@ impl HubLicense {
         } = config;
         let pool = store.pool.clone();
         let signals = host_signals();
-        let (binding, zlic, high_water) = load_or_create_state(&pool, &signals).await?;
+        let (binding, zlic, high_water) =
+            load_or_create_state(&pool, &store.ca_master_key, &signals).await?;
         let provider = Arc::new(ZlicEntitlementProvider::new(
             verifier, binding, high_water, clock,
         ));
@@ -750,9 +755,69 @@ pub(crate) async fn count_enrolled_sites(
 
 type PersistedState = (FingerprintBinding, Option<Vec<u8>>, Option<i64>);
 
+/// Encrypts the node seed under the CA master key: returns `(nonce, ciphertext)`.
+fn seal_node_seed(
+    master_key: &SymmetricKey,
+    seed: &[u8; NODE_SEED_LEN],
+) -> Result<([u8; 12], Vec<u8>), HubError> {
+    let nonce = generate_random_bytes::<12>()?;
+    let ciphertext = encrypt_aead(master_key, &nonce, NODE_SEED_AAD, seed)
+        .map_err(|err| HubError::Internal(format!("encrypt hub node seed: {err}")))?;
+    Ok((nonce, ciphertext))
+}
+
+/// Checks that a persisted node seed opens under the CA master key.
+fn check_sealed_node_seed(
+    master_key: &SymmetricKey,
+    nonce: &[u8],
+    ciphertext: &[u8],
+) -> Result<(), HubError> {
+    let nonce: [u8; 12] = nonce
+        .try_into()
+        .map_err(|_| HubError::InvalidInput("persisted node seed nonce is malformed".to_owned()))?;
+    let seed = decrypt_aead(master_key, &nonce, NODE_SEED_AAD, ciphertext).map_err(|_| {
+        HubError::InvalidInput(
+            "persisted node seed does not decrypt under the CA master key".to_owned(),
+        )
+    })?;
+    if seed.len() != NODE_SEED_LEN {
+        return Err(HubError::InvalidInput(
+            "persisted node seed has the wrong length".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Re-encrypts a node seed stored in plaintext by a Hub that predates migration v14.
+async fn upgrade_plaintext_node_seed(
+    client: &deadpool_postgres::Client,
+    master_key: &SymmetricKey,
+    plaintext: &[u8],
+) -> Result<(), HubError> {
+    let seed: [u8; NODE_SEED_LEN] = plaintext.try_into().map_err(|_| {
+        HubError::InvalidInput("persisted plaintext node seed has the wrong length".to_owned())
+    })?;
+    let (nonce, ciphertext) = seal_node_seed(master_key, &seed)?;
+    let nonce_slice: &[u8] = &nonce;
+    let now = now_rfc3339();
+    client
+        .execute(
+            "UPDATE hub_license_state SET node_seed = $1, node_seed_nonce = $2, updated_at = $3
+             WHERE id = 1 AND node_seed_nonce IS NULL",
+            &[&ciphertext, &nonce_slice, &now],
+        )
+        .await
+        .map_err(|err| db_err("encrypt legacy hub node seed", &err))?;
+    Ok(())
+}
+
 /// Loads the license row, creating the node seed and binding on first start.
+///
+/// The node seed is stored encrypted under the CA master key; a plaintext seed left by
+/// an older Hub is re-encrypted in place.
 async fn load_or_create_state(
     pool: &Pool,
+    master_key: &SymmetricKey,
     signals: &HostSignals,
 ) -> Result<PersistedState, HubError> {
     let client = pool
@@ -761,7 +826,8 @@ async fn load_or_create_state(
         .map_err(|err| HubError::Database(format!("acquire postgres connection: {err}")))?;
     let row = client
         .query_opt(
-            "SELECT binding, zlic, clock_high_water_unix_ms FROM hub_license_state WHERE id = 1",
+            "SELECT binding, zlic, clock_high_water_unix_ms, node_seed, node_seed_nonce
+             FROM hub_license_state WHERE id = 1",
             &[],
         )
         .await
@@ -775,26 +841,32 @@ async fn load_or_create_state(
         }
         let binding = FingerprintBinding::from_bytes(&binding_bytes)
             .map_err(|err| HubError::InvalidInput(format!("load fingerprint binding: {err}")))?;
+        let node_seed: Vec<u8> = row.get(3);
+        let node_seed_nonce: Option<Vec<u8>> = row.get(4);
+        match node_seed_nonce {
+            Some(nonce) => check_sealed_node_seed(master_key, &nonce, &node_seed)?,
+            None => upgrade_plaintext_node_seed(&client, master_key, &node_seed).await?,
+        }
         return Ok((binding, row.get(1), row.get(2)));
     }
     let seed = NodeSeed::generate().map_err(|err| HubError::Internal(err.to_string()))?;
     let binding = FingerprintBinding::bind(&seed, signals);
-    let seed_bytes: [u8; NODE_SEED_LEN] = seed.to_bytes();
-    let seed_slice: &[u8] = &seed_bytes;
+    let (nonce, ciphertext) = seal_node_seed(master_key, &seed.to_bytes())?;
+    let nonce_slice: &[u8] = &nonce;
     let binding_bytes = binding.to_bytes();
     let now = now_rfc3339();
     let inserted = client
         .execute(
-            "INSERT INTO hub_license_state (id, node_seed, binding, updated_at)
-             VALUES (1, $1, $2, $3) ON CONFLICT (id) DO NOTHING",
-            &[&seed_slice, &binding_bytes, &now],
+            "INSERT INTO hub_license_state (id, node_seed, node_seed_nonce, binding, updated_at)
+             VALUES (1, $1, $2, $3, $4) ON CONFLICT (id) DO NOTHING",
+            &[&ciphertext, &nonce_slice, &binding_bytes, &now],
         )
         .await
         .map_err(|err| db_err("create hub license state", &err))?;
     if inserted == 0 {
         // Another Hub replica created the row first: use its binding.
         drop(client);
-        return Box::pin(load_or_create_state(pool, signals)).await;
+        return Box::pin(load_or_create_state(pool, master_key, signals)).await;
     }
     Ok((binding, None, None))
 }

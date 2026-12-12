@@ -13,8 +13,8 @@ use tokio::sync::broadcast;
 use tokio_postgres::config::SslMode;
 use tokio_postgres::{Config as PgConfig, NoTls, Transaction};
 use zetik_crypto::{
-    AUDIT_HASH_LEN, AuditHash, CompositeVerifyingKey, compute_audit_entry_hash, compute_sha256,
-    hash_password, verify_password,
+    AUDIT_HASH_LEN, AuditHash, CompositeVerifyingKey, SymmetricKey, compute_audit_entry_hash,
+    compute_sha256, hash_password, verify_password,
 };
 
 use crate::compliance_key::{ComplianceSigner, initialize_compliance_key};
@@ -85,6 +85,8 @@ pub struct HubStore {
     pub(crate) sync_events: broadcast::Sender<HubSyncEvent>,
     pub(crate) compliance_signer: Arc<dyn ComplianceSigner>,
     pub(crate) license: Option<Arc<HubLicense>>,
+    /// CA master key: encrypts the license node seed at rest.
+    pub(crate) ca_master_key: Arc<SymmetricKey>,
 }
 
 impl Debug for HubStore {
@@ -145,6 +147,12 @@ impl HubStore {
         let applied_migrations = run_migrations(&mut client).await?;
         let pki_state = initialize_pki_state(&mut client, config).await?;
         let compliance_signer = initialize_compliance_key(&mut client, config).await?;
+        let ca_master_key = config
+            .ca_master_key
+            .map(SymmetricKey::from_bytes)
+            .ok_or_else(|| {
+                HubError::InvalidInput("ca_master_key is required to open the Hub store".to_owned())
+            })?;
         let (sync_events, _) = broadcast::channel(256);
 
         Ok(Self {
@@ -160,6 +168,7 @@ impl HubStore {
             sync_events,
             compliance_signer,
             license: None,
+            ca_master_key: Arc::new(ca_master_key),
         })
     }
 

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio_postgres::NoTls;
-use zetik_crypto::{CompositeSigningKey, SuiteId};
+use zetik_crypto::{CompositeSigningKey, SuiteId, SymmetricKey, decrypt_aead};
 use zetik_hub::{
     HubConfig, HubDelegationResponse, HubFountainFrameResponse, HubFountainProgress,
     HubHostSignalSource, HubLicense, HubLicenseConfig, HubLicenseView, HubServer, HubServerHandle,
@@ -24,7 +24,7 @@ use zetik_hub::{
 };
 use zetik_license::{
     Edition, FountainEncoder, HardwareFingerprint, HostSignals, LicenseClock,
-    LicenseDelegationCertificate, LicensePayload, LicenseVerifier,
+    LicenseDelegationCertificate, LicensePayload, LicenseVerifier, NODE_SEED_LEN, NodeSeed,
 };
 
 const DEFAULT_PG17_URL: &str = "postgres://zetik:zetik@127.0.0.1:55432/zetik";
@@ -35,6 +35,9 @@ const GRACE_DAYS: u32 = 30;
 const IN_TERM: i64 = ISSUED_AT + 10 * DAY_MS;
 const PRIMARY_KEY_ID: &str = "la-2026-01";
 const ROTATED_KEY_ID: &str = "la-2026-02";
+const CA_MASTER_KEY: [u8; 32] = [0x3C_u8; 32];
+/// Associated data the Hub binds to the encrypted license node seed.
+const NODE_SEED_AAD: &[u8] = b"zetik-hub-license-node-seed-v1";
 
 fn assert_send_sync<T: Send + Sync>() {}
 
@@ -232,7 +235,7 @@ impl Deployment {
         let mut cfg = HubConfig::new(&self.db_url);
         cfg.bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
         cfg.pg_tls_mode = PgTlsMode::Prefer;
-        cfg.ca_master_key = Some([0x3C_u8; 32]);
+        cfg.ca_master_key = Some(CA_MASTER_KEY);
         let store = HubStore::connect(&cfg)
             .await
             .expect("HubStore should connect and apply embedded PG17 migrations");
@@ -749,6 +752,80 @@ async fn host_drift_needs_a_superadmin_rebind_that_survives_restart() {
     let again = deployment.boot().await;
     assert_eq!(license_view(again.addr(), &admin).await["status"], "valid");
     again.stop().await;
+    deployment.drop_db().await;
+}
+
+/// Reads the persisted node seed row: `(node_seed, node_seed_nonce)`.
+async fn stored_node_seed(deployment: &Deployment) -> (Vec<u8>, Option<Vec<u8>>) {
+    let row = deployment
+        .client()
+        .await
+        .query_one(
+            "SELECT node_seed, node_seed_nonce FROM hub_license_state WHERE id = 1",
+            &[],
+        )
+        .await
+        .expect("read hub node seed");
+    (row.get(0), row.get(1))
+}
+
+/// Decrypts a stored node seed with the deployment CA master key.
+fn decrypt_node_seed(ciphertext: &[u8], nonce: Option<&[u8]>) -> [u8; NODE_SEED_LEN] {
+    let nonce: [u8; 12] = nonce
+        .expect("an encrypted node seed carries its nonce")
+        .try_into()
+        .expect("node seed nonce is 12 bytes");
+    let plaintext = decrypt_aead(
+        &SymmetricKey::from_bytes(CA_MASTER_KEY),
+        &nonce,
+        NODE_SEED_AAD,
+        ciphertext,
+    )
+    .expect("node seed decrypts under the CA master key");
+    plaintext.try_into().expect("node seed is 32 bytes")
+}
+
+#[tokio::test]
+async fn node_seed_is_encrypted_at_rest_and_legacy_plaintext_is_upgraded() {
+    let deployment = Deployment::create().await;
+    let hub = deployment.boot().await;
+    let fingerprint = hub.license.provider().fingerprint();
+    hub.stop().await;
+
+    let (ciphertext, nonce) = stored_node_seed(&deployment).await;
+    assert_ne!(
+        ciphertext.len(),
+        NODE_SEED_LEN,
+        "the node seed must not be stored as raw seed bytes"
+    );
+    let seed = decrypt_node_seed(&ciphertext, nonce.as_deref());
+    assert_eq!(
+        HardwareFingerprint::derive(&NodeSeed::from_bytes(seed), &host_a()),
+        fingerprint,
+        "the encrypted seed is the one the fingerprint was derived from"
+    );
+
+    // A Hub created before the seed was encrypted holds the raw seed and no nonce.
+    let legacy_seed: &[u8] = &seed;
+    deployment
+        .client()
+        .await
+        .execute(
+            "UPDATE hub_license_state SET node_seed = $1, node_seed_nonce = NULL WHERE id = 1",
+            &[&legacy_seed],
+        )
+        .await
+        .expect("simulate a legacy plaintext node seed");
+    let upgraded = deployment.boot().await;
+    assert_eq!(upgraded.license.provider().fingerprint(), fingerprint);
+    upgraded.stop().await;
+
+    let (ciphertext, nonce) = stored_node_seed(&deployment).await;
+    assert_ne!(
+        ciphertext, legacy_seed,
+        "the legacy seed must be re-encrypted"
+    );
+    assert_eq!(decrypt_node_seed(&ciphertext, nonce.as_deref()), seed);
     deployment.drop_db().await;
 }
 
