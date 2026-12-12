@@ -26,10 +26,12 @@ use zetik_crypto::{CompositeSigningKey, SuiteId};
 use zetik_edge::{
     ApiKeyScope, CborValue, CreatePrinterEndpointInput, CreatePrinterPoolInput,
     CreateTemplateCommitInput, CreateTemplateInput, CreateWatchedFolderRuleInput, EdgeCapability,
-    EdgeServer, EdgeServerConfig, EdgeServerHandle, EdgeStore, EdgeStoreConfig,
-    EntitlementProvider, FieldMappingConfig, LifecycleState, ManualClock,
-    SUPPORT_ASSIST_ACTION_EVENT_TYPE, UpsertMqttConfigInput, WatchedFileFormat, ZFIX_APPLY_ACTION,
-    ZfixApplyReport, ZfixChange, ZfixImportedCommit, decode_deterministic_cbor,
+    EdgeError, EdgeServer, EdgeServerConfig, EdgeServerHandle, EdgeStore, EdgeStoreConfig,
+    EntitlementProvider, FieldMappingConfig, IdempotencyReservation, LedgerEventInput,
+    LifecycleState, ManualClock, ReplicatedLedgerReceipt, ReplicatedWriteFuture,
+    ReplicatedWritePort, ReservePrintJobInput, SUPPORT_ASSIST_ACTION_EVENT_TYPE,
+    SsccAllocateRequest, SsccAllocateResponse, UpsertMqttConfigInput, WatchedFileFormat,
+    ZFIX_APPLY_ACTION, ZfixApplyReport, ZfixChange, ZfixImportedCommit, decode_deterministic_cbor,
 };
 use zetik_spool::PoolRole;
 
@@ -77,7 +79,57 @@ impl Rig {
     }
 }
 
+/// Replicated write port standing in for an HA Cluster voter; `.zfix` must never reach it.
+#[derive(Debug)]
+struct HaVoterPort;
+
+impl ReplicatedWritePort for HaVoterPort {
+    fn reserve_print_job(
+        &self,
+        _input: ReservePrintJobInput,
+    ) -> ReplicatedWriteFuture<'_, IdempotencyReservation> {
+        Box::pin(async { Err(EdgeError::Internal("unexpected replicated write".to_owned())) })
+    }
+
+    fn complete_print_job<'a>(
+        &'a self,
+        _idempotency_key: &'a str,
+        _printer_endpoint_id: Option<&'a str>,
+        _printed_count: u32,
+    ) -> ReplicatedWriteFuture<'a, ()> {
+        Box::pin(async { Err(EdgeError::Internal("unexpected replicated write".to_owned())) })
+    }
+
+    fn fail_print_job<'a>(
+        &'a self,
+        _idempotency_key: &'a str,
+        _error_message: &'a str,
+    ) -> ReplicatedWriteFuture<'a, ()> {
+        Box::pin(async { Err(EdgeError::Internal("unexpected replicated write".to_owned())) })
+    }
+
+    fn append_ledger_event(
+        &self,
+        _input: LedgerEventInput,
+        _job_idempotency_key: Option<String>,
+    ) -> ReplicatedWriteFuture<'_, ReplicatedLedgerReceipt> {
+        Box::pin(async { Err(EdgeError::Internal("unexpected replicated write".to_owned())) })
+    }
+
+    fn allocate_serials<'a>(
+        &'a self,
+        _request: &'a SsccAllocateRequest,
+        _edge_node_id: &'a str,
+    ) -> ReplicatedWriteFuture<'a, SsccAllocateResponse> {
+        Box::pin(async { Err(EdgeError::Internal("unexpected replicated write".to_owned())) })
+    }
+}
+
 async fn rig_with(enterprise: bool, cold_root_configured: bool) -> Rig {
+    rig_full(enterprise, cold_root_configured, false).await
+}
+
+async fn rig_full(enterprise: bool, cold_root_configured: bool, ha_voter: bool) -> Rig {
     let dir = tempdir().expect("tempdir");
     let clock = Arc::new(ManualClock::new(T0_MS));
     let key = CompositeSigningKey::from_seed(SuiteId::Ed25519MlDsa65, &[103_u8; 64]).expect("key");
@@ -100,6 +152,9 @@ async fn rig_with(enterprise: bool, cold_root_configured: bool) -> Rig {
     }
     if cold_root_configured {
         config.zfix_cold_root = Some(cold_root().verifying_key());
+    }
+    if ha_voter {
+        config.replicated_write_port = Some(Arc::new(HaVoterPort));
     }
     let server = EdgeServer::new(store.clone(), clock.clone(), config).expect("server");
     let handle = server
@@ -624,6 +679,19 @@ async fn edge_without_a_cold_root_refuses_zfix() {
     let rig = rig_with(true, false).await;
     let (status, body) = http(rig.addr(), PREVIEW, &rig.auth, None, &tuning_patch()).await;
     assert_eq!(status, 503, "{body}");
+    rig.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn ha_cluster_voter_refuses_zfix_because_apply_is_not_replicated() {
+    let rig = rig_full(true, true, true).await;
+    let file = tuning_patch();
+    for path in [PREVIEW, APPLY] {
+        let (status, body) = http(rig.addr(), path, &rig.auth, Some("token"), &file).await;
+        assert_eq!(status, 409, "{path}: {body}");
+        assert!(body.to_string().contains("HA Cluster"), "{path}: {body}");
+    }
+    assert_eq!(printer(&rig.store).dpi, 203);
     rig.handle.shutdown().await;
 }
 

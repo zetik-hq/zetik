@@ -111,6 +111,9 @@ pub struct HaEnterpriseConfig {
     /// `.zlic` license port serving the license routes; `None` disables them.
     pub license: Option<Arc<dyn LicensePort>>,
     /// Cold Root verifying key authorizing `.zfix` patches.
+    ///
+    /// An HA voter refuses `.zfix` preview and apply with 409 Conflict even when this
+    /// is set: the apply is not replicated through Raft yet.
     pub zfix_cold_root: Option<CompositeVerifyingKey>,
     /// Operator key a `.zdiag` bundle can be sealed to.
     pub zdiag_operator_recipient: Option<ZdiagRecipient>,
