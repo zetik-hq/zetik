@@ -54,6 +54,9 @@ import type {
   TemplateRecord,
   TenantRecord,
   UserRecord,
+  HubDelegationResponse,
+  HubFountainFrameResponse,
+  HubLicenseView,
 } from "./types.js";
 
 export class HubApiError extends Error {
@@ -301,6 +304,13 @@ export interface HubApiClient {
     scopeId: string,
   ) => Promise<IdpGroupMappingRecord>;
   deleteIdpGroupMapping: (id: string) => Promise<void>;
+
+  // .zlic license runtime (Air-Gap)
+  getLicense: () => Promise<HubLicenseView>;
+  uploadZlic: (file: Blob) => Promise<HubLicenseView>;
+  importDelegation: (file: Blob) => Promise<HubDelegationResponse>;
+  submitFountainFrame: (frame: string) => Promise<HubFountainFrameResponse>;
+  resetFountain: () => Promise<void>;
 }
 
 const SESSION_STORAGE_KEY = "zetik_hub_bearer_token";
@@ -336,10 +346,14 @@ export function createHubApiClient(baseUrl = ""): HubApiClient {
       auth?: boolean;
       /** Non-2xx statuses whose JSON body is a regular result, such as a 422 verification report. */
       acceptStatuses?: readonly number[];
+      /** Raw request body sent as-is (file upload, text frame) instead of JSON. */
+      rawBody?: { data: Blob | string; contentType: string };
     } = {},
   ): Promise<T> {
     const headers: Record<string, string> = {};
-    if (options.body !== undefined) {
+    if (options.rawBody !== undefined) {
+      headers["Content-Type"] = options.rawBody.contentType;
+    } else if (options.body !== undefined) {
       headers["Content-Type"] = "application/json";
     }
     if (options.auth !== false && activeToken) {
@@ -350,7 +364,9 @@ export function createHubApiClient(baseUrl = ""): HubApiClient {
       method: options.method ?? "GET",
       headers,
     };
-    if (options.body !== undefined) {
+    if (options.rawBody !== undefined) {
+      init.body = options.rawBody.data;
+    } else if (options.body !== undefined) {
       init.body = JSON.stringify(options.body);
     }
     const response = await fetch(`${baseUrl}${path}`, init);
@@ -840,5 +856,23 @@ export function createHubApiClient(baseUrl = ""): HubApiClient {
       requestVoid(`/api/v1/sso/group-mappings/${encodeURIComponent(id)}`, {
         method: "DELETE",
       }),
+
+    getLicense: () => request<HubLicenseView>("/api/v1/license"),
+    uploadZlic: (file) =>
+      request<HubLicenseView>("/api/v1/license/zlic", {
+        method: "POST",
+        rawBody: { data: file, contentType: "application/octet-stream" },
+      }),
+    importDelegation: (file) =>
+      request<HubDelegationResponse>("/api/v1/license/delegations", {
+        method: "POST",
+        rawBody: { data: file, contentType: "application/octet-stream" },
+      }),
+    submitFountainFrame: (frame) =>
+      request<HubFountainFrameResponse>("/api/v1/license/fountain/frames", {
+        method: "POST",
+        rawBody: { data: frame, contentType: "text/plain; charset=utf-8" },
+      }),
+    resetFountain: () => requestVoid("/api/v1/license/fountain", { method: "DELETE" }),
   };
 }
