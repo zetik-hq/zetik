@@ -358,9 +358,42 @@ function createMockHubApi(overrides: Partial<HubApiClient> = {}): HubApiClient {
     runOperationalQualification: vi.fn(),
     exportSbom: vi.fn(),
     verifySbom: vi.fn(),
+    getLicense: vi.fn().mockResolvedValue({
+      status: "community",
+      enterprise_features_locked: true,
+      edition: "community",
+      license_id: null,
+      tenant_id: null,
+      max_sites: null,
+      hardware_fingerprint: null,
+      hardware_fingerprint_qr_svg: null,
+      expires_at_unix_ms: null,
+      grace_ends_at_unix_ms: null,
+      expired_at_unix_ms: null,
+      grace_reason: null,
+      allows_new_site_enrollment: true,
+      enrolled_sites: null,
+      fountain: null,
+    }),
+    uploadZlic: vi.fn(),
+    importDelegation: vi.fn(),
+    submitFountainFrame: vi.fn(),
+    resetFountain: vi.fn(),
     ...overrides,
   };
 }
+
+describe("License tab", () => {
+  it("opens the fleet license panel from the shell tabs", async () => {
+    const user = userEvent.setup();
+    const api = createMockHubApi();
+    render(<HubControlPlaneApp apiClient={api} />);
+
+    await user.click(await screen.findByRole("tab", { name: /^License$/i }));
+    expect(await screen.findByTestId("hub-license-status")).toHaveTextContent(/community/i);
+    expect(api.getLicense).toHaveBeenCalled();
+  });
+});
 
 describe("hub-ui RBAC and watermark helpers", () => {
   it("enforces strict QUALITY_APPROVER separation on ApproveTemplate", () => {

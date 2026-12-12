@@ -89,6 +89,8 @@ pub struct HubLicenseView {
     pub max_sites: Option<u32>,
     /// Hub Hardware Fingerprint the license must be bound to.
     pub hardware_fingerprint: Option<String>,
+    /// Offline-rendered QR Code (SVG) of the Hardware Fingerprint, for optical transfer.
+    pub hardware_fingerprint_qr_svg: Option<String>,
     /// End of the license validity window.
     pub expires_at_unix_ms: Option<i64>,
     /// Instant after which Enterprise features lock.
@@ -117,6 +119,7 @@ impl HubLicenseView {
             tenant_id: None,
             max_sites: None,
             hardware_fingerprint: None,
+            hardware_fingerprint_qr_svg: None,
             expires_at_unix_ms: None,
             grace_ends_at_unix_ms: None,
             expired_at_unix_ms: None,
@@ -393,6 +396,7 @@ impl HubLicense {
         let status = self.provider.status();
         let license = self.provider.active_license();
         let (expires, grace_ends, expired_at) = status_times(&status);
+        let fingerprint = self.provider.fingerprint();
         HubLicenseView {
             status: status.as_str().to_owned(),
             enterprise_features_locked: status.enterprise_features_locked(),
@@ -403,7 +407,9 @@ impl HubLicense {
             license_id: license.as_ref().map(|license| license.license_id.clone()),
             tenant_id: license.as_ref().map(|license| license.tenant_id.clone()),
             max_sites: license.as_ref().map(|license| license.max_sites),
-            hardware_fingerprint: Some(self.provider.fingerprint().as_str().to_owned()),
+            hardware_fingerprint: Some(fingerprint.as_str().to_owned()),
+            hardware_fingerprint_qr_svg: zetik_license::hardware_fingerprint_qr_svg(&fingerprint)
+                .ok(),
             expires_at_unix_ms: expires,
             grace_ends_at_unix_ms: grace_ends,
             expired_at_unix_ms: expired_at,

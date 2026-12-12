@@ -52,6 +52,30 @@ describe("HID keyboard-wedge scanner normalization & global capture", () => {
     expect(onScan).toHaveBeenCalledWith("03760123456789");
   });
 
+  it("passes Fountain Code frames through verbatim, trailing Base45 space included", () => {
+    const onScan = vi.fn();
+    let now = 3_000;
+
+    renderHook(() =>
+      useGlobalHidScanner({
+        enabled: true,
+        onScan,
+        maxInterKeyMs: 80,
+        now: () => now,
+      }),
+    );
+
+    const frame = "ZTKF1:08CE561D:1/3:4931:%69 VD92EX0-12 ";
+    for (const ch of frame) {
+      now += 5;
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: ch, bubbles: true }));
+    }
+    now += 5;
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+
+    expect(onScan).toHaveBeenCalledWith(frame);
+  });
+
   it("ignores slow manual typing and keystrokes inside focused inputs", () => {
     const onScan = vi.fn();
     let now = 2_000;

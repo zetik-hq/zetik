@@ -359,8 +359,31 @@ export interface StationSseHandlers {
   onConnectionChange: (connected: boolean) => void;
 }
 
+/** License status kinds served by `GET /api/v1/license`. */
+export type StationLicenseStatusKind = "community" | "valid" | "grace" | "expired";
+
+/** Subset of the Edge license view the station activation panel reads. */
+export interface StationLicenseView {
+  status: StationLicenseStatusKind;
+  license_id: string | null;
+  hardware_fingerprint: string;
+  fountain: { recovered: number; needed: number } | null;
+}
+
+/** Answer to one Fountain Code frame posted to `/api/v1/license/fountain/frames`. */
+export interface StationFountainFrameResponse {
+  complete: boolean;
+  recovered: number;
+  needed: number;
+  license: StationLicenseView;
+}
+
 export interface StationApiClient {
   listKiosks(): Promise<StationKioskSummary[]>;
+  /** Reads the node license (any signed-in session). */
+  getLicense?: () => Promise<StationLicenseView>;
+  /** Posts one optical Fountain Code frame (Edge administrator session required). */
+  submitLicenseFrame?: (frame: string) => Promise<StationFountainFrameResponse>;
   getProfile(stationId: string): Promise<StationProfileRecord>;
   getState(stationId: string): Promise<StationStateSnapshot>;
   login(
@@ -431,6 +454,13 @@ export function createHttpStationApiClient(baseUrl = ""): StationApiClient {
 
   return {
     listKiosks: () => request<StationKioskSummary[]>("/api/v1/stations/kiosk"),
+    getLicense: () => request<StationLicenseView>("/api/v1/license"),
+    submitLicenseFrame: (frame) =>
+      request<StationFountainFrameResponse>("/api/v1/license/fountain/frames", {
+        method: "POST",
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+        body: frame,
+      }),
     getProfile: (stationId) =>
       request<StationProfileRecord>(`/api/v1/stations/${encodeURIComponent(stationId)}`),
     getState: (stationId) =>

@@ -106,6 +106,8 @@ struct LicenseView {
     tenant_id: Option<String>,
     max_sites: Option<u32>,
     hardware_fingerprint: Option<String>,
+    /// Offline-rendered QR Code (SVG) of the Hardware Fingerprint, for optical transfer.
+    hardware_fingerprint_qr_svg: Option<String>,
     expires_at_unix_ms: Option<i64>,
     grace_ends_at_unix_ms: Option<i64>,
     grace_reason: Option<&'static str>,
@@ -116,7 +118,9 @@ struct LicenseView {
 impl From<LicenseDetails> for LicenseView {
     fn from(details: LicenseDetails) -> Self {
         let (expires, grace_ends, reason, expired_at) = status_times(&details.status);
+        let qr = details.hardware_fingerprint.as_deref().and_then(qr_svg);
         Self {
+            hardware_fingerprint_qr_svg: qr,
             status: details.status.as_str(),
             enterprise_features_locked: details.status.enterprise_features_locked(),
             edition: details.edition,
@@ -131,6 +135,35 @@ impl From<LicenseDetails> for LicenseView {
             fountain: details.fountain.map(FountainProgressView::from),
         }
     }
+}
+
+/// Renders `text` as a QR Code SVG with a four-module quiet zone, or `None` when it
+/// does not fit a QR Code.
+fn qr_svg(text: &str) -> Option<String> {
+    use std::fmt::Write as _;
+
+    const BORDER: u32 = 4;
+    let symbol = zetik_render::encode_qr_raw("hardware_fingerprint", text).ok()?;
+    let dim = symbol.cols.checked_add(BORDER * 2)?;
+    let mut svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {dim} {dim}" shape-rendering="crispEdges" role="img"><rect width="{dim}" height="{dim}" fill="#FFFFFF"/><path fill="#000000" d=""##
+    );
+    let cols = usize::try_from(symbol.cols).ok()?;
+    for (index, dark) in symbol.modules.iter().enumerate() {
+        if *dark {
+            let x = index % cols;
+            let y = index / cols;
+            // Writing to a String cannot fail.
+            let _ = write!(
+                svg,
+                "M{},{}h1v1h-1z",
+                x + BORDER as usize,
+                y + BORDER as usize
+            );
+        }
+    }
+    svg.push_str(r#""/></svg>"#);
+    Some(svg)
 }
 
 type StatusTimes = (Option<i64>, Option<i64>, Option<GraceReason>, Option<i64>);
@@ -240,7 +273,8 @@ async fn fountain_frame_handler(
     let principal = authorize_admin(&server, &headers)?;
     let frame = std::str::from_utf8(&body)
         .map_err(|_| EdgeError::BadRequest("Fountain Code frame must be UTF-8 text".to_owned()))?
-        .trim()
+        // A Base45 payload may end with a significant space: drop line breaks only.
+        .trim_end_matches(['\r', '\n'])
         .to_owned();
     let actor = principal.actor_id;
     let ingest = admin_call(&server, move |port| {

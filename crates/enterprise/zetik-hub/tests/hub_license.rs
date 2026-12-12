@@ -505,6 +505,8 @@ async fn zlic_upload_persists_license_and_clock_mark_across_restarts() {
     let view = license_view(hub.addr(), &admin).await;
     assert_eq!(view["status"], "community", "{view}");
     assert_eq!(view["allows_new_site_enrollment"], false, "{view}");
+    let qr = view["hardware_fingerprint_qr_svg"].as_str().unwrap_or("");
+    assert!(qr.starts_with("<svg") && qr.contains("<path"), "{view}");
 
     let fingerprint = hub.license.provider().fingerprint();
     let (status, body) = post_bytes(

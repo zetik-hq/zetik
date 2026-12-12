@@ -285,6 +285,7 @@ async fn community_status_is_readable_and_every_mutation_names_enterprise() {
     assert_eq!(status.status, 200, "{}", status.body);
     assert_eq!(status.json()["status"], "community");
     assert_eq!(status.json()["edition"], "community");
+    assert!(status.json()["hardware_fingerprint_qr_svg"].is_null());
     for refusal in refusals {
         assert_eq!(refusal.status, 403, "{}", refusal.body);
         assert!(refusal.body.contains("Enterprise"), "{}", refusal.body);
@@ -321,6 +322,12 @@ async fn zlic_upload_needs_admin_installs_and_is_audited() {
     assert_eq!(installed.json()["max_sites"], 12);
     assert_eq!(installed.json()["expires_at_unix_ms"], EXPIRES_MS);
     assert_eq!(status.json()["edition"], "enterprise");
+    let qr = status.json()["hardware_fingerprint_qr_svg"]
+        .as_str()
+        .expect("fingerprint QR SVG")
+        .to_owned();
+    assert!(qr.starts_with("<svg"), "{qr}");
+    assert!(qr.contains("<path"), "{qr}");
     let rows = license_rows(&rig.store);
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(rows[0].contains("LICENSE_INSTALLED"), "{rows:?}");
@@ -360,6 +367,32 @@ async fn fountain_frames_report_progress_then_install_once_complete() {
     assert_eq!(last.json()["license"]["status"], "valid");
     assert_eq!(oversize.status, 413, "{}", oversize.body);
     assert_eq!(license_rows(&rig.store).len(), 1);
+}
+
+#[tokio::test]
+async fn fountain_frame_keeps_a_trailing_base45_space_and_drops_only_line_breaks() {
+    let port = Arc::new(ScriptedPort::default());
+    let rig = rig(Some(port.clone()));
+    let handle = rig
+        .server
+        .spawn(SocketAddr::new(LOOPBACK, 0))
+        .await
+        .expect("spawn");
+    let addr = handle.local_addr();
+
+    let resp = call(
+        addr,
+        "POST",
+        "/api/v1/license/fountain/frames",
+        &rig.admin,
+        b"ZF1:a \r\n",
+    )
+    .await;
+    handle.shutdown().await;
+
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    let frames = port.state.lock().expect("lock").frames.clone();
+    assert_eq!(frames, vec!["ZF1:a ".to_owned()]);
 }
 
 #[tokio::test]
