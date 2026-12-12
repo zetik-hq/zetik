@@ -424,6 +424,42 @@ async fn apply_refuses_a_missing_reused_expired_or_foreign_token() {
 }
 
 #[tokio::test]
+async fn an_applied_zfix_is_refused_on_replay_by_preview_and_apply() {
+    let rig = rig().await;
+    let file = tuning_patch();
+    let first = token_of(&preview(&rig, &file).await);
+    let second = token_of(&preview(&rig, &file).await);
+    let (status, body) = http(rig.addr(), APPLY, &rig.auth, Some(&first), &file).await;
+    assert_eq!(status, 200, "first apply: {body}");
+    let ledger_len = rig
+        .store
+        .read_ledger_entries(0, 10_000)
+        .expect("ledger")
+        .len();
+
+    let (status, body) = http(rig.addr(), PREVIEW, &rig.auth, None, &file).await;
+    assert_eq!(status, 409, "preview of an applied patch: {body}");
+    assert!(body.to_string().contains("already applied"), "{body}");
+
+    let (status, body) = http(rig.addr(), APPLY, &rig.auth, Some(&second), &file).await;
+    assert_eq!(status, 409, "replayed apply: {body}");
+    assert!(body.to_string().contains("already applied"), "{body}");
+    assert_eq!(
+        rig.store
+            .read_ledger_entries(0, 10_000)
+            .expect("ledger")
+            .len(),
+        ledger_len,
+        "a refused replay appends no ledger entry"
+    );
+
+    let other = seal_zfix(&patch("zfix-other", vec![printer_tuning()]), cold_root()).expect("seal");
+    let (status, body) = http(rig.addr(), PREVIEW, &rig.auth, None, &other).await;
+    assert_eq!(status, 200, "a different file still previews: {body}");
+    rig.handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn token_past_the_pending_cap_evicts_the_soonest_expiring_one() {
     let rig = rig().await;
     let file = tuning_patch();

@@ -656,7 +656,23 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "018_printer_print_offsets",
         sql: MIGRATION_018_PRINTER_PRINT_OFFSETS,
     },
+    Migration {
+        version: 19,
+        name: "019_applied_zfix_patches",
+        sql: MIGRATION_019_APPLIED_ZFIX_PATCHES,
+    },
 ];
+
+/// Migration v19: SHA-512 digests of applied `.zfix` files, so a signed patch applies once.
+const MIGRATION_019_APPLIED_ZFIX_PATCHES: &str = r"
+CREATE TABLE applied_zfix_patches (
+    digest_sha512 BLOB PRIMARY KEY CHECK (length(digest_sha512) = 64),
+    patch_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    ledger_seq_no INTEGER NOT NULL,
+    applied_at TEXT NOT NULL
+);
+";
 
 /// Migration v18: per-printer print origin offsets in micrometers, tunable by `.zfix` patches.
 const MIGRATION_018_PRINTER_PRINT_OFFSETS: &str = r"
