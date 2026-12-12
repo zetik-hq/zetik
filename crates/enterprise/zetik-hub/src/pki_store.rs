@@ -323,10 +323,29 @@ impl HubStore {
             .fetch_add(delta_secs, Ordering::SeqCst);
     }
 
+    /// Freezes the logical clock at the current wall time for deterministic testing.
+    ///
+    /// After this call the logical clock moves only through [`Self::advance_clock_secs`],
+    /// so a test can step across a deadline without racing real elapsed time.
+    /// Calling it again keeps the first frozen base.
+    pub fn freeze_clock(&self) {
+        let _ = self.frozen_clock_base_secs.compare_exchange(
+            0,
+            wall_unix_secs(),
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+    }
+
     /// Returns the current logical Unix timestamp in seconds.
     #[must_use]
     pub fn current_unix_secs(&self) -> u64 {
-        let base = wall_unix_secs();
+        let frozen = self.frozen_clock_base_secs.load(Ordering::SeqCst);
+        let base = if frozen == 0 {
+            wall_unix_secs()
+        } else {
+            frozen
+        };
         let offset = self.clock_offset_secs.load(Ordering::SeqCst);
         if offset >= 0 {
             base.saturating_add(offset.unsigned_abs())

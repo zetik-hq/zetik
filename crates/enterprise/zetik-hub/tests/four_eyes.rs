@@ -1378,6 +1378,9 @@ async fn rejecting_a_non_active_commit_keeps_the_active_lifecycle_state() {
 #[tokio::test]
 async fn repeated_wrong_pins_lock_step_up_until_the_window_expires() {
     let hub = TestHub::start().await;
+    // Drive the lockout from the logical clock only: with the wall clock running, slow
+    // PIN checks under load could let real seconds push the lockout past its expiry.
+    hub.store.freeze_clock();
     let addr = hub.addr();
     let admin_tok = bootstrap_admin(addr).await;
     let (tenant_id, _) = tenant_with_site(addr, &admin_tok, "pharma").await;
