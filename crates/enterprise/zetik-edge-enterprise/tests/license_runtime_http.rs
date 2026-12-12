@@ -11,10 +11,12 @@
     reason = "integration tests panic via expect on setup and assertions"
 )]
 
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tempfile::{TempDir, tempdir};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -26,8 +28,8 @@ use zetik_edge::{
     decode_deterministic_cbor,
 };
 use zetik_edge_enterprise::{
-    HostSignalSource, LICENSE_SYSTEM_ACTOR, ZlicLicenseConfig, ZlicLicensePort,
-    newest_ledger_unix_ms,
+    EdgeEnterpriseError, EntitledService, HostSignalSource, LICENSE_SYSTEM_ACTOR, LicenseUpkeep,
+    LicenseUpkeepHandle, ZlicLicenseConfig, ZlicLicensePort, newest_ledger_unix_ms,
 };
 use zetik_license::{
     Edition, FountainEncoder, HardwareFingerprint, HostSignals, LicenseClock,
@@ -56,6 +58,8 @@ fn license_runtime_types_are_send_and_sync() {
     assert_send_sync::<ZlicLicensePort>();
     assert_send_sync::<ZlicLicenseConfig>();
     assert_send_sync::<HostSignalSource>();
+    assert_send_sync::<LicenseUpkeep>();
+    assert_send_sync::<LicenseUpkeepHandle>();
 }
 
 fn key(suite: SuiteId, seed_byte: u8) -> CompositeSigningKey {
@@ -640,6 +644,80 @@ async fn host_drift_needs_an_admin_rebind_that_survives_restart() {
     let again = boot(&site, host_b(), IN_TERM).await;
     assert_eq!(license(&again, &site).await["status"], "valid");
     again.stop().await;
+}
+
+/// Service that records every start and stop the license upkeep asks for.
+#[derive(Debug, Default)]
+struct RecordingService {
+    running: bool,
+    calls: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl EntitledService for RecordingService {
+    fn is_running(&self) -> bool {
+        self.running
+    }
+
+    fn start(&mut self) -> Result<(), EdgeEnterpriseError> {
+        self.running = true;
+        self.calls.lock().expect("calls").push("start");
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.running = false;
+        self.calls.lock().expect("calls").push("stop");
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn license_upkeep_starts_and_stops_hub_sync_as_the_entitlement_changes() {
+    let site = Site::new();
+    let node = boot(&site, host_a(), IN_TERM).await;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let service = RecordingService {
+        running: false,
+        calls: Arc::clone(&calls),
+    };
+    let mut upkeep = LicenseUpkeep::new(node.server.clone(), Arc::clone(&node.port))
+        .with_service(EdgeCapability::HubSync, Box::new(service));
+
+    upkeep.tick().await;
+    assert!(
+        calls.lock().expect("calls").is_empty(),
+        "Community grants no HubSync"
+    );
+
+    activate_primary(&node, &site).await;
+    upkeep.tick().await;
+    upkeep.tick().await;
+    assert_eq!(*calls.lock().expect("calls"), ["start"], "started once");
+
+    let revoked = call(
+        node.addr(),
+        "POST",
+        "/api/v1/license/delegations",
+        &site.admin,
+        rotation_cert(),
+    )
+    .await;
+    assert_eq!(
+        revoked.json()["license"]["status"],
+        "community",
+        "{}",
+        revoked.body
+    );
+    upkeep.tick().await;
+    assert_eq!(*calls.lock().expect("calls"), ["start", "stop"]);
+
+    upkeep.tick().await;
+    assert_eq!(
+        *calls.lock().expect("calls"),
+        ["start", "stop"],
+        "stays stopped"
+    );
+    node.stop().await;
 }
 
 #[tokio::test]

@@ -19,8 +19,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
+use std::future::Future;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -603,32 +605,170 @@ pub fn newest_ledger_unix_ms(store: &EdgeStore) -> Result<Option<i64>, EdgeEnter
     Ok(Some(secs.saturating_mul(1_000)))
 }
 
+/// A background service that may run only while a license capability is granted.
+///
+/// [`LicenseUpkeep`] starts it when the capability becomes granted and stops it when
+/// the capability is withdrawn, for example by a revoked or replaced `.zlic`.
+pub trait EntitledService: Send + Sync {
+    /// Returns whether the service is running.
+    fn is_running(&self) -> bool;
+
+    /// Starts the service.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeEnterpriseError`] when the service cannot start; the next
+    /// upkeep tick tries again.
+    fn start(&mut self) -> Result<(), EdgeEnterpriseError>;
+
+    /// Stops the service and waits for it to exit.
+    fn stop(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+}
+
+/// Periodic license upkeep for a serving Edge node.
+///
+/// Each [`tick`](Self::tick) re-reads the host signals, so Hardware Fingerprint drift
+/// is detected while the node runs, writes queued license events to the print
+/// ledger, then starts or stops every registered [`EntitledService`] to match the
+/// capabilities the license grants now.
+pub struct LicenseUpkeep {
+    server: EdgeServer,
+    port: Arc<ZlicLicensePort>,
+    services: Vec<(EdgeCapability, Box<dyn EntitledService>)>,
+}
+
+impl fmt::Debug for LicenseUpkeep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LicenseUpkeep")
+            .field("port", &self.port)
+            .field("services", &self.services.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl LicenseUpkeep {
+    /// Creates the upkeep of `server`, licensed by `port`, with no service.
+    #[must_use]
+    pub fn new(server: EdgeServer, port: Arc<ZlicLicensePort>) -> Self {
+        Self {
+            server,
+            port,
+            services: Vec::new(),
+        }
+    }
+
+    /// Registers `service`, which runs only while `capability` is granted.
+    #[must_use]
+    pub fn with_service(
+        mut self,
+        capability: EdgeCapability,
+        service: Box<dyn EntitledService>,
+    ) -> Self {
+        self.services.push((capability, service));
+        self
+    }
+
+    /// Runs one upkeep pass.
+    pub async fn tick(&mut self) {
+        let observer = Arc::clone(&self.port);
+        if tokio::task::spawn_blocking(move || observer.observe_host())
+            .await
+            .is_err()
+        {
+            tracing::warn!("license host observation task panicked");
+        }
+        if let Err(err) = self.server.flush_license_audit_events().await {
+            tracing::warn!(error = %err, "failed to write license events to the ledger");
+        }
+        for (capability, service) in &mut self.services {
+            let granted = self.port.is_enabled(*capability);
+            if granted && !service.is_running() {
+                match service.start() {
+                    Ok(()) => tracing::info!(
+                        ?capability,
+                        "license grants the capability; service started"
+                    ),
+                    Err(err) => {
+                        tracing::warn!(?capability, error = %err, "cannot start the entitled service")
+                    }
+                }
+            } else if !granted && service.is_running() {
+                tracing::warn!(
+                    ?capability,
+                    "license no longer grants the capability; stopping the service"
+                );
+                service.stop().await;
+            }
+        }
+    }
+
+    /// Stops every running service.
+    pub async fn stop_services(&mut self) {
+        for (_, service) in &mut self.services {
+            if service.is_running() {
+                service.stop().await;
+            }
+        }
+    }
+
+    /// Runs a pass every `period` on a background task.
+    ///
+    /// The first pass runs at once. Call [`LicenseUpkeepHandle::shutdown`] on exit
+    /// so the registered services stop cleanly.
+    #[must_use]
+    pub fn spawn(mut self, period: Duration) -> LicenseUpkeepHandle {
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(period);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = &mut stop_rx => break,
+                    _ = ticker.tick() => self.tick().await,
+                }
+            }
+            self.stop_services().await;
+        });
+        LicenseUpkeepHandle { stop_tx, task }
+    }
+}
+
+/// Handle on a spawned [`LicenseUpkeep`].
+#[derive(Debug)]
+pub struct LicenseUpkeepHandle {
+    stop_tx: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl LicenseUpkeepHandle {
+    /// Stops the upkeep, then every running service, and waits for both.
+    pub async fn shutdown(self) {
+        let _ = self.stop_tx.send(());
+        if self.task.await.is_err() {
+            tracing::warn!("license upkeep task panicked");
+        }
+    }
+}
+
 /// Spawns the periodic license upkeep task for a serving Edge node.
 ///
 /// Every `period` the task re-reads the host signals, so Hardware Fingerprint drift
 /// is detected while the node runs, and writes queued license events to the print
-/// ledger. Abort the returned handle on shutdown.
+/// ledger. Abort the returned handle on shutdown. Use [`LicenseUpkeep`] to also
+/// start and stop services with the license.
 #[must_use]
 pub fn spawn_license_upkeep(
     server: EdgeServer,
     port: Arc<ZlicLicensePort>,
     period: Duration,
 ) -> tokio::task::JoinHandle<()> {
+    let mut upkeep = LicenseUpkeep::new(server, port);
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(period);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticker.tick().await;
-            let observer = Arc::clone(&port);
-            if tokio::task::spawn_blocking(move || observer.observe_host())
-                .await
-                .is_err()
-            {
-                tracing::warn!("license host observation task panicked");
-            }
-            if let Err(err) = server.flush_license_audit_events().await {
-                tracing::warn!(error = %err, "failed to write license events to the ledger");
-            }
+            upkeep.tick().await;
         }
     })
 }

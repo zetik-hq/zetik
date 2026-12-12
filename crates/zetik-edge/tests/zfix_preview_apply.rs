@@ -88,7 +88,11 @@ impl ReplicatedWritePort for HaVoterPort {
         &self,
         _input: ReservePrintJobInput,
     ) -> ReplicatedWriteFuture<'_, IdempotencyReservation> {
-        Box::pin(async { Err(EdgeError::Internal("unexpected replicated write".to_owned())) })
+        Box::pin(async {
+            Err(EdgeError::Internal(
+                "unexpected replicated write".to_owned(),
+            ))
+        })
     }
 
     fn complete_print_job<'a>(
@@ -97,7 +101,11 @@ impl ReplicatedWritePort for HaVoterPort {
         _printer_endpoint_id: Option<&'a str>,
         _printed_count: u32,
     ) -> ReplicatedWriteFuture<'a, ()> {
-        Box::pin(async { Err(EdgeError::Internal("unexpected replicated write".to_owned())) })
+        Box::pin(async {
+            Err(EdgeError::Internal(
+                "unexpected replicated write".to_owned(),
+            ))
+        })
     }
 
     fn fail_print_job<'a>(
@@ -105,7 +113,11 @@ impl ReplicatedWritePort for HaVoterPort {
         _idempotency_key: &'a str,
         _error_message: &'a str,
     ) -> ReplicatedWriteFuture<'a, ()> {
-        Box::pin(async { Err(EdgeError::Internal("unexpected replicated write".to_owned())) })
+        Box::pin(async {
+            Err(EdgeError::Internal(
+                "unexpected replicated write".to_owned(),
+            ))
+        })
     }
 
     fn append_ledger_event(
@@ -113,7 +125,11 @@ impl ReplicatedWritePort for HaVoterPort {
         _input: LedgerEventInput,
         _job_idempotency_key: Option<String>,
     ) -> ReplicatedWriteFuture<'_, ReplicatedLedgerReceipt> {
-        Box::pin(async { Err(EdgeError::Internal("unexpected replicated write".to_owned())) })
+        Box::pin(async {
+            Err(EdgeError::Internal(
+                "unexpected replicated write".to_owned(),
+            ))
+        })
     }
 
     fn allocate_serials<'a>(
@@ -121,7 +137,11 @@ impl ReplicatedWritePort for HaVoterPort {
         _request: &'a SsccAllocateRequest,
         _edge_node_id: &'a str,
     ) -> ReplicatedWriteFuture<'a, SsccAllocateResponse> {
-        Box::pin(async { Err(EdgeError::Internal("unexpected replicated write".to_owned())) })
+        Box::pin(async {
+            Err(EdgeError::Internal(
+                "unexpected replicated write".to_owned(),
+            ))
+        })
     }
 }
 
