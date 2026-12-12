@@ -641,3 +641,44 @@ export interface ByoCaAnchorRecord {
   created_by: string;
   created_at: string;
 }
+
+/** `.zlic` license states shared with the Edge. */
+export type HubLicenseStatus = "community" | "valid" | "grace" | "expired";
+
+/** Fountain Code reception progress of an optical `.zlic` activation. */
+export interface HubFountainProgress {
+  recovered: number;
+  needed: number;
+}
+
+/** `GET /api/v1/license` response body. */
+export interface HubLicenseView {
+  status: HubLicenseStatus;
+  enterprise_features_locked: boolean;
+  edition: string;
+  license_id: string | null;
+  tenant_id: string | null;
+  max_sites: number | null;
+  hardware_fingerprint: string | null;
+  hardware_fingerprint_qr_svg: string | null;
+  expires_at_unix_ms: number | null;
+  grace_ends_at_unix_ms: number | null;
+  expired_at_unix_ms: number | null;
+  grace_reason: string | null;
+  allows_new_site_enrollment: boolean;
+  enrolled_sites: number | null;
+  fountain: HubFountainProgress | null;
+}
+
+/** `POST /api/v1/license/fountain/frames` response body. */
+export interface HubFountainFrameResponse {
+  complete: boolean;
+  progress: HubFountainProgress | null;
+  license: HubLicenseView;
+}
+
+/** `POST /api/v1/license/delegations` response body. */
+export interface HubDelegationResponse {
+  cert_id: string;
+  license: HubLicenseView;
+}

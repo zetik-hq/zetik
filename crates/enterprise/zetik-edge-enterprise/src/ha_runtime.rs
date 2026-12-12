@@ -11,10 +11,11 @@ use std::time::Duration;
 
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
-use zetik_crypto::CompositeSigningKey;
+use zetik_crypto::{CompositeSigningKey, CompositeVerifyingKey};
 use zetik_edge::{
     Clock, DomainMutation, DomainMutationHook, EdgeError, EdgeServer, EdgeServerConfig,
-    EdgeServerHandle, EdgeStore, EdgeStoreConfig, LeadershipGate, LeadershipState, SyncInstallPort,
+    EdgeServerHandle, EdgeStore, EdgeStoreConfig, EntitlementProvider, LeadershipGate,
+    LeadershipState, LicensePort, SyncInstallPort, ZdiagRecipient,
 };
 use zetik_edge_ha::{
     FailoverRecoveryReport, HaMutationGuardHook, HaNode, HaNodeConfig, HaNodeHandle,
@@ -105,6 +106,17 @@ pub struct HaEnterpriseConfig {
     pub auto_resume_pending_jobs: bool,
     /// TCP timeout used by [`resume_pending_jobs`] on leader promotion.
     pub printer_tcp_timeout: Duration,
+    /// Entitlement provider; `None` keeps [`EnterpriseEntitlementProvider`].
+    pub entitlement: Option<Arc<dyn EntitlementProvider>>,
+    /// `.zlic` license port serving the license routes; `None` disables them.
+    pub license: Option<Arc<dyn LicensePort>>,
+    /// Cold Root verifying key authorizing `.zfix` patches.
+    ///
+    /// An HA voter refuses `.zfix` preview and apply with 409 Conflict even when this
+    /// is set: the apply is not replicated through Raft yet.
+    pub zfix_cold_root: Option<CompositeVerifyingKey>,
+    /// Operator key a `.zdiag` bundle can be sealed to.
+    pub zdiag_operator_recipient: Option<ZdiagRecipient>,
 }
 
 impl HaEnterpriseConfig {
@@ -117,6 +129,10 @@ impl HaEnterpriseConfig {
             http_bind_addr: None,
             auto_resume_pending_jobs: true,
             printer_tcp_timeout: DEFAULT_PRINTER_RECOVERY_TCP_TIMEOUT,
+            entitlement: None,
+            license: None,
+            zfix_cold_root: None,
+            zdiag_operator_recipient: None,
         }
     }
 
@@ -129,6 +145,10 @@ impl HaEnterpriseConfig {
             http_bind_addr: None,
             auto_resume_pending_jobs: false,
             printer_tcp_timeout: DEFAULT_PRINTER_RECOVERY_TCP_TIMEOUT,
+            entitlement: None,
+            license: None,
+            zfix_cold_root: None,
+            zdiag_operator_recipient: None,
         }
     }
 
@@ -259,23 +279,32 @@ impl HaEnterpriseNode {
 
         let write_port = Arc::new(HaReplicatedWritePort::unbound());
 
-        let (edge_server, edge_server_addr) = if let Some(bind_addr) = config.http_bind_addr {
-            let server_cfg = EdgeServerConfig {
-                entitlement: Arc::new(EnterpriseEntitlementProvider),
-                leadership_gate: Arc::clone(&leadership_gate),
-                replicated_write_port: Some(write_port.clone()),
-                ..Default::default()
+        let (edge_server, edge_server_addr, edge_server_api) =
+            if let Some(bind_addr) = config.http_bind_addr {
+                let mut server_cfg = EdgeServerConfig {
+                    entitlement: config
+                        .entitlement
+                        .take()
+                        .unwrap_or_else(|| Arc::new(EnterpriseEntitlementProvider)),
+                    leadership_gate: Arc::clone(&leadership_gate),
+                    replicated_write_port: Some(write_port.clone()),
+                    zfix_cold_root: config.zfix_cold_root.take(),
+                    zdiag_operator_recipient: config.zdiag_operator_recipient.take(),
+                    ..Default::default()
+                };
+                if let Some(license) = config.license.take() {
+                    server_cfg.license = license;
+                }
+                let server = EdgeServer::new(store.clone(), clock, server_cfg)?;
+                let handle = server.spawn(bind_addr).await?;
+                let local_addr = handle.local_addr();
+                if config.ha.advertised_http_url.is_none() {
+                    config.ha.advertised_http_url = Some(format!("http://{local_addr}"));
+                }
+                (Some(handle), Some(local_addr), Some(server))
+            } else {
+                (None, None, None)
             };
-            let server = EdgeServer::new(store.clone(), clock, server_cfg)?;
-            let handle = server.spawn(bind_addr).await?;
-            let local_addr = handle.local_addr();
-            if config.ha.advertised_http_url.is_none() {
-                config.ha.advertised_http_url = Some(format!("http://{local_addr}"));
-            }
-            (Some(handle), Some(local_addr))
-        } else {
-            (None, None)
-        };
 
         let ha = match HaNode::start_with_ports(config.ha, Some(store.clone()), prewired).await {
             Ok(node) => node,
@@ -336,6 +365,7 @@ impl HaEnterpriseNode {
             store: Some(store),
             edge_server,
             edge_server_addr,
+            edge_server_api,
             hub_sync,
             recovery_rx,
             coordinator_shutdown_tx: Mutex::new(Some(coordinator_shutdown_tx)),
@@ -350,6 +380,7 @@ pub struct HaEnterpriseHandle {
     store: Option<EdgeStore>,
     edge_server: Option<EdgeServerHandle>,
     edge_server_addr: Option<SocketAddr>,
+    edge_server_api: Option<EdgeServer>,
     hub_sync: Option<Arc<HubSyncHandle>>,
     recovery_rx: watch::Receiver<Option<FailoverRecoveryReport>>,
     coordinator_shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
@@ -383,6 +414,12 @@ impl HaEnterpriseHandle {
     #[must_use]
     pub const fn edge_server_addr(&self) -> Option<SocketAddr> {
         self.edge_server_addr
+    }
+
+    /// Returns the running [`EdgeServer`] when the HTTP surface is enabled.
+    #[must_use]
+    pub const fn edge_server(&self) -> Option<&EdgeServer> {
+        self.edge_server_api.as_ref()
     }
 
     /// Returns the local [`EdgeStore`] for `Edge` voters (`None` for `Witness`).
@@ -443,6 +480,7 @@ async fn start_witness_node(
         store: None,
         edge_server: None,
         edge_server_addr: None,
+        edge_server_api: None,
         hub_sync: None,
         recovery_rx,
         coordinator_shutdown_tx: Mutex::new(None),

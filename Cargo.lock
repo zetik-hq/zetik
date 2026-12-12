@@ -3232,6 +3232,7 @@ name = "zetik-assist"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "png",
  "rcgen",
  "rustls",
  "rustls-pki-types",
@@ -3245,8 +3246,14 @@ dependencies = [
  "tokio-util",
  "tracing",
  "yamux",
+ "zetik-backends",
  "zetik-crypto",
+ "zetik-expr",
+ "zetik-gs1",
+ "zetik-ir",
  "zetik-relay",
+ "zetik-render",
+ "zetik-spool",
 ]
 
 [[package]]
@@ -3364,6 +3371,7 @@ dependencies = [
  "rustls-pure",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-postgres",
@@ -3373,12 +3381,14 @@ dependencies = [
  "tonic-prost",
  "tower",
  "tracing",
+ "zetik-assist",
  "zetik-compliance",
  "zetik-crypto",
  "zetik-edge",
  "zetik-edge-ha",
  "zetik-hub",
  "zetik-ir",
+ "zetik-license",
  "zetik-spool",
 ]
 
@@ -3455,7 +3465,9 @@ dependencies = [
  "tracing",
  "zetik-compliance",
  "zetik-crypto",
+ "zetik-edge",
  "zetik-ir",
+ "zetik-license",
 ]
 
 [[package]]
@@ -3466,6 +3478,17 @@ dependencies = [
  "serde_json",
  "thiserror",
  "zetik-crypto",
+]
+
+[[package]]
+name = "zetik-license"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "qrcodegen",
+ "thiserror",
+ "zetik-crypto",
+ "zetik-edge",
 ]
 
 [[package]]

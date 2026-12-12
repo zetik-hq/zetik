@@ -135,6 +135,13 @@ pub(crate) struct RfidPrintJob {
     lock_secret: Option<RfidLockSecret>,
 }
 
+impl RfidPrintJob {
+    /// Payload format the RFID labels compile to.
+    pub(crate) const fn format(&self) -> PayloadFormat {
+        self.format
+    }
+}
+
 /// Serials reserved for an RFID job, one per logical label.
 #[derive(Debug)]
 pub(crate) struct SerialReservation {

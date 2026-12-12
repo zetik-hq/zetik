@@ -56,6 +56,8 @@ const EXPECTED_TABLES: &[&str] = &[
     "shadow_campaigns",
     "shadow_sinks",
     "shadow_captures",
+    // Epic 3.3 Flight Recorder (1)
+    "flight_recorder_frames",
 ];
 
 /// Migration v1: canonical `00.1` schema and append-only `print_ledger` triggers.
@@ -644,7 +646,53 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "016_sha512_lifecycle_state_and_hub_pools",
         sql: MIGRATION_016_SHA512_LIFECYCLE_AND_HUB_POOLS,
     },
+    Migration {
+        version: 17,
+        name: "017_flight_recorder_frames",
+        sql: MIGRATION_017_FLIGHT_RECORDER_FRAMES,
+    },
+    Migration {
+        version: 18,
+        name: "018_printer_print_offsets",
+        sql: MIGRATION_018_PRINTER_PRINT_OFFSETS,
+    },
+    Migration {
+        version: 19,
+        name: "019_applied_zfix_patches",
+        sql: MIGRATION_019_APPLIED_ZFIX_PATCHES,
+    },
 ];
+
+/// Migration v19: SHA-512 digests of applied `.zfix` files, so a signed patch applies once.
+const MIGRATION_019_APPLIED_ZFIX_PATCHES: &str = r"
+CREATE TABLE applied_zfix_patches (
+    digest_sha512 BLOB PRIMARY KEY CHECK (length(digest_sha512) = 64),
+    patch_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    ledger_seq_no INTEGER NOT NULL,
+    applied_at TEXT NOT NULL
+);
+";
+
+/// Migration v18: per-printer print origin offsets in micrometers, tunable by `.zfix` patches.
+const MIGRATION_018_PRINTER_PRINT_OFFSETS: &str = r"
+ALTER TABLE printer_endpoints
+    ADD COLUMN offset_x_um INTEGER NOT NULL DEFAULT 0
+        CHECK (offset_x_um BETWEEN -50000 AND 50000);
+ALTER TABLE printer_endpoints
+    ADD COLUMN offset_y_um INTEGER NOT NULL DEFAULT 0
+        CHECK (offset_y_um BETWEEN -50000 AND 50000);
+";
+
+/// Migration v17: bounded Flight Recorder ring of canonical CBOR frames (EPIC 3.3).
+const MIGRATION_017_FLIGHT_RECORDER_FRAMES: &str = r"
+CREATE TABLE flight_recorder_frames (
+    seq INTEGER PRIMARY KEY,
+    recorded_at TEXT NOT NULL,
+    frame_cbor BLOB NOT NULL,
+    size_bytes INTEGER NOT NULL CHECK (size_bytes > 0)
+);
+";
 
 /// Migration v16: align `templates`/`fragments` on `lifecycle_state`, upgrade commits to 64-byte `SHA-512`, and add `serial_pools.hub_managed`.
 const MIGRATION_016_SHA512_LIFECYCLE_AND_HUB_POOLS: &str = r"

@@ -514,3 +514,77 @@ export interface StationStateSnapshot {
   last_job_id: string | null;
   updated_at: string;
 }
+
+/** License status reported by `GET /api/v1/license`. */
+export type LicenseStatusKind = "community" | "valid" | "grace" | "expired";
+
+/** Fountain Code reception progress: `recovered` of `needed` source blocks. */
+export interface FountainProgress {
+  recovered: number;
+  needed: number;
+}
+
+/** Edge license view (`GET /api/v1/license`). */
+export interface LicenseView {
+  status: LicenseStatusKind;
+  enterprise_features_locked: boolean;
+  edition: string;
+  license_id: string | null;
+  tenant_id: string | null;
+  max_sites: number | null;
+  hardware_fingerprint: string | null;
+  hardware_fingerprint_qr_svg: string | null;
+  expires_at_unix_ms: number | null;
+  grace_ends_at_unix_ms: number | null;
+  grace_reason: string | null;
+  expired_at_unix_ms: number | null;
+  fountain: FountainProgress | null;
+}
+
+/** Answer to one scanned Fountain Code Frame. */
+export interface FountainFrameResponse {
+  complete: boolean;
+  recovered: number;
+  needed: number;
+  license: LicenseView;
+}
+
+/** Answer to a License Delegation Certificate import. */
+export interface DelegationImportResponse {
+  cert_id: string;
+  license: LicenseView;
+}
+
+/** One field change a `.zfix` patch would make. */
+export interface ZfixChange {
+  resource_kind: string;
+  resource_id: string;
+  field: string;
+  before: string | null;
+  after: string;
+}
+
+/** Visual diff preview of a `.zfix` patch, bound to its SHA-512 digest. */
+export interface ZfixPreview {
+  patch_id: string;
+  summary: string;
+  digest_sha512: string;
+  token: string;
+  token_expires_at_unix_ms: number;
+  changes: ZfixChange[];
+}
+
+/** Result of an applied `.zfix` patch. */
+export interface ZfixApplyResult {
+  patch_id: string;
+  digest_sha512: string;
+  ledger_seq_no: number;
+  changes: ZfixChange[];
+  imported_commits: unknown[];
+}
+
+/** Downloaded `.zdiag` archive. */
+export interface ZdiagExport {
+  blob: Blob;
+  filename: string;
+}

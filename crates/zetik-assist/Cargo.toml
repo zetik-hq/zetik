@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 futures-util = { workspace = true, features = ["io", "sink", "std"] }
+png = { workspace = true }
 rustls = { workspace = true, features = ["std"] }
 rustls-pki-types = { workspace = true, features = ["std"] }
 rustls-pure = { workspace = true }
@@ -22,7 +23,13 @@ tokio-tungstenite = { workspace = true, features = ["handshake", "stream"] }
 tokio-util = { workspace = true }
 tracing = { workspace = true, features = ["std"] }
 yamux = { workspace = true }
+zetik-backends = { workspace = true }
 zetik-crypto = { workspace = true }
+zetik-expr = { workspace = true }
+zetik-gs1 = { workspace = true }
+zetik-ir = { workspace = true }
+zetik-render = { workspace = true }
+zetik-spool = { workspace = true }
 
 [dev-dependencies]
 rcgen = { workspace = true }

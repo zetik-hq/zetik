@@ -8,13 +8,16 @@ import type {
   AuthStatusResponse,
   CreateScaleInput,
   CreateStationOperatorInput,
+  DelegationImportResponse,
   EdgeEvent,
   EdgeScaleRecord,
   FailoverRecord,
   FieldMappingConfig,
+  FountainFrameResponse,
   IssuedApiKey,
   IssuedPairingKey,
   LedgerVerifyResponse,
+  LicenseView,
   LoginAdminResponse,
   PoolOverview,
   PrinterEndpointRecord,
@@ -36,6 +39,9 @@ import type {
   UpsertStationWorkOrderInput,
   WatchedFileFormat,
   WatchedFolderRuleRecord,
+  ZdiagExport,
+  ZfixApplyResult,
+  ZfixPreview,
 } from "./types.js";
 
 export class EdgeApiError extends Error {
@@ -50,38 +56,69 @@ export class EdgeApiError extends Error {
   }
 }
 
-async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+function parseJsonBody(text: string): unknown {
+  if (!text) return null;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+function apiErrorFrom(status: number, parsed: unknown): EdgeApiError {
+  const errObj =
+    parsed && typeof parsed === "object"
+      ? (parsed as { error?: string; message?: string })
+      : {};
+  return new EdgeApiError(
+    status,
+    errObj.error ?? "http_error",
+    errObj.message ?? `Request failed with status ${status}`,
+  );
+}
+
+async function send(path: string, init: RequestInit): Promise<Response> {
   const headers = new Headers(init.headers);
   if (init.body !== undefined && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
+  return fetch(path, { ...init, headers, credentials: "include" });
+}
 
-  const response = await fetch(path, {
-    ...init,
-    headers,
-    credentials: "include",
-  });
+async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await send(path, init);
 
   if (response.status === 204) {
     return undefined as T;
   }
 
   const text = await response.text();
-  const parsed = text ? (JSON.parse(text) as unknown) : null;
+  const parsed = parseJsonBody(text);
 
   if (!response.ok) {
-    const errObj =
-      parsed && typeof parsed === "object"
-        ? (parsed as { error?: string; message?: string })
-        : {};
-    throw new EdgeApiError(
-      response.status,
-      errObj.error ?? "http_error",
-      errObj.message ?? `Request failed with status ${response.status}`,
-    );
+    throw apiErrorFrom(response.status, parsed);
   }
 
   return parsed as T;
+}
+
+/** Posts a raw file (`.zlic`, `.ldc`, `.zfix`) as `application/octet-stream`. */
+function postBinary<T>(
+  path: string,
+  file: Blob,
+  extraHeaders: Record<string, string> = {},
+): Promise<T> {
+  return requestJson<T>(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream", ...extraHeaders },
+    body: file,
+  });
+}
+
+/** File name from a `Content-Disposition: attachment; filename="..."` header. */
+export function attachmentFilename(header: string | null, fallback: string): string {
+  const match = header ? /filename="?([^";]+)"?/i.exec(header) : null;
+  return match?.[1] ?? fallback;
 }
 
 export interface CreateWatchedFolderInput {
@@ -176,7 +213,18 @@ export interface EdgeApiClient {
     onEvent: (event: EdgeEvent) => void,
     onStateChange?: (connected: boolean) => void,
   ): () => void;
+  getLicense(): Promise<LicenseView>;
+  uploadZlic(file: Blob): Promise<LicenseView>;
+  importDelegation(file: Blob): Promise<DelegationImportResponse>;
+  submitFountainFrame(frame: string): Promise<FountainFrameResponse>;
+  resetFountain(): Promise<void>;
+  exportZdiag(): Promise<ZdiagExport>;
+  previewZfix(file: Blob): Promise<ZfixPreview>;
+  applyZfix(file: Blob, token: string): Promise<ZfixApplyResult>;
 }
+
+/** Header carrying the single-use `.zfix` confirmation token. */
+export const ZFIX_TOKEN_HEADER = "X-Zetik-Zfix-Token";
 
 const SSE_EVENT_NAMES = [
   "pool_state",
@@ -446,5 +494,39 @@ export function createEdgeApiClient(): EdgeApiClient {
         onStateChange?.(false);
       };
     },
+    getLicense: () => requestJson<LicenseView>("/api/v1/license"),
+    uploadZlic: (file) => postBinary<LicenseView>("/api/v1/license/zlic", file),
+    importDelegation: (file) =>
+      postBinary<DelegationImportResponse>("/api/v1/license/delegations", file),
+    submitFountainFrame: (frame) =>
+      requestJson<FountainFrameResponse>("/api/v1/license/fountain/frames", {
+        method: "POST",
+        headers: { "Content-Type": "text/plain" },
+        body: frame,
+      }),
+    resetFountain: async () => {
+      await requestJson("/api/v1/license/fountain", { method: "DELETE" });
+    },
+    exportZdiag: async () => {
+      const response = await send("/api/v1/assist/zdiag/export", {
+        method: "POST",
+        body: JSON.stringify({ recipient: "support" }),
+      });
+      if (!response.ok) {
+        throw apiErrorFrom(response.status, parseJsonBody(await response.text()));
+      }
+      return {
+        blob: await response.blob(),
+        filename: attachmentFilename(
+          response.headers.get("Content-Disposition"),
+          "flight-recorder.zdiag",
+        ),
+      };
+    },
+    previewZfix: (file) => postBinary<ZfixPreview>("/api/v1/airgap/zfix/preview", file),
+    applyZfix: (file, token) =>
+      postBinary<ZfixApplyResult>("/api/v1/airgap/zfix/apply", file, {
+        [ZFIX_TOKEN_HEADER]: token,
+      }),
   };
 }

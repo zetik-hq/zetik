@@ -10,8 +10,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio_postgres::{Client, Row, Transaction};
 use zetik_crypto::{SymmetricKey, compute_sha256, decrypt_aead, encrypt_aead};
 
+use zetik_edge::LicensePort as _;
+
 use crate::config::HubConfig;
 use crate::error::HubError;
+use crate::license::count_enrolled_sites;
 use crate::migrations::format_unix_secs_rfc3339;
 use crate::pki::{
     AddByoCaRequest, ByoCaAnchorRecord, CaSigner, EncryptedEd25519CaSigner, EnrollEdgeRequest,
@@ -36,6 +39,8 @@ const INTERNAL_CA_COMMON_NAME: &str = "Zetik Hub Internal Root CA";
 ///
 /// Derived from ASCII `ZTKHPKI1` (`0x5A54_4B48_504B_4931`).
 const PKI_INIT_ADVISORY_LOCK_KEY: i64 = 0x5A54_4B48_504B_4931;
+/// Serializes the licensed site-cap check of concurrent Edge enrollments.
+const SITE_CAP_ADVISORY_LOCK_KEY: i64 = 0x5A54_4B48_5343_4131;
 
 /// Initializes or reloads the encrypted Hub internal CA, BYO-CA trust anchors, and denylist.
 pub(crate) async fn initialize_pki_state(
@@ -529,6 +534,7 @@ impl HubStore {
 
         let (token_id, tenant_id, site_id, line_id) =
             lock_and_validate_enrollment_token(&tx, token_hash_slice, now_unix).await?;
+        self.enforce_site_cap(&tx, &site_id).await?;
 
         let edge_node_id = generate_id("edg")?;
         let (leaf, ca_cert_pem) = self.issue_leaf_from_state(&edge_node_id, wall_unix, now_unix)?;
@@ -598,6 +604,48 @@ impl HubStore {
             not_before: leaf.not_before,
             not_after: leaf.not_after,
         })
+    }
+
+    /// Refuses an enrollment that would add a site beyond the licensed cap.
+    ///
+    /// A node joining a site that already has an active Edge node always passes. A
+    /// new site needs a non-expired Enterprise license with room under `max_sites`.
+    /// No check runs when the Hub has no license runtime attached.
+    async fn enforce_site_cap(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        site_id: &str,
+    ) -> Result<(), HubError> {
+        let Some(license) = self.license.as_ref() else {
+            return Ok(());
+        };
+        tx.execute(
+            "SELECT pg_advisory_xact_lock($1)",
+            &[&SITE_CAP_ADVISORY_LOCK_KEY],
+        )
+        .await
+        .map_err(map_pg_err)?;
+        let known: bool = tx
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM edge_nodes WHERE site_id = $1 AND status = 'ACTIVE')",
+                &[&site_id],
+            )
+            .await
+            .map_err(map_pg_err)?
+            .get(0);
+        if known {
+            return Ok(());
+        }
+        let enrolled = count_enrolled_sites(tx).await?;
+        if license.allows_new_site(enrolled) {
+            return Ok(());
+        }
+        let provider = license.provider();
+        Err(HubError::Forbidden(format!(
+            "license refuses a new Edge site: status `{}`, {enrolled} of {} licensed sites enrolled",
+            provider.status().as_str(),
+            provider.max_sites().unwrap_or(0),
+        )))
     }
 
     /// Automatically renews an active Edge node's mTLS client certificate before expiry.

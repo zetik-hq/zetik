@@ -17,7 +17,9 @@ use std::time::Duration;
 use rcgen::{CertificateParams, SigningKey};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
-use zetik_assist::{AssistTlsConfig, HttpProxyConfig, RelayEndpoint};
+use zetik_assist::{
+    AssistTlsConfig, HttpProxyConfig, REPLAY_CLI_USAGE, RelayEndpoint, ReplayCliArgs,
+};
 use zetik_crypto::{CompositeSigningKey, Ed25519TlsKey, SuiteId};
 use zetik_edge::{
     ADMIN_SESSION_COOKIE_NAME, CloudTunnelConfig, CloudTunnelTlsConfig,
@@ -54,6 +56,7 @@ enum Command {
         signing_key_path: Option<PathBuf>,
     },
     Assist(AssistCliCommand),
+    AssistReplay(ReplayCliArgs),
     Import(LegacyImportRequest),
     ImportBatch(LegacyBatchImportRequest),
 }
@@ -76,6 +79,7 @@ struct ServeOptions {
     cloud_tunnel_url: Option<String>,
     cloud_tunnel_token: Option<String>,
     cloud_relay_public_url: Option<String>,
+    zdiag_operator_recipient: Option<String>,
 }
 
 enum AssistAction {
@@ -158,6 +162,9 @@ impl Default for ServeOptions {
                 .ok()
                 .filter(|v| !v.trim().is_empty()),
             cloud_relay_public_url: None,
+            zdiag_operator_recipient: std::env::var(zetik_edge::ZDIAG_OPERATOR_RECIPIENT_ENV)
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
         }
     }
 }
@@ -191,10 +198,13 @@ fn parse_verify_ledger_args<I: Iterator<Item = String>>(mut iter: I) -> Result<C
 
 fn parse_assist_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, String> {
     let Some(sub) = iter.next() else {
-        return Err("missing assist subcommand (expected: start, status, kill)".to_owned());
+        return Err("missing assist subcommand (expected: start, status, kill, replay)".to_owned());
     };
     if sub == "-h" || sub == "--help" {
         return Ok(Command::Help);
+    }
+    if sub == "replay" {
+        return ReplayCliArgs::parse(iter).map(Command::AssistReplay);
     }
 
     let mut url = DEFAULT_DAEMON_URL.to_owned();
@@ -244,7 +254,7 @@ fn parse_assist_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command,
         "kill" => AssistAction::Kill,
         other => {
             return Err(format!(
-                "unknown assist subcommand '{other}' (expected: start, status, kill)"
+                "unknown assist subcommand '{other}' (expected: start, status, kill, replay)"
             ));
         }
     };
@@ -518,6 +528,11 @@ fn parse_serve_args<I: Iterator<Item = String>>(mut iter: I) -> Result<Command, 
             "--cloud-relay-public-url" => {
                 opts.cloud_relay_public_url = Some(require_value(&mut iter, &arg)?);
             }
+            "--zdiag-operator-recipient" => {
+                let raw = require_value(&mut iter, &arg)?;
+                zetik_edge::parse_zdiag_recipient_spec(&raw)?;
+                opts.zdiag_operator_recipient = Some(raw);
+            }
             other => return Err(format!("unknown argument '{other}'")),
         }
     }
@@ -533,6 +548,7 @@ fn print_help() {
            zetik-edge [serve] [OPTIONS]\n\
            zetik-edge verify-ledger --db <PATH> [--signing-key <PATH>]\n\
            zetik-edge assist <start|status|kill> [ASSIST OPTIONS]\n\
+           zetik-edge {REPLAY_CLI_USAGE}\n\
            zetik-edge import <FILE.zpl|FILE.tspl|FILE.prn> [--dpi <203|300|600>] [--out-ir <PATH>] [--out-report <PATH>] [--strict]\n\
            zetik-edge import-batch <DIR> [--dpi <203|300|600>] [--out <DIR>] [--strict]   (Pro edition)\n\
          \n\
@@ -554,6 +570,7 @@ fn print_help() {
            --cloud-tunnel-url <URL>            Outbound Cloud relay URL (defaults to --relay-url when token is set)\n\
            --cloud-tunnel-token <TOKEN>        Persistent node tunnel token (or set ZETIK_CLOUD_TUNNEL_TOKEN)\n\
            --cloud-relay-public-url <URL>      Optional public HTTPS relay base URL advertised in Pairing Keys\n\
+           --zdiag-operator-recipient <ID=HEX> Operator .zdiag recipient key (or set ZETIK_ZDIAG_OPERATOR_RECIPIENT)\n\
          \n\
          IMPORT-BATCH OUTPUT (in --out, default <DIR>/zetik-import):\n\
            structure-<n>.ir.json               One template per label structure: streams with the same\n\
@@ -574,8 +591,32 @@ fn print_help() {
            --session-cookie <TOKEN>            Admin session cookie token\n\
            --level <level1|level2>             Assist level for `assist start` (default: level1)\n\
            --printer-id <ID>                   Target printer ID for `assist start --level level2`\n\
+         \n\
+         ASSIST REPLAY (offline Support digital twin for a .zdiag bundle):\n\
+           --key <PATH>                        Support decapsulation key: 64-byte seed, raw or hex\n\
+           --out-dir <DIR>                     Receives preview PNGs, recompiled payloads, replay-summary.json\n\
+           --json                              Print the JSON summary instead of the text one\n\
            -h, --help                          Show this help message"
     );
+}
+
+/// Replays a `.zdiag` bundle offline; succeeds only when every frame is accepted.
+async fn run_assist_replay(args: &ReplayCliArgs) -> ExitCode {
+    match args.run().await {
+        Ok(summary) => {
+            println!("{}", args.render(&summary));
+            if summary.all_accepted() {
+                ExitCode::SUCCESS
+            } else {
+                eprintln!("error: the virtual printer refused at least one frame");
+                ExitCode::FAILURE
+            }
+        }
+        Err(err) => {
+            eprintln!("error: assist replay failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn load_or_create_signing_key(path: &Path) -> Result<CompositeSigningKey, String> {
@@ -1078,8 +1119,25 @@ async fn run_serve(opts: ServeOptions) -> ExitCode {
         (None, _) => None,
     };
 
+    let zdiag_operator_recipient = match opts
+        .zdiag_operator_recipient
+        .as_deref()
+        .map(zetik_edge::parse_zdiag_recipient_spec)
+        .transpose()
+    {
+        Ok(recipient) => recipient,
+        Err(err) => {
+            eprintln!("error: {err}");
+            if let Some(relay) = relay_handle {
+                relay.shutdown().await;
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+
     let server_cfg = EdgeServerConfig {
         assist: assist_cfg,
+        zdiag_operator_recipient,
         watched_folder,
         node_id: opts.node_id,
         public_edge_url: opts.public_edge_url,
@@ -1153,6 +1211,7 @@ async fn main() -> ExitCode {
             signing_key_path,
         } => run_verify_ledger(db_path, signing_key_path),
         Command::Assist(assist_cmd) => run_assist_cli(assist_cmd).await,
+        Command::AssistReplay(args) => run_assist_replay(&args).await,
         Command::Import(request) => run_import(&request),
         Command::ImportBatch(request) => run_import_batch(&request),
         Command::Serve(opts) => run_serve(*opts).await,

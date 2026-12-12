@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Building2,
   ClipboardCheck,
+  FileKey2,
   FileSearch,
   Hash,
   KeyRound,
@@ -26,6 +27,7 @@ import { AuthScreen } from "./components/AuthScreen.js";
 import { FleetPanel } from "./components/FleetPanel.js";
 import { InspectionPanel } from "./components/InspectionPanel.js";
 import { LedgerExplorerPanel } from "./components/LedgerExplorerPanel.js";
+import { LicensePanel } from "./components/LicensePanel.js";
 import { OrgRbacPanel } from "./components/OrgRbacPanel.js";
 import { QualificationPanel } from "./components/QualificationPanel.js";
 import { SerialLeasesPanel } from "./components/SerialLeasesPanel.js";
@@ -312,7 +314,15 @@ function HubControlPlaneShell({
               <ClipboardCheck className="h-3.5 w-3.5" />
               Qualification & Homologation
             </TabsTrigger>
+            <TabsTrigger value="license" className="gap-1.5" data-testid="hub-tab-license">
+              <FileKey2 className="h-3.5 w-3.5" />
+              License
+            </TabsTrigger>
           </TabsList>
+
+          <TabsContent value="license">
+            <LicensePanel api={api} />
+          </TabsContent>
 
           <TabsContent value="org">
             <OrgRbacPanel

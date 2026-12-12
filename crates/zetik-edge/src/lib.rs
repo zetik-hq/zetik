@@ -11,9 +11,12 @@ pub mod cloud_tunnel;
 pub mod entitlement;
 pub mod error;
 pub mod events;
+pub mod flight_recorder;
 pub mod ledger;
 pub mod legacy_batch;
 pub mod legacy_import;
+pub mod license;
+mod license_routes;
 pub mod match_verify;
 mod match_verify_routes;
 mod migrate_routes;
@@ -47,6 +50,9 @@ mod store_ops;
 mod ui_assets;
 pub mod watched_folder;
 pub mod webhook;
+mod zdiag_routes;
+pub mod zfix;
+mod zfix_routes;
 
 #[doc(inline)]
 pub use assist::{
@@ -69,7 +75,9 @@ pub use auto_print::{
     format_mg_as_kg, inject_scale_weight_variables,
 };
 #[doc(inline)]
-pub use cbor::{CborValue, decode_deterministic_cbor, encode_deterministic_cbor};
+pub use cbor::{
+    CborValue, cbor_from_json, cbor_to_json, decode_deterministic_cbor, encode_deterministic_cbor,
+};
 #[doc(inline)]
 pub use clock::{Clock, ManualClock, SystemClock, format_unix_ms_rfc3339};
 #[doc(inline)]
@@ -84,11 +92,16 @@ pub use error::EdgeError;
 #[doc(inline)]
 pub use events::{AutoPrintTriggeredEvent, EdgeEvent, OdometerEvent, PoolStateEvent};
 #[doc(inline)]
+pub use flight_recorder::{
+    FLIGHT_RECORDER_MAX_BYTES, FLIGHT_RECORDER_MAX_FRAMES, FlightRecorderUsage,
+};
+#[doc(inline)]
 pub use ledger::{
-    DEFAULT_SEAL_EVERY_ENTRIES, DEFAULT_SEAL_INTERVAL_MS, LABEL_REPRINTED_EVENT_TYPE, LedgerEntry,
-    LedgerEventInput, LedgerSeal, LedgerVerificationReport, PRINT_PAUSED_EVENT_TYPE,
-    RFID_RECONCILIATION_DECIDED_EVENT_TYPE, RFID_RECONCILIATION_REQUIRED_EVENT_TYPE,
-    SEAL_CHECKPOINT_EVENT_TYPE, SUPPORT_ASSIST_ACTION_EVENT_TYPE, SealReason, VOID_RFID_EVENT_TYPE,
+    DEFAULT_SEAL_EVERY_ENTRIES, DEFAULT_SEAL_INTERVAL_MS, LABEL_REPRINTED_EVENT_TYPE,
+    LICENSE_EVENT_TYPE, LedgerEntry, LedgerEventInput, LedgerSeal, LedgerVerificationReport,
+    PRINT_PAUSED_EVENT_TYPE, RFID_RECONCILIATION_DECIDED_EVENT_TYPE,
+    RFID_RECONCILIATION_REQUIRED_EVENT_TYPE, SEAL_CHECKPOINT_EVENT_TYPE,
+    SUPPORT_ASSIST_ACTION_EVENT_TYPE, SealReason, VOID_RFID_EVENT_TYPE,
 };
 #[doc(inline)]
 pub use legacy_batch::{
@@ -97,6 +110,11 @@ pub use legacy_batch::{
 };
 #[doc(inline)]
 pub use legacy_import::{LegacyImportOutcome, LegacyImportRequest, import_legacy_file};
+#[doc(inline)]
+pub use license::{
+    FountainIngest, FountainReception, GraceReason, LicenseAdminError, LicenseAuditEvent,
+    LicenseDetails, LicensePort, LicenseStatus, NoopCommunityLicensePort,
+};
 #[doc(inline)]
 pub use match_verify::{
     MATCH_VERIFY_FAILED_EVENT_TYPE, MATCH_VERIFY_UNLOCKED_EVENT_TYPE, MatchVerifyClearedEvent,
@@ -209,3 +227,11 @@ pub use webhook::{
     WEBHOOK_DELIVERY_HEADER, WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER,
     WEBHOOK_SUBSCRIBED_EVENTS, WEBHOOK_TIMESTAMP_HEADER, sign_webhook_payload,
 };
+#[doc(inline)]
+pub use zdiag_routes::{
+    ZDIAG_MEDIA_TYPE, ZDIAG_OPERATOR_RECIPIENT_ENV, parse_zdiag_recipient_spec,
+};
+#[doc(no_inline)]
+pub use zetik_assist::ZdiagRecipient;
+#[doc(inline)]
+pub use zfix::{ZFIX_APPLY_ACTION, ZfixApplyReport, ZfixChange, ZfixImportedCommit};

@@ -549,3 +549,51 @@ describe("Zetik Station kiosk (Issue #68)", () => {
     });
   });
 });
+
+describe("Zetik Station optical node activation (Issue #151)", () => {
+  it("opens the activation panel from the sign-in screen and activates from pasted frames", async () => {
+    const user = userEvent.setup();
+    const { client } = createMockClient();
+    const community = {
+      status: "community" as const,
+      license_id: null,
+      hardware_fingerprint: "NODE-STATION-0001",
+      fountain: null,
+    };
+    const answers = [
+      { complete: false, recovered: 1, needed: 2, license: community },
+      {
+        complete: true,
+        recovered: 2,
+        needed: 2,
+        license: { ...community, status: "valid" as const, license_id: "lic-station" },
+      },
+    ];
+    client.getLicense = vi.fn(async () => community);
+    client.submitLicenseFrame = vi.fn(async (frame: string) => {
+      const next = answers.shift();
+      if (!next) throw new Error(`unexpected frame ${frame}`);
+      return next;
+    });
+
+    render(<StationApp apiClient={client} />);
+    await user.click(await screen.findByRole("button", { name: /Activate node license/i }));
+
+    expect(await screen.findByTestId("station-node-fingerprint")).toHaveTextContent(
+      "NODE-STATION-0001",
+    );
+    await user.click(screen.getByTestId("station-fountain-paste"));
+    await user.paste("ZTKF1:00000001:1/2:10:AAA\nZTKF1:00000001:2/2:10:BBB");
+    await user.click(screen.getByRole("button", { name: /Submit frames/i }));
+
+    expect(await screen.findByText(/Node activated: license lic-station/)).toBeInTheDocument();
+    expect(client.submitLicenseFrame).toHaveBeenCalledTimes(2);
+  });
+
+  it("hides the activation entry point when the client cannot post frames", async () => {
+    const { client } = createMockClient();
+    render(<StationApp apiClient={client} />);
+    expect(await screen.findByText("Packaging Line 1")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Activate node license/i })).toBeNull();
+  });
+});

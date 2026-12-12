@@ -9,6 +9,7 @@ import type {
   AssistStatusResponse,
   AuthStatusResponse,
   EdgeEvent,
+  LicenseView,
   PoolOverview,
   TemplateRecord,
   WatchedFolderRuleRecord,
@@ -94,8 +95,24 @@ function createMockClient(
   overrides: Partial<{
     authStatus: AuthStatusResponse;
     assistStatus: AssistStatusResponse;
+    license: LicenseView;
   }> = {},
 ) {
+  const license: LicenseView = overrides.license ?? {
+    status: "community",
+    enterprise_features_locked: true,
+    edition: "community",
+    license_id: null,
+    tenant_id: null,
+    max_sites: null,
+    hardware_fingerprint: "NODE-TEST-0000-0000",
+    hardware_fingerprint_qr_svg: null,
+    expires_at_unix_ms: null,
+    grace_ends_at_unix_ms: null,
+    grace_reason: null,
+    expired_at_unix_ms: null,
+    fountain: null,
+  };
   let currentAuth: AuthStatusResponse = overrides.authStatus ?? {
     bootstrapped: true,
     authenticated: true,
@@ -347,6 +364,26 @@ function createMockClient(
         sseStateListener = null;
       };
     }),
+    getLicense: vi.fn(async () => license),
+    uploadZlic: vi.fn(async () => license),
+    importDelegation: vi.fn(async () => ({ cert_id: "ldc-test", license })),
+    submitFountainFrame: vi.fn(async () => ({
+      complete: false,
+      recovered: 1,
+      needed: 3,
+      license,
+    })),
+    resetFountain: vi.fn(async () => {}),
+    exportZdiag: vi.fn(async () => ({
+      blob: new Blob(["zdiag"]),
+      filename: "flight-recorder.zdiag",
+    })),
+    previewZfix: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
+    applyZfix: vi.fn(async () => {
+      throw new Error("not mocked");
+    }),
   };
 
   return {
@@ -549,6 +586,39 @@ describe("EdgeCockpitApp (Screen 4)", () => {
           }),
         }),
       }),
+    );
+  });
+
+  it("keeps the cockpit usable under an Expired license and opens the Air-Gap tab", async () => {
+    const user = userEvent.setup();
+    const { client } = createMockClient({
+      license: {
+        status: "expired",
+        enterprise_features_locked: true,
+        edition: "enterprise",
+        license_id: "lic-expired",
+        tenant_id: "tenant-e2e",
+        max_sites: 5,
+        hardware_fingerprint: "NODE-TEST-0000-0000",
+        hardware_fingerprint_qr_svg: null,
+        expires_at_unix_ms: 0,
+        grace_ends_at_unix_ms: null,
+        grace_reason: null,
+        expired_at_unix_ms: 0,
+        fountain: null,
+      },
+    });
+    render(<EdgeCockpitApp apiClient={client} />);
+
+    expect(await screen.findByTestId("license-expired-banner")).toHaveTextContent(
+      "Printing continues",
+    );
+    expect(screen.getByText("Dock 1")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("tab-air-gap"));
+    expect(await screen.findByTestId("license-status")).toHaveTextContent("EXPIRED");
+    expect(screen.getByTestId("hardware-fingerprint")).toHaveTextContent(
+      "NODE-TEST-0000-0000",
     );
   });
 

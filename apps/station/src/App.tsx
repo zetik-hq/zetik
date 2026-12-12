@@ -20,6 +20,7 @@ import {
   type ScaleWeightSnapshot,
   type StationApiClient,
   type StationKioskSummary,
+  type StationLicenseView,
   type StationPreviewResponse,
   type StationPrintJobSummary,
   type StationPrintResponse,
@@ -31,6 +32,7 @@ import {
 } from "./api.js";
 import { type StationAudioFeedback, createStationAudioFeedback } from "./audio.js";
 import { ControlledReprintModal } from "./components/ControlledReprintModal.js";
+import { LicenseActivationPanel } from "./components/LicenseActivationPanel.js";
 import { MatchVerifyLockOverlay } from "./components/MatchVerifyLockOverlay.js";
 import { MatchVerifyStatusCard } from "./components/MatchVerifyStatusCard.js";
 import { OperatorAuthGate } from "./components/OperatorAuthGate.js";
@@ -91,6 +93,8 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
   const [lastScannedPayload, setLastScannedPayload] = useState<string | null>(null);
   const [liveLockInfo, setLiveLockInfo] = useState<MatchVerifyLockInfo | null>(null);
   const [operatorFieldValues, setOperatorFieldValues] = useState<Record<string, string>>({});
+  const [activationOpen, setActivationOpen] = useState<boolean>(false);
+  const [nodeLicense, setNodeLicense] = useState<StationLicenseView | null>(null);
 
   const prevStableRef = useRef<boolean>(false);
   const boundScaleIdRef = useRef<string | null>(null);
@@ -648,7 +652,12 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
 
   // Global focus-free USB HID keyboard-wedge capture for Match & Verify scans & Supervisor badge unlock
   useGlobalHidScanner({
-    enabled: Boolean(activeOperatorId) && !pickerOpen && !reprintOpen && (matchVerifyEnabled || isLocked),
+    enabled:
+      Boolean(activeOperatorId) &&
+      !pickerOpen &&
+      !reprintOpen &&
+      !activationOpen &&
+      (matchVerifyEnabled || isLocked),
     onScan: (payload) => {
       if (isLocked) {
         void handleSupervisorUnlock({ badge: payload });
@@ -665,6 +674,17 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
 
   const activeWorkOrder = stationState?.active_work_order ?? null;
 
+  const submitLicenseFrame = client.submitLicenseFrame;
+  const openActivation = () => {
+    setActivationOpen(true);
+    void client
+      .getLicense?.()
+      .then(setNodeLicense)
+      .catch(() => {
+        // The panel still accepts frames; the fingerprint shows as unknown.
+      });
+  };
+
   return (
     <div className="station-obsidian flex min-h-screen flex-col">
       <TopBar
@@ -678,16 +698,38 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
         }}
       />
 
-      {!stationState?.active_operator ? (
-        <OperatorAuthGate
-          kiosks={kiosks}
-          selectedStationId={selectedStationId}
-          onSelectStation={setSelectedStationId}
-          onSubmitBadge={(badge) => handleLogin({ badge })}
-          onSubmitPin={(pin) => handleLogin({ pin })}
-          errorMessage={errorMessage}
-          busy={busy}
-        />
+      {activationOpen && submitLicenseFrame ? (
+        <main className="flex flex-1 flex-col p-5">
+          <LicenseActivationPanel
+            license={nodeLicense}
+            submitFrame={submitLicenseFrame}
+            onActivated={setNodeLicense}
+            onClose={() => setActivationOpen(false)}
+          />
+        </main>
+      ) : !stationState?.active_operator ? (
+        <>
+          <OperatorAuthGate
+            kiosks={kiosks}
+            selectedStationId={selectedStationId}
+            onSelectStation={setSelectedStationId}
+            onSubmitBadge={(badge) => handleLogin({ badge })}
+            onSubmitPin={(pin) => handleLogin({ pin })}
+            errorMessage={errorMessage}
+            busy={busy}
+          />
+          {submitLicenseFrame && (
+            <div className="flex justify-center pb-6">
+              <button
+                type="button"
+                onClick={openActivation}
+                className="station-btn-touch border border-[#262C38] bg-[#0D0F13] px-5 text-sm font-bold text-[#CBD5E1] hover:border-[#F97316]"
+              >
+                Activate node license
+              </button>
+            </div>
+          )}
+        </>
       ) : (
         <main className="grid flex-1 grid-cols-1 gap-5 p-5 lg:grid-cols-12">
           <RfidFailoverBanner alert={rfidFailover} />

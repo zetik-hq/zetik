@@ -20,6 +20,20 @@ export interface UseGlobalHidScannerOptions {
   now?: () => number;
 }
 
+/** Prefix of a license Fountain Code frame (`ZTKF1:<crc>:<seq>/<k>:<len>:<base45>`). */
+export const FOUNTAIN_FRAME_PREFIX = "ZTKF1:";
+
+/**
+ * Normalizes a wedge burst, except Fountain Code frames: their Base45 payload may end
+ * with a significant space, and AZERTY/GS1 repairs would corrupt it.
+ */
+function normalizeBurst(buffer: string): string {
+  if (buffer.startsWith(FOUNTAIN_FRAME_PREFIX)) {
+    return buffer.replace(/[\r\n]/g, "");
+  }
+  return normalizeKeyboardWedgePayload(buffer);
+}
+
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false;
@@ -85,7 +99,7 @@ export function useGlobalHidScanner({
       if (event.key === "Enter" || event.key === "Tab") {
         const withinBurst = lastKeyTime !== 0 && timestamp - lastKeyTime <= maxInterKeyMs * 2;
         if (withinBurst && buffer.length >= minLength) {
-          const normalized = normalizeKeyboardWedgePayload(buffer);
+          const normalized = normalizeBurst(buffer);
           buffer = "";
           lastKeyTime = 0;
           if (normalized.length >= minLength) {

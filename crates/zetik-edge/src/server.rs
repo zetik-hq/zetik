@@ -27,9 +27,9 @@ use tokio::task::JoinHandle;
 use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::BroadcastStream;
 use tracing::{Level, event};
-use zetik_assist::TerminationReason;
+use zetik_assist::{TerminationReason, ZdiagRecipient};
 use zetik_backends::PrintJobConfig;
-use zetik_crypto::compute_content_hash;
+use zetik_crypto::{CompositeVerifyingKey, compute_content_hash};
 use zetik_spool::{
     DEFAULT_TCP_TIMEOUT, FailoverRecord, LabelUnit, PayloadFormat, PoolRole, PrinterConfig,
     PrinterHealth, PrinterPoolSpooler, PrinterSnapshot, SpoolEvent, SpoolerConfig, WearAlert,
@@ -58,6 +58,8 @@ use crate::events::{EdgeEvent, OdometerEvent, PoolStateEvent};
 use crate::ledger::{
     LABEL_REPRINTED_EVENT_TYPE, LedgerEventInput, PRINT_PAUSED_EVENT_TYPE, SealReason,
 };
+use crate::license::{LicensePort, NoopCommunityLicensePort};
+use crate::license_routes::with_license_routes;
 use crate::migrate_routes::with_migrate_routes;
 use crate::models::{
     AdminUserRecord, ApiKeyRecord, CreatePrinterEndpointInput, CreatePrinterPoolInput,
@@ -111,6 +113,8 @@ use crate::webhook::{
     OdooWebhookConfigResponse, UpsertOdooWebhookRequest, WebhookDeliveryConfig,
     WebhookDispatcherHandle, spawn_webhook_dispatcher,
 };
+use crate::zdiag_routes::with_zdiag_routes;
+use crate::zfix_routes::{ZfixTokens, with_zfix_routes};
 
 /// Broadcast channel capacity for live SSE events.
 const SSE_CHANNEL_CAPACITY: usize = 512;
@@ -159,6 +163,11 @@ pub struct EdgeServerConfig {
     pub rfid_lock_secret: Option<RfidLockSecret>,
     /// License policy deciding which capabilities this edge serves.
     pub entitlement: Arc<dyn EntitlementProvider>,
+    /// License runtime serving status and the `.zlic` administration routes.
+    ///
+    /// Enterprise builds pass the same object as [`Self::entitlement`], so a license
+    /// installed over HTTP gates capabilities at once.
+    pub license: Arc<dyn LicensePort>,
     /// Neutral leadership gate rejecting mutating requests on passive followers.
     pub leadership_gate: Arc<dyn LeadershipGate>,
     /// Optional consensus replication port for shop-floor write mutations (`None` in standalone).
@@ -178,6 +187,14 @@ pub struct EdgeServerConfig {
     /// Files dropped in a watched folder are read, then deleted. While this is
     /// `None`, no watched folder can be set and none is scanned.
     pub shadow_drop_root: Option<PathBuf>,
+    /// Key `.zdiag` exports are sealed to by default: Zetik Support's pinned key.
+    pub zdiag_support_recipient: ZdiagRecipient,
+    /// Optional customer or integrator key an export may be sealed to instead.
+    pub zdiag_operator_recipient: Option<ZdiagRecipient>,
+    /// Pinned Zetik Cold Root key that `.zfix` configuration patches must be signed with.
+    ///
+    /// While this is `None`, every `.zfix` preview and apply is refused.
+    pub zfix_cold_root: Option<CompositeVerifyingKey>,
 }
 
 impl Default for EdgeServerConfig {
@@ -199,6 +216,7 @@ impl Default for EdgeServerConfig {
             cloud_tunnel: None,
             rfid_lock_secret: None,
             entitlement: Arc::new(CommunityEntitlementProvider),
+            license: Arc::new(NoopCommunityLicensePort),
             leadership_gate: Arc::new(StandaloneLeadershipGate),
             replicated_write_port: None,
             shadow_sink_bind_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
@@ -207,6 +225,9 @@ impl Default for EdgeServerConfig {
             shadow_sink_max_sessions: DEFAULT_SHADOW_SINK_MAX_SESSIONS,
             shadow_sink_idle_timeout: DEFAULT_SHADOW_SINK_IDLE_TIMEOUT,
             shadow_drop_root: None,
+            zdiag_support_recipient: ZdiagRecipient::zetik_support(),
+            zdiag_operator_recipient: None,
+            zfix_cold_root: None,
         }
     }
 }
@@ -275,6 +296,7 @@ struct EdgeServerInner {
     rfid_reconciler: RfidReconciler,
     shadow_sinks: ShadowSinkManager,
     shadow_seen_files: std::sync::Mutex<SeenFiles>,
+    zfix_tokens: ZfixTokens,
 }
 
 impl std::fmt::Debug for EdgeServer {
@@ -369,6 +391,7 @@ impl EdgeServer {
                 rfid_reconciler: RfidReconciler::default(),
                 shadow_sinks: ShadowSinkManager::default(),
                 shadow_seen_files: std::sync::Mutex::new(SeenFiles::new()),
+                zfix_tokens: ZfixTokens::default(),
             }),
         };
         server.hydrate_existing_pools_sync()?;
@@ -414,6 +437,35 @@ impl EdgeServer {
 
     pub(crate) fn shadow_seen_files(&self) -> &std::sync::Mutex<SeenFiles> {
         &self.inner.shadow_seen_files
+    }
+
+    pub(crate) fn zdiag_support_recipient(&self) -> &ZdiagRecipient {
+        &self.inner.config.zdiag_support_recipient
+    }
+
+    pub(crate) fn zdiag_operator_recipient(&self) -> Option<&ZdiagRecipient> {
+        self.inner.config.zdiag_operator_recipient.as_ref()
+    }
+
+    pub(crate) fn zfix_tokens(&self) -> &ZfixTokens {
+        &self.inner.zfix_tokens
+    }
+
+    pub(crate) fn zfix_cold_root(&self) -> Option<&CompositeVerifyingKey> {
+        self.inner.config.zfix_cold_root.as_ref()
+    }
+
+    pub(crate) fn license_port(&self) -> Arc<dyn LicensePort> {
+        Arc::clone(&self.inner.config.license)
+    }
+
+    pub(crate) fn replicated_write_port(&self) -> Option<Arc<dyn ReplicatedWritePort>> {
+        self.inner.config.replicated_write_port.clone()
+    }
+
+    /// Returns the node identifier `.zfix` targets and pairing payloads name.
+    pub(crate) fn node_id(&self) -> String {
+        resolve_node_id(self)
     }
 
     /// Returns whether the active license policy enables `capability`.
@@ -551,14 +603,14 @@ impl EdgeServer {
             &params.variables,
             idempotency_extra.as_bytes(),
         )?;
-        let pool_dpi = resolve_pool_dpi(self, &params.pool_id);
+        let pool_render = resolve_pool_render(self, &params.pool_id);
         let compiled_doc = load_compiled_template_doc(self, params.template_commit_id.as_deref())?;
         let label_count = usize::try_from(params.quantity).unwrap_or(1);
         let rfid_job = RfidPrintJob::plan(RfidPlanRequest {
             doc: compiled_doc.as_ref(),
             has_raw_payload: false,
             format: PayloadFormat::Zpl2,
-            dpi: pool_dpi,
+            dpi: pool_render.dpi,
             items: vec![params.variables.clone(); label_count],
             lock_secret: self.inner.config.rfid_lock_secret.as_ref(),
         })?;
@@ -578,7 +630,7 @@ impl EdgeServer {
                 &params.variables,
                 None,
                 PayloadFormat::Zpl2,
-                pool_dpi,
+                &pool_render,
                 DEFAULT_LABEL_HEIGHT_UM,
                 DEFAULT_LABEL_GAP_UM,
             )?);
@@ -613,6 +665,7 @@ impl EdgeServer {
                 scale: scale_meta,
                 ..ReprintMetadata::default()
             },
+            &params.variables,
         )
         .await
     }
@@ -651,6 +704,7 @@ impl EdgeServer {
             params.quantity,
             labels,
             reprint,
+            &params.variables,
         )
         .await
         .map_err(|api_err| api_err.0)?;
@@ -742,17 +796,19 @@ impl EdgeServer {
                     .delete(delete_watched_folder_handler),
             )
             .route("/api/v1/events", get(events_sse_handler));
-        with_migrate_routes(with_shadow_routes(with_station_routes(base)))
-            .fallback(serve_spa_fallback)
-            .layer(middleware::from_fn_with_state(
-                self.clone(),
-                leadership_write_gate_middleware,
-            ))
-            .layer(middleware::from_fn_with_state(
-                self.clone(),
-                cors_pna_middleware,
-            ))
-            .with_state(self.clone())
+        with_license_routes(with_zfix_routes(with_zdiag_routes(with_migrate_routes(
+            with_shadow_routes(with_station_routes(base)),
+        ))))
+        .fallback(serve_spa_fallback)
+        .layer(middleware::from_fn_with_state(
+            self.clone(),
+            leadership_write_gate_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            self.clone(),
+            cors_pna_middleware,
+        ))
+        .with_state(self.clone())
     }
 
     fn pool_routes() -> Router<Self> {
@@ -1160,6 +1216,7 @@ impl EdgeServer {
             request.quantity,
             labels.into(),
             ReprintMetadata::default(),
+            &request.variables,
         )
         .await?;
 
@@ -1236,6 +1293,7 @@ impl EdgeServer {
             quantity,
             labels.into(),
             ReprintMetadata::default(),
+            &variables,
         )
         .await?;
         Ok(resp)
@@ -1256,7 +1314,7 @@ impl EdgeServer {
         Ok(())
     }
 
-    async fn rebuild_pool_spooler(&self, pool_id: &str) -> Result<(), EdgeError> {
+    pub(crate) async fn rebuild_pool_spooler(&self, pool_id: &str) -> Result<(), EdgeError> {
         let Some(pool) = self.inner.store.get_printer_pool(pool_id)? else {
             return Err(EdgeError::NotFound(format!(
                 "printer pool `{pool_id}` not found"
@@ -2888,18 +2946,38 @@ fn pool_rfid_calibrations(
         .unwrap_or_default()
 }
 
-fn resolve_pool_dpi(server: &EdgeServer, pool_id: &str) -> u32 {
-    let Ok(endpoints) = server.inner.store.list_printer_endpoints(Some(pool_id)) else {
-        return 203;
+/// Render parameters taken from the primary printer of a pool.
+struct PoolRender {
+    dpi: u32,
+    job_config: PrintJobConfig,
+}
+
+fn resolve_pool_render(server: &EdgeServer, pool_id: &str) -> PoolRender {
+    let fallback = || PoolRender {
+        dpi: 203,
+        job_config: PrintJobConfig::default(),
     };
-    let dpi = endpoints
+    let Ok(endpoints) = server.inner.store.list_printer_endpoints(Some(pool_id)) else {
+        return fallback();
+    };
+    let Some(primary) = endpoints
         .iter()
         .find(|ep| ep.role == PoolRole::Primary)
         .or_else(|| endpoints.first())
-        .map_or(203, |ep| ep.dpi);
-    match dpi {
-        203 | 300 | 600 => dpi,
+    else {
+        return fallback();
+    };
+    let dpi = match primary.dpi {
+        dpi @ (203 | 300 | 600) => dpi,
         _ => 203,
+    };
+    PoolRender {
+        dpi,
+        job_config: PrintJobConfig {
+            offset_x_um: primary.offset_x_um,
+            offset_y_um: primary.offset_y_um,
+            ..PrintJobConfig::default()
+        },
     }
 }
 
@@ -2927,7 +3005,7 @@ fn build_label_unit(
     variables: &serde_json::Value,
     raw_payload: Option<&str>,
     format: PayloadFormat,
-    dpi: u32,
+    render: &PoolRender,
     default_height_um: i64,
     default_gap_um: i64,
 ) -> Result<LabelUnit, EdgeError> {
@@ -2942,13 +3020,8 @@ fn build_label_unit(
         });
     }
     if let Some(label_doc) = doc {
-        let compiled = compile_label_stream(
-            label_doc,
-            variables,
-            dpi,
-            format,
-            &PrintJobConfig::default(),
-        )?;
+        let compiled =
+            compile_label_stream(label_doc, variables, render.dpi, format, &render.job_config)?;
         return Ok(LabelUnit {
             sequence: seq,
             format,
@@ -2994,7 +3067,7 @@ async fn print_single_handler(
         extra.as_bytes(),
     )?;
 
-    let pool_dpi = resolve_pool_dpi(&server, &req.pool_id);
+    let pool_render = resolve_pool_render(&server, &req.pool_id);
     let compiled_doc = if req.raw_payload.is_none() {
         load_compiled_template_doc(&server, req.template_commit_id.as_deref())?
     } else {
@@ -3006,7 +3079,7 @@ async fn print_single_handler(
         doc: compiled_doc.as_ref(),
         has_raw_payload: req.raw_payload.is_some(),
         format: req.format,
-        dpi: pool_dpi,
+        dpi: pool_render.dpi,
         items: vec![req.variables.clone(); label_count],
         lock_secret: server.inner.config.rfid_lock_secret.as_ref(),
     })?;
@@ -3022,7 +3095,7 @@ async fn print_single_handler(
                 &req.variables,
                 req.raw_payload.as_deref(),
                 req.format,
-                pool_dpi,
+                &pool_render,
                 req.height_um,
                 req.gap_um,
             )?);
@@ -3044,6 +3117,7 @@ async fn print_single_handler(
         req.quantity,
         labels,
         reprint,
+        &req.variables,
     )
     .await
 }
@@ -3081,13 +3155,13 @@ async fn print_batch_handler(
 
     let quantity = u32::try_from(req.items.len())
         .map_err(|_| EdgeError::BadRequest("batch size exceeds u32::MAX".to_owned()))?;
-    let pool_dpi = resolve_pool_dpi(&server, &req.pool_id);
+    let pool_render = resolve_pool_render(&server, &req.pool_id);
     let compiled_doc = load_compiled_template_doc(&server, req.template_commit_id.as_deref())?;
     let rfid_job = RfidPrintJob::plan(RfidPlanRequest {
         doc: compiled_doc.as_ref(),
         has_raw_payload: req.items.iter().any(|item| item.raw_payload.is_some()),
         format: req.format,
-        dpi: pool_dpi,
+        dpi: pool_render.dpi,
         items: req
             .items
             .iter()
@@ -3107,7 +3181,7 @@ async fn print_batch_handler(
                 &item.variables,
                 item.raw_payload.as_deref(),
                 req.format,
-                pool_dpi,
+                &pool_render,
                 req.height_um,
                 req.gap_um,
             )?);
@@ -3129,6 +3203,7 @@ async fn print_batch_handler(
         quantity,
         labels,
         reprint,
+        &batch_vars,
     )
     .await
 }
@@ -3149,6 +3224,7 @@ async fn dispatch_reserved_print(
     quantity: u32,
     labels: JobLabels,
     reprint: ReprintMetadata,
+    variables: &serde_json::Value,
 ) -> ApiResult<(StatusCode, Json<PrintJobResponse>)> {
     let (status, resp) = dispatch_reserved_print_with_source(
         server,
@@ -3162,6 +3238,7 @@ async fn dispatch_reserved_print(
         quantity,
         labels,
         reprint,
+        variables,
     )
     .await?;
     Ok((status, Json(resp)))
@@ -3228,6 +3305,15 @@ async fn resolve_or_rebuild_spooler(
         })
 }
 
+/// Marks a reserved job failed, through the replicated write port when one is set.
+async fn mark_print_job_failed(server: &EdgeServer, idem_key: &str, job_id: &str, err: &EdgeError) {
+    if let Some(port) = &server.inner.config.replicated_write_port {
+        let _ = port.fail_print_job(idem_key, &err.to_string()).await;
+    } else {
+        let _ = server.inner.store.fail_print_job(job_id, &err.to_string());
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "internal print pipeline coordinates idempotency, spooling, and ledger commit"
@@ -3244,6 +3330,7 @@ async fn dispatch_reserved_print_with_source(
     quantity: u32,
     labels: JobLabels,
     reprint: ReprintMetadata,
+    variables: &serde_json::Value,
 ) -> Result<(StatusCode, PrintJobResponse), EdgeError> {
     let spooler = resolve_or_rebuild_spooler(server, &pool_id).await?;
 
@@ -3286,14 +3373,18 @@ async fn dispatch_reserved_print_with_source(
         IdempotencyReservation::Created(created) => created,
     };
 
+    let flight = FlightCapture {
+        job_id: &job.id,
+        pool_id: &pool_id,
+        template_commit_id: template_commit_id.as_deref(),
+        variables,
+        sample: LabelSample::of(&labels),
+    };
     let dispatched = match dispatch_job_labels(server, &spooler, &job.id, &pool_id, labels).await {
         Ok(dispatched) => dispatched,
         Err(err) => {
-            if let Some(port) = &server.inner.config.replicated_write_port {
-                let _ = port.fail_print_job(&idem_key, &err.to_string()).await;
-            } else {
-                let _ = server.inner.store.fail_print_job(&job.id, &err.to_string());
-            }
+            capture_flight_frame(server, &flight, None, Some(&err));
+            mark_print_job_failed(server, &idem_key, &job.id, &err).await;
             return Err(err);
         }
     };
@@ -3304,6 +3395,7 @@ async fn dispatch_reserved_print_with_source(
         rfid_failovers,
         pause_reason,
     } = dispatched;
+    capture_flight_frame(server, &flight, Some(&report), None);
     // No RFID backup left: the job pauses, and the tags it verified are sealed.
     let end = pause_reason.map_or(JobEnd::Completed, JobEnd::Paused);
     let ledger_ref = record_burst_ledger_and_telemetry(
@@ -3342,6 +3434,142 @@ async fn dispatch_reserved_print_with_source(
             ledger_ref: Some(ledger_ref),
         },
     ))
+}
+
+/// Thermal payload sampled from a job before dispatch consumes its labels.
+struct LabelSample {
+    payload: Vec<u8>,
+    format: PayloadFormat,
+}
+
+impl LabelSample {
+    /// Keeps the first compiled label; RFID labels compile later, so only the format is known.
+    fn of(labels: &JobLabels) -> Option<Self> {
+        match labels {
+            JobLabels::Ready(units) => units.first().map(|unit| Self {
+                payload: unit.payload.clone(),
+                format: unit.format,
+            }),
+            JobLabels::Rfid(job) => Some(Self {
+                payload: Vec::new(),
+                format: job.format(),
+            }),
+        }
+    }
+}
+
+/// Print transaction context a Flight Recorder frame is built from.
+struct FlightCapture<'a> {
+    job_id: &'a str,
+    pool_id: &'a str,
+    template_commit_id: Option<&'a str>,
+    variables: &'a serde_json::Value,
+    sample: Option<LabelSample>,
+}
+
+/// Status flags a canonical `~HS` fault name implies; counters stay unknown (zero).
+fn status_from_fault(reason: &str) -> Option<zetik_assist::PrinterStatusSnapshot> {
+    let mut status = zetik_assist::PrinterStatusSnapshot::default();
+    match reason {
+        "ribbon_out" => status.ribbon_out = true,
+        "paper_out" => status.paper_out = true,
+        "head_open" => status.head_open = true,
+        "paused" => status.paused = true,
+        "buffer_full" => status.buffer_full = true,
+        _ => return None,
+    }
+    Some(status)
+}
+
+/// Records one Flight Recorder frame for a dispatched job; failures only log.
+///
+/// The frame names the printer that printed most labels (the pool primary when
+/// none printed), the template IR, the ERP variables, the first label payload,
+/// and the last failover or dispatch error as the fault.
+fn capture_flight_frame(
+    server: &EdgeServer,
+    flight: &FlightCapture<'_>,
+    report: Option<&zetik_spool::BurstReport>,
+    error: Option<&EdgeError>,
+) {
+    let endpoints = server
+        .inner
+        .store
+        .list_printer_endpoints(Some(flight.pool_id))
+        .unwrap_or_default();
+    let busiest = report.and_then(|r| {
+        r.printed_by_printer
+            .iter()
+            .max_by_key(|(_, count)| **count)
+            .map(|(id, _)| id.clone())
+    });
+    let endpoint = busiest
+        .as_deref()
+        .and_then(|id| endpoints.iter().find(|ep| ep.id == id))
+        .or_else(|| endpoints.iter().find(|ep| ep.role == PoolRole::Primary))
+        .or_else(|| endpoints.first());
+    let protocol = flight
+        .sample
+        .as_ref()
+        .and_then(|sample| serde_json::to_value(sample.format).ok())
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let printer = zetik_assist::PrinterProfile {
+        printer_id: endpoint
+            .map(|ep| ep.id.clone())
+            .or(busiest)
+            .unwrap_or_else(|| flight.pool_id.to_owned()),
+        host: endpoint.map(|ep| ep.host.clone()),
+        protocol,
+        dpi: endpoint.map_or(203, |ep| ep.dpi),
+    };
+
+    let mut fault_kind = None;
+    let mut status = None;
+    let mut fault_metadata = BTreeMap::new();
+    if let Some(failover) = report.and_then(|r| r.failovers.last()) {
+        status = status_from_fault(&failover.reason);
+        fault_kind = Some(failover.reason.clone());
+        fault_metadata.insert(
+            "from_printer_id".to_owned(),
+            failover.from_printer_id.clone(),
+        );
+        fault_metadata.insert("to_printer_id".to_owned(), failover.to_printer_id.clone());
+        fault_metadata.insert("at_sequence".to_owned(), failover.at_sequence.to_string());
+    }
+    if let Some(err) = error {
+        fault_kind.get_or_insert_with(|| "dispatch_failed".to_owned());
+        fault_metadata.insert("error".to_owned(), err.to_string());
+    }
+
+    let template_ir_json = flight.template_commit_id.and_then(|cid| {
+        let bytes = server.inner.store.get_template_commit_ir(cid).ok()??;
+        decode_label_document(&bytes).ok()?.to_canonical_json().ok()
+    });
+    let frame = zetik_assist::FlightRecorderFrame {
+        recorded_at_utc: crate::clock::format_unix_ms_rfc3339(server.now_unix_ms()),
+        job_id: Some(flight.job_id.to_owned()),
+        template_commit_id: flight.template_commit_id.map(str::to_owned),
+        template_ir_json,
+        variables_json: serde_json::to_string(flight.variables).ok(),
+        printer,
+        payload: flight
+            .sample
+            .as_ref()
+            .map(|sample| sample.payload.clone())
+            .unwrap_or_default(),
+        status,
+        fault_kind,
+        fault_metadata,
+    };
+    if let Err(err) = server.inner.store.record_flight_frame(&frame) {
+        event!(
+            Level::WARN,
+            job_id = flight.job_id,
+            error = %err,
+            "flight recorder frame was not recorded"
+        );
+    }
 }
 
 async fn record_spool_alerts_to_ledger(

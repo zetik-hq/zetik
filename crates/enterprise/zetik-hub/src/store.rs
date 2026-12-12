@@ -13,14 +13,15 @@ use tokio::sync::broadcast;
 use tokio_postgres::config::SslMode;
 use tokio_postgres::{Config as PgConfig, NoTls, Transaction};
 use zetik_crypto::{
-    AUDIT_HASH_LEN, AuditHash, CompositeVerifyingKey, compute_audit_entry_hash, compute_sha256,
-    hash_password, verify_password,
+    AUDIT_HASH_LEN, AuditHash, CompositeVerifyingKey, SymmetricKey, compute_audit_entry_hash,
+    compute_sha256, hash_password, verify_password,
 };
 
 use crate::compliance_key::{ComplianceSigner, initialize_compliance_key};
 use crate::config::{HubConfig, PgTlsMode};
 use crate::error::HubError;
 use crate::ledger_ingest::LedgerIngestionHook;
+use crate::license::HubLicense;
 use crate::migrations::{format_unix_secs_rfc3339, now_rfc3339, run_migrations};
 use crate::models::{
     AuditLedgerEntry, AuthSessionToken, BreakGlassBootstrapRequest, BreakGlassLoginRequest,
@@ -85,6 +86,9 @@ pub struct HubStore {
     pub(crate) renewal_window_days: u32,
     pub(crate) sync_events: broadcast::Sender<HubSyncEvent>,
     pub(crate) compliance_signer: Arc<dyn ComplianceSigner>,
+    pub(crate) license: Option<Arc<HubLicense>>,
+    /// CA master key: encrypts the license node seed at rest.
+    pub(crate) ca_master_key: Arc<SymmetricKey>,
 }
 
 impl Debug for HubStore {
@@ -93,6 +97,7 @@ impl Debug for HubStore {
             .field("applied_migrations", &self.applied_migrations)
             .field("session_ttl_secs", &self.session_ttl_secs)
             .field("has_ledger_hook", &self.ledger_hook.is_some())
+            .field("has_license", &self.license.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -144,6 +149,12 @@ impl HubStore {
         let applied_migrations = run_migrations(&mut client).await?;
         let pki_state = initialize_pki_state(&mut client, config).await?;
         let compliance_signer = initialize_compliance_key(&mut client, config).await?;
+        let ca_master_key = config
+            .ca_master_key
+            .map(SymmetricKey::from_bytes)
+            .ok_or_else(|| {
+                HubError::InvalidInput("ca_master_key is required to open the Hub store".to_owned())
+            })?;
         let (sync_events, _) = broadcast::channel(256);
 
         Ok(Self {
@@ -159,7 +170,25 @@ impl HubStore {
             renewal_window_days: config.renewal_window_days,
             sync_events,
             compliance_signer,
+            license: None,
+            ca_master_key: Arc::new(ca_master_key),
         })
+    }
+
+    /// Attaches the `.zlic` license runtime: license routes and `max_sites` enforcement.
+    ///
+    /// Without a license runtime the Hub serves a community license view and does
+    /// not cap Edge enrollments.
+    #[must_use]
+    pub fn with_license(mut self, license: Arc<HubLicense>) -> Self {
+        self.license = Some(license);
+        self
+    }
+
+    /// Returns the attached `.zlic` license runtime, if any.
+    #[must_use]
+    pub fn license(&self) -> Option<&Arc<HubLicense>> {
+        self.license.as_ref()
     }
 
     /// Returns the identifier of the active Compliance PQC Authority Key.

@@ -9,7 +9,7 @@
   "scripts": {
     "build:wasm": "bash scripts/build-wasm.sh",
     "build:wasm:dev": "bash scripts/build-wasm.sh --dev",
-    "build:edge-bins": "cargo build -p zetik-edge --bin zetik-edge -p zetik-spool --bin zetik-printer-sim",
+    "build:edge-bins": "cargo build -p zetik-edge --bin zetik-edge -p zetik-spool --bin zetik-printer-sim -p zetik-edge-enterprise --bin zetik-edge-enterprise --example airgap_fixture",
     "build:hub-bin": "cargo build -p zetik-hub --bin zetik-hub",
     "lint": "pnpm -r lint && eslint e2e playwright.config.ts",
     "typecheck": "pnpm -r typecheck && tsc -p tsconfig.e2e.json --noEmit",
