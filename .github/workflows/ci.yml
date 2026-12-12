@@ -92,6 +92,8 @@ jobs:
         run: bash scripts/check-types-send.sh
       - name: Verify test hygiene (tests under tests/, no fixed sleeps)
         run: bash scripts/check-test-hygiene.sh
+      - name: Verify per-package Cargo overrides live in profile.dev (E2E binaries use it)
+        run: bash scripts/check-cargo-profiles.sh
       - name: Lint GitHub Actions workflows (actionlint and workflow trigger guard)
         env:
           ACTIONLINT_VERSION: "1.7.12"
@@ -208,6 +210,17 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
       - name: Run air-gap Playwright E2E suite
         run: pnpm test:e2e
+      # The assertion message rarely names the cause. The page snapshot Playwright
+      # writes next to each failure (button states, visible text) usually does.
+      - name: Print Playwright page snapshots on failure
+        if: failure()
+        run: |
+          find test-results -name 'error-context.md' -print0 2>/dev/null |
+            while IFS= read -r -d '' file; do
+              echo "::group::${file}"
+              cat "${file}"
+              echo "::endgroup::"
+            done
       - name: Upload Playwright report on failure
         if: failure()
         uses: actions/upload-artifact@v4
