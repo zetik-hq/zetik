@@ -2,8 +2,10 @@
 
 // Rust guideline compliant 2026-10-09
 
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -16,10 +18,11 @@ use zetik_edge::{
     SystemClock, ZDIAG_OPERATOR_RECIPIENT_ENV, ZdiagRecipient, parse_zdiag_recipient_spec,
 };
 use zetik_edge_enterprise::{
-    EnrollOptions, EnterpriseEntitlementProvider, EnterpriseMutationHook,
-    EnterpriseSerialPoolPolicy, HaEnterpriseConfig, HaEnterpriseNode, HubSyncConfig,
-    HubSyncSession, ZlicLicenseConfig, ZlicLicensePort, enroll_edge_node,
-    load_or_generate_signing_key, newest_ledger_unix_ms, spawn_license_upkeep,
+    EdgeEnterpriseError, EnrollOptions, EnterpriseEntitlementProvider, EnterpriseMutationHook,
+    EnterpriseSerialPoolPolicy, EntitledService, HaEnterpriseConfig, HaEnterpriseNode,
+    HubSyncConfig, HubSyncHandle, HubSyncSession, LicenseUpkeep, ZlicLicenseConfig,
+    ZlicLicensePort, enroll_edge_node, load_or_generate_signing_key, newest_ledger_unix_ms,
+    spawn_license_upkeep,
 };
 use zetik_edge_ha::{HaNodeConfig, LanLeaderProxy, LanLeaderProxyConfig, NodeRole, PeerInfo};
 use zetik_license::{LicenseVerifier, SystemLicenseClock};
@@ -488,6 +491,41 @@ fn build_hub_sync_config(
     Ok(sync_cfg)
 }
 
+/// Standalone Hub sync session, run only while the license grants `HubSync`.
+struct HubSyncService {
+    config: HubSyncConfig,
+    store: EdgeStore,
+    pool_policy: EnterpriseSerialPoolPolicy,
+    mutation_hook: EnterpriseMutationHook,
+    handle: Option<HubSyncHandle>,
+}
+
+impl EntitledService for HubSyncService {
+    fn is_running(&self) -> bool {
+        self.handle.is_some()
+    }
+
+    fn start(&mut self) -> Result<(), EdgeEnterpriseError> {
+        let handle = HubSyncSession::start(
+            self.config.clone(),
+            self.store.clone(),
+            self.pool_policy.clone(),
+            self.mutation_hook.clone(),
+        )?;
+        self.handle = Some(handle);
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let handle = self.handle.take();
+        Box::pin(async move {
+            if let Some(handle) = handle {
+                handle.stop().await;
+            }
+        })
+    }
+}
+
 fn print_usage() {
     println!(
         "zetik-edge-enterprise — Commercial Edge runtime with PQC mTLS Hub sync and HA Cluster"
@@ -743,8 +781,10 @@ async fn run_standalone_serve(opts: ServeCliOptions) -> ExitCode {
         None => Arc::new(EnterpriseEntitlementProvider),
     };
 
-    let sync_handle = match hub_grpc_addr {
-        Some(addr) if entitlement.is_enabled(EdgeCapability::HubSync) => {
+    // The license upkeep starts and stops Hub sync as the license grants or withdraws
+    // HubSync; without a license port the Enterprise provider always grants it.
+    let mut hub_sync = match hub_grpc_addr {
+        Some(addr) => {
             let sync_cfg = match build_hub_sync_config(
                 addr,
                 hub_server_name,
@@ -761,21 +801,29 @@ async fn run_standalone_serve(opts: ServeCliOptions) -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            match HubSyncSession::start(sync_cfg, store.clone(), pool_policy, mutation_hook) {
-                Ok(h) => Some(h),
-                Err(err) => {
-                    eprintln!("error starting Hub sync session: {err}");
-                    let _ = store.shutdown();
-                    return ExitCode::FAILURE;
-                }
-            }
-        }
-        Some(_) => {
-            eprintln!("warning: the installed license does not grant HubSync; Hub sync stays off");
-            None
+            Some(HubSyncService {
+                config: sync_cfg,
+                store: store.clone(),
+                pool_policy,
+                mutation_hook,
+                handle: None,
+            })
         }
         None => None,
     };
+    if let Some(service) = hub_sync.as_mut() {
+        if entitlement.is_enabled(EdgeCapability::HubSync) {
+            if let Err(err) = service.start() {
+                eprintln!("error starting Hub sync session: {err}");
+                let _ = store.shutdown();
+                return ExitCode::FAILURE;
+            }
+        } else {
+            eprintln!(
+                "warning: the installed license does not grant HubSync; Hub sync stays off until it does"
+            );
+        }
+    }
 
     let mut server_cfg = EdgeServerConfig {
         entitlement,
@@ -791,7 +839,7 @@ async fn run_standalone_serve(opts: ServeCliOptions) -> ExitCode {
         Ok(s) => s,
         Err(err) => {
             eprintln!("error initializing EdgeServer: {err}");
-            if let Some(sync) = sync_handle {
+            if let Some(sync) = hub_sync.as_mut() {
                 sync.stop().await;
             }
             let _ = store.shutdown();
@@ -802,16 +850,23 @@ async fn run_standalone_serve(opts: ServeCliOptions) -> ExitCode {
         Ok(h) => h,
         Err(err) => {
             eprintln!("error binding EdgeServer: {err}");
-            if let Some(sync) = sync_handle {
+            if let Some(sync) = hub_sync.as_mut() {
                 sync.stop().await;
             }
             let _ = store.shutdown();
             return ExitCode::FAILURE;
         }
     };
-    let upkeep = license_port.as_ref().map(|port| {
-        spawn_license_upkeep(edge_server.clone(), Arc::clone(port), LICENSE_UPKEEP_PERIOD)
-    });
+    let upkeep = match &license_port {
+        Some(port) => {
+            let mut upkeep = LicenseUpkeep::new(edge_server.clone(), Arc::clone(port));
+            if let Some(service) = hub_sync.take() {
+                upkeep = upkeep.with_service(EdgeCapability::HubSync, Box::new(service));
+            }
+            Some(upkeep.spawn(LICENSE_UPKEEP_PERIOD))
+        }
+        None => None,
+    };
 
     let mode = match (hub_grpc_addr, &license_port) {
         (Some(addr), _) => format!("Hub gRPC {addr}"),
@@ -824,8 +879,8 @@ async fn run_standalone_serve(opts: ServeCliOptions) -> ExitCode {
     );
 
     let _ = tokio::signal::ctrl_c().await;
-    if let Some(task) = upkeep {
-        task.abort();
+    if let Some(upkeep) = upkeep {
+        upkeep.shutdown().await;
     }
     if let Some(port) = &license_port {
         let _ = edge_server.flush_license_audit_events().await;
@@ -833,7 +888,7 @@ async fn run_standalone_serve(opts: ServeCliOptions) -> ExitCode {
             eprintln!("warning: cannot persist the license clock high-water mark: {err}");
         }
     }
-    if let Some(sync) = sync_handle {
+    if let Some(sync) = hub_sync.as_mut() {
         sync.stop().await;
     }
     server_handle.shutdown().await;

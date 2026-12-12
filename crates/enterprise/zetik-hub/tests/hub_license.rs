@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio_postgres::NoTls;
-use zetik_crypto::{CompositeSigningKey, SuiteId};
+use zetik_crypto::{CompositeSigningKey, SuiteId, SymmetricKey, decrypt_aead};
 use zetik_hub::{
     HubConfig, HubDelegationResponse, HubFountainFrameResponse, HubFountainProgress,
     HubHostSignalSource, HubLicense, HubLicenseConfig, HubLicenseView, HubServer, HubServerHandle,
@@ -24,7 +24,8 @@ use zetik_hub::{
 };
 use zetik_license::{
     Edition, FountainEncoder, HardwareFingerprint, HostSignals, LicenseClock,
-    LicenseDelegationCertificate, LicensePayload, LicenseVerifier,
+    LicenseDelegationCertificate, LicensePayload, LicenseVerifier, MAX_FOUNTAIN_FRAME_CHARS,
+    NODE_SEED_LEN, NodeSeed,
 };
 
 const DEFAULT_PG17_URL: &str = "postgres://zetik:zetik@127.0.0.1:55432/zetik";
@@ -35,6 +36,9 @@ const GRACE_DAYS: u32 = 30;
 const IN_TERM: i64 = ISSUED_AT + 10 * DAY_MS;
 const PRIMARY_KEY_ID: &str = "la-2026-01";
 const ROTATED_KEY_ID: &str = "la-2026-02";
+const CA_MASTER_KEY: [u8; 32] = [0x3C_u8; 32];
+/// Associated data the Hub binds to the encrypted license node seed.
+const NODE_SEED_AAD: &[u8] = b"zetik-hub-license-node-seed-v1";
 
 fn assert_send_sync<T: Send + Sync>() {}
 
@@ -150,12 +154,17 @@ fn host_b() -> HostSignals {
     )
 }
 
+/// License clock moved by hand; every move counts as real elapsed time.
 #[derive(Debug)]
 struct TestLicenseClock(AtomicI64);
 
 impl LicenseClock for TestLicenseClock {
     fn now_unix_ms(&self) -> i64 {
         self.0.load(Ordering::SeqCst)
+    }
+
+    fn monotonic_ms(&self) -> i64 {
+        self.now_unix_ms()
     }
 }
 
@@ -227,7 +236,7 @@ impl Deployment {
         let mut cfg = HubConfig::new(&self.db_url);
         cfg.bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
         cfg.pg_tls_mode = PgTlsMode::Prefer;
-        cfg.ca_master_key = Some([0x3C_u8; 32]);
+        cfg.ca_master_key = Some(CA_MASTER_KEY);
         let store = HubStore::connect(&cfg)
             .await
             .expect("HubStore should connect and apply embedded PG17 migrations");
@@ -481,7 +490,7 @@ async fn activate_primary(hub: &Hub, admin: &str, max_sites: u32) {
         &primary_cert(),
     )
     .await;
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 201, "{body}");
     let fingerprint = hub.license.provider().fingerprint();
     let (status, view) = post_bytes(
         hub.addr(),
@@ -583,7 +592,7 @@ async fn fountain_frames_activate_despite_dropped_and_reordered_frames() {
         &primary_cert(),
     )
     .await;
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 201, "{body}");
 
     let fingerprint = hub.license.provider().fingerprint();
     let encoder = FountainEncoder::new(&primary_zlic(&fingerprint, 5), 4).expect("encoder");
@@ -643,6 +652,14 @@ async fn fountain_frames_activate_despite_dropped_and_reordered_frames() {
     .await;
     assert_eq!(status, 204);
     assert!(license_view(restarted.addr(), &admin).await["fountain"].is_null());
+
+    // The body limit is one largest frame plus a line ending, and no more.
+    let largest = format!("{}\r\n", "A".repeat(MAX_FOUNTAIN_FRAME_CHARS));
+    let (status, body) = post_bytes(restarted.addr(), path, &admin, largest.as_bytes()).await;
+    assert_ne!(status, 413, "{body}");
+    let oversized = format!("{largest}\n");
+    let (status, _) = post_bytes(restarted.addr(), path, &admin, oversized.as_bytes()).await;
+    assert_eq!(status, 413);
     restarted.stop().await;
     deployment.drop_db().await;
 }
@@ -662,7 +679,7 @@ async fn delegation_rotation_revokes_the_old_key_and_survives_restart() {
         &rotation_cert(),
     )
     .await;
-    assert_eq!(status, 200, "{rotated}");
+    assert_eq!(status, 201, "{rotated}");
     assert_eq!(rotated["cert_id"], "ldc-0002", "{rotated}");
     assert_eq!(rotated["license"]["status"], "community", "{rotated}");
     let events = deployment.audit_event_types().await;
@@ -693,6 +710,77 @@ async fn delegation_rotation_revokes_the_old_key_and_survives_restart() {
     assert_eq!(view["status"], "valid", "{view}");
     assert_eq!(view["license_id"], "lic-0002", "{view}");
     restarted.stop().await;
+    deployment.drop_db().await;
+}
+
+#[tokio::test]
+async fn failed_license_writes_leave_nothing_trusted_or_active() {
+    let deployment = Deployment::create().await;
+    let hub = deployment.boot().await;
+    let admin = admin_token(hub.addr()).await;
+    let fingerprint = hub.license.provider().fingerprint();
+    let db = deployment.client().await;
+    db.batch_execute(
+        "CREATE FUNCTION zetik_test_refuse_write() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'write refused by test'; END $$; \
+         CREATE TRIGGER zetik_test_refuse_delegation BEFORE INSERT ON hub_license_delegations \
+         FOR EACH ROW EXECUTE FUNCTION zetik_test_refuse_write();",
+    )
+    .await
+    .expect("block delegation writes");
+
+    let (status, body) = post_bytes(
+        hub.addr(),
+        "/api/v1/license/delegations",
+        &admin,
+        &primary_cert(),
+    )
+    .await;
+    assert_eq!(status, 500, "{body}");
+    let (status, body) = post_bytes(
+        hub.addr(),
+        "/api/v1/license/zlic",
+        &admin,
+        &primary_zlic(&fingerprint, 5),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "an unpersisted delegation is not trusted: {body}"
+    );
+
+    db.batch_execute(
+        "DROP TRIGGER zetik_test_refuse_delegation ON hub_license_delegations; \
+         CREATE TRIGGER zetik_test_refuse_license BEFORE UPDATE OF zlic ON hub_license_state \
+         FOR EACH ROW EXECUTE FUNCTION zetik_test_refuse_write();",
+    )
+    .await
+    .expect("block license writes");
+    let (status, body) = post_bytes(
+        hub.addr(),
+        "/api/v1/license/delegations",
+        &admin,
+        &primary_cert(),
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+    let (status, body) = post_bytes(
+        hub.addr(),
+        "/api/v1/license/zlic",
+        &admin,
+        &primary_zlic(&fingerprint, 5),
+    )
+    .await;
+    assert_eq!(status, 500, "{body}");
+    let view = license_view(hub.addr(), &admin).await;
+    assert_eq!(view["status"], "community", "{view}");
+    assert_eq!(view["allows_new_site_enrollment"], false, "{view}");
+    let events = deployment.audit_event_types().await;
+    assert!(
+        !events.iter().any(|e| e == "LICENSE_INSTALLED"),
+        "{events:?}"
+    );
+    hub.stop().await;
     deployment.drop_db().await;
 }
 
@@ -744,6 +832,80 @@ async fn host_drift_needs_a_superadmin_rebind_that_survives_restart() {
     let again = deployment.boot().await;
     assert_eq!(license_view(again.addr(), &admin).await["status"], "valid");
     again.stop().await;
+    deployment.drop_db().await;
+}
+
+/// Reads the persisted node seed row: `(node_seed, node_seed_nonce)`.
+async fn stored_node_seed(deployment: &Deployment) -> (Vec<u8>, Option<Vec<u8>>) {
+    let row = deployment
+        .client()
+        .await
+        .query_one(
+            "SELECT node_seed, node_seed_nonce FROM hub_license_state WHERE id = 1",
+            &[],
+        )
+        .await
+        .expect("read hub node seed");
+    (row.get(0), row.get(1))
+}
+
+/// Decrypts a stored node seed with the deployment CA master key.
+fn decrypt_node_seed(ciphertext: &[u8], nonce: Option<&[u8]>) -> [u8; NODE_SEED_LEN] {
+    let nonce: [u8; 12] = nonce
+        .expect("an encrypted node seed carries its nonce")
+        .try_into()
+        .expect("node seed nonce is 12 bytes");
+    let plaintext = decrypt_aead(
+        &SymmetricKey::from_bytes(CA_MASTER_KEY),
+        &nonce,
+        NODE_SEED_AAD,
+        ciphertext,
+    )
+    .expect("node seed decrypts under the CA master key");
+    plaintext.try_into().expect("node seed is 32 bytes")
+}
+
+#[tokio::test]
+async fn node_seed_is_encrypted_at_rest_and_legacy_plaintext_is_upgraded() {
+    let deployment = Deployment::create().await;
+    let hub = deployment.boot().await;
+    let fingerprint = hub.license.provider().fingerprint();
+    hub.stop().await;
+
+    let (ciphertext, nonce) = stored_node_seed(&deployment).await;
+    assert_ne!(
+        ciphertext.len(),
+        NODE_SEED_LEN,
+        "the node seed must not be stored as raw seed bytes"
+    );
+    let seed = decrypt_node_seed(&ciphertext, nonce.as_deref());
+    assert_eq!(
+        HardwareFingerprint::derive(&NodeSeed::from_bytes(seed), &host_a()),
+        fingerprint,
+        "the encrypted seed is the one the fingerprint was derived from"
+    );
+
+    // A Hub created before the seed was encrypted holds the raw seed and no nonce.
+    let legacy_seed: &[u8] = &seed;
+    deployment
+        .client()
+        .await
+        .execute(
+            "UPDATE hub_license_state SET node_seed = $1, node_seed_nonce = NULL WHERE id = 1",
+            &[&legacy_seed],
+        )
+        .await
+        .expect("simulate a legacy plaintext node seed");
+    let upgraded = deployment.boot().await;
+    assert_eq!(upgraded.license.provider().fingerprint(), fingerprint);
+    upgraded.stop().await;
+
+    let (ciphertext, nonce) = stored_node_seed(&deployment).await;
+    assert_ne!(
+        ciphertext, legacy_seed,
+        "the legacy seed must be re-encrypted"
+    );
+    assert_eq!(decrypt_node_seed(&ciphertext, nonce.as_deref()), seed);
     deployment.drop_db().await;
 }
 

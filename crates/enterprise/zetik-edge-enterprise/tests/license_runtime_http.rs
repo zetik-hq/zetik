@@ -11,10 +11,12 @@
     reason = "integration tests panic via expect on setup and assertions"
 )]
 
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tempfile::{TempDir, tempdir};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -26,8 +28,8 @@ use zetik_edge::{
     decode_deterministic_cbor,
 };
 use zetik_edge_enterprise::{
-    HostSignalSource, LICENSE_SYSTEM_ACTOR, ZlicLicenseConfig, ZlicLicensePort,
-    newest_ledger_unix_ms,
+    EdgeEnterpriseError, EntitledService, HostSignalSource, LICENSE_SYSTEM_ACTOR, LicenseUpkeep,
+    LicenseUpkeepHandle, ZlicLicenseConfig, ZlicLicensePort, newest_ledger_unix_ms,
 };
 use zetik_license::{
     Edition, FountainEncoder, HardwareFingerprint, HostSignals, LicenseClock,
@@ -56,6 +58,8 @@ fn license_runtime_types_are_send_and_sync() {
     assert_send_sync::<ZlicLicensePort>();
     assert_send_sync::<ZlicLicenseConfig>();
     assert_send_sync::<HostSignalSource>();
+    assert_send_sync::<LicenseUpkeep>();
+    assert_send_sync::<LicenseUpkeepHandle>();
 }
 
 fn key(suite: SuiteId, seed_byte: u8) -> CompositeSigningKey {
@@ -158,12 +162,24 @@ fn host_b() -> HostSignals {
     )
 }
 
+/// License clock frozen at boot: no monotonic time passes, and `spike` moves only
+/// the wall clock.
 #[derive(Debug)]
 struct TestLicenseClock(AtomicI64);
+
+impl TestLicenseClock {
+    fn spike(&self, wall_ms: i64) {
+        self.0.store(wall_ms, Ordering::SeqCst);
+    }
+}
 
 impl LicenseClock for TestLicenseClock {
     fn now_unix_ms(&self) -> i64 {
         self.0.load(Ordering::SeqCst)
+    }
+
+    fn monotonic_ms(&self) -> i64 {
+        0
     }
 }
 
@@ -223,6 +239,7 @@ struct Node {
     port: Arc<ZlicLicensePort>,
     server: EdgeServer,
     handle: EdgeServerHandle,
+    license_clock: Arc<TestLicenseClock>,
 }
 
 impl Node {
@@ -237,10 +254,11 @@ impl Node {
 
 async fn boot(site: &Site, signals: HostSignals, now_ms: i64) -> Node {
     let store = open_store(&site.dir, now_ms);
+    let license_clock = Arc::new(TestLicenseClock(AtomicI64::new(now_ms)));
     let mut config = ZlicLicenseConfig::new(
         site.license_dir(),
         LicenseVerifier::with_cold_root(cold_root().verifying_key()).expect("verifier"),
-        Arc::new(TestLicenseClock(AtomicI64::new(now_ms))),
+        license_clock.clone(),
     );
     config.host_signals = Arc::new(move || signals.clone());
     config.trusted_anchor_unix_ms = newest_ledger_unix_ms(&store).expect("ledger anchor");
@@ -266,6 +284,7 @@ async fn boot(site: &Site, signals: HostSignals, now_ms: i64) -> Node {
         port,
         server,
         handle,
+        license_clock,
     }
 }
 
@@ -338,7 +357,7 @@ fn has_action(store: &EdgeStore, actor: &str, action: &str) -> bool {
         .any(|(a, b)| a == actor && b == action)
 }
 
-async fn activate_primary(node: &Node, site: &Site) {
+async fn import_primary_delegation(node: &Node, site: &Site) {
     let cert = call(
         node.addr(),
         "POST",
@@ -347,7 +366,11 @@ async fn activate_primary(node: &Node, site: &Site) {
         primary_cert(),
     )
     .await;
-    assert_eq!(cert.status, 200, "{}", cert.body);
+    assert_eq!(cert.status, 201, "{}", cert.body);
+}
+
+async fn activate_primary(node: &Node, site: &Site) {
+    import_primary_delegation(node, site).await;
     let fingerprint = node.port.provider().fingerprint();
     let installed = call(
         node.addr(),
@@ -404,7 +427,7 @@ async fn zlic_upload_unlocks_air_gap_diagnostics_and_survives_restart() {
         primary_cert(),
     )
     .await;
-    assert_eq!(cert.status, 200, "{}", cert.body);
+    assert_eq!(cert.status, 201, "{}", cert.body);
     assert_eq!(cert.json()["cert_id"], "ldc-0001");
     let installed = call(
         addr,
@@ -472,7 +495,7 @@ async fn fountain_frames_activate_despite_dropped_and_reordered_frames() {
         primary_cert(),
     )
     .await;
-    assert_eq!(cert.status, 200, "{}", cert.body);
+    assert_eq!(cert.status, 201, "{}", cert.body);
 
     let fingerprint = node.port.provider().fingerprint();
     let encoder = FountainEncoder::new(&primary_zlic(&fingerprint), 4).expect("encoder");
@@ -545,7 +568,7 @@ async fn delegation_rotation_revokes_the_old_key_and_accepts_new_licenses() {
         rotation_cert(),
     )
     .await;
-    assert_eq!(rotated.status, 200, "{}", rotated.body);
+    assert_eq!(rotated.status, 201, "{}", rotated.body);
     assert_eq!(rotated.json()["cert_id"], "ldc-0002");
     assert_eq!(
         rotated.json()["license"]["status"],
@@ -642,6 +665,80 @@ async fn host_drift_needs_an_admin_rebind_that_survives_restart() {
     again.stop().await;
 }
 
+/// Service that records every start and stop the license upkeep asks for.
+#[derive(Debug, Default)]
+struct RecordingService {
+    running: bool,
+    calls: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl EntitledService for RecordingService {
+    fn is_running(&self) -> bool {
+        self.running
+    }
+
+    fn start(&mut self) -> Result<(), EdgeEnterpriseError> {
+        self.running = true;
+        self.calls.lock().expect("calls").push("start");
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.running = false;
+        self.calls.lock().expect("calls").push("stop");
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn license_upkeep_starts_and_stops_hub_sync_as_the_entitlement_changes() {
+    let site = Site::new();
+    let node = boot(&site, host_a(), IN_TERM).await;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let service = RecordingService {
+        running: false,
+        calls: Arc::clone(&calls),
+    };
+    let mut upkeep = LicenseUpkeep::new(node.server.clone(), Arc::clone(&node.port))
+        .with_service(EdgeCapability::HubSync, Box::new(service));
+
+    upkeep.tick().await;
+    assert!(
+        calls.lock().expect("calls").is_empty(),
+        "Community grants no HubSync"
+    );
+
+    activate_primary(&node, &site).await;
+    upkeep.tick().await;
+    upkeep.tick().await;
+    assert_eq!(*calls.lock().expect("calls"), ["start"], "started once");
+
+    let revoked = call(
+        node.addr(),
+        "POST",
+        "/api/v1/license/delegations",
+        &site.admin,
+        rotation_cert(),
+    )
+    .await;
+    assert_eq!(
+        revoked.json()["license"]["status"],
+        "community",
+        "{}",
+        revoked.body
+    );
+    upkeep.tick().await;
+    assert_eq!(*calls.lock().expect("calls"), ["start", "stop"]);
+
+    upkeep.tick().await;
+    assert_eq!(
+        *calls.lock().expect("calls"),
+        ["start", "stop"],
+        "stays stopped"
+    );
+    node.stop().await;
+}
+
 #[tokio::test]
 async fn clock_high_water_mark_survives_restart_and_flags_rollback() {
     let site = Site::new();
@@ -667,4 +764,88 @@ async fn clock_high_water_mark_survives_restart_and_flags_rollback() {
     ));
     assert!(site.high_water_mark() >= later, "mark never moves back");
     rolled_back.stop().await;
+}
+
+#[tokio::test]
+async fn forward_clock_spike_keeps_the_license_valid_and_is_audited() {
+    let site = Site::new();
+    let node = boot(&site, host_a(), IN_TERM).await;
+    activate_primary(&node, &site).await;
+
+    node.license_clock.spike(EXPIRES_AT + 400 * DAY_MS);
+    let view = license(&node, &site).await;
+    assert_eq!(view["status"], "valid", "{view}");
+    node.server
+        .flush_license_audit_events()
+        .await
+        .expect("flush audit");
+    assert!(has_action(
+        &node.store,
+        LICENSE_SYSTEM_ACTOR,
+        "CLOCK_FORWARD_JUMP_DETECTED"
+    ));
+    node.port.persist_high_water().expect("persist mark");
+    assert!(
+        site.high_water_mark() < EXPIRES_AT,
+        "the spike never reaches the persisted mark"
+    );
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn failed_license_writes_leave_nothing_trusted_or_active() {
+    let site = Site::new();
+    let node = boot(&site, host_a(), IN_TERM).await;
+    let addr = node.addr();
+    let fingerprint = node.port.provider().fingerprint();
+
+    // A directory where the next state file goes makes its atomic write fail.
+    let delegation_blocker = site.license_dir().join("delegation-0001.ldc");
+    std::fs::create_dir(&delegation_blocker).expect("block the delegation write");
+    let cert = call(
+        addr,
+        "POST",
+        "/api/v1/license/delegations",
+        &site.admin,
+        primary_cert(),
+    )
+    .await;
+    assert_eq!(cert.status, 500, "{}", cert.body);
+    let untrusted = call(
+        addr,
+        "POST",
+        "/api/v1/license/zlic",
+        &site.admin,
+        &primary_zlic(&fingerprint),
+    )
+    .await;
+    assert_eq!(
+        untrusted.status, 400,
+        "an unpersisted delegation is not trusted: {}",
+        untrusted.body
+    );
+    assert!(!has_action(&node.store, ADMIN_ACTOR, "DELEGATION_IMPORTED"));
+
+    std::fs::remove_dir(&delegation_blocker).expect("unblock the delegation write");
+    let license_blocker = site.license_dir().join("license.zlic");
+    std::fs::create_dir(&license_blocker).expect("block the license write");
+    import_primary_delegation(&node, &site).await;
+    let installed = call(
+        addr,
+        "POST",
+        "/api/v1/license/zlic",
+        &site.admin,
+        &primary_zlic(&fingerprint),
+    )
+    .await;
+    assert_eq!(installed.status, 500, "{}", installed.body);
+    let view = license(&node, &site).await;
+    assert_eq!(view["status"], "community", "{view}");
+    assert!(!node.port.is_enabled(EdgeCapability::AirGapDiagnostics));
+    node.server
+        .flush_license_audit_events()
+        .await
+        .expect("flush audit");
+    assert!(!has_action(&node.store, ADMIN_ACTOR, "LICENSE_INSTALLED"));
+    node.stop().await;
 }

@@ -128,7 +128,7 @@ fn zpl_stream_scrubs_field_data_and_keeps_commands_and_barcode_control_codes() {
         "^FO50,100^BCN,100,Y,N,N^FD>;>80199999999999997>610XXX99xx>8>;21999^FS\r\n",
         "^FO50,250^BXN,6,200,,,,~^FD~1019999999999999710XX99^FS\r\n",
         "^FO50,350^BQN,2,5^FDMA,https://xxxxx.xxxxxxx.xxx/01/99999999999997/10/XX99^FS\r\n",
-        "^FO50,500^FH^FDXxx_78_1D^FS\r\n",
+        "^FO50,500^FH^FDXxx_C3_A4_1D^FS\r\n",
         "^FO50,550^A0N,30,30^FD2029-12-31^FS\r\n",
         "^XZ\r\n",
     );
@@ -195,16 +195,52 @@ fn tspl_stream_scrubs_quoted_content_and_blanks_bitmaps() {
 }
 
 #[test]
+fn non_ascii_text_keeps_its_utf8_byte_length_and_display_width() {
+    let pii = PiiScrubber::new();
+    // 2-byte Latin and Cyrillic, wide CJK/kana/Hangul, a 2-byte and a 3-byte digit,
+    // a fullwidth digit, a 3-byte capital, a 4-byte math capital and a 4-byte wide ideograph.
+    let original = "Zoë Ñandú Жора 東京タワー 서울 ٣ ३ ７ ẞ 𝔄 𠀋";
+
+    let scrubbed = pii.scrub_text(original).expect("text under the cap scrubs");
+
+    assert_eq!(
+        scrubbed,
+        "Xxä Äxxxä Ääää ｘｘｘｘｘ ｘｘ ² ⁹ ９ Ẋ 𝐗 \u{20000}"
+    );
+    assert_eq!(scrubbed.len(), original.len(), "UTF-8 byte length is kept");
+    assert_eq!(
+        pii.scrub_text(&scrubbed).expect("placeholders scrub"),
+        scrubbed,
+        "placeholders are fixed points of the scrubber"
+    );
+}
+
+#[test]
+fn unknown_printer_protocols_keep_utf8_byte_length() {
+    let pii = PiiScrubber::new();
+    let original = "\x02L\r\n1911A0800100010東京 Zoë\r\nE\r\n";
+
+    let scrubbed = pii
+        .scrub_printer_stream(original.as_bytes())
+        .expect("streams under the cap scrub");
+
+    assert_eq!(
+        String::from_utf8(scrubbed).expect("UTF-8 stays UTF-8"),
+        "\x02X\r\n9999X9999999999ｘｘ Xxä\r\nX\r\n"
+    );
+}
+
+#[test]
 fn unknown_printer_protocols_fall_back_to_a_byte_class_map() {
     let pii = PiiScrubber::new();
 
     let scrubbed = pii
-        .scrub_printer_stream(b"\x02L\r\n1911A0800100010Jean 42\xC3\xA9\r\nE\r\n")
+        .scrub_printer_stream(b"\x02L\r\n1911A0800100010Jean 42\xC3\xA9\xFF\r\nE\r\n")
         .expect("streams under the cap scrub");
 
     assert_eq!(
         scrubbed,
-        b"\x02X\r\n9999X9999999999Xxxx 99xx\r\nX\r\n".to_vec()
+        b"\x02X\r\n9999X9999999999Xxxx 99\xC3\xA4x\r\nX\r\n".to_vec()
     );
 }
 
@@ -339,8 +375,8 @@ fn erp_variables_follow_template_hints_and_stay_structurally_valid() {
             "shipped_on": "2029-12-31",
             "qty": 500,
             "weight": 99.99,
-            "customer": "Xxxxxx XxxX",
-            "ship_to": "9 Xxx Xxxxx, Xxxx",
+            "customer": "Xäxxxx XxxX",
+            "ship_to": "9 Xxx Äxxxx, Xxxx",
             "batch_no": "99999999",
             "raw_gs1": "]C10199999999999997\u{1d}10XXX",
             "fragile": true,
@@ -363,7 +399,7 @@ fn variables_without_template_use_value_heuristics() {
         serde_json::from_str(&scrubbed).expect("scrubbed variables stay valid JSON");
     assert_eq!(
         scrubbed,
-        json!({ "ean": "9999999999994", "expiry": "2029-12-31", "name": "Xxx", "n": -9999 })
+        json!({ "ean": "9999999999994", "expiry": "2029-12-31", "name": "Xxä", "n": -9999 })
     );
 }
 
@@ -448,6 +484,6 @@ fn free_text_maps_every_letter_and_digit_to_its_class_placeholder() {
 
     assert_eq!(
         scrubbed,
-        "Xxxx-Xxx Xxxxxx, 99 xxx Xxxxx Xxxx\x1D99999 Xxxxx"
+        "Xxxx-Xxx Xxxxxx, 99 xxx Äxxxx Xxxx\x1D99999 Xxxxx"
     );
 }

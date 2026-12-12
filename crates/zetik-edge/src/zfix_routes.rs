@@ -4,6 +4,10 @@
 //! capability, which only the Enterprise edition enables. A preview hands out a
 //! single-use token bound to the SHA-512 digest of the file; the apply must
 //! present that token with the same file.
+//!
+//! An Edge configured with a replicated write port (an HA Cluster voter) refuses
+//! both routes with 409 Conflict: the apply writes the local SQLite store only and
+//! would leave the other voters behind.
 
 // Rust guideline compliant 2026-12-09
 
@@ -108,6 +112,15 @@ impl EdgeServer {
         let principal = self.authenticate_request(headers)?;
         principal.require_scope(ApiKeyScope::Admin)?;
         self.require_capability(EdgeCapability::AirGapDiagnostics, ZFIX_FEATURE)?;
+        if self.replicated_write_port().is_some() {
+            // The apply writes the local store only; on an HA Cluster voter it would
+            // diverge from the other voters, so refuse it until it is replicated.
+            return Err(EdgeError::Conflict(
+                ".zfix patches are not supported on an HA Cluster voter: the apply is not \
+                 replicated; apply the patch on a standalone Edge"
+                    .to_owned(),
+            ));
+        }
         let Some(root) = self.zfix_cold_root().cloned() else {
             return Err(EdgeError::ServiceUnavailable(
                 "no Cold Root key is configured for .zfix patches".to_owned(),

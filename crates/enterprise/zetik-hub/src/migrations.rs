@@ -797,6 +797,13 @@ CREATE TABLE hub_license_delegations (
 );
 ";
 
+/// Encrypts the Hub license node seed at rest under the CA master key: `node_seed` then
+/// holds the `AES-256-GCM` ciphertext and `node_seed_nonce` its nonce. A row with a
+/// NULL nonce predates the encryption; the Hub re-encrypts it on its next start.
+const MIGRATION_014_HUB_LICENSE_NODE_SEED_ENCRYPTION: &str = "
+ALTER TABLE hub_license_state ADD COLUMN node_seed_nonce BYTEA;
+";
+
 /// Ordered list of embedded PostgreSQL 17+ migrations applied on `zetik-hub` startup.
 pub const HUB_MIGRATIONS: &[HubMigration] = &[
     HubMigration {
@@ -863,6 +870,11 @@ pub const HUB_MIGRATIONS: &[HubMigration] = &[
         version: 13,
         name: "013_hub_license",
         sql: MIGRATION_013_HUB_LICENSE,
+    },
+    HubMigration {
+        version: 14,
+        name: "014_hub_license_node_seed_encryption",
+        sql: MIGRATION_014_HUB_LICENSE_NODE_SEED_ENCRYPTION,
     },
 ];
 

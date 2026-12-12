@@ -395,10 +395,30 @@ fn plan_import(
     })
 }
 
+/// Refuses a `.zfix` file whose SHA-512 digest was already applied.
+fn ensure_not_applied(conn: &Connection, digest: &[u8; 64]) -> Result<(), EdgeError> {
+    let applied: Option<(String, String)> = conn
+        .query_row(
+            "SELECT patch_id, applied_at FROM applied_zfix_patches WHERE digest_sha512 = ?1",
+            params![digest.as_slice()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|err| map_sqlite_err("failed to read applied .zfix digests", &err))?;
+    match applied {
+        Some((patch_id, applied_at)) => Err(EdgeError::Conflict(format!(
+            ".zfix patch `{patch_id}` was already applied at {applied_at}; a signed patch applies once"
+        ))),
+        None => Ok(()),
+    }
+}
+
 fn plan_patch(
     conn: &Connection,
     patch: &ZfixPatch,
+    digest: &[u8; 64],
 ) -> Result<(Vec<PlannedOp>, Vec<ZfixChange>), EdgeError> {
+    ensure_not_applied(conn, digest)?;
     let mut planned = Vec::with_capacity(patch.operations.len());
     let mut changes = Vec::new();
     for operation in &patch.operations {
@@ -682,20 +702,23 @@ impl EdgeStore {
     /// # Errors
     ///
     /// Returns [`EdgeError::NotFound`] when a tuned resource does not exist,
-    /// [`EdgeError::Conflict`] when an import targets a template or fragment that is
-    /// not `DRAFT` or already holds the same IR, and [`EdgeError::Storage`] on SQLite failure.
+    /// [`EdgeError::Conflict`] when the file was already applied (same SHA-512 digest)
+    /// or an import targets a template or fragment that is not `DRAFT` or already
+    /// holds the same IR, and [`EdgeError::Storage`] on SQLite failure.
     pub fn preview_zfix_patch(
         &self,
         verified: &VerifiedZfix,
     ) -> Result<Vec<ZfixChange>, EdgeError> {
-        self.run_read(|conn| plan_patch(conn, verified.patch()).map(|(_, changes)| changes))
+        self.run_read(|conn| {
+            plan_patch(conn, verified.patch(), verified.digest()).map(|(_, changes)| changes)
+        })
     }
 
     /// Applies a verified `.zfix` patch in one SQLite transaction.
     ///
     /// The same transaction appends a `SUPPORT_ASSIST_ACTION` ledger entry with the
-    /// file digest, the mutation summary and `actor_id`. Any failure rolls every
-    /// change back.
+    /// file digest, the mutation summary and `actor_id`, and records the digest so
+    /// the same file is refused afterwards. Any failure rolls every change back.
     ///
     /// # Errors
     ///
@@ -707,6 +730,7 @@ impl EdgeStore {
         actor_id: &str,
     ) -> Result<ZfixApplyReport, EdgeError> {
         let patch = verified.patch().clone();
+        let digest = *verified.digest();
         let digest_hex = verified.digest_hex();
         let actor = actor_id.to_owned();
         let hook = self.mutation_hook();
@@ -715,7 +739,7 @@ impl EdgeStore {
                 let tx = conn
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(|err| map_sqlite_err("failed to begin .zfix apply tx", &err))?;
-                let (planned, changes) = plan_patch(&tx, &patch)?;
+                let (planned, changes) = plan_patch(&tx, &patch, &digest)?;
                 let now_str = format_unix_ms_rfc3339(now_ms);
                 let commit_message = format!("zfix {}: {}", patch.patch_id, patch.summary);
                 let mut effects = AppliedEffects::default();
@@ -739,6 +763,18 @@ impl EdgeStore {
                     seal_interval,
                     signing_key,
                 )?;
+                tx.execute(
+                    "INSERT INTO applied_zfix_patches (digest_sha512, patch_id, actor_id, ledger_seq_no, applied_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        digest.as_slice(),
+                        patch.patch_id,
+                        actor,
+                        i64::try_from(next_head.last_seq_no).unwrap_or(i64::MAX),
+                        now_str
+                    ],
+                )
+                .map_err(|err| map_sqlite_err("failed to record the applied .zfix digest", &err))?;
                 for mutation in &effects.mutations {
                     hook.before_mutation(mutation)?;
                 }

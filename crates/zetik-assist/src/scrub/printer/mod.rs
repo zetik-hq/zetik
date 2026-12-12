@@ -80,31 +80,21 @@ fn detect(input: &[u8]) -> Protocol {
     Protocol::Unknown
 }
 
-/// Class-maps bytes without parsing: ASCII letters and digits map, other bytes above
-/// `0x7F` become `x`, and control bytes and punctuation are kept.
+/// Class-maps bytes without parsing: valid UTF-8 runs map character by character
+/// (keeping their byte length and width), invalid bytes become `x`, and control bytes
+/// and punctuation are kept.
 pub(super) fn map_bytes(input: &[u8]) -> Vec<u8> {
-    input
-        .iter()
-        .map(|&byte| {
-            if byte.is_ascii_uppercase() {
-                b'X'
-            } else if byte.is_ascii_lowercase() || !byte.is_ascii() {
-                b'x'
-            } else if byte.is_ascii_digit() {
-                b'9'
-            } else {
-                byte
-            }
-        })
-        .collect()
+    let mut out = Vec::with_capacity(input.len());
+    for chunk in input.utf8_chunks() {
+        out.extend_from_slice(class::map_str(chunk.valid()).as_bytes());
+        out.resize(out.len() + chunk.invalid().len(), b'x');
+    }
+    out
 }
 
-/// Class-maps a text parameter, as UTF-8 when it decodes and byte by byte otherwise.
+/// Class-maps a text parameter, as UTF-8 where it decodes and byte by byte otherwise.
 pub(super) fn map_text(input: &[u8]) -> Vec<u8> {
-    match std::str::from_utf8(input) {
-        Ok(text) => class::map_str(text).into_bytes(),
-        Err(_) => map_bytes(input),
-    }
+    map_bytes(input)
 }
 
 /// Parses an ASCII decimal parameter, ignoring surrounding spaces.
