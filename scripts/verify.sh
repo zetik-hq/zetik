@@ -178,6 +178,7 @@ if step 2; then
   bash scripts/check-open-core-boundary.sh
   bash scripts/check-types-send.sh
   bash scripts/check-test-hygiene.sh
+  bash scripts/check-cargo-profiles.sh
 fi
 
 if step 3; then
@@ -277,12 +278,21 @@ if step 7; then
   bash scripts/build-wasm-crates.sh
 fi
 
+# A fresh worktree has no node_modules. Installing from the shared pnpm store
+# hardlinks packages, so it is fast and cheap on disk, and the frontend and E2E
+# steps never pass by being skipped.
+ensure_node_modules() {
+  if [ ! -d node_modules ]; then
+    echo "    node_modules missing: pnpm install --frozen-lockfile"
+    pnpm install --frozen-lockfile
+  fi
+}
+
 if step 8; then
   if [ "$RUST_ONLY" = true ]; then
     echo "    Skipped (--rust-only)"
-  elif [ "${CI:-}" != "true" ] && [ -f .git ] && [ ! -d node_modules ]; then
-    echo "    Skipped (secondary git worktree without node_modules; run from main checkout or install deps to check frontend)"
   else
+    ensure_node_modules
     pnpm build:wasm
     pnpm lint
     pnpm typecheck
@@ -296,9 +306,8 @@ fi
 if step 9; then
   if [ "$RUST_ONLY" = true ]; then
     echo "    Skipped (--rust-only)"
-  elif [ "${CI:-}" != "true" ] && [ -f .git ] && [ ! -d node_modules ]; then
-    echo "    Skipped (secondary git worktree without node_modules; run from main checkout or install deps to check E2E)"
   else
+    ensure_node_modules
     check_pg17_reachable
     pnpm build:edge-bins
     pnpm build:hub-bin
