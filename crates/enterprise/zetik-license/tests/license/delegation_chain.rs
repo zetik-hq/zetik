@@ -293,3 +293,49 @@ fn provider_drops_license_when_its_key_is_revoked() {
         }]
     );
 }
+
+#[test]
+fn failed_persist_leaves_the_trust_set_and_the_active_license_unchanged() {
+    let clock = Arc::new(ManualClock::new(ISSUED_AT + DAY_MS));
+    let provider = ZlicEntitlementProvider::new(trusting_verifier(), binding(), None, clock);
+    let zlic = signed_enterprise_zlic();
+    assert_eq!(
+        provider.verify_license(&zlic).expect("verifies").license_id,
+        "lic-0001"
+    );
+    assert_eq!(
+        provider.status(),
+        LicenseStatus::Community,
+        "verify installs nothing"
+    );
+
+    let refused = provider
+        .install_license_with(&zlic, || Err("disk full"))
+        .expect("license verifies");
+    assert_eq!(refused, Err("disk full"));
+    assert_eq!(provider.status(), LicenseStatus::Community);
+    assert_eq!(provider.drain_events(), Vec::<LicenseEvent>::new());
+
+    let installed = provider
+        .install_license_with(&zlic, || Ok::<(), &str>(()))
+        .expect("license verifies");
+    assert!(matches!(installed, Ok(LicenseStatus::Valid { .. })));
+    let _ = provider.drain_events();
+
+    assert_eq!(
+        provider
+            .verify_delegation(revoking_cert_bytes())
+            .expect("verifies")
+            .cert_id,
+        "ldc-0002"
+    );
+    let refused = provider
+        .import_delegation_with(revoking_cert_bytes(), || Err("disk full"))
+        .expect("certificate verifies");
+    assert_eq!(refused.map(|cert| cert.cert_id), Err("disk full"));
+    assert!(
+        matches!(provider.status(), LicenseStatus::Valid { .. }),
+        "an unpersisted revocation drops nothing"
+    );
+    assert_eq!(provider.drain_events(), Vec::<LicenseEvent>::new());
+}

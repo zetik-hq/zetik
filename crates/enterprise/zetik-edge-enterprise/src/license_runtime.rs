@@ -461,13 +461,14 @@ impl LicensePort for ZlicLicensePort {
         zlic: &[u8],
         actor_id: &str,
     ) -> Result<LicenseStatus, LicenseAdminError> {
+        // Persist before activation: a failed write must not leave the license
+        // active in memory until the next restart.
         let status = self
             .provider
-            .install_license(zlic)
-            .map_err(|err| rejected(&err))?;
-        self.collect(actor_id);
-        self.persist(LICENSE_FILE, zlic)
+            .install_license_with(zlic, || self.persist(LICENSE_FILE, zlic))
+            .map_err(|err| rejected(&err))?
             .map_err(|err| internal(&err))?;
+        self.collect(actor_id);
         Ok(status)
     }
 
@@ -518,11 +519,13 @@ impl LicensePort for ZlicLicensePort {
                 "at most {MAX_TRUSTED_DELEGATIONS} delegation certificates can be trusted"
             )));
         }
+        // Persist before trusting: a failed write must not leave the certificate
+        // trusted (or its revocations applied) in memory until the next restart.
+        let file_name = delegation_file_name(*delegations + 1);
         let certificate = self
             .provider
-            .import_delegation(cert)
-            .map_err(|err| rejected(&err))?;
-        self.persist(&delegation_file_name(*delegations + 1), cert)
+            .import_delegation_with(cert, || self.persist(&file_name, cert))
+            .map_err(|err| rejected(&err))?
             .map_err(|err| internal(&err))?;
         *delegations += 1;
         drop(delegations);

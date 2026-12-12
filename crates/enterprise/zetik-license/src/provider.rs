@@ -3,6 +3,7 @@
 // Rust guideline compliant 2026-12-11
 
 use std::collections::VecDeque;
+use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use zetik_edge::{
@@ -175,9 +176,59 @@ impl ZlicEntitlementProvider {
     ///
     /// Returns any [`LicenseVerifier::verify`] error.
     pub fn install_license(&self, zlic: &[u8]) -> Result<LicenseStatus, LicenseError> {
+        self.install_license_with(zlic, || Ok::<(), Infallible>(()))
+            .map(|staged| staged.unwrap_or_else(|never| match never {}))
+    }
+
+    /// Verifies a `.zlic` against the trusted keys without installing it.
+    ///
+    /// Lets a host with an async store persist a license before installing it.
+    ///
+    /// # Errors
+    ///
+    /// Returns any [`LicenseVerifier::verify`] error.
+    pub fn verify_license(&self, zlic: &[u8]) -> Result<LicensePayload, LicenseError> {
+        Ok(self.lock().verifier.verify(zlic)?.payload().clone())
+    }
+
+    /// Verifies a License Delegation Certificate without trusting it.
+    ///
+    /// Applies the same checks as [`ZlicEntitlementProvider::import_delegation`],
+    /// trust store capacity included, so a host with an async store can persist
+    /// the certificate before importing it.
+    ///
+    /// # Errors
+    ///
+    /// Returns any [`LicenseVerifier::import_delegation`] error.
+    pub fn verify_delegation(
+        &self,
+        bytes: &[u8],
+    ) -> Result<LicenseDelegationCertificate, LicenseError> {
+        let mut staged = self.lock().verifier.clone();
+        staged.import_delegation(bytes)
+    }
+
+    /// Verifies a `.zlic` and activates it once `persist` succeeds.
+    ///
+    /// `persist` runs under the provider lock, so it must be short (one file write).
+    /// A failed verification or a failed `persist` keeps the previous license and
+    /// queues no event.
+    ///
+    /// # Errors
+    ///
+    /// Returns any [`LicenseVerifier::verify`] error as the outer error, and the
+    /// `persist` error as the inner one.
+    pub fn install_license_with<E>(
+        &self,
+        zlic: &[u8],
+        persist: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Result<LicenseStatus, E>, LicenseError> {
         let now = self.sample();
         let mut state = self.lock();
         let verified = state.verifier.verify(zlic)?;
+        if let Err(err) = persist() {
+            return Ok(Err(err));
+        }
         let payload = verified.payload();
         let event = LicenseEvent::LicenseInstalled {
             license_id: payload.license_id.clone(),
@@ -185,9 +236,9 @@ impl ZlicEntitlementProvider {
         };
         state.active = Some(verified);
         state.push(event);
-        Ok(state
+        Ok(Ok(state
             .evaluate(now)
-            .map_or(LicenseStatus::Community, |(_, status)| status))
+            .map_or(LicenseStatus::Community, |(_, status)| status)))
     }
 
     /// Verifies and trusts a License Delegation Certificate.
@@ -201,8 +252,33 @@ impl ZlicEntitlementProvider {
         &self,
         bytes: &[u8],
     ) -> Result<LicenseDelegationCertificate, LicenseError> {
+        self.import_delegation_with(bytes, || Ok::<(), Infallible>(()))
+            .map(|staged| staged.unwrap_or_else(|never| match never {}))
+    }
+
+    /// Verifies a License Delegation Certificate and trusts it once `persist` succeeds.
+    ///
+    /// `persist` runs under the provider lock, so it must be short (one file write).
+    /// A failed verification or a failed `persist` leaves the trusted set and the
+    /// active license unchanged. A trusted certificate drops the active license when
+    /// it revokes its issuing key.
+    ///
+    /// # Errors
+    ///
+    /// Returns any [`LicenseVerifier::import_delegation`] error as the outer error,
+    /// and the `persist` error as the inner one.
+    pub fn import_delegation_with<E>(
+        &self,
+        bytes: &[u8],
+        persist: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Result<LicenseDelegationCertificate, E>, LicenseError> {
         let mut state = self.lock();
-        let cert = state.verifier.import_delegation(bytes)?;
+        let mut staged = state.verifier.clone();
+        let cert = staged.import_delegation(bytes)?;
+        if let Err(err) = persist() {
+            return Ok(Err(err));
+        }
+        state.verifier = staged;
         let revoked = state.verifier.revoked_key_ids();
         let dropped = state
             .active
@@ -217,7 +293,7 @@ impl ZlicEntitlementProvider {
             state.active = None;
             state.push(event);
         }
-        Ok(cert)
+        Ok(Ok(cert))
     }
 
     /// Compares current host signals with the binding; drift degrades to Grace.

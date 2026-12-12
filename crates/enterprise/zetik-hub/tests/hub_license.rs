@@ -705,6 +705,77 @@ async fn delegation_rotation_revokes_the_old_key_and_survives_restart() {
 }
 
 #[tokio::test]
+async fn failed_license_writes_leave_nothing_trusted_or_active() {
+    let deployment = Deployment::create().await;
+    let hub = deployment.boot().await;
+    let admin = admin_token(hub.addr()).await;
+    let fingerprint = hub.license.provider().fingerprint();
+    let db = deployment.client().await;
+    db.batch_execute(
+        "CREATE FUNCTION zetik_test_refuse_write() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'write refused by test'; END $$; \
+         CREATE TRIGGER zetik_test_refuse_delegation BEFORE INSERT ON hub_license_delegations \
+         FOR EACH ROW EXECUTE FUNCTION zetik_test_refuse_write();",
+    )
+    .await
+    .expect("block delegation writes");
+
+    let (status, body) = post_bytes(
+        hub.addr(),
+        "/api/v1/license/delegations",
+        &admin,
+        &primary_cert(),
+    )
+    .await;
+    assert_eq!(status, 500, "{body}");
+    let (status, body) = post_bytes(
+        hub.addr(),
+        "/api/v1/license/zlic",
+        &admin,
+        &primary_zlic(&fingerprint, 5),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "an unpersisted delegation is not trusted: {body}"
+    );
+
+    db.batch_execute(
+        "DROP TRIGGER zetik_test_refuse_delegation ON hub_license_delegations; \
+         CREATE TRIGGER zetik_test_refuse_license BEFORE UPDATE OF zlic ON hub_license_state \
+         FOR EACH ROW EXECUTE FUNCTION zetik_test_refuse_write();",
+    )
+    .await
+    .expect("block license writes");
+    let (status, body) = post_bytes(
+        hub.addr(),
+        "/api/v1/license/delegations",
+        &admin,
+        &primary_cert(),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = post_bytes(
+        hub.addr(),
+        "/api/v1/license/zlic",
+        &admin,
+        &primary_zlic(&fingerprint, 5),
+    )
+    .await;
+    assert_eq!(status, 500, "{body}");
+    let view = license_view(hub.addr(), &admin).await;
+    assert_eq!(view["status"], "community", "{view}");
+    assert_eq!(view["allows_new_site_enrollment"], false, "{view}");
+    let events = deployment.audit_event_types().await;
+    assert!(
+        !events.iter().any(|e| e == "LICENSE_INSTALLED"),
+        "{events:?}"
+    );
+    hub.stop().await;
+    deployment.drop_db().await;
+}
+
+#[tokio::test]
 async fn host_drift_needs_a_superadmin_rebind_that_survives_restart() {
     let deployment = Deployment::create().await;
     let hub = deployment.boot().await;

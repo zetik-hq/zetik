@@ -357,7 +357,7 @@ fn has_action(store: &EdgeStore, actor: &str, action: &str) -> bool {
         .any(|(a, b)| a == actor && b == action)
 }
 
-async fn activate_primary(node: &Node, site: &Site) {
+async fn import_primary_delegation(node: &Node, site: &Site) {
     let cert = call(
         node.addr(),
         "POST",
@@ -367,6 +367,10 @@ async fn activate_primary(node: &Node, site: &Site) {
     )
     .await;
     assert_eq!(cert.status, 200, "{}", cert.body);
+}
+
+async fn activate_primary(node: &Node, site: &Site) {
+    import_primary_delegation(node, site).await;
     let fingerprint = node.port.provider().fingerprint();
     let installed = call(
         node.addr(),
@@ -785,5 +789,63 @@ async fn forward_clock_spike_keeps_the_license_valid_and_is_audited() {
         site.high_water_mark() < EXPIRES_AT,
         "the spike never reaches the persisted mark"
     );
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn failed_license_writes_leave_nothing_trusted_or_active() {
+    let site = Site::new();
+    let node = boot(&site, host_a(), IN_TERM).await;
+    let addr = node.addr();
+    let fingerprint = node.port.provider().fingerprint();
+
+    // A directory where the next state file goes makes its atomic write fail.
+    let delegation_blocker = site.license_dir().join("delegation-0001.ldc");
+    std::fs::create_dir(&delegation_blocker).expect("block the delegation write");
+    let cert = call(
+        addr,
+        "POST",
+        "/api/v1/license/delegations",
+        &site.admin,
+        primary_cert(),
+    )
+    .await;
+    assert_eq!(cert.status, 500, "{}", cert.body);
+    let untrusted = call(
+        addr,
+        "POST",
+        "/api/v1/license/zlic",
+        &site.admin,
+        &primary_zlic(&fingerprint),
+    )
+    .await;
+    assert_eq!(
+        untrusted.status, 400,
+        "an unpersisted delegation is not trusted: {}",
+        untrusted.body
+    );
+    assert!(!has_action(&node.store, ADMIN_ACTOR, "DELEGATION_IMPORTED"));
+
+    std::fs::remove_dir(&delegation_blocker).expect("unblock the delegation write");
+    let license_blocker = site.license_dir().join("license.zlic");
+    std::fs::create_dir(&license_blocker).expect("block the license write");
+    import_primary_delegation(&node, &site).await;
+    let installed = call(
+        addr,
+        "POST",
+        "/api/v1/license/zlic",
+        &site.admin,
+        &primary_zlic(&fingerprint),
+    )
+    .await;
+    assert_eq!(installed.status, 500, "{}", installed.body);
+    let view = license(&node, &site).await;
+    assert_eq!(view["status"], "community", "{view}");
+    assert!(!node.port.is_enabled(EdgeCapability::AirGapDiagnostics));
+    node.server
+        .flush_license_audit_events()
+        .await
+        .expect("flush audit");
+    assert!(!has_action(&node.store, ADMIN_ACTOR, "LICENSE_INSTALLED"));
     node.stop().await;
 }

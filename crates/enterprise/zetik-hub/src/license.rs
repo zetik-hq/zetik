@@ -461,12 +461,14 @@ impl HubLicense {
                 ".zlic exceeds {MAX_ZLIC_BYTES} bytes"
             )));
         }
+        // Verify, persist, then install: a failed write must not leave the license
+        // active in memory until the next restart. The admin lock serializes changes.
         let admin = self.admin.lock().await;
         let provider = Arc::clone(&self.provider);
         let bytes = zlic.clone();
-        let _status = run_blocking(move || {
+        let _payload = run_blocking(move || {
             provider
-                .install_license(&bytes)
+                .verify_license(&bytes)
                 .map_err(|err| rejected(&err))
         })
         .await?;
@@ -474,6 +476,13 @@ impl HubLicense {
             "UPDATE hub_license_state SET zlic = $1, updated_at = $2 WHERE id = 1",
             &zlic,
         )
+        .await?;
+        let provider = Arc::clone(&self.provider);
+        let _status = run_blocking(move || {
+            provider
+                .install_license(&zlic)
+                .map_err(|err| rejected(&err))
+        })
         .await?;
         self.flush_events(actor_id).await?;
         self.persist_high_water().await?;
@@ -585,18 +594,20 @@ impl HubLicense {
                 "at most {MAX_TRUSTED_DELEGATIONS} delegation certificates can be trusted"
             )));
         }
+        // Verify, persist, then trust: a failed write must not leave the certificate
+        // trusted (or its revocations applied) in memory until the next restart.
         let provider = Arc::clone(&self.provider);
         let bytes = cert.clone();
         let certificate = run_blocking(move || {
             provider
-                .import_delegation(&bytes)
+                .verify_delegation(&bytes)
                 .map_err(|err| rejected(&err))
         })
         .await?;
-        let events = self.provider.drain_events();
-        let revoked = events
-            .iter()
-            .any(|event| matches!(event, LicenseEvent::LicenseRevoked { .. }));
+        let revoked = self
+            .provider
+            .active_license()
+            .is_some_and(|license| certificate.revoked_key_ids.contains(&license.issuer_key_id));
 
         let now = now_rfc3339();
         let tx = client
@@ -633,11 +644,18 @@ impl HubLicense {
             None,
         )
         .await?;
-        append_events_in_tx(&tx, &events, actor_id).await?;
         tx.commit()
             .await
             .map_err(|err| db_err("commit delegation tx", &err))?;
         drop(client);
+        let provider = Arc::clone(&self.provider);
+        let _trusted = run_blocking(move || {
+            provider
+                .import_delegation(&cert)
+                .map_err(|err| rejected(&err))
+        })
+        .await?;
+        self.flush_events(actor_id).await?;
         drop(admin);
         Ok(HubDelegationResponse {
             cert_id: certificate.cert_id,
