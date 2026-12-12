@@ -2,7 +2,8 @@
 //!
 //! Every value is replaced by synthetic characters of the same class and length:
 //! `A-Z` becomes `X`, `a-z` becomes `x`, `0-9` becomes `9`, and non-ASCII letters
-//! become a Latin placeholder of the same case. Structure that layout and replay
+//! become a placeholder of the same case, UTF-8 byte length and East Asian width
+//! (`ä`, `ẋ`, fullwidth `ｘ`, ...). Structure that layout and replay
 //! depend on is kept: GS1 Application Identifiers, `0x1D` / FNC1 separators,
 //! recomputed GS1 Modulo-10 check digits, valid synthetic dates, and printer
 //! command opcodes.
