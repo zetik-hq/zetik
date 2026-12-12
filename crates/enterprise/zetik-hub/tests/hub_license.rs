@@ -24,7 +24,8 @@ use zetik_hub::{
 };
 use zetik_license::{
     Edition, FountainEncoder, HardwareFingerprint, HostSignals, LicenseClock,
-    LicenseDelegationCertificate, LicensePayload, LicenseVerifier, NODE_SEED_LEN, NodeSeed,
+    LicenseDelegationCertificate, LicensePayload, LicenseVerifier, MAX_FOUNTAIN_FRAME_CHARS,
+    NODE_SEED_LEN, NodeSeed,
 };
 
 const DEFAULT_PG17_URL: &str = "postgres://zetik:zetik@127.0.0.1:55432/zetik";
@@ -489,7 +490,7 @@ async fn activate_primary(hub: &Hub, admin: &str, max_sites: u32) {
         &primary_cert(),
     )
     .await;
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 201, "{body}");
     let fingerprint = hub.license.provider().fingerprint();
     let (status, view) = post_bytes(
         hub.addr(),
@@ -591,7 +592,7 @@ async fn fountain_frames_activate_despite_dropped_and_reordered_frames() {
         &primary_cert(),
     )
     .await;
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 201, "{body}");
 
     let fingerprint = hub.license.provider().fingerprint();
     let encoder = FountainEncoder::new(&primary_zlic(&fingerprint, 5), 4).expect("encoder");
@@ -651,6 +652,14 @@ async fn fountain_frames_activate_despite_dropped_and_reordered_frames() {
     .await;
     assert_eq!(status, 204);
     assert!(license_view(restarted.addr(), &admin).await["fountain"].is_null());
+
+    // The body limit is one largest frame plus a line ending, and no more.
+    let largest = format!("{}\r\n", "A".repeat(MAX_FOUNTAIN_FRAME_CHARS));
+    let (status, body) = post_bytes(restarted.addr(), path, &admin, largest.as_bytes()).await;
+    assert_ne!(status, 413, "{body}");
+    let oversized = format!("{largest}\n");
+    let (status, _) = post_bytes(restarted.addr(), path, &admin, oversized.as_bytes()).await;
+    assert_eq!(status, 413);
     restarted.stop().await;
     deployment.drop_db().await;
 }
@@ -670,7 +679,7 @@ async fn delegation_rotation_revokes_the_old_key_and_survives_restart() {
         &rotation_cert(),
     )
     .await;
-    assert_eq!(status, 200, "{rotated}");
+    assert_eq!(status, 201, "{rotated}");
     assert_eq!(rotated["cert_id"], "ldc-0002", "{rotated}");
     assert_eq!(rotated["license"]["status"], "community", "{rotated}");
     let events = deployment.audit_event_types().await;
@@ -754,7 +763,7 @@ async fn failed_license_writes_leave_nothing_trusted_or_active() {
         &primary_cert(),
     )
     .await;
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 201, "{body}");
     let (status, body) = post_bytes(
         hub.addr(),
         "/api/v1/license/zlic",

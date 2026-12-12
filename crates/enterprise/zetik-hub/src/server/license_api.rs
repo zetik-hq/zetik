@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use zetik_license::{MAX_DELEGATION_CERT_BYTES, MAX_ZLIC_BYTES};
+use zetik_license::{MAX_DELEGATION_CERT_BYTES, MAX_FOUNTAIN_FRAME_CHARS, MAX_ZLIC_BYTES};
 
 use super::{ApiError, AuthenticatedPrincipal, HubAppState, authenticate, require_rbac};
 use crate::error::HubError;
@@ -18,7 +18,7 @@ use crate::license::{HubLicense, HubLicenseView};
 use crate::rbac::{RbacAction, ScopeTarget};
 
 /// Largest accepted Fountain Code frame body: one QR payload plus a line ending.
-const MAX_FOUNTAIN_FRAME_BYTES: usize = 4_296 + 2;
+const MAX_FOUNTAIN_FRAME_BYTES: usize = MAX_FOUNTAIN_FRAME_CHARS + 2;
 
 pub(super) fn routes() -> Router<HubAppState> {
     Router::new()
@@ -118,7 +118,7 @@ async fn handle_import_delegation(
     let response = license
         .import_delegation(body.to_vec(), &principal.user_id)
         .await?;
-    Ok(Json(response))
+    Ok((StatusCode::CREATED, Json(response)))
 }
 
 async fn handle_rebind(

@@ -311,14 +311,17 @@ async fn delegation_handler(
     State(server): State<EdgeServer>,
     headers: HeaderMap,
     body: Bytes,
-) -> ApiResult<Json<DelegationView>> {
+) -> ApiResult<(StatusCode, Json<DelegationView>)> {
     let principal = authorize_admin(&server, &headers)?;
     let actor = principal.actor_id;
     let cert_id = admin_call(&server, move |port| port.import_delegation(&body, &actor)).await?;
-    Ok(Json(DelegationView {
-        cert_id,
-        license: current_view(&server).await?,
-    }))
+    Ok((
+        StatusCode::CREATED,
+        Json(DelegationView {
+            cert_id,
+            license: current_view(&server).await?,
+        }),
+    ))
 }
 
 async fn rebind_handler(

@@ -418,7 +418,7 @@ async fn delegation_import_and_rebind_answer_identifiers_and_are_audited() {
     handle.shutdown().await;
 
     assert_eq!(empty.status, 400, "{}", empty.body);
-    assert_eq!(imported.status, 200, "{}", imported.body);
+    assert_eq!(imported.status, 201, "{}", imported.body);
     assert_eq!(imported.json()["cert_id"], "ldc-1");
     assert_eq!(rebound.status, 200, "{}", rebound.body);
     assert_eq!(rebound.json()["hardware_fingerprint"], "hw-fp-2");

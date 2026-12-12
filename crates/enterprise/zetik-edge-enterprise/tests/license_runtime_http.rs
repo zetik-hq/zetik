@@ -366,7 +366,7 @@ async fn import_primary_delegation(node: &Node, site: &Site) {
         primary_cert(),
     )
     .await;
-    assert_eq!(cert.status, 200, "{}", cert.body);
+    assert_eq!(cert.status, 201, "{}", cert.body);
 }
 
 async fn activate_primary(node: &Node, site: &Site) {
@@ -427,7 +427,7 @@ async fn zlic_upload_unlocks_air_gap_diagnostics_and_survives_restart() {
         primary_cert(),
     )
     .await;
-    assert_eq!(cert.status, 200, "{}", cert.body);
+    assert_eq!(cert.status, 201, "{}", cert.body);
     assert_eq!(cert.json()["cert_id"], "ldc-0001");
     let installed = call(
         addr,
@@ -495,7 +495,7 @@ async fn fountain_frames_activate_despite_dropped_and_reordered_frames() {
         primary_cert(),
     )
     .await;
-    assert_eq!(cert.status, 200, "{}", cert.body);
+    assert_eq!(cert.status, 201, "{}", cert.body);
 
     let fingerprint = node.port.provider().fingerprint();
     let encoder = FountainEncoder::new(&primary_zlic(&fingerprint), 4).expect("encoder");
@@ -568,7 +568,7 @@ async fn delegation_rotation_revokes_the_old_key_and_accepts_new_licenses() {
         rotation_cert(),
     )
     .await;
-    assert_eq!(rotated.status, 200, "{}", rotated.body);
+    assert_eq!(rotated.status, 201, "{}", rotated.body);
     assert_eq!(rotated.json()["cert_id"], "ldc-0002");
     assert_eq!(
         rotated.json()["license"]["status"],
