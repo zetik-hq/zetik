@@ -9,7 +9,7 @@ use zetik_edge::{
     CommunityEntitlementProvider, EdgeCapability, EntitlementProvider, LicensePort, LicenseStatus,
 };
 
-use crate::clock::{ClockGuard, ClockRollback, LicenseClock};
+use crate::clock::{ClockForwardJump, ClockGuard, ClockRollback, LicenseClock};
 use crate::delegation::LicenseDelegationCertificate;
 use crate::error::LicenseError;
 use crate::fingerprint::{
@@ -42,6 +42,9 @@ pub enum LicenseEvent {
     },
     /// The wall clock jumped back past the tolerance; printing continues in Grace.
     ClockRollbackDetected(ClockRollback),
+    /// The wall clock ran ahead of elapsed monotonic time past the tolerance; the
+    /// high-water mark kept following monotonic time instead.
+    ClockForwardJumpDetected(ClockForwardJump),
     /// Host signals no longer match the fingerprint binding.
     HostDriftDetected {
         /// The node's bound fingerprint.
@@ -59,7 +62,15 @@ struct State {
     binding: FingerprintBinding,
     host_drift: bool,
     rollback_active: bool,
+    forward_jump_active: bool,
     events: VecDeque<LicenseEvent>,
+}
+
+/// One wall-clock reading with the monotonic reading taken alongside it.
+#[derive(Debug, Clone, Copy)]
+struct ClockSample {
+    wall_unix_ms: i64,
+    monotonic_ms: i64,
 }
 
 impl State {
@@ -70,8 +81,8 @@ impl State {
         self.events.push_back(event);
     }
 
-    fn evaluate(&mut self, wall_unix_ms: i64) -> Option<(Edition, LicenseStatus)> {
-        let reading = self.guard.observe(wall_unix_ms);
+    fn evaluate(&mut self, now: ClockSample) -> Option<(Edition, LicenseStatus)> {
+        let reading = self.guard.observe(now.wall_unix_ms, now.monotonic_ms);
         match reading.rollback {
             Some(rollback) if !self.rollback_active => {
                 self.rollback_active = true;
@@ -79,6 +90,14 @@ impl State {
             }
             Some(_) => {}
             None => self.rollback_active = false,
+        }
+        match reading.forward_jump {
+            Some(jump) if !self.forward_jump_active => {
+                self.forward_jump_active = true;
+                self.push(LicenseEvent::ClockForwardJumpDetected(jump));
+            }
+            Some(_) => {}
+            None => self.forward_jump_active = false,
         }
         let license = self.active.as_ref()?.payload();
         let signals = StatusSignals {
@@ -126,6 +145,7 @@ impl ZlicEntitlementProvider {
                 binding,
                 host_drift: false,
                 rollback_active: false,
+                forward_jump_active: false,
                 events: VecDeque::new(),
             }),
         }
@@ -135,8 +155,15 @@ impl ZlicEntitlementProvider {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn sample(&self) -> ClockSample {
+        ClockSample {
+            wall_unix_ms: self.clock.now_unix_ms(),
+            monotonic_ms: self.clock.monotonic_ms(),
+        }
+    }
+
     fn snapshot(&self) -> Option<(Edition, LicenseStatus)> {
-        let now = self.clock.now_unix_ms();
+        let now = self.sample();
         self.lock().evaluate(now)
     }
 
@@ -148,7 +175,7 @@ impl ZlicEntitlementProvider {
     ///
     /// Returns any [`LicenseVerifier::verify`] error.
     pub fn install_license(&self, zlic: &[u8]) -> Result<LicenseStatus, LicenseError> {
-        let now = self.clock.now_unix_ms();
+        let now = self.sample();
         let mut state = self.lock();
         let verified = state.verifier.verify(zlic)?;
         let payload = verified.payload();

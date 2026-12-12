@@ -150,12 +150,17 @@ fn host_b() -> HostSignals {
     )
 }
 
+/// License clock moved by hand; every move counts as real elapsed time.
 #[derive(Debug)]
 struct TestLicenseClock(AtomicI64);
 
 impl LicenseClock for TestLicenseClock {
     fn now_unix_ms(&self) -> i64 {
         self.0.load(Ordering::SeqCst)
+    }
+
+    fn monotonic_ms(&self) -> i64 {
+        self.now_unix_ms()
     }
 }
 

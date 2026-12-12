@@ -3,11 +3,12 @@
 // Rust guideline compliant 2026-12-11
 
 use zetik_license::{
-    BindingCheck, ClockGuard, ClockReading, ClockRollback, Edition, FingerprintBinding,
-    FountainDecoder, FountainEncoder, FountainError, FountainPreset, FountainProgress,
-    FountainSession, HardwareFingerprint, HostSignals, LicenseDelegationCertificate, LicenseError,
-    LicenseEvent, LicensePayload, LicenseVerifier, NodeSeed, RebindRecord, StatusSignals,
-    SystemLicenseClock, TrustAnchor, VerifiedLicense, ZlicEntitlementProvider,
+    BindingCheck, ClockForwardJump, ClockGuard, ClockReading, ClockRollback, Edition,
+    FingerprintBinding, FountainDecoder, FountainEncoder, FountainError, FountainPreset,
+    FountainProgress, FountainSession, HardwareFingerprint, HostSignals,
+    LicenseDelegationCertificate, LicenseError, LicenseEvent, LicensePayload, LicenseVerifier,
+    NodeSeed, RebindRecord, StatusSignals, SystemLicenseClock, TrustAnchor, VerifiedLicense,
+    ZlicEntitlementProvider,
 };
 
 const fn assert_send_sync<T: Send + Sync>() {}
@@ -17,6 +18,7 @@ fn public_types_are_send_and_sync() {
     assert_send_sync::<ClockGuard>();
     assert_send_sync::<ClockReading>();
     assert_send_sync::<ClockRollback>();
+    assert_send_sync::<ClockForwardJump>();
     assert_send_sync::<SystemLicenseClock>();
     assert_send_sync::<LicenseDelegationCertificate>();
     assert_send_sync::<LicenseError>();

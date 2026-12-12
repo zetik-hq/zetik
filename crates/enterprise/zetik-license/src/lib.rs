@@ -5,7 +5,7 @@
 //!   authorization of an operational issuing key.
 //! - [`LicenseVerifier`]: the two-tier trust chain.
 //! - [`evaluate_status`]: the Valid / Grace / Expired state machine.
-//! - [`ClockGuard`]: rollback detection through a monotonic high-water mark.
+//! - [`ClockGuard`]: rollback detection and forward-spike bounding for a high-water mark.
 //! - [`HardwareFingerprint`] and [`FingerprintBinding`]: node identity and re-bind.
 //! - [`ZlicEntitlementProvider`]: the runtime `EntitlementProvider` and `LicensePort`.
 //! - [`FountainEncoder`] and [`FountainDecoder`]: optical `.zlic` transfer over Base45 QR
@@ -26,8 +26,8 @@ mod zlic;
 
 #[doc(inline)]
 pub use clock::{
-    ClockGuard, ClockReading, ClockRollback, DEFAULT_CLOCK_DRIFT_TOLERANCE_MS, LicenseClock,
-    SystemLicenseClock,
+    ClockForwardJump, ClockGuard, ClockReading, ClockRollback, DEFAULT_CLOCK_DRIFT_TOLERANCE_MS,
+    LicenseClock, SystemLicenseClock,
 };
 #[doc(inline)]
 pub use delegation::{

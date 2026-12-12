@@ -192,6 +192,33 @@ fn small_drift_is_tolerated() {
 }
 
 #[test]
+fn forward_clock_spike_cannot_expire_the_license_and_is_reported_once() {
+    let now = ISSUED_AT + DAY_MS;
+    let (provider, clock) = enterprise_provider_at(now);
+    let _ = provider.drain_events();
+    let spike = EXPIRES_AT + 400 * DAY_MS;
+    clock.spike(spike);
+
+    assert!(matches!(provider.status(), LicenseStatus::Valid { .. }));
+    assert!(provider.is_enabled(EdgeCapability::HubSync));
+    assert_eq!(provider.high_water_unix_ms(), Some(now));
+    let events = provider.drain_events();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(matches!(
+        &events[0],
+        LicenseEvent::ClockForwardJumpDetected(jump)
+            if jump.observed_unix_ms == spike && jump.high_water_unix_ms == now
+    ));
+    let _ = provider.status();
+    assert_eq!(provider.drain_events(), Vec::new(), "one event per episode");
+
+    clock.spike(now + 1_000);
+    assert!(matches!(provider.status(), LicenseStatus::Valid { .. }));
+    assert_eq!(provider.drain_events(), Vec::new());
+    assert!(provider.high_water_unix_ms() < Some(EXPIRES_AT));
+}
+
+#[test]
 fn persisted_high_water_survives_restart() {
     let (provider, clock) = enterprise_provider_at(ISSUED_AT + 20 * DAY_MS);
     let _ = provider.status();

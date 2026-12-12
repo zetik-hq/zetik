@@ -221,6 +221,13 @@ fn audit_record(event: &LicenseEvent) -> (&'static str, serde_json::Value) {
                 "high_water_unix_ms": rollback.high_water_unix_ms,
             }),
         ),
+        LicenseEvent::ClockForwardJumpDetected(jump) => (
+            "LICENSE_CLOCK_FORWARD_JUMP_DETECTED",
+            serde_json::json!({
+                "observed_unix_ms": jump.observed_unix_ms,
+                "high_water_unix_ms": jump.high_water_unix_ms,
+            }),
+        ),
         LicenseEvent::HostDriftDetected { fingerprint } => (
             "LICENSE_HOST_DRIFT_DETECTED",
             serde_json::json!({ "hardware_fingerprint": fingerprint.as_str() }),

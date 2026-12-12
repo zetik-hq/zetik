@@ -103,23 +103,45 @@ pub fn flip_bit(bytes: &[u8], index: usize) -> Vec<u8> {
 }
 
 /// Test clock moved by hand.
+///
+/// [`ManualClock::set`] models real time passing: a forward move also advances the
+/// monotonic reading. [`ManualClock::spike`] moves only the wall clock.
 #[derive(Debug)]
-pub struct ManualClock(AtomicI64);
+pub struct ManualClock {
+    wall: AtomicI64,
+    monotonic: AtomicI64,
+}
 
 impl ManualClock {
     /// Creates a clock reading `now_unix_ms`.
     pub fn new(now_unix_ms: i64) -> Self {
-        Self(AtomicI64::new(now_unix_ms))
+        Self {
+            wall: AtomicI64::new(now_unix_ms),
+            monotonic: AtomicI64::new(0),
+        }
     }
 
-    /// Sets the reading.
+    /// Sets the reading; a forward move counts as elapsed monotonic time.
     pub fn set(&self, now_unix_ms: i64) {
-        self.0.store(now_unix_ms, Ordering::SeqCst);
+        let previous = self.wall.swap(now_unix_ms, Ordering::SeqCst);
+        if now_unix_ms > previous {
+            self.monotonic
+                .fetch_add(now_unix_ms - previous, Ordering::SeqCst);
+        }
+    }
+
+    /// Jumps the wall clock without any monotonic time passing.
+    pub fn spike(&self, now_unix_ms: i64) {
+        self.wall.store(now_unix_ms, Ordering::SeqCst);
     }
 }
 
 impl LicenseClock for ManualClock {
     fn now_unix_ms(&self) -> i64 {
-        self.0.load(Ordering::SeqCst)
+        self.wall.load(Ordering::SeqCst)
+    }
+
+    fn monotonic_ms(&self) -> i64 {
+        self.monotonic.load(Ordering::SeqCst)
     }
 }

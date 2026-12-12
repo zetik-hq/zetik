@@ -162,12 +162,24 @@ fn host_b() -> HostSignals {
     )
 }
 
+/// License clock frozen at boot: no monotonic time passes, and `spike` moves only
+/// the wall clock.
 #[derive(Debug)]
 struct TestLicenseClock(AtomicI64);
+
+impl TestLicenseClock {
+    fn spike(&self, wall_ms: i64) {
+        self.0.store(wall_ms, Ordering::SeqCst);
+    }
+}
 
 impl LicenseClock for TestLicenseClock {
     fn now_unix_ms(&self) -> i64 {
         self.0.load(Ordering::SeqCst)
+    }
+
+    fn monotonic_ms(&self) -> i64 {
+        0
     }
 }
 
@@ -227,6 +239,7 @@ struct Node {
     port: Arc<ZlicLicensePort>,
     server: EdgeServer,
     handle: EdgeServerHandle,
+    license_clock: Arc<TestLicenseClock>,
 }
 
 impl Node {
@@ -241,10 +254,11 @@ impl Node {
 
 async fn boot(site: &Site, signals: HostSignals, now_ms: i64) -> Node {
     let store = open_store(&site.dir, now_ms);
+    let license_clock = Arc::new(TestLicenseClock(AtomicI64::new(now_ms)));
     let mut config = ZlicLicenseConfig::new(
         site.license_dir(),
         LicenseVerifier::with_cold_root(cold_root().verifying_key()).expect("verifier"),
-        Arc::new(TestLicenseClock(AtomicI64::new(now_ms))),
+        license_clock.clone(),
     );
     config.host_signals = Arc::new(move || signals.clone());
     config.trusted_anchor_unix_ms = newest_ledger_unix_ms(&store).expect("ledger anchor");
@@ -270,6 +284,7 @@ async fn boot(site: &Site, signals: HostSignals, now_ms: i64) -> Node {
         port,
         server,
         handle,
+        license_clock,
     }
 }
 
@@ -745,4 +760,30 @@ async fn clock_high_water_mark_survives_restart_and_flags_rollback() {
     ));
     assert!(site.high_water_mark() >= later, "mark never moves back");
     rolled_back.stop().await;
+}
+
+#[tokio::test]
+async fn forward_clock_spike_keeps_the_license_valid_and_is_audited() {
+    let site = Site::new();
+    let node = boot(&site, host_a(), IN_TERM).await;
+    activate_primary(&node, &site).await;
+
+    node.license_clock.spike(EXPIRES_AT + 400 * DAY_MS);
+    let view = license(&node, &site).await;
+    assert_eq!(view["status"], "valid", "{view}");
+    node.server
+        .flush_license_audit_events()
+        .await
+        .expect("flush audit");
+    assert!(has_action(
+        &node.store,
+        LICENSE_SYSTEM_ACTOR,
+        "CLOCK_FORWARD_JUMP_DETECTED"
+    ));
+    node.port.persist_high_water().expect("persist mark");
+    assert!(
+        site.high_water_mark() < EXPIRES_AT,
+        "the spike never reaches the persisted mark"
+    );
+    node.stop().await;
 }

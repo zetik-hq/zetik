@@ -225,6 +225,17 @@ fn audit_event(event: LicenseEvent, actor_id: &str) -> LicenseAuditEvent {
             );
             "CLOCK_ROLLBACK_DETECTED"
         }
+        LicenseEvent::ClockForwardJumpDetected(jump) => {
+            attributes.insert(
+                "observed_unix_ms".to_owned(),
+                jump.observed_unix_ms.to_string(),
+            );
+            attributes.insert(
+                "high_water_unix_ms".to_owned(),
+                jump.high_water_unix_ms.to_string(),
+            );
+            "CLOCK_FORWARD_JUMP_DETECTED"
+        }
         LicenseEvent::HostDriftDetected { fingerprint } => {
             attributes.insert(
                 "hardware_fingerprint".to_owned(),
@@ -689,7 +700,7 @@ impl LicenseUpkeep {
                         "license grants the capability; service started"
                     ),
                     Err(err) => {
-                        tracing::warn!(?capability, error = %err, "cannot start the entitled service")
+                        tracing::warn!(?capability, error = %err, "cannot start the entitled service");
                     }
                 }
             } else if !granted && service.is_running() {
