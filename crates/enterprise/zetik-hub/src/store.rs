@@ -4,7 +4,7 @@
 
 use std::fmt::{Debug, Formatter};
 use std::str::FromStr as _;
-use std::sync::atomic::AtomicI64;
+use std::sync::atomic::{AtomicI64, AtomicU64};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -79,6 +79,8 @@ pub struct HubStore {
     ledger_hook: Option<Arc<dyn LedgerIngestionHook>>,
     pub(crate) pki_state: Arc<RwLock<PkiRuntimeState>>,
     pub(crate) clock_offset_secs: Arc<AtomicI64>,
+    /// Base of the logical clock when frozen for tests; `0` means the wall clock.
+    pub(crate) frozen_clock_base_secs: Arc<AtomicU64>,
     pub(crate) default_enrollment_token_ttl_secs: u64,
     pub(crate) leaf_cert_validity_days: u32,
     pub(crate) renewal_window_days: u32,
@@ -162,6 +164,7 @@ impl HubStore {
             ledger_hook: None,
             pki_state,
             clock_offset_secs: Arc::new(AtomicI64::new(0)),
+            frozen_clock_base_secs: Arc::new(AtomicU64::new(0)),
             default_enrollment_token_ttl_secs: config.default_enrollment_token_ttl_secs,
             leaf_cert_validity_days: config.leaf_cert_validity_days,
             renewal_window_days: config.renewal_window_days,
