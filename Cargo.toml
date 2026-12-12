@@ -44,10 +44,13 @@ expect_used = "warn"
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
 
-[profile.test.package.slh-dsa]
+# `test` inherits from `dev`, so these overrides cover unit tests and the debug
+# binaries the Playwright E2E suite runs. The Hub IQ hashes its own ~300 MB debug
+# executable with SHA-512; at opt-level 0 that alone exceeds the 30 s IQ budget.
+[profile.dev.package.slh-dsa]
 opt-level = 3
 
-[profile.test.package.sha2]
+[profile.dev.package.sha2]
 opt-level = 3
 
 [workspace.dependencies]
