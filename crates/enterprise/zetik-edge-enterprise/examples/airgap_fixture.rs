@@ -137,13 +137,23 @@ fn bundle(args: &[String]) -> Fallible<()> {
     .map_err(|err| format!("sign delegation: {err}"))?;
     write(&out_dir.join("delegation.ldc"), &delegation)?;
 
-    let valid = zlic(&fingerprint, "lic-e2e-valid", now - DAY_MS, now + 365 * DAY_MS)?;
+    let valid = zlic(
+        &fingerprint,
+        "lic-e2e-valid",
+        now - DAY_MS,
+        now + 365 * DAY_MS,
+    )?;
     write(&out_dir.join("valid.zlic"), &valid)?;
     // Expired one day ago: inside the 30-day grace period.
     let grace = zlic(&fingerprint, "lic-e2e-grace", issued_long_ago, now - DAY_MS)?;
     write(&out_dir.join("grace.zlic"), &grace)?;
     // Expired forty days ago: past the grace period.
-    let expired = zlic(&fingerprint, "lic-e2e-expired", issued_long_ago, now - 40 * DAY_MS)?;
+    let expired = zlic(
+        &fingerprint,
+        "lic-e2e-expired",
+        issued_long_ago,
+        now - 40 * DAY_MS,
+    )?;
     write(&out_dir.join("expired.zlic"), &expired)?;
 
     write(
@@ -166,13 +176,15 @@ fn zfix(args: &[String]) -> Fallible<()> {
         issued_at_unix_ms: now - 60_000,
         expires_at_unix_ms: now + 3_600_000,
         summary: "Retune the line printer to 300 dpi".to_owned(),
-        operations: vec![ZfixOperation::PrinterEndpointTuning(PrinterEndpointTuning {
-            printer_id,
-            dpi: Some(300),
-            offset_x_um: Some(-250),
-            offset_y_um: Some(125),
-            protocol: None,
-        })],
+        operations: vec![ZfixOperation::PrinterEndpointTuning(
+            PrinterEndpointTuning {
+                printer_id,
+                dpi: Some(300),
+                offset_x_um: Some(-250),
+                offset_y_um: Some(125),
+                protocol: None,
+            },
+        )],
     };
     let file = seal_zfix(&patch, &cold_root()?).map_err(|err| format!("seal .zfix: {err}"))?;
     write(&out, &file)

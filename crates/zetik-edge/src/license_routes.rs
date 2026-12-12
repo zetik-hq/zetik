@@ -154,14 +154,19 @@ fn qr_svg(text: &str) -> Option<String> {
             let x = index % cols;
             let y = index / cols;
             // Writing to a String cannot fail.
-            let _ = write!(svg, "M{},{}h1v1h-1z", x + BORDER as usize, y + BORDER as usize);
+            let _ = write!(
+                svg,
+                "M{},{}h1v1h-1z",
+                x + BORDER as usize,
+                y + BORDER as usize
+            );
         }
     }
     svg.push_str(r#""/></svg>"#);
     Some(svg)
 }
 
-type StatusTimes =(Option<i64>, Option<i64>, Option<GraceReason>, Option<i64>);
+type StatusTimes = (Option<i64>, Option<i64>, Option<GraceReason>, Option<i64>);
 
 fn status_times(status: &LicenseStatus) -> StatusTimes {
     match *status {
