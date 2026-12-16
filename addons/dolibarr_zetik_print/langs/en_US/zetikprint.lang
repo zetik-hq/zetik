@@ -1,0 +1,16 @@
+# Dolibarr language file - en_US - zetikprint
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+Module500420Name = Zetik Print Connector
+Module500420Desc = Direct thermal label printing from Dolibarr to Zetik Edge
+ZetikPrintSetup = Zetik Print Connector Setup
+ZetikOneClickPairing = 1-Click Zetik Edge Pairing
+ZetikPairingKey = Zetik Pairing Key (ztk_pair_...)
+ZetikConnectorName = Connector Name
+ZetikPairButton = Pair with Zetik Edge
+ZetikPairingSuccess = Successfully paired with Zetik Edge.
+ZetikConnectorSettings = Connector and Event Mapping Settings
+ZetikTestConnection = Test Zetik Edge Connection
+ZetikConnectionOk = Zetik Edge connection verified
+ZetikNotConfigured = Configure or pair a Zetik Edge node first.
+ZetikPrintLabel = Print Zetik Label

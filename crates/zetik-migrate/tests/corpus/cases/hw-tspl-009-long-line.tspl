@@ -1,0 +1,6 @@
+SIZE 150 mm,25 mm
+GAP 3 mm,0 mm
+CLS
+TEXT 20,40,"0",0,10,10,"Handle with care, keep dry, store flat, do not stack above four cartons"
+TEXT 20,110,"0",0,8,8,"Reference TEST-0000-0001 / batch K4 / line 2 / shift B / station 14"
+PRINT 1

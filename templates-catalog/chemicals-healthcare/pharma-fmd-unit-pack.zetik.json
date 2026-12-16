@@ -1,0 +1,153 @@
+{
+  "ir_version": "1.0",
+  "id": "0195f2c0-7a1b-7000-8000-000000000125",
+  "canvas": {
+    "width_um": 70000,
+    "height_um": 40000,
+    "corner_radius_um": 2000,
+    "gap_um": 3000,
+    "media_type": "thermal_transfer",
+    "orientation": 0
+  },
+  "variables": {
+    "drug_name": {
+      "type": "string",
+      "max_length": 40
+    },
+    "gtin": {
+      "type": "gs1_gtin14"
+    },
+    "serial": {
+      "type": "string",
+      "max_length": 16
+    },
+    "exp_gs1": {
+      "type": "string",
+      "max_length": 6
+    },
+    "lot": {
+      "type": "string",
+      "max_length": 14
+    }
+  },
+  "computed": {},
+  "fragments": [],
+  "translations": {},
+  "layers": [
+    {
+      "type": "shape_box",
+      "layer_id": "frame",
+      "x_um": 1500,
+      "y_um": 1500,
+      "width_um": 67000,
+      "height_um": 37000,
+      "stroke_um": 250,
+      "corner_radius_um": 0,
+      "filled": false
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hdr_drug",
+      "x_um": 3000,
+      "y_um": 3000,
+      "width_um": 64000,
+      "height_um": 6000,
+      "font_family": "Inter",
+      "font_size_um": 2000,
+      "text_expr": "drug_name",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "line",
+      "layer_id": "div_1",
+      "x1_um": 1500,
+      "y1_um": 10000,
+      "x2_um": 68500,
+      "y2_um": 10000,
+      "stroke_um": 200
+    },
+    {
+      "type": "barcode_2d",
+      "layer_id": "dm_fmd",
+      "x_um": 4000,
+      "y_um": 13000,
+      "width_um": 21000,
+      "height_um": 21000,
+      "symbology": "gs1_datamatrix",
+      "target_module_um": 340,
+      "quiet_zone_modules": 2,
+      "rotation": 0,
+      "gs1_elements": [
+        {
+          "ai": "01",
+          "expr": "gtin"
+        },
+        {
+          "ai": "21",
+          "expr": "serial"
+        },
+        {
+          "ai": "17",
+          "expr": "exp_gs1"
+        },
+        {
+          "ai": "10",
+          "expr": "lot"
+        }
+      ]
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hri_pc",
+      "x_um": 27000,
+      "y_um": 13000,
+      "width_um": 39000,
+      "height_um": 5000,
+      "font_family": "OCR-B",
+      "font_size_um": 1400,
+      "text_expr": "concat(\"PC:  \", gtin)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hri_sn",
+      "x_um": 27000,
+      "y_um": 19000,
+      "width_um": 39000,
+      "height_um": 5000,
+      "font_family": "OCR-B",
+      "font_size_um": 1400,
+      "text_expr": "concat(\"SN:  \", serial)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hri_exp",
+      "x_um": 27000,
+      "y_um": 25000,
+      "width_um": 39000,
+      "height_um": 5000,
+      "font_family": "OCR-B",
+      "font_size_um": 1400,
+      "text_expr": "concat(\"EXP: \", exp_gs1)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hri_lot",
+      "x_um": 27000,
+      "y_um": 31000,
+      "width_um": 39000,
+      "height_um": 5000,
+      "font_family": "OCR-B",
+      "font_size_um": 1400,
+      "text_expr": "concat(\"LOT: \", lot)",
+      "align": "left",
+      "rotation": 0
+    }
+  ]
+}

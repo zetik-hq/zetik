@@ -1,0 +1,34 @@
+[package]
+name = "zetik-crypto"
+description = "Hybrid post-quantum cryptography, audit chain, and short anti-counterfeit tags for Zetik."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+aes-gcm = { workspace = true, features = ["aes", "alloc", "zeroize"] }
+crypto-bigint = { workspace = true, features = ["alloc"] }
+ed25519-dalek = { workspace = true, features = ["fast", "zeroize"] }
+getrandom = { workspace = true }
+ml-dsa = { workspace = true, features = ["alloc", "zeroize"] }
+ml-kem = { workspace = true, features = ["alloc", "zeroize"] }
+p256 = { workspace = true, features = ["ecdsa"] }
+p384 = { workspace = true, features = ["ecdsa"] }
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+signature = { workspace = true, features = ["alloc"] }
+slh-dsa = { workspace = true, features = ["default", "zeroize"] }
+subtle = { workspace = true }
+thiserror = { workspace = true, features = ["std"] }
+tiny-keccak = { workspace = true, features = ["kmac"] }
+x25519-dalek = { workspace = true, features = ["precomputed-tables", "static_secrets", "zeroize"] }
+zeroize = { workspace = true, features = ["alloc", "derive"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,28 @@
+[package]
+name = "zetik-http-guard"
+description = "Production fail-closed startup guards, bounded HTTP rate limiting, and security headers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+axum = ["dep:axum"]
+
+[dependencies]
+axum = { workspace = true, features = ["http1", "matched-path", "tokio"], optional = true }
+http = { workspace = true, features = ["std"] }
+thiserror = { workspace = true, features = ["std"] }
+zetik-crypto = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true, features = ["http1", "json", "matched-path", "tokio"] }
+http-body-util = { workspace = true }
+tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "time"] }
+tower = { workspace = true, features = ["util"] }
+
+[lints]
+workspace = true

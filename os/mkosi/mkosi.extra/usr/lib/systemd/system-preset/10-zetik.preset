@@ -1,0 +1,13 @@
+# Units the appliance runs. Everything else stays as the distribution presets
+# it; login and shell units are masked in mkosi.postinst.chroot.
+enable zetik-var-setup.service
+enable var.mount
+enable zetik-boot-prepare.service
+enable zetik-edge.service
+enable zetik-boot-assess.service
+enable zetik-tui.service
+enable zetik-dr-backup.timer
+enable systemd-bless-boot.service
+enable systemd-networkd.service
+enable systemd-resolved.service
+enable systemd-timesyncd.service

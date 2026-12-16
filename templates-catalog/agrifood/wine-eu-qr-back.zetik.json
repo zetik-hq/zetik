@@ -1,0 +1,172 @@
+{
+  "ir_version": "1.0",
+  "id": "0195f2c0-7a1b-7000-8000-000000000110",
+  "canvas": {
+    "width_um": 70000,
+    "height_um": 90000,
+    "corner_radius_um": 2000,
+    "gap_um": 3000,
+    "media_type": "thermal_transfer",
+    "orientation": 0
+  },
+  "variables": {
+    "cuvee": {
+      "type": "string",
+      "max_length": 48
+    },
+    "appellation": {
+      "type": "string",
+      "max_length": 48
+    },
+    "energy_100ml": {
+      "type": "string",
+      "max_length": 36
+    },
+    "allergens_text": {
+      "type": "string",
+      "max_length": 160
+    },
+    "abv_volume": {
+      "type": "string",
+      "max_length": 30
+    },
+    "gtin": {
+      "type": "gs1_gtin14"
+    },
+    "lot": {
+      "type": "string",
+      "max_length": 16
+    }
+  },
+  "computed": {},
+  "fragments": [],
+  "translations": {},
+  "layers": [
+    {
+      "type": "shape_box",
+      "layer_id": "frame",
+      "x_um": 2000,
+      "y_um": 2000,
+      "width_um": 66000,
+      "height_um": 86000,
+      "stroke_um": 300,
+      "corner_radius_um": 0,
+      "filled": false
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hdr_cuvee",
+      "x_um": 4000,
+      "y_um": 4000,
+      "width_um": 62000,
+      "height_um": 8000,
+      "font_family": "Inter",
+      "font_size_um": 2400,
+      "text_expr": "cuvee",
+      "align": "center",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hdr_app",
+      "x_um": 4000,
+      "y_um": 12000,
+      "width_um": 62000,
+      "height_um": 6000,
+      "font_family": "Inter",
+      "font_size_um": 1800,
+      "text_expr": "appellation",
+      "align": "center",
+      "rotation": 0
+    },
+    {
+      "type": "line",
+      "layer_id": "div_1",
+      "x1_um": 4000,
+      "y1_um": 19000,
+      "x2_um": 66000,
+      "y2_um": 19000,
+      "stroke_um": 250
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_energy",
+      "x_um": 4000,
+      "y_um": 21000,
+      "width_um": 62000,
+      "height_um": 6000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 1700,
+      "text_expr": "concat(\"E: \", energy_100ml)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_sulfites",
+      "x_um": 4000,
+      "y_um": 28000,
+      "width_um": 62000,
+      "height_um": 12000,
+      "font_family": "Inter",
+      "font_size_um": 1600,
+      "text_expr": "allergens_text",
+      "align": "left",
+      "rotation": 0,
+      "auto_shrink_min_um": 1200,
+      "inco_formatter": {
+        "language": "fr",
+        "emphasis": "bold"
+      }
+    },
+    {
+      "type": "barcode_2d",
+      "layer_id": "qr_elabel",
+      "x_um": 19000,
+      "y_um": 42000,
+      "width_um": 32000,
+      "height_um": 32000,
+      "symbology": "gs1_digital_link_qr",
+      "target_module_um": 425,
+      "quiet_zone_modules": 4,
+      "rotation": 0,
+      "digital_link_domain": "https://id.zetik.io",
+      "gs1_elements": [
+        {
+          "ai": "01",
+          "expr": "gtin"
+        },
+        {
+          "ai": "10",
+          "expr": "lot"
+        }
+      ]
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "lbl_scan",
+      "x_um": 4000,
+      "y_um": 75000,
+      "width_um": 62000,
+      "height_um": 5000,
+      "font_family": "Liberation Sans Narrow",
+      "font_size_um": 1400,
+      "text_expr": "\"SCAN FOR INGREDIENTS & NUTRITION\"",
+      "align": "center",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_abv",
+      "x_um": 4000,
+      "y_um": 81000,
+      "width_um": 62000,
+      "height_um": 5000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 1500,
+      "text_expr": "concat(abv_volume, \"  |  L.\", lot)",
+      "align": "center",
+      "rotation": 0
+    }
+  ]
+}

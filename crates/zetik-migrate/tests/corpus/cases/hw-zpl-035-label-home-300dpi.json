@@ -1,0 +1,10 @@
+{
+  "language": "zpl",
+  "dpi": 300,
+  "torture": false,
+  "locked": true,
+  "provenance": {
+    "origin": "hand-written",
+    "note": "Layout shifted by ^LH on a 300 dpi label."
+  }
+}

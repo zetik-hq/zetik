@@ -1,0 +1,20 @@
+SIZE 100 mm,75 mm
+GAP 3 mm,0 mm
+DIRECTION 1,0
+REFERENCE 0,0
+SPEED 4
+DENSITY 8
+SET TEAR ON
+CLS
+TEXT 30,30,"0",0,20,20,"Oat and honey bar"
+BAR 30,110,740,4
+TEXT 30,130,"0",0,9,9,"Ingredients: rolled oats, honey, sunflower oil,"
+TEXT 30,170,"0",0,9,9,"dried apple, almonds, puffed rice, sea salt."
+TEXT 30,210,"0",0,9,9,"May contain traces of other nuts and sesame."
+BAR 30,260,740,4
+TEXT 30,290,"0",0,12,12,"Net weight 45 g"
+TEXT 30,350,"0",0,12,12,"Best before 2027-09-30"
+TEXT 30,410,"0",0,12,12,"Lot HB-0932"
+BARCODE 440,300,"128",120,0,0,2,2,"HB0932-45"
+TEXT 30,500,"0",0,8,8,"Tamarind Lane Kitchen, 3 Imaginary Row, Mockford"
+PRINT 1,1

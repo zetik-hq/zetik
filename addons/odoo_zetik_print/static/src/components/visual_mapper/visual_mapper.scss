@@ -1,0 +1,23 @@
+// Part of Zetik Print Connector for Odoo. See LICENSE file for full copyright and licensing details.
+// License LGPL-3.0 or later (https://www.gnu.org/licenses/lgpl-3.0.html).
+
+.o_zetik_visual_mapper {
+    .o_zetik_field_picker_list {
+        max-height: 240px;
+        overflow-y: auto;
+    }
+
+    .o_zetik_preview_stage {
+        min-height: 220px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .o_zetik_preview_img {
+        image-rendering: pixelated;
+        border: 1px solid #dee2e6;
+        max-height: 420px;
+    }
+}

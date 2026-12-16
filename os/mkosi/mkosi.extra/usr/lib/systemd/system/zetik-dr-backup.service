@@ -1,0 +1,18 @@
+# Daily .zdr DR export (zetik-dr-backup.timer). The target directory defaults
+# to a local folder; point ZETIK_DR_EXPORT_DIR at a mounted share in
+# /var/lib/zetik/dr/export.env to keep the archive off the appliance.
+
+[Unit]
+Description=Zetik .zdr DR export
+After=zetik-edge.service var.mount
+Requires=var.mount
+ConditionPathExists=/var/lib/zetik/dr/recovery.ek
+
+[Service]
+Type=oneshot
+Environment=ZETIK_DR_EXPORT_DIR=/var/lib/zetik/dr-exports
+EnvironmentFile=-/var/lib/zetik/dr/export.env
+ExecStartPre=/usr/bin/mkdir -p ${ZETIK_DR_EXPORT_DIR}
+ExecStart=/usr/bin/zetik-dr backup --to ${ZETIK_DR_EXPORT_DIR}
+Nice=10
+IOSchedulingClass=idle

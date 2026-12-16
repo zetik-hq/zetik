@@ -1,0 +1,28 @@
+[package]
+name = "zetik-wasm"
+description = "Isomorphic browser WebAssembly bindings for Zetik Studio and GS1 Checker."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+thiserror = { workspace = true, features = ["std"] }
+wasm-bindgen = { workspace = true, features = ["std"] }
+zetik-backends = { workspace = true }
+zetik-crypto = { workspace = true }
+zetik-expr = { workspace = true }
+zetik-gs1 = { workspace = true }
+zetik-ir = { workspace = true }
+zetik-migrate = { workspace = true }
+zetik-render = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,23 @@
+[package]
+name = "zetik-spool"
+description = "High-availability Tokio thermal printer spooler, failover pools, and virtual simulator."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "zetik-printer-sim"
+path = "src/bin/zetik-printer-sim.rs"
+
+[dependencies]
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+thiserror = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

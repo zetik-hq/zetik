@@ -1,0 +1,39 @@
+[package]
+name = "zetik-assist"
+description = "Zero-SSH HTTPS 443 post-quantum support tunnel and Air-Gap diagnostics."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+futures-util = { workspace = true, features = ["io", "sink", "std"] }
+png = { workspace = true }
+rustls = { workspace = true, features = ["std"] }
+rustls-pki-types = { workspace = true, features = ["std"] }
+rustls-pure = { workspace = true }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+thiserror = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tokio-rustls = { workspace = true }
+tokio-tungstenite = { workspace = true, features = ["handshake", "stream"] }
+tokio-util = { workspace = true }
+tracing = { workspace = true, features = ["std"] }
+yamux = { workspace = true }
+zetik-backends = { workspace = true }
+zetik-crypto = { workspace = true }
+zetik-expr = { workspace = true }
+zetik-gs1 = { workspace = true }
+zetik-ir = { workspace = true }
+zetik-render = { workspace = true }
+zetik-spool = { workspace = true }
+
+[dev-dependencies]
+rcgen = { workspace = true }
+zetik-relay = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-name="odoo_zetik_print_barcode.MainComponent"
+       t-inherit="stock_barcode.MainComponent"
+       t-inherit-mode="extension">
+        <xpath expr="//footer[contains(@class, 'o_barcode_control')]" position="inside">
+            <button type="button"
+                    class="btn btn-primary o_zetik_barcode_print_btn"
+                    t-att-disabled="zetikState.busy"
+                    t-on-click="() => this.onZetikBarcodePrint()">
+                <i class="fa fa-print me-1" role="img" aria-label="Zetik Print"/>
+                <span>Zetik Print</span>
+            </button>
+            <button t-if="zetikState.lastRetryJobId"
+                    type="button"
+                    class="btn btn-danger o_zetik_barcode_retry_btn"
+                    t-att-disabled="zetikState.busy"
+                    t-on-click="() => this.onZetikBarcodeRetry()">
+                <i class="fa fa-refresh me-1" role="img" aria-label="Retry Zetik Print"/>
+                <span>Retry Print</span>
+            </button>
+        </xpath>
+    </t>
+</templates>

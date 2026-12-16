@@ -1,0 +1,22 @@
+# Boot Assessment: after an update, the new slot has a 5 s window (measured
+# from the start of this unit, in userspace) to pass the edge probes. Success
+# lets boot-complete.target start, so systemd-bless-boot marks the UKI entry
+# good. Failure (exit 2, or the timeout backstop) reboots without blessing:
+# systemd-boot then counts the try down and falls back to the other slot.
+
+[Unit]
+Description=Zetik Boot Assessment
+After=zetik-edge.service
+Wants=zetik-edge.service
+Before=boot-complete.target
+OnFailure=reboot.target
+OnFailureJobMode=replace-irreversibly
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/zetik-os --machine /var/lib/zetik/os boot-assess
+TimeoutStartSec=10s
+
+[Install]
+RequiredBy=boot-complete.target

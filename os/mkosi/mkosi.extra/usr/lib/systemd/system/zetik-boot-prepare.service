@@ -1,0 +1,16 @@
+# Runs before the edge daemon on every boot. After a fallback boot it keeps or
+# restores the pre-update edge database snapshot (zetik-os boot-prepare).
+
+[Unit]
+Description=Zetik boot preparation (pre-update snapshot handling)
+After=var.mount local-fs.target
+Requires=var.mount
+Before=zetik-edge.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/zetik-os --machine /var/lib/zetik/os boot-prepare
+
+[Install]
+WantedBy=multi-user.target

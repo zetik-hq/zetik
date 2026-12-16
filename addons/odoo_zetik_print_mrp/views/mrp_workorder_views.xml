@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="mrp_production_workorder_form_view_zetik" model="ir.ui.view">
+        <field name="name">mrp.workorder.form.zetik</field>
+        <field name="model">mrp.workorder</field>
+        <field name="inherit_id" ref="mrp.mrp_production_workorder_form_view_inherit"/>
+        <field name="arch" type="xml">
+            <xpath expr="//header" position="inside">
+                <button name="action_zetik_weigh_and_label_button"
+                        type="object"
+                        string="Weigh &amp; Label via Zetik"
+                        class="btn-primary"
+                        groups="odoo_zetik_print.group_zetik_operator"/>
+            </xpath>
+            <xpath expr="//sheet" position="inside">
+                <group string="Zetik Weigh &amp; Label" groups="odoo_zetik_print.group_zetik_operator">
+                    <group>
+                        <field name="zetik_scale_id" readonly="1"/>
+                        <field name="zetik_manual_weight"/>
+                        <field name="zetik_last_weight_mg" readonly="1"/>
+                        <field name="zetik_weight_source" readonly="1"/>
+                    </group>
+                    <group>
+                        <field name="zetik_allergens" placeholder="GLUTEN, MILK, SOY"/>
+                        <field name="zetik_shelf_life_days"/>
+                        <field name="zetik_best_before_date"/>
+                        <button name="action_view_zetik_print_jobs"
+                                type="object"
+                                class="btn-secondary"
+                                string="View Zetik Print Jobs"/>
+                    </group>
+                </group>
+                <widget name="zetik_weigh_and_label"
+                        groups="odoo_zetik_print.group_zetik_operator"/>
+            </xpath>
+        </field>
+    </record>
+</odoo>

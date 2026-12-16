@@ -1,0 +1,37 @@
+name: Bug Report
+description: Report a reproducible bug in Zetik crates, apps, or connectors.
+title: "fix(<scope>): <short description>"
+labels: ["bug", "status: triage"]
+body:
+  - type: input
+    id: component
+    attributes:
+      label: Affected crate / app
+      placeholder: "e.g., zetik-crypto, zetik-ir, apps/studio"
+    validations:
+      required: true
+  - type: dropdown
+    id: target
+    attributes:
+      label: Target platform
+      options:
+        - Linux x86_64 (glibc / musl)
+        - Linux aarch64 (glibc / musl)
+        - WebAssembly (wasm32-unknown-unknown)
+        - Odoo Connector
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Provide minimal steps, input IR/GS1 data, or a failing test case.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+    validations:
+      required: true

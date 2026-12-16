@@ -1,0 +1,7 @@
+SIZE 100 mm,50 mm
+GAP 3 mm,0 mm
+CLS
+TEXT 30,30,"0",0,10,10,"Borealis Test Goods"
+TEXT 30,90,"0",0,14,14,"SAMPLE ITEM 0001"
+TEXT 30,180,"0",0,24,24,"LOT A17"
+PRINT 1

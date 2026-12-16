@@ -1,0 +1,95 @@
+{
+  "ir_version": "1.0",
+  "id": "0195f2c0-7a1b-7000-8000-000000000107",
+  "canvas": {
+    "width_um": 100000,
+    "height_um": 50000,
+    "corner_radius_um": 2000,
+    "gap_um": 3000,
+    "media_type": "thermal_transfer",
+    "orientation": 0
+  },
+  "variables": {
+    "zone_label": {
+      "type": "string",
+      "max_length": 24
+    },
+    "bin_code": {
+      "type": "string",
+      "max_length": 20
+    },
+    "check_digits": {
+      "type": "string",
+      "max_length": 4
+    }
+  },
+  "computed": {},
+  "fragments": [],
+  "translations": {},
+  "layers": [
+    {
+      "type": "shape_box",
+      "layer_id": "frame",
+      "x_um": 2000,
+      "y_um": 2000,
+      "width_um": 96000,
+      "height_um": 46000,
+      "stroke_um": 500,
+      "corner_radius_um": 0,
+      "filled": false
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "hdr_zone",
+      "x_um": 5000,
+      "y_um": 4000,
+      "width_um": 62000,
+      "height_um": 7000,
+      "font_family": "Inter",
+      "font_size_um": 2200,
+      "text_expr": "zone_label",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_bin",
+      "x_um": 5000,
+      "y_um": 12000,
+      "width_um": 62000,
+      "height_um": 12000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 4400,
+      "text_expr": "concat(bin_code, \" [\", check_digits, \"]\")",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "barcode_1d",
+      "layer_id": "bc_bin",
+      "x_um": 5000,
+      "y_um": 26000,
+      "width_um": 62000,
+      "height_um": 20000,
+      "symbology": "code128_raw",
+      "target_module_um": 250,
+      "quiet_zone_modules": 10,
+      "show_human_readable": true,
+      "rotation": 0,
+      "data_expr": "bin_code"
+    },
+    {
+      "type": "barcode_2d",
+      "layer_id": "qr_bin",
+      "x_um": 71000,
+      "y_um": 10000,
+      "width_um": 24000,
+      "height_um": 24000,
+      "symbology": "qr_raw",
+      "target_module_um": 500,
+      "quiet_zone_modules": 4,
+      "rotation": 0,
+      "data_expr": "bin_code"
+    }
+  ]
+}

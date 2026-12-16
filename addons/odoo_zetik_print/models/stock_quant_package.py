@@ -1,0 +1,176 @@
+# Part of Zetik Print Connector for Odoo. See LICENSE file for full copyright and licensing details.
+# License LGPL-3.0 or later (https://www.gnu.org/licenses/lgpl-3.0.html).
+
+import logging
+
+from markupsafe import Markup
+from odoo import _, api, fields, models
+from odoo.exceptions import UserError, ValidationError
+
+from ..core.chatter import render_printed_badge
+from ..core.sscc import (
+    SsccValidationError,
+    build_package_sync_values,
+    resolve_package_sscc,
+    validate_sscc18,
+)
+from ..core.zetik_client import ZetikClientError
+
+_logger = logging.getLogger(__name__)
+
+
+class StockQuantPackage(models.Model):
+    _name = "stock.quant.package"
+    _inherit = ["stock.quant.package", "mail.thread"]
+
+    zetik_sscc = fields.Char(
+        string="GS1 SSCC-18",
+        index=True,
+        copy=False,
+        tracking=True,
+        help="Validated 18-digit GS1 Serial Shipping Container Code (AI 00), unique per company.",
+    )
+    zetik_print_job_count = fields.Integer(
+        string="Zetik Print Jobs",
+        compute="_compute_zetik_print_job_count",
+    )
+
+    _sql_constraints = [
+        (
+            "zetik_sscc_company_unique",
+            "UNIQUE(zetik_sscc, company_id)",
+            "A GS1 SSCC-18 code must be unique per company.",
+        ),
+    ]
+
+    @api.constrains("zetik_sscc")
+    def _check_zetik_sscc_modulo10(self):
+        for package in self:
+            if package.zetik_sscc:
+                try:
+                    validate_sscc18(package.zetik_sscc)
+                except SsccValidationError as err:
+                    raise ValidationError(str(err)) from err
+
+    def _compute_zetik_print_job_count(self):
+        Job = self.env["zetik.print.job"].sudo()
+        for package in self:
+            package.zetik_print_job_count = Job.search_count(
+                [("res_model", "=", "stock.quant.package"), ("res_id", "=", package.id)]
+            )
+
+    def _matching_zetik_package_rules(self, trigger_event, picking=None):
+        rules = self.env["zetik.print.rule"].search(
+            [
+                ("active", "=", True),
+                ("model_name", "=", "stock.quant.package"),
+                ("trigger_event", "=", trigger_event),
+            ],
+            order="sequence, id",
+        )
+        if picking and picking.picking_type_id:
+            rules = rules.filtered(
+                lambda r: not r.picking_type_ids or picking.picking_type_id in r.picking_type_ids
+            )
+        return rules
+
+    def action_zetik_allocate_and_print(self, picking=None, rule=None, raise_on_error=True):
+        """Allocate or validate SSCC-18 via `zetik-edge`, persist it, and print the GS1-128 pallet label."""
+        jobs = self.env["zetik.print.job"]
+        for package in self:
+            rules = rule if rule else package._matching_zetik_package_rules("on_pack", picking=picking)
+            if not rules:
+                rules = package._matching_zetik_package_rules("manual", picking=picking)
+            if not rules:
+                if raise_on_error:
+                    raise UserError(
+                        _("No active Zetik Print Rule is configured for stock.quant.package.")
+                    )
+                continue
+
+            for active_rule in rules:
+                node = active_rule.edge_node_id
+                try:
+                    client = node._build_client()
+                    resolution = resolve_package_sscc(
+                        client,
+                        existing_sscc=package.zetik_sscc or None,
+                        pool_id=node.sscc_pool_id or None,
+                        extension_digit=node.sscc_extension_digit,
+                        company_prefix=node.sscc_company_prefix or None,
+                    )
+                except (SsccValidationError, ZetikClientError, UserError) as err:
+                    if raise_on_error:
+                        raise UserError(_("SSCC-18 allocation/validation failed: %s") % err) from err
+                    _logger.warning(
+                        "SSCC-18 allocation/validation failed for package %s: %s",
+                        package.id,
+                        err,
+                    )
+                    continue
+
+                sync_vals = build_package_sync_values(
+                    resolution.sscc,
+                    sync_package_name=bool(active_rule.sync_package_name),
+                )
+                package.write(sync_vals)
+
+                extra_vars = {
+                    "sscc": resolution.sscc,
+                    "sscc18": resolution.sscc,
+                    "ai_00": resolution.sscc,
+                }
+                if picking:
+                    extra_vars.setdefault("picking_name", picking.name or "")
+                    if picking.partner_id:
+                        extra_vars.setdefault("partner_name", picking.partner_id.name or "")
+
+                job = active_rule.dispatch_for_record(
+                    package,
+                    extra_variables=extra_vars,
+                    raise_on_error=raise_on_error,
+                )
+                jobs |= job
+
+                if picking and job and job.status in ("completed", "deduplicated") and hasattr(picking, "message_post"):
+                    picking.message_post(
+                        body=Markup(
+                            render_printed_badge(
+                                job_id=job.remote_job_id or job.name,
+                                pool_name=job.pool_id.name,
+                                total_labels=job.total_labels,
+                                deduplicated=(job.status == "deduplicated"),
+                                ledger_ref=job.ledger_ref or None,
+                                identifier_label=resolution.sscc,
+                            )
+                        ),
+                        subtype_xmlid="mail.mt_note",
+                    )
+
+        fallback_jobs = jobs.filtered(lambda j: j.status == "failed" and j.lan_fallback_eligible)
+        if fallback_jobs and raise_on_error:
+            return {
+                "type": "ir.actions.client",
+                "tag": "zetik_lan_fallback_dispatch",
+                "params": {"job_ids": fallback_jobs.ids},
+            }
+        return jobs
+
+    def action_zetik_print(self):
+        """Manual action on a package form to allocate/validate SSCC-18 and print the pallet label."""
+        result = self.action_zetik_allocate_and_print(raise_on_error=True)
+        if isinstance(result, dict):
+            return result
+        return True
+
+    def action_view_zetik_print_jobs(self):
+        """Open the Zetik Print Jobs list filtered to this package."""
+        self.ensure_one()
+        return {
+            "type": "ir.actions.act_window",
+            "name": _("Zetik Print Jobs"),
+            "res_model": "zetik.print.job",
+            "view_mode": "list,form",
+            "domain": [("res_model", "=", "stock.quant.package"), ("res_id", "=", self.id)],
+            "context": {"default_res_model": "stock.quant.package", "default_res_id": self.id},
+        }

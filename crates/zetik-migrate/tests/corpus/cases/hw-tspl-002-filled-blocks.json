@@ -1,0 +1,10 @@
+{
+  "language": "tspl",
+  "dpi": 203,
+  "torture": false,
+  "locked": true,
+  "provenance": {
+    "origin": "hand-written",
+    "note": "Filled bars of several sizes, label size given in dots."
+  }
+}

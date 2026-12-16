@@ -1,0 +1,209 @@
+{
+  "ir_version": "1.0",
+  "id": "0195f2c0-7a1b-7000-8000-000000000108",
+  "canvas": {
+    "width_um": 60000,
+    "height_um": 80000,
+    "corner_radius_um": 2000,
+    "gap_um": 3000,
+    "media_type": "direct_thermal",
+    "orientation": 0
+  },
+  "variables": {
+    "product_title": {
+      "type": "string",
+      "max_length": 40
+    },
+    "ingredients": {
+      "type": "string",
+      "max_length": 300
+    },
+    "gtin": {
+      "type": "gs1_gtin14"
+    },
+    "net_weight_grams_gs1": {
+      "type": "string",
+      "max_length": 6
+    },
+    "net_weight_display": {
+      "type": "string",
+      "max_length": 12
+    },
+    "price_display": {
+      "type": "string",
+      "max_length": 12
+    },
+    "lot": {
+      "type": "string",
+      "max_length": 16
+    },
+    "dlc_gs1": {
+      "type": "string",
+      "max_length": 6
+    },
+    "health_mark": {
+      "type": "string",
+      "max_length": 24
+    }
+  },
+  "computed": {
+    "dlc_iso": "date_add(today(), 7, \"days\")"
+  },
+  "fragments": [],
+  "translations": {},
+  "layers": [
+    {
+      "type": "shape_box",
+      "layer_id": "frame",
+      "x_um": 2000,
+      "y_um": 2000,
+      "width_um": 56000,
+      "height_um": 76000,
+      "stroke_um": 300,
+      "corner_radius_um": 0,
+      "filled": false
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "title",
+      "x_um": 4000,
+      "y_um": 4000,
+      "width_um": 52000,
+      "height_um": 8000,
+      "font_family": "Inter",
+      "font_size_um": 2400,
+      "text_expr": "product_title",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "line",
+      "layer_id": "div_1",
+      "x1_um": 2000,
+      "y1_um": 13000,
+      "x2_um": 58000,
+      "y2_um": 13000,
+      "stroke_um": 250
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "inco_ingredients",
+      "x_um": 4000,
+      "y_um": 15000,
+      "width_um": 52000,
+      "height_um": 22000,
+      "font_family": "Inter",
+      "font_size_um": 1500,
+      "text_expr": "ingredients",
+      "align": "left",
+      "rotation": 0,
+      "auto_shrink_min_um": 1200,
+      "inco_formatter": {
+        "language": "fr",
+        "emphasis": "bold"
+      }
+    },
+    {
+      "type": "line",
+      "layer_id": "div_2",
+      "x1_um": 2000,
+      "y1_um": 38000,
+      "x2_um": 58000,
+      "y2_um": 38000,
+      "stroke_um": 250
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_dlc",
+      "x_um": 4000,
+      "y_um": 40000,
+      "width_um": 34000,
+      "height_um": 6000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 1600,
+      "text_expr": "concat(\"DLC: \", dlc_iso)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_wt",
+      "x_um": 4000,
+      "y_um": 47000,
+      "width_um": 34000,
+      "height_um": 6000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 1700,
+      "text_expr": "concat(\"POIDS: \", net_weight_display)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "val_price",
+      "x_um": 4000,
+      "y_um": 54000,
+      "width_um": 34000,
+      "height_um": 7000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 2000,
+      "text_expr": "concat(\"PRIX: \", price_display)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "shape_box",
+      "layer_id": "eu_health_oval",
+      "x_um": 4000,
+      "y_um": 63000,
+      "width_um": 26000,
+      "height_um": 12000,
+      "stroke_um": 300,
+      "corner_radius_um": 6000,
+      "filled": false
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "eu_health_txt",
+      "x_um": 6000,
+      "y_um": 66000,
+      "width_um": 22000,
+      "height_um": 6000,
+      "font_family": "Liberation Sans Narrow",
+      "font_size_um": 1400,
+      "text_expr": "health_mark",
+      "align": "center",
+      "rotation": 0
+    },
+    {
+      "type": "barcode_2d",
+      "layer_id": "dm_fresh",
+      "x_um": 36000,
+      "y_um": 46000,
+      "width_um": 20000,
+      "height_um": 20000,
+      "symbology": "gs1_datamatrix",
+      "target_module_um": 340,
+      "quiet_zone_modules": 2,
+      "rotation": 0,
+      "gs1_elements": [
+        {
+          "ai": "01",
+          "expr": "gtin"
+        },
+        {
+          "ai": "3103",
+          "expr": "net_weight_grams_gs1"
+        },
+        {
+          "ai": "15",
+          "expr": "dlc_gs1"
+        },
+        {
+          "ai": "10",
+          "expr": "lot"
+        }
+      ]
+    }
+  ]
+}

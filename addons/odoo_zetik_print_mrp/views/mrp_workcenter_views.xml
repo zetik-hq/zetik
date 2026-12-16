@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="mrp_workcenter_view_form_zetik" model="ir.ui.view">
+        <field name="name">mrp.workcenter.form.zetik</field>
+        <field name="model">mrp.workcenter</field>
+        <field name="inherit_id" ref="mrp.mrp_workcenter_view"/>
+        <field name="arch" type="xml">
+            <xpath expr="//sheet//notebook" position="inside">
+                <page string="Zetik Print &amp; Scale" name="zetik_print_scale">
+                    <group>
+                        <group string="Printer Pool Routing (Level 2)">
+                            <field name="zetik_default_pool_id"/>
+                        </group>
+                        <group string="Shop-Floor Scale Telemetry">
+                            <field name="zetik_scale_id" placeholder="e.g. scale-line-01"/>
+                        </group>
+                    </group>
+                </page>
+            </xpath>
+        </field>
+    </record>
+</odoo>

@@ -1,0 +1,12 @@
+name: Question
+description: Ask a technical or architectural question about Zetik.
+title: "question: <topic>"
+labels: ["question"]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: Provide context and links to relevant crates or docs.
+    validations:
+      required: true

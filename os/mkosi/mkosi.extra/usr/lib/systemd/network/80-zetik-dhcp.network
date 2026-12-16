@@ -1,0 +1,11 @@
+# Default for every physical wired interface: DHCP, so a fresh appliance is
+# reachable without the console. The console writes
+# /etc/systemd/network/10-zetik-<interface>.network, which sorts first and
+# replaces this file for that interface.
+
+[Match]
+Type=ether
+Kind=!*
+
+[Network]
+DHCP=yes

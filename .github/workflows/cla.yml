@@ -1,0 +1,126 @@
+name: CLA Check
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+
+jobs:
+  cla-verify:
+    name: cla-verify
+    runs-on: [self-hosted, linux, x64, zetik]
+    steps:
+      - name: Verify Dual-License CLA signature
+        uses: actions/github-script@v9.0.0
+        with:
+          script: |
+            const crypto = require('crypto');
+
+            const CLA_BRANCH = 'cla-signatures';
+            const CLA_LEDGER_PATH = 'signatures/cla-v1.json';
+            const CLA_VERSION = '1.0';
+            const SIGN_PHRASE = 'I have read the CLA Document and I hereby sign the CLA';
+            const BOT_ALLOWLIST = new Set([
+              'dependabot[bot]',
+              'renovate[bot]',
+              'github-actions[bot]',
+            ]);
+            const COMMENT_MARKER = '<!-- zetik-cla-bot -->';
+
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const prNumber = pr.number;
+            const headSha = pr.head.sha;
+            const authorLogin = pr.user.login;
+            const authorId = pr.user.id;
+
+            async function trySetStatus(state, description) {
+              try {
+                await github.rest.repos.createCommitStatus({
+                  owner,
+                  repo,
+                  sha: headSha,
+                  state,
+                  context: 'cla-check',
+                  description,
+                  target_url: `https://github.com/${owner}/${repo}/blob/main/CLA.md`,
+                });
+              } catch (err) {
+                core.info(`Deferred status update to CLA Sign workflow (expected on fork PRs): ${err.message}`);
+              }
+            }
+
+            if (BOT_ALLOWLIST.has(authorLogin)) {
+              await trySetStatus('success', `Automated bot (${authorLogin}) exempt from CLA`);
+              return;
+            }
+
+            const claDocResp = await github.rest.repos.getContent({
+              owner,
+              repo,
+              path: 'CLA.md',
+              ref: 'main',
+            });
+            const claBytes = Buffer.from(claDocResp.data.content, 'base64');
+            const claSha256 = crypto.createHash('sha256').update(claBytes).digest('hex');
+
+            const ledgerResp = await github.rest.repos.getContent({
+              owner,
+              repo,
+              path: CLA_LEDGER_PATH,
+              ref: CLA_BRANCH,
+            });
+            const ledger = JSON.parse(
+              Buffer.from(ledgerResp.data.content, 'base64').toString('utf8')
+            );
+            const signatures = Array.isArray(ledger.signatures) ? ledger.signatures : [];
+
+            const signed = signatures.some(
+              (entry) => entry.github_id === authorId && entry.cla_sha256 === claSha256
+            );
+
+            if (signed) {
+              await trySetStatus('success', `Dual-License CLA v${CLA_VERSION} signed by @${authorLogin}`);
+              return;
+            }
+
+            try {
+              const comments = await github.rest.issues.listComments({
+                owner,
+                repo,
+                issue_number: prNumber,
+                per_page: 100,
+              });
+              const alreadyPrompted = comments.data.some(
+                (c) =>
+                  c.body &&
+                  c.body.includes(COMMENT_MARKER) &&
+                  c.body.includes(SIGN_PHRASE)
+              );
+
+              if (!alreadyPrompted) {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: prNumber,
+                  body: [
+                    COMMENT_MARKER,
+                    `Hi @${authorLogin}, thank you for contributing to **Zetik**!`,
+                    '',
+                    `Before this pull request can be merged, please review the [Zetik Dual-License CLA (v${CLA_VERSION})](https://github.com/${owner}/${repo}/blob/main/CLA.md) (authorizing distribution under both \`GNU AGPL-3.0-only\` and Zetik Pro / Enterprise commercial licenses) and sign electronically by posting the following exact comment on this PR:`,
+                    '',
+                    '```text',
+                    SIGN_PHRASE,
+                    '```',
+                  ].join('\n'),
+                });
+              }
+            } catch (err) {
+              core.info(`Deferred PR comment to CLA Sign workflow (expected on fork PRs): ${err.message}`);
+            }
+
+            await trySetStatus('failure', `CLA signature required from @${authorLogin}`);

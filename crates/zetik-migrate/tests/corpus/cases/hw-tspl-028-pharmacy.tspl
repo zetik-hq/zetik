@@ -1,0 +1,18 @@
+SIZE 75 mm,50 mm
+GAP 3 mm,0 mm
+DIRECTION 1,0
+REFERENCE 0,0
+SPEED 4
+DENSITY 8
+SET TEAR ON
+CLS
+BOX 10,10,590,390,3
+TEXT 30,30,"0",0,12,12,"Sample Dispensary 12"
+BAR 10,80,580,3
+TEXT 30,100,"0",0,9,9,"Patient: Test Person A"
+TEXT 30,145,"0",0,12,12,"Placebo 10 mg tablets"
+TEXT 30,200,"0",0,8,8,"Take one tablet twice a day"
+TEXT 30,240,"0",0,8,8,"with water."
+DMATRIX 440,110,120,120,x6,"RX-000417-A"
+TEXT 30,330,"0",0,8,8,"Rx 000417 / dispensed 2027-02-03"
+PRINT 1,1

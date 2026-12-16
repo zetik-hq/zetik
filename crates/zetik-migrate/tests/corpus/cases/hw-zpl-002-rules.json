@@ -1,0 +1,10 @@
+{
+  "language": "zpl",
+  "dpi": 203,
+  "torture": false,
+  "locked": true,
+  "provenance": {
+    "origin": "hand-written",
+    "note": "Horizontal and vertical rules that split a label into zones."
+  }
+}

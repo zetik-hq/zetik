@@ -1,0 +1,30 @@
+{
+  "_generated_by": "crates/zetik-backends/tests/rfid_capabilities_contract.rs",
+  "targets": {
+    "dpl": {
+      "encodes_rfid": true,
+      "supports_rfid_lock": false,
+      "supports_rfid_read_back": false
+    },
+    "pdf_a2b": {
+      "encodes_rfid": false,
+      "supports_rfid_lock": false,
+      "supports_rfid_read_back": false
+    },
+    "sbpl": {
+      "encodes_rfid": true,
+      "supports_rfid_lock": false,
+      "supports_rfid_read_back": false
+    },
+    "tspl2": {
+      "encodes_rfid": true,
+      "supports_rfid_lock": false,
+      "supports_rfid_read_back": false
+    },
+    "zpl2": {
+      "encodes_rfid": true,
+      "supports_rfid_lock": true,
+      "supports_rfid_read_back": true
+    }
+  }
+}

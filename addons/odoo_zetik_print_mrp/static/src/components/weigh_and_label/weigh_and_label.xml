@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-name="odoo_zetik_print_mrp.WeighAndLabelWidget">
+        <div class="o_zetik_shopfloor_panel card p-3 my-2">
+            <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+                <div>
+                    <strong>Weigh &amp; Label via Zetik</strong>
+                    <span t-if="scaleId" class="badge bg-info text-dark ms-2">
+                        Scale: <t t-esc="scaleId"/>
+                    </span>
+                    <span t-else="" class="badge bg-secondary ms-2">
+                        Manual / Theoretical Mode
+                    </span>
+                </div>
+                <div t-if="state.scaleReading" class="o_zetik_scale_readout">
+                    <span class="fs-4 fw-bold"><t t-esc="state.scaleReading.weightKg"/> kg</span>
+                    <span t-if="state.scaleReading.stable" class="badge bg-success ms-1">STABLE</span>
+                    <span t-else="" class="badge bg-warning text-dark ms-1">UNSTABLE</span>
+                </div>
+            </div>
+
+            <div class="row g-2 mb-2">
+                <div class="col-md-6">
+                    <input type="text"
+                           class="form-control o_zetik_touch_input"
+                           placeholder="Manual weight fallback (kg)"
+                           t-model="state.manualWeight"/>
+                </div>
+                <div class="col-md-6">
+                    <input type="text"
+                           class="form-control o_zetik_touch_input"
+                           placeholder="Lot / Batch override (optional)"
+                           t-model="state.lotName"/>
+                </div>
+            </div>
+
+            <div class="d-flex flex-wrap gap-2">
+                <button type="button"
+                        t-if="scaleId"
+                        class="btn btn-outline-primary o_zetik_touch_btn"
+                        t-att-disabled="state.busy"
+                        t-on-click="() => this.onReadScale()">
+                    Read Scale
+                </button>
+                <button type="button"
+                        class="btn btn-primary o_zetik_touch_btn"
+                        t-att-disabled="state.busy"
+                        t-on-click="() => this.onWeighAndLabel(false)">
+                    Weigh &amp; Print Label
+                </button>
+                <button type="button"
+                        class="btn btn-outline-secondary o_zetik_touch_btn"
+                        t-att-disabled="state.busy"
+                        t-on-click="() => this.onWeighAndLabel(true)">
+                    Use Theoretical Weight
+                </button>
+            </div>
+
+            <div t-if="state.feedback"
+                 t-attf-class="alert alert-{{state.feedback.severity}} d-flex align-items-center justify-content-between mt-2 mb-0 py-2">
+                <span><t t-esc="state.feedback.message"/></span>
+                <button t-if="state.feedback.canRetry"
+                        type="button"
+                        class="btn btn-sm btn-light ms-2 o_zetik_touch_btn_sm"
+                        t-att-disabled="state.busy"
+                        t-on-click="() => this.onRetryJob()">
+                    Retry Print
+                </button>
+            </div>
+        </div>
+    </t>
+</templates>

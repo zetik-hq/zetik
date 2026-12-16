@@ -1,0 +1,98 @@
+@import "@zetik/ui/styles.css";
+@source "../../../packages/ui/src";
+
+/* Design System 00.4 — Zetik Station Obsidian Dark Kiosk Tokens */
+:root,
+:root.dark,
+[data-theme="dark"] {
+  --station-obsidian: #111318;
+  --station-surface: #181c24;
+  --station-well: #0d0f13;
+  --station-border: #262c38;
+  --station-border-strong: #374151;
+  --station-thermal-orange: #f97316;
+  --station-thermal-orange-hover: #ea580c;
+  --station-thermal-ink: #09090b;
+  --station-optical-green: #10b981;
+  --station-safety-red: #ef4444;
+  --station-radius-b1: 12px;
+  --station-radius-b2: 8px;
+  --station-radius-b3: 6px;
+}
+
+.station-obsidian {
+  background-color: var(--station-obsidian);
+  color: #f1f5f9;
+  font-family: var(--font-sans);
+  min-height: 100vh;
+  touch-action: manipulation;
+  user-select: none;
+}
+
+/* Zero neon focus rings on kiosk touch surfaces (Design System 00.4) */
+.station-obsidian *:focus,
+.station-obsidian *:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.station-card {
+  background-color: var(--station-surface);
+  border: 1px solid var(--station-border);
+  border-radius: var(--station-radius-b1);
+}
+
+.station-well {
+  background-color: var(--station-well);
+  border: 1px solid var(--station-border);
+  border-radius: var(--station-radius-b2);
+}
+
+.station-badge-tier2-well {
+  background-color: var(--station-well);
+  border: 1px solid var(--station-border-strong);
+  border-radius: var(--station-radius-b2);
+  padding: 4px;
+}
+
+.station-badge-tier2-core {
+  background-color: var(--station-surface);
+  border: 1px solid var(--station-border);
+  border-radius: var(--station-radius-b3);
+}
+
+.station-btn-touch {
+  min-height: 64px;
+  min-width: 64px;
+  border-radius: var(--station-radius-b2);
+  transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
+}
+
+.station-btn-touch:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.station-btn-primary {
+  min-height: 80px;
+  min-width: 80px;
+  background-color: var(--station-thermal-orange);
+  color: var(--station-thermal-ink);
+  border: 1px solid var(--station-thermal-orange);
+  border-radius: var(--station-radius-b2);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  transition: background-color 120ms ease, transform 80ms ease;
+}
+
+.station-btn-primary:hover:not(:disabled) {
+  background-color: var(--station-thermal-orange-hover);
+}
+
+.station-btn-primary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.station-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

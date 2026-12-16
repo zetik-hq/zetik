@@ -1,0 +1,78 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import {
+  RELEASE_MANIFEST,
+  validateReleaseManifest,
+  type ReleaseManifest,
+} from "./release-manifest.js";
+
+const SHA512_HEX_RE = /^[0-9a-f]{128}$/;
+
+function loadManifestUnderTest(): ReleaseManifest {
+  const overridePath = process.env.ZETIK_SEALED_MANIFEST_PATH;
+  if (overridePath) {
+    return JSON.parse(readFileSync(overridePath, "utf8")) as ReleaseManifest;
+  }
+  return RELEASE_MANIFEST;
+}
+
+describe("Static Air-Gap Download Center release manifest", () => {
+  const manifestUnderTest = loadManifestUnderTest();
+
+  it("passes structural, cryptographic-format, and air-gap validation", () => {
+    const errors = validateReleaseManifest(manifestUnderTest);
+    expect(errors).toEqual([]);
+  });
+
+  it("includes Zetik OS Appliance (.ova, .qcow2, .img.zst for x86_64 & ARM64), zetik-edge static binaries, and External ERP Addons (Odoo, ERPNext, Dolibarr)", () => {
+    const appliances = manifestUnderTest.artifacts.filter((a) => a.category === "appliance");
+    expect(appliances.some((a) => a.format === ".ova" && a.arch === "x86_64")).toBe(true);
+    expect(appliances.some((a) => a.format === ".qcow2" && a.arch === "x86_64")).toBe(true);
+    expect(appliances.some((a) => a.format === ".qcow2" && a.arch === "ARM64")).toBe(true);
+    expect(appliances.some((a) => a.format === ".img.zst" && a.arch === "x86_64")).toBe(true);
+    expect(appliances.some((a) => a.format === ".img.zst" && a.arch === "ARM64")).toBe(true);
+
+    const edgeBinaries = manifestUnderTest.artifacts.filter((a) => a.category === "edge_binary");
+    expect(edgeBinaries.some((a) => a.arch === "x86_64" && a.fileName.includes("musl"))).toBe(true);
+    expect(edgeBinaries.some((a) => a.arch === "ARM64" && a.fileName.includes("musl"))).toBe(true);
+
+    const erpAddons = manifestUnderTest.artifacts.filter((a) => a.category === "erp_addon");
+    expect(erpAddons.some((a) => a.id.includes("odoo"))).toBe(true);
+    expect(erpAddons.some((a) => a.id.includes("erpnext"))).toBe(true);
+    expect(erpAddons.some((a) => a.id.includes("dolibarr"))).toBe(true);
+  });
+
+  it("provides valid 128-hex SHA-512 checksums, Cold Root Ed25519+SLH-DSA fingerprint, 6 NIS2/ANSSI PQC rows, and zero external URLs", () => {
+    expect(manifestUnderTest.coldRoot.suite).toBe("Ed25519 + SLH-DSA-SHA2-256s");
+    expect(SHA512_HEX_RE.test(manifestUnderTest.coldRoot.sha512Fingerprint)).toBe(true);
+
+    expect(manifestUnderTest.nis2ComplianceMatrix).toHaveLength(6);
+    for (const artifact of manifestUnderTest.artifacts) {
+      expect(SHA512_HEX_RE.test(artifact.sha512)).toBe(true);
+      expect(artifact.downloadPath.startsWith("/")).toBe(true);
+      expect(artifact.downloadPath).not.toMatch(/^https?:\/\//i);
+    }
+  });
+
+  it("rejects malformed manifests with external URLs or truncated SHA-512 digests", () => {
+    const firstArtifact = manifestUnderTest.artifacts[0];
+    expect(firstArtifact).toBeDefined();
+    if (!firstArtifact) {
+      return;
+    }
+    const broken: ReleaseManifest = {
+      ...manifestUnderTest,
+      artifacts: [
+        {
+          ...firstArtifact,
+          sha512: "deadbeef",
+          downloadPath: "https://cdn.example.com/bad.ova",
+        },
+      ],
+    };
+    const errors = validateReleaseManifest(broken);
+    expect(errors.length).toBeGreaterThanOrEqual(2);
+    expect(errors.some((e) => e.includes("SHA-512"))).toBe(true);
+    expect(errors.some((e) => e.includes("air-gap"))).toBe(true);
+  });
+});

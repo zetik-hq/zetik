@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-lint:
+    name: rust-lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-bin: false
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy (zero warnings)
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+  rust-test:
+    name: rust-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-bin: false
+      - name: Run Community unit and integration tests
+        run: cargo test --workspace --all-features
+      - name: Run documentation tests
+        run: cargo test --doc --workspace
+
+  policy:
+    name: policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check advisories, bans, licenses, and sources
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories bans licenses sources
+      - name: Verify M-TYPES-SEND, test hygiene, cargo profiles, and OS recipes
+        run: |
+          bash scripts/check-types-send.sh
+          bash scripts/check-test-hygiene.sh
+          bash scripts/check-cargo-profiles.sh
+          bash scripts/check-os-recipes.sh
+
+  frontend:
+    name: frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: pnpm
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --locked
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build Wasm bindings
+        run: pnpm build:wasm
+      - name: Lint, typecheck, test, and build
+        run: |
+          pnpm lint
+          pnpm typecheck
+          pnpm test
+          VITE_STUDIO_URL=http://127.0.0.1:4173/ pnpm build
+          bash scripts/check-airgap-bundles.sh
+
+  erp-addons:
+    name: erp-addons
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Odoo and ERPNext addon unit tests
+        run: |
+          for addon in odoo_zetik_print odoo_zetik_print_delivery odoo_zetik_print_mrp odoo_zetik_print_barcode erpnext_zetik_print; do
+            python3 -m unittest discover -s "addons/${addon}/tests" -p "test_unit_*.py" -v
+          done
+      - name: Run Dolibarr addon unit tests
+        run: bash scripts/test-dolibarr-addon.sh

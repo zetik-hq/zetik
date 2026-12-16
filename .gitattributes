@@ -1,0 +1,5 @@
+# Driver output of the golden corpus is committed byte for byte: no line-end conversion.
+crates/zetik-migrate/tests/corpus/cases/*.prn binary
+# Hand-written streams may carry raw payloads or Windows-1252 bytes: no line-end conversion.
+crates/zetik-migrate/tests/corpus/cases/*.zpl -text
+crates/zetik-migrate/tests/corpus/cases/*.tspl -text

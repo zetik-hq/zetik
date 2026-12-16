@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Part of Zetik Print Connector for Odoo. License LGPL-3.0 or later. -->
+<odoo>
+    <record id="view_picking_form_zetik_print" model="ir.ui.view">
+        <field name="name">stock.picking.form.zetik.print</field>
+        <field name="model">stock.picking</field>
+        <field name="inherit_id" ref="stock.view_picking_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//header" position="inside">
+                <button name="action_zetik_print" string="Print Zetik Labels" type="object" class="btn-secondary" groups="odoo_zetik_print.group_zetik_operator"/>
+                <button name="action_zetik_relabel_gs1_datamatrix" string="Relabel GS1 DataMatrix" type="object" class="btn-secondary" groups="odoo_zetik_print.group_zetik_operator"/>
+            </xpath>
+            <xpath expr="//div[@name='button_box']" position="inside">
+                <button name="action_view_zetik_print_jobs" type="object" class="oe_stat_button" icon="fa-print" groups="odoo_zetik_print.group_zetik_operator" invisible="zetik_print_job_count == 0">
+                    <field name="zetik_print_job_count" widget="statinfo" string="Zetik Prints"/>
+                </button>
+            </xpath>
+        </field>
+    </record>
+</odoo>

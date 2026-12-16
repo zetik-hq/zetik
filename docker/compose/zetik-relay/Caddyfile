@@ -1,0 +1,9 @@
+{$ZETIK_RELAY_DOMAIN} {
+	reverse_proxy https://zetik-relay:8443 {
+		transport http {
+			tls_trusted_ca_certs /etc/caddy/relay-ca.pem
+		}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+	}
+}

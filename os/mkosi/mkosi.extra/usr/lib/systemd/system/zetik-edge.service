@@ -1,0 +1,23 @@
+# The Zetik edge daemon. The proxy drop-in written by the console lands in
+# zetik-edge.service.d/90-zetik-proxy.conf.
+
+[Unit]
+Description=Zetik edge daemon
+After=zetik-boot-prepare.service network-online.target
+Requires=zetik-boot-prepare.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/zetik-edge serve --db /var/lib/zetik/zetik-edge.db
+Restart=on-failure
+RestartSec=2s
+StateDirectory=zetik
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/zetik
+
+[Install]
+WantedBy=multi-user.target

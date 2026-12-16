@@ -1,0 +1,21 @@
+// Part of Zetik Print Connector for Odoo. See LICENSE file for full copyright and licensing details.
+// License LGPL-3.0 or later (https://www.gnu.org/licenses/lgpl-3.0.html).
+
+.o_zetik_shopfloor_panel {
+    border-left: 4px solid #0d6efd;
+
+    .o_zetik_touch_btn {
+        min-height: 48px;
+        min-width: 140px;
+        font-weight: 600;
+    }
+
+    .o_zetik_touch_btn_sm {
+        min-height: 38px;
+        font-weight: 600;
+    }
+
+    .o_zetik_touch_input {
+        min-height: 44px;
+    }
+}

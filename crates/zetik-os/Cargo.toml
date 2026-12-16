@@ -1,0 +1,33 @@
+[package]
+name = "zetik-os"
+description = "Zetik OS Appliance runtime: A/B Root Slots, boot assessment, DR, and host seam."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+base64 = { workspace = true, features = ["alloc"] }
+crossterm = { workspace = true, features = ["events"] }
+miniz_oxide = { workspace = true, features = ["with-alloc"] }
+ratatui = { workspace = true, features = ["crossterm_0_29"] }
+roxmltree = { workspace = true, features = ["std"] }
+rusqlite = { workspace = true, features = ["bundled"] }
+ruzstd = { workspace = true, features = ["std"] }
+serde_json = { workspace = true, features = ["std"] }
+thiserror = { workspace = true, features = ["std"] }
+zetik-crypto = { workspace = true }
+zetik-edge = { workspace = true }
+
+[dev-dependencies]
+rcgen = { workspace = true }
+tempfile = "3.20.0"
+tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "time"] }
+zetik-assist = { workspace = true }
+zetik-relay = { workspace = true }
+zetik-spool = { workspace = true }
+
+[lints]
+workspace = true

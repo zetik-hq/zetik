@@ -1,0 +1,333 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Part of Zetik Print Connector for Odoo. License LGPL-3.0 or later. -->
+<templates xml:space="preserve">
+    <t t-name="odoo_zetik_print.ZetikVisualMapper">
+        <div class="o_zetik_visual_mapper">
+            <t t-if="!currentRuleId">
+                <div class="alert alert-info mb-0">
+                    Save this Print Rule first to enable the no-code visual field mapper and live 203/300 dpi thermal preview.
+                </div>
+            </t>
+            <t t-else="">
+                <div t-if="state.error" class="alert alert-danger" t-esc="state.error"/>
+
+                <div class="o_zetik_mapper_toolbar d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+                    <div class="d-flex flex-wrap align-items-center gap-2">
+                        <label class="fw-semibold mb-0">Granularity:</label>
+                        <select class="form-select form-select-sm w-auto" t-att-value="state.granularity" t-on-change="onGranularityChange">
+                            <option value="record">One Label per Record</option>
+                            <option value="per_line">One Label per Line</option>
+                            <option value="per_unit">One Label per Unit</option>
+                        </select>
+                        <t t-if="state.granularity !== 'record'">
+                            <input
+                                type="text"
+                                class="form-control form-control-sm w-auto"
+                                placeholder="Line field (e.g., move_line_ids)"
+                                t-att-value="state.lineField"
+                                t-on-input="onLineFieldChange"
+                            />
+                        </t>
+                        <t t-if="state.granularity === 'per_unit'">
+                            <input
+                                type="text"
+                                class="form-control form-control-sm w-auto"
+                                placeholder="Qty field (e.g., quantity)"
+                                t-att-value="state.qtyField"
+                                t-on-input="onQtyFieldChange"
+                            />
+                        </t>
+                    </div>
+                    <div class="d-flex align-items-center gap-2">
+                        <span t-if="state.dirty" class="badge text-bg-warning">Unsaved changes</span>
+                        <button
+                            type="button"
+                            class="btn btn-primary btn-sm"
+                            t-att-disabled="state.saving || !state.dirty"
+                            t-on-click="saveMappings"
+                        >
+                            <t t-if="state.saving">Saving...</t>
+                            <t t-else="">Save Mappings</t>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="row g-3">
+                    <!-- Left Pane: Schema Variable Table & Point-and-Click Field Picker -->
+                    <div class="col-12 col-xl-7">
+                        <div class="card h-100">
+                            <div class="card-header d-flex justify-content-between align-items-center py-2">
+                                <span class="fw-semibold">Template Variables (<t t-esc="state.rows.length"/>)</span>
+                                <small class="text-muted" t-if="state.modelName">
+                                    Model: <code t-esc="state.modelName"/>
+                                </small>
+                            </div>
+                            <div class="table-responsive">
+                                <table class="table table-sm table-hover align-middle mb-0">
+                                    <thead>
+                                        <tr>
+                                            <th>Variable</th>
+                                            <th>Odoo Field Path</th>
+                                            <th>Formatter</th>
+                                            <th>Prefix / Suffix</th>
+                                            <th>Fallback</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr t-if="state.rows.length === 0">
+                                            <td colspan="5" class="text-muted text-center py-3">
+                                                No variables loaded. Sync the Zetik template schema first.
+                                            </td>
+                                        </tr>
+                                        <tr t-foreach="state.rows" t-as="row" t-key="row.variable_name">
+                                            <td>
+                                                <div class="fw-semibold" t-esc="row.variable_name"/>
+                                                <div class="d-flex flex-wrap gap-1 mt-1">
+                                                    <span t-if="row.required" class="badge text-bg-danger">Required</span>
+                                                    <span class="badge text-bg-light border text-dark" t-esc="row.type"/>
+                                                    <span
+                                                        t-if="row.gs1_hint"
+                                                        class="badge text-bg-info"
+                                                        t-att-title="row.gs1_hint.label"
+                                                        t-esc="row.gs1_hint.label"
+                                                    />
+                                                </div>
+                                            </td>
+                                            <td>
+                                                <div class="input-group input-group-sm">
+                                                    <input
+                                                        type="text"
+                                                        class="form-control font-monospace"
+                                                        placeholder="Click Pick..."
+                                                        t-att-value="row.field_path"
+                                                        t-on-input="(ev) => this.onRowInputChange(row_index, 'field_path', ev)"
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-outline-primary"
+                                                        title="Pick Odoo field path"
+                                                        t-on-click="() => this.openFieldPicker(row_index)"
+                                                    >
+                                                        Pick
+                                                    </button>
+                                                    <button
+                                                        t-if="row.field_path"
+                                                        type="button"
+                                                        class="btn btn-outline-secondary"
+                                                        title="Clear field path"
+                                                        t-on-click="() => this.clearRowFieldPath(row_index)"
+                                                    >
+                                                        ×
+                                                    </button>
+                                                </div>
+                                            </td>
+                                            <td>
+                                                <select
+                                                    class="form-select form-select-sm"
+                                                    t-att-value="row.formatter"
+                                                    t-on-change="(ev) => this.onRowInputChange(row_index, 'formatter', ev)"
+                                                >
+                                                    <t t-foreach="state.formatters" t-as="fmt" t-key="fmt.value">
+                                                        <option t-att-value="fmt.value" t-esc="fmt.label"/>
+                                                    </t>
+                                                </select>
+                                            </td>
+                                            <td>
+                                                <div class="d-flex gap-1">
+                                                    <input
+                                                        type="text"
+                                                        class="form-control form-control-sm"
+                                                        placeholder="Pre"
+                                                        t-att-value="row.prefix"
+                                                        t-on-input="(ev) => this.onRowInputChange(row_index, 'prefix', ev)"
+                                                    />
+                                                    <input
+                                                        type="text"
+                                                        class="form-control form-control-sm"
+                                                        placeholder="Suf"
+                                                        t-att-value="row.suffix"
+                                                        t-on-input="(ev) => this.onRowInputChange(row_index, 'suffix', ev)"
+                                                    />
+                                                </div>
+                                            </td>
+                                            <td>
+                                                <input
+                                                    type="text"
+                                                    class="form-control form-control-sm"
+                                                    placeholder="Static fallback"
+                                                    t-att-value="row.static_fallback"
+                                                    t-on-input="(ev) => this.onRowInputChange(row_index, 'static_fallback', ev)"
+                                                />
+                                            </td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+
+                            <!-- Point-and-Click Field Path Picker Drawer -->
+                            <div t-if="state.pickerRowIndex !== null" class="o_zetik_field_picker border-top p-3 bg-light">
+                                <div class="d-flex justify-content-between align-items-center mb-2">
+                                    <div class="d-flex flex-wrap align-items-center gap-1">
+                                        <span class="fw-semibold me-1">Field Path:</span>
+                                        <t t-foreach="state.pickerTrail" t-as="step" t-key="step_index">
+                                            <button
+                                                type="button"
+                                                class="btn btn-link btn-sm p-0 text-decoration-none"
+                                                t-on-click="() => this.navigatePickerBreadcrumb(step_index)"
+                                                t-esc="step.label"
+                                            />
+                                            <span t-if="step_index &lt; state.pickerTrail.length - 1" class="text-muted">/</span>
+                                        </t>
+                                    </div>
+                                    <button type="button" class="btn-close" aria-label="Close" t-on-click="closeFieldPicker"/>
+                                </div>
+                                <input
+                                    type="text"
+                                    class="form-control form-control-sm mb-2"
+                                    placeholder="Filter fields by name or label..."
+                                    t-model="state.pickerSearch"
+                                />
+                                <div t-if="state.pickerLoading" class="text-muted small py-2">Loading fields...</div>
+                                <div t-else="" class="o_zetik_field_picker_list list-group list-group-flush">
+                                    <div
+                                        t-foreach="filteredPickerFields"
+                                        t-as="field"
+                                        t-key="field.name"
+                                        class="list-group-item list-group-item-action d-flex justify-content-between align-items-center py-1 px-2"
+                                    >
+                                        <button
+                                            type="button"
+                                            class="btn btn-link btn-sm text-start text-decoration-none text-dark flex-grow-1 p-0"
+                                            t-on-click="() => this.selectPickerField(field)"
+                                        >
+                                            <span class="fw-semibold" t-esc="field.string"/>
+                                            <code class="ms-2 small text-muted" t-esc="field.name"/>
+                                            <span class="badge text-bg-light border text-muted ms-1" t-esc="field.type"/>
+                                        </button>
+                                        <button
+                                            t-if="field.traversable"
+                                            type="button"
+                                            class="btn btn-outline-secondary btn-sm py-0 px-2"
+                                            title="Traverse Many2one relation"
+                                            t-on-click="() => this.drillIntoRelation(field)"
+                                        >
+                                            &gt;
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Right Pane: Test on a Real Record Live Thermal Preview -->
+                    <div class="col-12 col-xl-5">
+                        <div class="card h-100">
+                            <div class="card-header d-flex justify-content-between align-items-center py-2">
+                                <span class="fw-semibold">Test on a Real Record</span>
+                                <div class="btn-group btn-group-sm" role="group">
+                                    <t t-foreach="supportedDpis" t-as="dpi" t-key="dpi">
+                                        <button
+                                            type="button"
+                                            t-attf-class="btn {{ state.selectedDpi === dpi ? 'btn-primary' : 'btn-outline-secondary' }}"
+                                            t-on-click="() => this.onSelectDpi(dpi)"
+                                        >
+                                            <t t-esc="dpi"/> dpi
+                                        </button>
+                                    </t>
+                                </div>
+                            </div>
+                            <div class="card-body">
+                                <div class="mb-2">
+                                    <label class="form-label small fw-semibold mb-1">Sample Record</label>
+                                    <select
+                                        class="form-select form-select-sm"
+                                        t-att-value="state.selectedRecordId || ''"
+                                        t-on-change="onSampleRecordChange"
+                                    >
+                                        <option value="">-- Select a record to preview --</option>
+                                        <t t-foreach="state.sampleRecords" t-as="rec" t-key="rec.id">
+                                            <option t-att-value="rec.id" t-esc="rec.display_name"/>
+                                        </t>
+                                    </select>
+                                </div>
+
+                                <!-- Resolved Pool Cascade Badge -->
+                                <div t-if="state.resolvedPool" class="mb-2 d-flex flex-wrap align-items-center gap-2">
+                                    <span class="small fw-semibold">Resolved Pool:</span>
+                                    <t t-if="routingBadge.error">
+                                        <span class="badge text-bg-danger" t-esc="routingBadge.error"/>
+                                    </t>
+                                    <t t-else="">
+                                        <span t-attf-class="badge {{ routingBadge.badgeClass }}">
+                                            <t t-esc="routingBadge.poolName"/> (<t t-esc="routingBadge.healthStatus"/>)
+                                        </span>
+                                        <span class="badge text-bg-light border text-dark" t-esc="routingBadge.levelLabel"/>
+                                    </t>
+                                </div>
+
+                                <!-- Multi-line Stepper -->
+                                <div t-if="state.totalLabels &gt; 1" class="d-flex justify-content-between align-items-center mb-2">
+                                    <button
+                                        type="button"
+                                        class="btn btn-outline-secondary btn-sm"
+                                        t-att-disabled="state.lineIndex &lt;= 0"
+                                        t-on-click="() => this.stepLine(-1)"
+                                    >
+                                        Prev
+                                    </button>
+                                    <span class="small text-muted">
+                                        Label <strong t-esc="state.lineIndex + 1"/> of <strong t-esc="state.totalLabels"/>
+                                    </span>
+                                    <button
+                                        type="button"
+                                        class="btn btn-outline-secondary btn-sm"
+                                        t-att-disabled="state.lineIndex &gt;= state.totalLabels - 1"
+                                        t-on-click="() => this.stepLine(1)"
+                                    >
+                                        Next
+                                    </button>
+                                </div>
+
+                                <!-- 1-bit Thermal Preview Stage -->
+                                <div class="o_zetik_preview_stage border rounded p-2 text-center bg-white mb-2">
+                                    <div t-if="state.previewLoading" class="text-muted py-4">
+                                        Rendering 1-bit thermal preview...
+                                    </div>
+                                    <div t-elif="state.previewError" class="alert alert-danger text-start mb-0 small" t-esc="state.previewError"/>
+                                    <t t-elif="state.previewPngBase64">
+                                        <img
+                                            class="o_zetik_preview_img img-fluid"
+                                            t-attf-src="data:image/png;base64,{{ state.previewPngBase64 }}"
+                                            alt="1-bit thermal label preview"
+                                        />
+                                        <div class="small text-muted mt-1">
+                                            <t t-esc="state.previewWidthDots"/> × <t t-esc="state.previewHeightDots"/> dots @ <t t-esc="state.selectedDpi"/> dpi
+                                        </div>
+                                    </t>
+                                    <div t-else="" class="text-muted py-4 small">
+                                        Select a real Odoo record to render a live 1-bit thermal preview.
+                                    </div>
+                                </div>
+
+                                <!-- GS1 / INCO Compliance Diagnostics -->
+                                <div t-if="state.diagnostics.items.length &gt; 0" class="o_zetik_diagnostics">
+                                    <div class="small fw-semibold mb-1">Compliance Audit Warnings</div>
+                                    <div
+                                        t-foreach="state.diagnostics.items"
+                                        t-as="diag"
+                                        t-key="diag_index"
+                                        t-attf-class="alert {{ diag.alertClass }} py-1 px-2 mb-1 small"
+                                    >
+                                        <strong t-esc="diag.category"/>
+                                        <t t-if="diag.code"> [<t t-esc="diag.code"/>]</t>:
+                                        <span t-esc="diag.message"/>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </t>
+        </div>
+    </t>
+</templates>

@@ -1,0 +1,395 @@
+name: Release (Community)
+
+# Public Zetik Community release workflow (ADR-0019).
+# Publishes strictly AGPL-3.0-only binaries, Community Zetik OS Appliance
+# images, GPL-3.0-or-later External ERP Addons, CycloneDX 1.6 SBOM, SHA512SUMS,
+# and GitHub SLSA Build Provenance Attestations on zetik-hq/zetik.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "SemVer version without leading 'v' (e.g. 1.0.0-rc.1) for dry-run builds"
+        required: false
+        type: string
+        default: ""
+
+concurrency:
+  group: release-community-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  MIN_SCHEMA: "1"
+
+jobs:
+  verify-boundary:
+    name: verify-boundary
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      is_tag: ${{ steps.meta.outputs.is_tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release version metadata
+        id: meta
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          INPUT_VERSION: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+          if [ "${REF_TYPE}" = "tag" ]; then
+            tag="${REF_NAME}"
+            version="${tag#v}"
+            is_tag="true"
+          else
+            if [ -n "${INPUT_VERSION}" ]; then
+              version="${INPUT_VERSION#v}"
+            else
+              version="$(python3 -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("Cargo.toml").read_text())["workspace"]["package"]["version"])')"
+            fi
+            tag="v${version}"
+            is_tag="false"
+          fi
+          case "${version}" in
+            *-*) prerelease="true" ;;
+            *) prerelease="false" ;;
+          esac
+          {
+            echo "version=${version}"
+            echo "tag=${tag}"
+            echo "prerelease=${prerelease}"
+            echo "is_tag=${is_tag}"
+          } >>"${GITHUB_OUTPUT}"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Check advisories, bans, licenses, and sources
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories bans licenses sources
+
+      - name: Verify Community policy and OS recipe guards
+        run: |
+          set -euo pipefail
+          bash scripts/check-types-send.sh
+          bash scripts/check-test-hygiene.sh
+          bash scripts/check-cargo-profiles.sh
+          bash scripts/check-os-recipes.sh
+
+  musl-tarballs:
+    name: musl-tarballs (${{ matrix.arch }})
+    needs: verify-boundary
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-unknown-linux-musl
+          - arch: aarch64
+            target: aarch64-unknown-linux-musl
+    env:
+      ARCH: ${{ matrix.arch }}
+      RELEASE_VERSION: ${{ needs.verify-boundary.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: community-musl-${{ matrix.target }}
+          cache-bin: false
+
+      - name: Install musl cross-compile toolchains
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y             --no-install-recommends musl-tools gcc-aarch64-linux-gnu libc6-dev-arm64-cross zstd
+
+      - name: Package Community AGPL-3.0-only static musl tarballs
+        run: |
+          set -euo pipefail
+          bash scripts/package-musl-tarballs.sh             --tier community             --arch "${ARCH}"             --version "${RELEASE_VERSION}"             --build             --output "dist/community-musl-${ARCH}"
+
+      - name: Upload Community musl tarballs
+        uses: actions/upload-artifact@v4
+        with:
+          name: community-musl-${{ matrix.arch }}
+          path: dist/community-musl-${{ matrix.arch }}/*.tar.zst
+          retention-days: 14
+
+  appliance-images:
+    name: appliance-images (community, ${{ matrix.arch }})
+    needs: verify-boundary
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-unknown-linux-musl
+            qemu_packages: qemu-system-x86 ovmf
+          - arch: aarch64
+            target: aarch64-unknown-linux-musl
+            qemu_packages: qemu-system-arm qemu-efi-aarch64
+    env:
+      ARCH: ${{ matrix.arch }}
+      EDITION: community
+      TARGET: ${{ matrix.target }}
+      RELEASE_VERSION: ${{ needs.verify-boundary.outputs.version }}
+      BIN_DIR: target/${{ matrix.target }}/release
+      IMAGE_DIR: target/os-image/community/mkosi
+      DIST_DIR: target/os-image/community/dist
+      ZETIK_IMAGE: target/release/zetik-image
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: community-appliance-${{ matrix.target }}
+          cache-bin: false
+
+      - name: Install packaging and QEMU tools
+        env:
+          QEMU_PACKAGES: ${{ matrix.qemu_packages }}
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          # shellcheck disable=SC2086 # QEMU_PACKAGES is a space-separated package list.
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y             --no-install-recommends musl-tools gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-utils zstd ${QEMU_PACKAGES}
+
+      - name: Build static Community appliance binaries
+        run: |
+          set -euo pipefail
+          # shellcheck source=scripts/musl-cc.sh
+          source scripts/musl-cc.sh
+          trap '[ -z "${MUSL_CC_TMPDIR}" ] || rm -rf -- "${MUSL_CC_TMPDIR}"' EXIT
+          configure_musl_cc "${ARCH}"
+          cargo build --release --locked -p zetik-os --bin zetik-image
+          cargo build --release --locked --target "${TARGET}"             -p zetik-edge --bin zetik-edge             -p zetik-os --bin zetik-os --bin zetik-tui --bin zetik-dr --bin zetik-image
+
+      - name: Create throwaway CI seed (replaced offline by Cold Root seal-release)
+        run: |
+          set -euo pipefail
+          keys="${RUNNER_TEMP}/cold-root"
+          mkdir -p "${keys}"
+          chmod 700 "${keys}"
+          head -c 64 /dev/urandom >"${keys}/seed"
+          printf 'x' >"${keys}/dummy"
+          "${ZETIK_IMAGE}" zos --version 0.0.0 --arch "${ARCH}" --edition "${EDITION}"             --min-schema 1             --roothash 0000000000000000000000000000000000000000000000000000000000000000             --rootfs "${keys}/dummy" --verity "${keys}/dummy"             --uki "${keys}/dummy" --seed-file "${keys}/seed"             --out "${keys}/dummy.zos" --public-key-out "${keys}/trust-root.pub"
+          echo "COLD_ROOT_SEED=${keys}/seed" >>"${GITHUB_ENV}"
+          echo "TRUST_ROOT=${keys}/trust-root.pub" >>"${GITHUB_ENV}"
+
+      - name: Allow rootless user namespaces for mkosi
+        run: |
+          sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_unconfined=0
+          sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Build, package, validate, and QEMU smoke-boot Community appliance
+        run: |
+          set -euo pipefail
+          cp "${TRUST_ROOT}" target/os-image-trust-root.pub
+          os/scripts/build-in-container.sh --arch "${ARCH}" --edition "${EDITION}"             --bin-dir "${BIN_DIR}" --trust-root target/os-image-trust-root.pub             --out "${IMAGE_DIR}"
+          os/scripts/package.sh --arch "${ARCH}" --edition "${EDITION}"             --version "${RELEASE_VERSION}" --min-schema "${MIN_SCHEMA}"             --image-dir "${IMAGE_DIR}" --seed-file "${COLD_ROOT_SEED}"             --out "${DIST_DIR}"
+          os/scripts/check-artifacts.sh --dir "${DIST_DIR}" --edition "${EDITION}"             --base "zetik-os-${EDITION}-${RELEASE_VERSION}-${ARCH}"
+          os/scripts/qemu-smoke.sh --arch "${ARCH}" --edition "${EDITION}"             --qcow2 "${DIST_DIR}/zetik-os-${EDITION}-${RELEASE_VERSION}-${ARCH}.qcow2"             --work "${RUNNER_TEMP}/qemu-smoke"
+
+      - name: Upload Community appliance artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: community-appliance-${{ matrix.arch }}
+          path: |
+            ${{ env.DIST_DIR }}/*.ova
+            ${{ env.DIST_DIR }}/*.qcow2
+            ${{ env.DIST_DIR }}/*.img.zst
+            ${{ env.DIST_DIR }}/*.zos
+            ${{ env.DIST_DIR }}/*.trust-root.pub
+          retention-days: 14
+
+  erp-addons:
+    name: erp-addons (GPL-3.0-or-later)
+    needs: verify-boundary
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RELEASE_VERSION: ${{ needs.verify-boundary.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Package deterministic Odoo, ERPNext, and Dolibarr addons
+        run: |
+          set -euo pipefail
+          python3 scripts/package-odoo-addons.py --output dist/erp-addons/odoo --versions 16,17,18,19
+          python3 scripts/package-erpnext-addon.py --version "${RELEASE_VERSION}" --output dist/erp-addons
+          python3 scripts/package-dolibarr-addon.py --version "${RELEASE_VERSION}" --output dist/erp-addons
+          find dist/erp-addons/odoo -name '*.zip' -exec mv -t dist/erp-addons {} +
+          rm -rf dist/erp-addons/odoo
+
+      - name: Upload External ERP Addons
+        uses: actions/upload-artifact@v4
+        with:
+          name: community-erp-addons
+          path: |
+            dist/erp-addons/*.zip
+            dist/erp-addons/*.tar.gz
+          retention-days: 14
+
+  oci-relay:
+    name: oci-relay (AGPL-3.0-only)
+    needs: verify-boundary
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      RELEASE_VERSION: ${{ needs.verify-boundary.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: needs.verify-boundary.outputs.is_tag == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch zetik-relay OCI image
+        id: build_relay
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/zetik-relay/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ needs.verify-boundary.outputs.is_tag == 'true' }}
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/zetik-relay:${{ env.RELEASE_VERSION }}
+            ghcr.io/${{ github.repository_owner }}/zetik-relay:v${{ env.RELEASE_VERSION }}
+          cache-from: type=gha,scope=community-oci-relay
+          cache-to: type=gha,mode=max,scope=community-oci-relay
+
+      - name: Attest SLSA build provenance for zetik-relay OCI image
+        if: needs.verify-boundary.outputs.is_tag == 'true'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/zetik-relay
+          subject-digest: ${{ steps.build_relay.outputs.digest }}
+          push-to-registry: true
+
+  sbom:
+    name: sbom (CycloneDX 1.6)
+    needs: verify-boundary
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_VERSION: ${{ needs.verify-boundary.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: pnpm
+
+      - name: Install frontend dependencies for npm license metadata
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate deterministic Community CycloneDX 1.6 SBOM
+        run: |
+          set -euo pipefail
+          python3 scripts/generate-community-sbom.py             --workspace "${PWD}"             --version "${RELEASE_VERSION}"             --output "dist/sbom/zetik-community-${RELEASE_VERSION}.cdx.json"
+
+      - name: Upload Community CycloneDX 1.6 SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: community-sbom
+          path: dist/sbom/*.cdx.json
+          retention-days: 14
+
+  publish:
+    name: publish (GitHub Release + SLSA provenance)
+    needs:
+      - verify-boundary
+      - musl-tarballs
+      - appliance-images
+      - erp-addons
+      - oci-relay
+      - sbom
+    if: needs.verify-boundary.outputs.is_tag == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_TAG: ${{ needs.verify-boundary.outputs.tag }}
+      IS_PRERELEASE: ${{ needs.verify-boundary.outputs.prerelease }}
+    steps:
+      - name: Download all Community release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist/staging
+
+      - name: Flatten release assets and compute deterministic SHA512SUMS
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release-assets
+          find dist/staging -type f -exec mv -t dist/release-assets {} +
+          (
+            cd dist/release-assets
+            LC_ALL=C sha512sum -- * | LC_ALL=C sort -k2 >SHA512SUMS
+          )
+
+      - name: Attest SLSA build provenance for all Community release artifacts
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/release-assets/*"
+
+      - name: Publish public Community GitHub Release
+        run: |
+          set -euo pipefail
+          args=(
+            release create "${RELEASE_TAG}"
+            --title "Zetik Community ${RELEASE_TAG}"
+            --generate-notes
+          )
+          if [ "${IS_PRERELEASE}" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}" dist/release-assets/*

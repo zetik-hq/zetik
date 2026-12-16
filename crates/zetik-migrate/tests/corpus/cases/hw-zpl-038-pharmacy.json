@@ -1,0 +1,10 @@
+{
+  "language": "zpl",
+  "dpi": 203,
+  "torture": false,
+  "locked": true,
+  "provenance": {
+    "origin": "hand-written",
+    "note": "Pharmacy label with a GS1 Data Matrix. All data invented."
+  }
+}

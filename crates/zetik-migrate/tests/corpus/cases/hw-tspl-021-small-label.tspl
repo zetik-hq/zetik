@@ -1,0 +1,8 @@
+SIZE 50 mm,25 mm
+GAP 2 mm,0 mm
+CLS
+BOX 8,8,392,192,2
+TEXT 20,18,"0",0,9,9,"SAMPLE T-4"
+BARCODE 30,60,"128",70,0,0,2,2,"T4-0001"
+TEXT 20,150,"0",0,7,7,"Not for sale"
+PRINT 1

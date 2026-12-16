@@ -1,0 +1,10 @@
+{
+  "language": "tspl",
+  "dpi": 203,
+  "torture": false,
+  "locked": true,
+  "provenance": {
+    "origin": "hand-written",
+    "note": "EAN-13 of 12 digits, check digit computed by the printer. Invented number in a restricted-circulation range."
+  }
+}

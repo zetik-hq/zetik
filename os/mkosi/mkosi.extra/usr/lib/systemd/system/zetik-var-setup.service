@@ -1,0 +1,19 @@
+[Unit]
+Description=Zetik persistent /var volume (TPM2 LUKS2 or plain)
+DefaultDependencies=no
+# systemd-tpm2-generator pulls tpm2.target in, and with it a wait for
+# /dev/tpmrm0, only when the firmware reports a TPM2. Ordering after it keeps a
+# slow TPM driver from making the first boot create a plain volume; wanting it
+# would wait for a /dev/tpmrm0 that never comes on a machine without a TPM.
+After=systemd-udev-trigger.service systemd-tpm2-setup-early.service tpm2.target
+Wants=systemd-udev-trigger.service
+Before=var.mount local-fs.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/zetik/var-setup.sh
+
+[Install]
+RequiredBy=var.mount

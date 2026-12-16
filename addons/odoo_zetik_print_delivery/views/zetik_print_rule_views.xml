@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Part of Zetik Print Connector for Odoo. License LGPL-3.0 or later. -->
+<odoo>
+    <record id="view_zetik_print_rule_form_delivery" model="ir.ui.view">
+        <field name="name">zetik.print.rule.form.delivery</field>
+        <field name="model">zetik.print.rule</field>
+        <field name="inherit_id" ref="odoo_zetik_print.view_zetik_print_rule_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='picking_type_ids']" position="after">
+                <field name="carrier_ids" widget="many2many_tags" invisible="model_name != 'stock.picking'"/>
+            </xpath>
+            <xpath expr="//field[@name='parallel_report_id']" position="after">
+                <field name="auto_print_a4_delivery_slip" invisible="model_name != 'stock.picking'"/>
+            </xpath>
+        </field>
+    </record>
+</odoo>

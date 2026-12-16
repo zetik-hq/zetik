@@ -1,0 +1,24 @@
+[package]
+name = "zetik-migrate"
+description = "Reverse ZPL/TSPL decompiler and pixel-level optical equivalence comparator."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["derive", "std"] }
+thiserror = { workspace = true, features = ["std"] }
+zetik-backends = { workspace = true }
+zetik-expr = { workspace = true }
+zetik-gs1 = { workspace = true }
+zetik-ir = { workspace = true }
+zetik-render = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

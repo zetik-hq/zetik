@@ -1,0 +1,60 @@
+[package]
+name = "zetik-edge"
+description = "Autonomous factory edge printing daemon with SQLite WAL and watched folders."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+axum = { workspace = true, features = ["http1", "json", "matched-path", "query", "tokio"] }
+csv = { workspace = true }
+futures-util = { workspace = true, features = ["io", "sink", "std"] }
+getrandom = { workspace = true }
+miniz_oxide = { workspace = true, features = ["with-alloc"] }
+notify = { workspace = true }
+pdf-writer = { workspace = true }
+png = { workspace = true }
+rcgen = { workspace = true }
+roxmltree = { workspace = true, features = ["std"] }
+rumqttc = { workspace = true }
+rusqlite = { workspace = true, features = ["bundled"] }
+rust-embed = { workspace = true }
+rustls = { workspace = true, features = ["std"] }
+rustls-pki-types = { workspace = true, features = ["std"] }
+rustls-pure = { workspace = true }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+thiserror = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { workspace = true }
+tokio-stream = { workspace = true, features = ["sync"] }
+tokio-tungstenite = { workspace = true, features = ["handshake", "stream"] }
+tracing = { workspace = true, features = ["std"] }
+yamux = { workspace = true }
+zetik-assist = { workspace = true }
+zetik-backends = { workspace = true }
+zetik-crypto = { workspace = true }
+zetik-expr = { workspace = true }
+zetik-gs1 = { workspace = true }
+zetik-http-guard = { workspace = true, features = ["axum"] }
+zetik-ir = { workspace = true }
+zetik-migrate = { workspace = true }
+zetik-relay = { workspace = true }
+zetik-render = { workspace = true }
+zetik-spool = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3.20.0"
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["event", "fs", "std", "termios"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["event", "fs", "pty", "std", "termios"] }
+
+[lints]
+workspace = true

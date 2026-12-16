@@ -1,0 +1,18 @@
+[package]
+name = "zetik-ir"
+description = "Deterministic integer-micrometer label intermediate representation for Zetik."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+thiserror = { workspace = true, features = ["std"] }
+zetik-crypto = { workspace = true }
+
+[lints]
+workspace = true

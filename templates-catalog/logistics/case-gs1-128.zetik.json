@@ -1,0 +1,190 @@
+{
+  "ir_version": "1.0",
+  "id": "0195f2c0-7a1b-7000-8000-000000000102",
+  "canvas": {
+    "width_um": 100000,
+    "height_um": 150000,
+    "corner_radius_um": 2000,
+    "gap_um": 3000,
+    "media_type": "direct_thermal",
+    "orientation": 0
+  },
+  "variables": {
+    "product_name": {
+      "type": "string",
+      "max_length": 60
+    },
+    "sku": {
+      "type": "string",
+      "max_length": 24
+    },
+    "gtin": {
+      "type": "gs1_gtin14"
+    },
+    "lot": {
+      "type": "string",
+      "max_length": 20
+    },
+    "expiry_gs1": {
+      "type": "string",
+      "max_length": 6
+    },
+    "units_per_case": {
+      "type": "int",
+      "min": 1,
+      "max": 9999
+    }
+  },
+  "computed": {},
+  "fragments": [],
+  "translations": {},
+  "layers": [
+    {
+      "type": "shape_box",
+      "layer_id": "frame",
+      "x_um": 3000,
+      "y_um": 3000,
+      "width_um": 94000,
+      "height_um": 144000,
+      "stroke_um": 400,
+      "corner_radius_um": 0,
+      "filled": false
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "title",
+      "x_um": 6000,
+      "y_um": 6000,
+      "width_um": 88000,
+      "height_um": 12000,
+      "font_family": "Inter",
+      "font_size_um": 3400,
+      "text_expr": "product_name",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "line",
+      "layer_id": "div_1",
+      "x1_um": 3000,
+      "y1_um": 21000,
+      "x2_um": 97000,
+      "y2_um": 21000,
+      "stroke_um": 350
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "meta_sku",
+      "x_um": 6000,
+      "y_um": 25000,
+      "width_um": 52000,
+      "height_um": 8000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 2400,
+      "text_expr": "concat(\"SKU: \", sku)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "meta_lot",
+      "x_um": 6000,
+      "y_um": 35000,
+      "width_um": 52000,
+      "height_um": 8000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 2400,
+      "text_expr": "concat(\"LOT: \", lot)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "meta_exp",
+      "x_um": 6000,
+      "y_um": 45000,
+      "width_um": 52000,
+      "height_um": 8000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 2400,
+      "text_expr": "concat(\"EXP: \", expiry_gs1)",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "rich_text",
+      "layer_id": "meta_qty",
+      "x_um": 6000,
+      "y_um": 55000,
+      "width_um": 52000,
+      "height_um": 8000,
+      "font_family": "JetBrains Mono",
+      "font_size_um": 2400,
+      "text_expr": "concat(\"QTY: \", units_per_case, \" PCS\")",
+      "align": "left",
+      "rotation": 0
+    },
+    {
+      "type": "barcode_2d",
+      "layer_id": "dm_case",
+      "x_um": 64000,
+      "y_um": 26000,
+      "width_um": 30000,
+      "height_um": 30000,
+      "symbology": "gs1_datamatrix",
+      "target_module_um": 425,
+      "quiet_zone_modules": 2,
+      "rotation": 0,
+      "gs1_elements": [
+        {
+          "ai": "01",
+          "expr": "gtin"
+        },
+        {
+          "ai": "17",
+          "expr": "expiry_gs1"
+        },
+        {
+          "ai": "10",
+          "expr": "lot"
+        }
+      ]
+    },
+    {
+      "type": "line",
+      "layer_id": "div_2",
+      "x1_um": 3000,
+      "y1_um": 70000,
+      "x2_um": 97000,
+      "y2_um": 70000,
+      "stroke_um": 350
+    },
+    {
+      "type": "barcode_1d",
+      "layer_id": "bc_gtin_lot",
+      "x_um": 6000,
+      "y_um": 78000,
+      "width_um": 88000,
+      "height_um": 62000,
+      "symbology": "gs1_128",
+      "target_module_um": 255,
+      "quiet_zone_modules": 10,
+      "show_human_readable": true,
+      "rotation": 0,
+      "gs1_elements": [
+        {
+          "ai": "01",
+          "expr": "gtin"
+        },
+        {
+          "ai": "17",
+          "expr": "expiry_gs1"
+        },
+        {
+          "ai": "10",
+          "expr": "lot"
+        }
+      ]
+    }
+  ]
+}

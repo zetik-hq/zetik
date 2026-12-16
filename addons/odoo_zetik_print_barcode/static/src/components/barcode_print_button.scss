@@ -1,0 +1,12 @@
+// Part of Zetik Print Connector for Odoo. See LICENSE file for full copyright and licensing details.
+// License LGPL-3.0 or later (https://www.gnu.org/licenses/lgpl-3.0.html).
+
+.o_zetik_barcode_print_btn,
+.o_zetik_barcode_retry_btn {
+    min-height: 48px;
+    min-width: 112px;
+    font-size: 1rem;
+    font-weight: 600;
+    padding: 0.5rem 0.9rem;
+    touch-action: manipulation;
+}

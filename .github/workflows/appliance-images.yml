@@ -1,0 +1,194 @@
+name: appliance-images
+
+# Builds, validates, and boots the Zetik OS appliance images. Image builders
+# stay out of scripts/verify.sh (ADR-0002); this workflow is their gate.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "os/**"
+      - "crates/zetik-os/**"
+      - "crates/zetik-edge/**"
+      - ".github/workflows/appliance-images.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "os/**"
+      - "crates/zetik-os/**"
+      - "crates/zetik-edge/**"
+      - ".github/workflows/appliance-images.yml"
+
+concurrency:
+  group: appliance-images-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  IMAGE_VERSION: "0.0.0-ci.${{ github.run_number }}"
+  MIN_SCHEMA: "1"
+
+jobs:
+  image:
+    name: image (${{ matrix.edition }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - edition: community
+            edge_pkg: zetik-edge
+            edge_bin: zetik-edge
+            arch: x86_64
+            runner: [self-hosted, linux, x64, zetik]
+            target: x86_64-unknown-linux-musl
+            qemu_packages: qemu-system-x86 ovmf
+          - edition: community
+            edge_pkg: zetik-edge
+            edge_bin: zetik-edge
+            arch: aarch64
+            runner: [self-hosted, linux, x64, zetik]
+            target: aarch64-unknown-linux-musl
+            qemu_packages: qemu-system-arm qemu-efi-aarch64
+    env:
+      ARCH: ${{ matrix.arch }}
+      EDITION: ${{ matrix.edition }}
+      EDGE_PKG: ${{ matrix.edge_pkg }}
+      EDGE_BIN: ${{ matrix.edge_bin }}
+      TARGET: ${{ matrix.target }}
+      BIN_DIR: target/${{ matrix.target }}/release
+      IMAGE_DIR: target/os-image/${{ matrix.edition }}/mkosi
+      DIST_DIR: target/os-image/${{ matrix.edition }}/dist
+      ZETIK_IMAGE: target/release/zetik-image
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: appliance-${{ matrix.edition }}-${{ matrix.target }}
+          cache-bin: false
+
+      - name: Install packaging and QEMU tools
+        env:
+          QEMU_PACKAGES: ${{ matrix.qemu_packages }}
+        run: |
+          set -euo pipefail
+          if sudo -n true 2>/dev/null; then
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+            # shellcheck disable=SC2086 # QEMU_PACKAGES is a space-separated package list.
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y \
+              --no-install-recommends musl-tools qemu-utils zstd ${QEMU_PACKAGES}
+          else
+            command -v qemu-img >/dev/null
+            command -v zstd >/dev/null
+          fi
+
+      - name: Build the static appliance binaries
+        run: |
+          set -euo pipefail
+          # shellcheck source=scripts/musl-cc.sh
+          source scripts/musl-cc.sh
+          trap '[ -z "${MUSL_CC_TMPDIR}" ] || rm -rf -- "${MUSL_CC_TMPDIR}"' EXIT
+          configure_musl_cc "${ARCH}"
+          cargo build --release --locked -p zetik-os --bin zetik-image
+          cargo build --release --locked --target "${TARGET}" \
+            -p "${EDGE_PKG}" --bin "${EDGE_BIN}" \
+            -p zetik-os --bin zetik-os --bin zetik-tui --bin zetik-dr --bin zetik-image
+
+      - name: Create a throwaway Cold Root for this run
+        run: |
+          set -euo pipefail
+          keys="${RUNNER_TEMP}/cold-root"
+          mkdir -p "${keys}"
+          chmod 700 "${keys}"
+          head -c 64 /dev/urandom >"${keys}/seed"
+          # Sealing a dummy bundle is the packager's way to export the
+          # verifying key; the bundle itself is discarded.
+          printf 'x' >"${keys}/dummy"
+          "${ZETIK_IMAGE}" zos --version 0.0.0 --arch "${ARCH}" --edition "${EDITION}" \
+            --min-schema 1 \
+            --roothash 0000000000000000000000000000000000000000000000000000000000000000 \
+            --rootfs "${keys}/dummy" --verity "${keys}/dummy" \
+            --uki "${keys}/dummy" --seed-file "${keys}/seed" \
+            --out "${keys}/dummy.zos" --public-key-out "${keys}/trust-root.pub"
+          echo "COLD_ROOT_SEED=${keys}/seed" >>"${GITHUB_ENV}"
+          echo "TRUST_ROOT=${keys}/trust-root.pub" >>"${GITHUB_ENV}"
+
+      # Ubuntu runners let unprivileged processes create user namespaces but
+      # strip their capabilities there, so rootless mkosi cannot set up its
+      # sandbox. Lift the restriction as mkosi's own GitHub action does.
+      - name: Allow rootless user namespaces for mkosi
+        run: |
+          if sudo -n true 2>/dev/null; then
+            sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_unconfined=0
+            sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: Build the image with mkosi in a container
+        run: |
+          set -euo pipefail
+          cp "${TRUST_ROOT}" target/os-image-trust-root.pub
+          os/scripts/build-in-container.sh --arch "${ARCH}" --edition "${EDITION}" \
+            --bin-dir "${BIN_DIR}" --trust-root target/os-image-trust-root.pub \
+            --out "${IMAGE_DIR}"
+
+      - name: Package .ova, .qcow2, .img.zst, and .zos
+        run: |
+          set -euo pipefail
+          os/scripts/package.sh --arch "${ARCH}" --edition "${EDITION}" \
+            --version "${IMAGE_VERSION}" --min-schema "${MIN_SCHEMA}" \
+            --image-dir "${IMAGE_DIR}" --seed-file "${COLD_ROOT_SEED}" \
+            --out "${DIST_DIR}"
+
+      - name: Validate the artifacts (size under 2 GB, formats, checksums)
+        run: |
+          set -euo pipefail
+          os/scripts/check-artifacts.sh --dir "${DIST_DIR}" --edition "${EDITION}" \
+            --base "zetik-os-${EDITION}-${IMAGE_VERSION}-${ARCH}"
+
+      - name: Gate the A/B update path (valid .zos blessed on slot B within 5 s, broken .zos rolls back to slot A)
+        env:
+          ZETIK_REQUIRE_IMAGE_TOOLS: "1"
+        run: |
+          set -euo pipefail
+          cargo test --locked -p zetik-os \
+            --test os_update --test boot_assessment --test boot_counting \
+            --test package_script
+
+      - name: Boot the image under QEMU + UEFI with 512 MB (systemd-repart for /var, /healthz)
+        run: |
+          set -euo pipefail
+          os/scripts/qemu-smoke.sh --arch "${ARCH}" --edition "${EDITION}" \
+            --qcow2 "${DIST_DIR}/zetik-os-${EDITION}-${IMAGE_VERSION}-${ARCH}.qcow2" \
+            --work "${RUNNER_TEMP}/qemu-smoke"
+
+      - name: Upload the serial console log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: serial-${{ matrix.edition }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/qemu-smoke/serial.log
+          if-no-files-found: ignore
+
+      - name: Upload the images
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: zetik-os-${{ matrix.edition }}-${{ matrix.arch }}
+          path: |
+            ${{ env.DIST_DIR }}/*.ova
+            ${{ env.DIST_DIR }}/*.qcow2
+            ${{ env.DIST_DIR }}/*.img.zst
+            ${{ env.DIST_DIR }}/*.zos
+            ${{ env.DIST_DIR }}/*.trust-root.pub
+            ${{ env.DIST_DIR }}/SHA256SUMS
+          retention-days: 7

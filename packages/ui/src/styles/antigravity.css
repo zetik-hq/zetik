@@ -1,0 +1,108 @@
+@import "./fonts.css";
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Antigravity semantic palette */
+  --color-canvas-paper: #ffffff;
+  --color-thermal-orange: #f97316;
+  --color-thermal-orange-hover: #ea580c;
+  --color-optical-green: #10b981;
+  --color-industrial-amber: #f59e0b;
+  --color-safety-red: #ef4444;
+
+  /* Concentric chamfered radii */
+  --radius-outer: 10px;
+  --radius-inner: 6px;
+  --radius-control: 4px;
+}
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --surface-0: #f4f5f7;
+  --surface-1: #ffffff;
+  --surface-2: #f8fafc;
+  --surface-canvas: #ffffff;
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+  --focus-ring: #0f172a;
+  --elevation-1-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --elevation-2-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+}
+
+:root.dark,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-0: #0b0f14;
+  --surface-1: #111822;
+  --surface-2: #182230;
+  --surface-canvas: #ffffff;
+  --border-subtle: #243042;
+  --border-strong: #334155;
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --focus-ring: #f97316;
+  --elevation-1-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --elevation-2-shadow: 0 6px 16px rgba(0, 0, 0, 0.5);
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--surface-0);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Crisp industrial focus indicator without neon blur/glow rings. */
+  *:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    box-shadow: none;
+  }
+
+  code,
+  kbd,
+  pre,
+  samp,
+  .font-mono,
+  .tabular-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums slashed-zero;
+    font-feature-settings: "tnum" 1, "zero" 1;
+  }
+}
+
+.antigravity-surface-0 {
+  background-color: var(--surface-0);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-outer);
+}
+
+.antigravity-surface-1 {
+  background-color: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-outer);
+  box-shadow: var(--elevation-1-shadow);
+}
+
+.antigravity-surface-2 {
+  background-color: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-inner);
+  box-shadow: var(--elevation-2-shadow);
+}
+
+.antigravity-canvas-paper {
+  background-color: var(--surface-canvas);
+  color: #000000;
+}

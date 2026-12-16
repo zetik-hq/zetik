@@ -1,0 +1,15 @@
+#!/bin/bash
+# Runs inside the image after package installation (mkosi postinst, chroot).
+# Removes every way to a login or shell on the console, then applies presets.
+set -euo pipefail
+
+systemctl mask getty@.service serial-getty@.service autovt@.service
+systemctl mask console-getty.service container-getty@.service
+systemctl mask debug-shell.service rescue.service emergency.service
+
+# No password and no shell for root: the console is zetik-tui only.
+passwd --lock root
+usermod --shell /usr/sbin/nologin root
+
+chmod 0755 /usr/lib/zetik/var-setup.sh
+systemctl preset-all

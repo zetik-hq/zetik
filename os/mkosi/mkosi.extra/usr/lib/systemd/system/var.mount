@@ -1,0 +1,16 @@
+[Unit]
+Description=Zetik persistent /var
+DefaultDependencies=no
+Requires=zetik-var-setup.service
+After=zetik-var-setup.service
+Before=local-fs.target umount.target
+Conflicts=umount.target
+
+[Mount]
+What=/dev/zetik/var
+Where=/var
+Type=ext4
+Options=nodev,nosuid
+
+[Install]
+RequiredBy=local-fs.target

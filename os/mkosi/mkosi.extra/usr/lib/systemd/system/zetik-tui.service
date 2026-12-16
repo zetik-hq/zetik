@@ -1,0 +1,26 @@
+# The local console owns tty1. There is no login prompt and no shell behind
+# it: gettys, rescue, emergency, and debug shells are masked at build time
+# (mkosi.postinst.chroot), and the root account has no usable shell.
+
+[Unit]
+Description=Zetik local console on tty1
+After=zetik-edge.service systemd-user-sessions.service
+Conflicts=getty@tty1.service
+Before=getty.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/zetik-tui --machine /var/lib/zetik/os --trust-root /usr/lib/zetik/trust-root.pub --inbox /var/lib/zetik/inbox
+StandardInput=tty
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+Restart=always
+RestartSec=1s
+Environment=TERM=linux
+
+[Install]
+WantedBy=multi-user.target

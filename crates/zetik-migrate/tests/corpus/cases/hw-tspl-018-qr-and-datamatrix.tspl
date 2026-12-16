@@ -1,0 +1,6 @@
+SIZE 80 mm,40 mm
+GAP 3 mm,0 mm
+CLS
+QRCODE 30,30,M,6,A,0,M2,S7,"https://example.com/t/0001"
+DMATRIX 340,30,220,220,x6,"TEST-UNIT-0001"
+PRINT 1

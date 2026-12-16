@@ -1,0 +1,10 @@
+^XA
+^FX Shifted layout for a pre-printed margin
+^PW700
+^LL300
+^LH40,30
+^FO0,0^GB600,200,3^FS
+^FO20,20^A0N,40,40^FDZONE B^FS
+^FO20,90^GB560,2,2^FS
+^PQ1
+^XZ

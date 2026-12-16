@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Zetik .zdr DR export
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=30min
+Unit=zetik-dr-backup.service
+
+[Install]
+WantedBy=timers.target

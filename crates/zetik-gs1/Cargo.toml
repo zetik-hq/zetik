@@ -1,0 +1,17 @@
+[package]
+name = "zetik-gs1"
+description = "GS1-128, Sunrise 2027 Digital Link, and EPC normative engine for Zetik."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["derive", "std"] }
+thiserror = { workspace = true, features = ["std"] }
+zetik-crypto = { workspace = true }
+
+[lints]
+workspace = true
