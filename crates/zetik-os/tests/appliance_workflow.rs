@@ -63,11 +63,16 @@ fn has_enterprise_overlay() -> bool {
 #[test]
 fn both_architectures_and_editions_build_on_native_runners() {
     let text = workflow();
+    let expected_runner = if has_enterprise_overlay() {
+        "runner: [self-hosted, linux, x64, zetik]"
+    } else {
+        "runner: ubuntu-latest"
+    };
     for needle in [
         "edition: community",
         "edge_pkg: zetik-edge",
         "arch: x86_64",
-        "runner: [self-hosted, linux, x64, zetik]",
+        expected_runner,
         "target: x86_64-unknown-linux-musl",
         "ovmf",
         "arch: aarch64",

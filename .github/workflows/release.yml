@@ -185,6 +185,10 @@ jobs:
           # shellcheck disable=SC2086 # QEMU_PACKAGES is a space-separated package list.
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y             --no-install-recommends musl-tools gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-utils zstd ${QEMU_PACKAGES}
 
+      - name: Set up QEMU binfmt for aarch64 mkosi
+        if: matrix.arch == 'aarch64'
+        uses: docker/setup-qemu-action@v3
+
       - name: Set up Zig for aarch64 musl cross-compilation
         if: matrix.arch == 'aarch64'
         uses: mlugg/setup-zig@v2
