@@ -103,6 +103,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Install Python XML dependencies (lxml)
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y             --no-install-recommends python3-lxml
       - name: Run Odoo and ERPNext addon unit tests
         run: |
           for addon in odoo_zetik_print odoo_zetik_print_delivery odoo_zetik_print_mrp odoo_zetik_print_barcode erpnext_zetik_print; do

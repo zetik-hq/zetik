@@ -11,7 +11,7 @@ permissions:
 jobs:
   pr-hygiene:
     name: pr-hygiene
-    runs-on: [self-hosted, linux, x64, zetik]
+    runs-on: ubuntu-latest
     steps:
       - name: Validate Conventional Commit PR title
         env:

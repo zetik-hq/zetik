@@ -12,7 +12,7 @@ permissions:
 jobs:
   cla-verify:
     name: cla-verify
-    runs-on: [self-hosted, linux, x64, zetik]
+    runs-on: ubuntu-latest
     steps:
       - name: Verify Dual-License CLA signature
         uses: actions/github-script@v9.0.0

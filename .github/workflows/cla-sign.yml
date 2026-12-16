@@ -16,7 +16,7 @@ permissions:
 jobs:
   cla-sign:
     name: cla-sign
-    runs-on: [self-hosted, linux, x64, zetik]
+    runs-on: ubuntu-latest
     if: github.event_name == 'workflow_run' || (github.event_name == 'issue_comment' && github.event.issue.pull_request != null)
     steps:
       - name: Record Dual-License CLA signature and update cla-check status

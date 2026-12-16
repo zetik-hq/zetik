@@ -5,7 +5,7 @@
 #   docker buildx build --platform linux/amd64,linux/arm64 \
 #     -f docker/zetik-relay/Dockerfile -t ghcr.io/zetik-hq/zetik-relay:1.0.0 .
 
-ARG RUST_VERSION=1.88
+ARG RUST_VERSION=1
 
 FROM rust:${RUST_VERSION}-alpine3.21 AS builder
 ARG TARGETARCH
