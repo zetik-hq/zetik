@@ -7,7 +7,8 @@
 
 ARG RUST_VERSION=1
 
-FROM rust:${RUST_VERSION}-alpine3.21 AS builder
+FROM --platform=$BUILDPLATFORM rust:${RUST_VERSION}-alpine3.21 AS builder
+ARG BUILDARCH
 ARG TARGETARCH
 WORKDIR /src
 
@@ -17,14 +18,21 @@ COPY Cargo.toml Cargo.lock LICENSE ./
 COPY crates ./crates
 COPY relay ./relay
 
-RUN set -eu; \
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    set -eu; \
     case "${TARGETARCH}" in \
       amd64) RUST_TARGET="x86_64-unknown-linux-musl" ;; \
       arm64) RUST_TARGET="aarch64-unknown-linux-musl" ;; \
       *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 2 ;; \
     esac; \
     rustup target add "${RUST_TARGET}"; \
-    RUSTFLAGS="-C target-feature=+crt-static" \
+    if [ "${TARGETARCH}" != "${BUILDARCH}" ]; then \
+      LINKER_FLAGS="-C linker=rust-lld"; \
+    else \
+      LINKER_FLAGS=""; \
+    fi; \
+    RUSTFLAGS="-C target-feature=+crt-static ${LINKER_FLAGS}" \
       cargo build --release --locked --target "${RUST_TARGET}" -p zetik-relay --bin zetik-relay; \
     mkdir -p /out /out/tmp; \
     install -m 0755 "target/${RUST_TARGET}/release/zetik-relay" /out/zetik-relay; \
