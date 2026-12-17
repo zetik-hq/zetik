@@ -380,12 +380,14 @@ jobs:
       attestations: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
       RELEASE_TAG: ${{ needs.verify-boundary.outputs.tag }}
       IS_PRERELEASE: ${{ needs.verify-boundary.outputs.prerelease }}
     steps:
       - name: Download all Community release artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: community-*
           path: dist/staging
 
       - name: Flatten release assets and compute deterministic SHA512SUMS
