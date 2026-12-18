@@ -10,6 +10,7 @@ This runbook covers the offline lifecycle of the Zetik Cold Root (`Ed25519 + SLH
 
 ## Prerequisites
 
+- Organization `Actions` and `Packages` billing budgets on `zetik-hq` are non-zero (not `Usage blocked` at `$0.00`), and self-hosted `[self-hosted, linux, x64, zetik]` runners are online.
 - Air-gapped workstation booted from verified read-only live media (no Wi-Fi, Bluetooth, or Ethernet connected).
 - Prebuilt static `zetik-image` binary transferred via read-only media (built from `crates/zetik-os/src/bin/zetik-image.rs` via `scripts/package-musl-tarballs.sh`).
 - Two encrypted offline storage media (primary + fireproof offsite backup) for the 64-byte Cold Root seed and recovery checklist.
@@ -85,6 +86,8 @@ scripts/seal-release.sh seal \
 - Exports `zetik-cold-root-2026-v1.pub` and computes its canonical `SHA-512` fingerprint.
 - Generates deterministic GNU-format `SHA512SUMS` and `SHA512SUMS.sig`.
 - Regenerates `release-manifest.json` for `apps/web-portal/src/downloads/release-manifest.json`.
+
+Repeat `seal` and `verify` for the private Enterprise artifact directory with `--channel enterprise` (omitting `--manifest-out`) using the same Cold Root seed before shredding it.
 
 3. Verify the sealed output offline before leaving the air-gapped workstation:
 

@@ -321,9 +321,12 @@ pub enum PlcProtocol {
     /// OPC-UA binary over `opc.tcp`.
     #[serde(rename = "OPC_UA")]
     OpcUa,
-    /// Modbus TCP.
+    /// Modbus TCP client (Zetik polls PLC).
     #[serde(rename = "MODBUS")]
     Modbus,
+    /// Modbus TCP server (Zetik listens; PLC polls).
+    #[serde(rename = "MODBUS_SERVER")]
+    ModbusServer,
     /// MQTT Sparkplug B v3.0.
     #[serde(rename = "SPARKPLUG_B")]
     SparkplugB,
@@ -336,6 +339,7 @@ impl PlcProtocol {
         match self {
             Self::OpcUa => "OPC_UA",
             Self::Modbus => "MODBUS",
+            Self::ModbusServer => "MODBUS_SERVER",
             Self::SparkplugB => "SPARKPLUG_B",
         }
     }
@@ -348,6 +352,7 @@ impl FromStr for PlcProtocol {
         match value {
             "OPC_UA" => Ok(Self::OpcUa),
             "MODBUS" => Ok(Self::Modbus),
+            "MODBUS_SERVER" => Ok(Self::ModbusServer),
             "SPARKPLUG_B" => Ok(Self::SparkplugB),
             _ => Err(EdgeError::BadRequest("unknown PLC protocol".to_owned())),
         }
@@ -411,7 +416,10 @@ impl PlcHandshakeProfile {
         for address in self.variables.values() {
             check_field("variables", address, MAX_PLC_ADDRESS_LEN)?;
         }
-        if self.protocol == PlcProtocol::Modbus {
+        if matches!(
+            self.protocol,
+            PlcProtocol::Modbus | PlcProtocol::ModbusServer
+        ) {
             check_modbus_ack_width(&self.trigger_seq, &self.ack_seq)?;
         }
         Ok(())
@@ -446,6 +454,40 @@ fn check_modbus_ack_width(trigger_seq: &str, ack_seq: &str) -> Result<(), EdgeEr
             "ack_seq spans {ack} register(s) but trigger_seq spans {trigger}: \
              the ACK must be at least as wide as the trigger"
         )));
+    }
+    Ok(())
+}
+
+/// Validates a `MODBUS_SERVER` local TCP bind address (`host:port` or `[ipv6]:port`).
+fn check_modbus_server_bind_addr(endpoint_url: &str) -> Result<(), EdgeError> {
+    let invalid = || {
+        EdgeError::BadRequest(
+            "MODBUS_SERVER endpoint_url must be a valid host:port bind address".to_owned(),
+        )
+    };
+    if endpoint_url.contains("://")
+        || endpoint_url.contains('/')
+        || endpoint_url.chars().any(char::is_whitespace)
+    {
+        return Err(invalid());
+    }
+    if let Ok(addr) = endpoint_url.parse::<std::net::SocketAddr>() {
+        if addr.port() == 0 {
+            return Err(EdgeError::BadRequest(
+                "MODBUS_SERVER endpoint_url port must not be 0".to_owned(),
+            ));
+        }
+        return Ok(());
+    }
+    let (host, port_str) = endpoint_url.rsplit_once(':').ok_or_else(invalid)?;
+    if host.is_empty() || host.contains([':', '[', ']']) {
+        return Err(invalid());
+    }
+    let port: u16 = port_str.parse().map_err(|_| invalid())?;
+    if port == 0 {
+        return Err(EdgeError::BadRequest(
+            "MODBUS_SERVER endpoint_url port must not be 0".to_owned(),
+        ));
     }
     Ok(())
 }
@@ -503,6 +545,9 @@ impl OtPlcProfileInput {
     pub fn validate(&self) -> Result<(), EdgeError> {
         self.profile.validate()?;
         check_field("endpoint_url", &self.endpoint_url, MAX_OT_ENDPOINT_LEN)?;
+        if self.profile.protocol == PlcProtocol::ModbusServer {
+            check_modbus_server_bind_addr(&self.endpoint_url)?;
+        }
         if let Some(pool_id) = &self.pool_id {
             check_field("pool_id", pool_id, MAX_LINE_ID_LEN)?;
         }

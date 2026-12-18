@@ -1,0 +1,53 @@
+name: "zetik-edge"
+arch: "${NFPM_ARCH}"
+platform: "linux"
+version: "${VERSION}"
+release: "1"
+section: "admin"
+priority: "optional"
+maintainer: "Zetik Maintainers <maintainers@zetik.dev>"
+description: |
+  Zetik Community edge print daemon (AGPL-3.0-only)
+  Deterministic industrial label printing daemon with embedded Edge UI,
+  REST/SSE APIs, transactional Watched Folders, and tamper-evident print ledger.
+vendor: "Zetik"
+homepage: "https://github.com/zetik-hq/zetik"
+license: "AGPL-3.0-only"
+mtime: "${NFPM_MTIME}"
+
+deb:
+  fields:
+    License: "AGPL-3.0-only"
+
+contents:
+  - src: "${BIN_PATH}"
+    dst: "/usr/bin/zetik-edge"
+    file_info:
+      mode: 0755
+      owner: root
+      group: root
+  - src: "${MANIFEST_DIR}/zetik-edge.service"
+    dst: "/usr/lib/systemd/system/zetik-edge.service"
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+  - src: "${MANIFEST_DIR}/zetik-edge.env"
+    dst: "/etc/zetik/zetik-edge.env"
+    type: "config|noreplace"
+    file_info:
+      mode: 0640
+      owner: root
+      group: zetik
+  - src: "${REPO_ROOT}/LICENSE"
+    dst: "/usr/share/licenses/zetik-edge/LICENSE"
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+
+scripts:
+  preinstall: "${STAGE_DIR}/preinstall.sh"
+  postinstall: "${STAGE_DIR}/postinstall.sh"
+  preremove: "${STAGE_DIR}/preremove.sh"
+  postremove: "${STAGE_DIR}/postremove.sh"

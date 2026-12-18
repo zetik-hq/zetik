@@ -3,6 +3,11 @@ import { Check, Copy, HardDrive, KeyRound, Package, ShieldCheck, Terminal } from
 import { Badge, SurfaceCard, useI18n } from "@zetik/ui";
 import { DOWNLOADS_DICTIONARY } from "../downloads/i18n.js";
 import {
+  COMMUNITY_PACKAGE_REPOS,
+  COMMUNITY_PACKAGE_REPO_BASE_URL,
+  COMMUNITY_PACKAGE_REPO_GPG_KEY_URL,
+} from "../downloads/package-repo.js";
+import {
   RELEASE_MANIFEST,
   type ReleaseArtifact,
   type ReleaseArtifactCategory,
@@ -18,6 +23,54 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
     }
   }
   return false;
+}
+
+interface CopyButtonProps {
+  testId: string;
+  copied: boolean;
+  label: string;
+  copiedLabel: string;
+  onCopy: () => void;
+  size?: "sm" | "md";
+  surface?: "0" | "1";
+}
+
+function CopyButton({
+  testId,
+  copied,
+  label,
+  copiedLabel,
+  onCopy,
+  size = "sm",
+  surface = "0",
+}: CopyButtonProps) {
+  const sizeClass =
+    size === "md"
+      ? "rounded-[var(--radius-inner)] px-3 py-1.5 text-xs font-semibold"
+      : "w-fit rounded-[var(--radius-control)] px-2.5 py-1 text-[11px] font-medium";
+  const surfaceClass = surface === "1" ? "bg-[var(--surface-1)]" : "bg-[var(--surface-0)]";
+  const iconClass = size === "md" ? "h-3.5 w-3.5" : "h-3 w-3";
+
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      onClick={onCopy}
+      className={`inline-flex cursor-pointer items-center gap-1.5 border border-[var(--border-strong)] text-[var(--text-primary)] transition-colors hover:border-[var(--color-thermal-orange)] ${sizeClass} ${surfaceClass}`}
+    >
+      {copied ? (
+        <>
+          <Check className={`${iconClass} text-[#047857] dark:text-[#34d399]`} />
+          {copiedLabel}
+        </>
+      ) : (
+        <>
+          <Copy className={iconClass} />
+          {label}
+        </>
+      )}
+    </button>
+  );
 }
 
 /**
@@ -81,7 +134,7 @@ export function DownloadsPage() {
             const label = locale === "fr" ? artifact.nameFr : artifact.name;
             const summary = locale === "fr" ? artifact.targetSummaryFr : artifact.targetSummary;
             return (
-              <tr key={artifact.id} data-testid={`artifact-row-${artifact.id}`}>
+              <tr key={`${artifact.id}-${artifact.fileName}`} data-testid={`artifact-row-${artifact.id}`}>
                 <td className="py-3 pr-3 align-top">
                   <div className="font-semibold text-[var(--text-primary)]">{label}</div>
                   <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{summary}</div>
@@ -114,24 +167,13 @@ export function DownloadsPage() {
                     >
                       {artifact.sha512}
                     </code>
-                    <button
-                      type="button"
-                      data-testid={`copy-sha512-${artifact.id}`}
-                      onClick={() => void handleCopy(artifact.id, artifact.sha512)}
-                      className="inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--border-strong)] bg-[var(--surface-0)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--color-thermal-orange)]"
-                    >
-                      {isCopied ? (
-                        <>
-                          <Check className="h-3 w-3 text-[#047857] dark:text-[#34d399]" />
-                          {t("copied")}
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3 w-3" />
-                          {t("copySha512")}
-                        </>
-                      )}
-                    </button>
+                    <CopyButton
+                      testId={`copy-sha512-${artifact.id}`}
+                      copied={isCopied}
+                      label={t("copySha512")}
+                      copiedLabel={t("copied")}
+                      onCopy={() => void handleCopy(artifact.id, artifact.sha512)}
+                    />
                   </div>
                 </td>
               </tr>
@@ -196,26 +238,16 @@ export function DownloadsPage() {
             {RELEASE_MANIFEST.coldRoot.sha512Fingerprint}
           </code>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              data-testid="copy-cold-root-fingerprint"
-              onClick={() =>
+            <CopyButton
+              testId="copy-cold-root-fingerprint"
+              copied={copiedId === "cold-root"}
+              label={t("copyFingerprint")}
+              copiedLabel={t("copied")}
+              onCopy={() =>
                 void handleCopy("cold-root", RELEASE_MANIFEST.coldRoot.sha512Fingerprint)
               }
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-inner)] border border-[var(--border-strong)] bg-[var(--surface-0)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--color-thermal-orange)]"
-            >
-              {copiedId === "cold-root" ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-[#047857] dark:text-[#34d399]" />
-                  {t("copied")}
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5" />
-                  {t("copyFingerprint")}
-                </>
-              )}
-            </button>
+              size="md"
+            />
             <span className="text-[11px] text-[var(--text-muted)]">{t("verifyHint")}</span>
           </div>
           <pre className="overflow-x-auto rounded-[var(--radius-inner)] border border-[var(--border-subtle)] bg-[var(--surface-0)] p-2.5 font-mono text-[11px] text-[var(--text-secondary)]">
@@ -240,6 +272,87 @@ export function DownloadsPage() {
           </SurfaceCard>
         );
       })}
+
+      {/* Native Linux Packages (Signed Community apt & dnf Repository) */}
+      <SurfaceCard
+        elevation={1}
+        data-testid="downloads-section-pkg-repo"
+        className="flex flex-col gap-4"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <Terminal className="h-4 w-4 text-[var(--color-thermal-orange)]" />
+              <h2 className="text-sm font-semibold">{t("catPkgRepoTitle")}</h2>
+            </div>
+            <p className="mt-1 text-xs text-[var(--text-muted)]">{t("catPkgRepoDesc")}</p>
+          </div>
+          <Badge variant="optical">AGPL-3.0-only · GPG</Badge>
+        </div>
+
+        <div className="grid gap-3 text-xs sm:grid-cols-2">
+          <div>
+            <span className="block text-[11px] uppercase text-[var(--text-muted)]">
+              {t("pkgRepoUrlLabel")}
+            </span>
+            <code className="font-mono font-semibold text-[var(--text-primary)]">
+              {COMMUNITY_PACKAGE_REPO_BASE_URL}
+            </code>
+          </div>
+          <div>
+            <span className="block text-[11px] uppercase text-[var(--text-muted)]">
+              {t("pkgRepoGpgKeyLabel")}
+            </span>
+            <code className="font-mono font-semibold text-[var(--text-primary)]">
+              {COMMUNITY_PACKAGE_REPO_GPG_KEY_URL}
+            </code>
+          </div>
+        </div>
+
+        <div className="grid gap-4 lg:grid-cols-2">
+          {COMMUNITY_PACKAGE_REPOS.map((repo) => {
+            const copyKey = `pkg-repo-${repo.id}`;
+            const isCopied = copiedId === copyKey;
+            const title = locale === "fr" ? repo.titleFr : repo.titleEn;
+            const distros = locale === "fr" ? repo.distrosFr : repo.distrosEn;
+            const copyLabel = repo.id === "apt" ? t("pkgRepoCopyApt") : t("pkgRepoCopyDnf");
+
+            return (
+              <div
+                key={repo.id}
+                data-testid={`pkg-repo-${repo.id}`}
+                className="flex flex-col gap-2.5 rounded-[var(--radius-inner)] border border-[var(--border-subtle)] bg-[var(--surface-0)] p-3.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold text-[var(--text-primary)]">{title}</h3>
+                    <p className="text-[11px] text-[var(--text-muted)]">{distros}</p>
+                  </div>
+                  <Badge variant="neutral">{repo.badge}</Badge>
+                </div>
+
+                <pre
+                  data-testid={`pkg-repo-${repo.id}-commands`}
+                  className="overflow-x-auto rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]"
+                >
+                  <code>{repo.commands}</code>
+                </pre>
+
+                <CopyButton
+                  testId={`copy-pkg-repo-${repo.id}`}
+                  copied={isCopied}
+                  label={copyLabel}
+                  copiedLabel={t("copied")}
+                  onCopy={() => void handleCopy(copyKey, repo.commands)}
+                  surface="1"
+                />
+              </div>
+            );
+          })}
+        </div>
+
+        <p className="text-[11px] text-[var(--text-muted)]">{t("pkgRepoStaticHint")}</p>
+      </SurfaceCard>
 
       {/* NIS2 / ANSSI Post-Quantum Compliance Matrix */}
       <SurfaceCard

@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -20,14 +21,12 @@ use tracing::{Level, event};
 
 use crate::clock::format_unix_ms_rfc3339;
 use crate::error::EdgeError;
-use crate::events::{AutoPrintTriggeredEvent, EdgeEvent};
+use crate::events::{AutoPrintTriggeredEvent, EdgeEvent, EdgeSubscriptionError};
+use crate::print_pipeline::{EdgePrintPipeline, PrintScaleMetadata};
 use crate::scale::{ScaleStatus, ScaleWeightSnapshot};
-use crate::server::{
-    EdgeServer, EdgeSubscriptionError, ScaleLedgerMetadata, StationDispatchParams,
-};
-use crate::station::{StationProfileRecord, StationStateSnapshot};
+use crate::station::{StationProfileRecord, StationSessionManager, StationStateSnapshot};
 use crate::station_reprint::RecordStationPrintJobInput;
-use crate::station_routes::{arm_post_print_if_enabled, build_station_label_variables};
+use crate::station_routes::{build_station_label_variables, build_station_print_request};
 
 /// Default stability debounce window in milliseconds before Auto-Print fires.
 ///
@@ -588,10 +587,17 @@ pub(crate) struct AutoPrintCoordinatorHandle {
 }
 
 impl AutoPrintCoordinatorHandle {
-    /// Spawns the background Auto-Print coordinator bound to `server`.
-    pub(crate) fn spawn(server: EdgeServer) -> Self {
+    /// Spawns the background Auto-Print coordinator bound to `pipeline` and `station_manager`.
+    pub(crate) fn spawn(
+        pipeline: EdgePrintPipeline,
+        station_manager: Arc<StationSessionManager>,
+    ) -> Self {
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
-        let join_handle = tokio::spawn(run_auto_print_coordinator(server, shutdown_rx));
+        let join_handle = tokio::spawn(run_auto_print_coordinator(
+            pipeline,
+            station_manager,
+            shutdown_rx,
+        ));
         Self {
             shutdown_tx: Some(shutdown_tx),
             join_handle,
@@ -607,8 +613,12 @@ impl AutoPrintCoordinatorHandle {
     }
 }
 
-async fn run_auto_print_coordinator(server: EdgeServer, mut shutdown_rx: oneshot::Receiver<()>) {
-    let mut sub = server.subscribe_events();
+async fn run_auto_print_coordinator(
+    pipeline: EdgePrintPipeline,
+    station_manager: Arc<StationSessionManager>,
+    mut shutdown_rx: oneshot::Receiver<()>,
+) {
+    let mut sub = pipeline.subscribe_events();
     let mut machines: BTreeMap<String, AutoPrintStateMachine> = BTreeMap::new();
     let mut tick_interval = tokio::time::interval(Duration::from_millis(DEBOUNCE_TICK_INTERVAL_MS));
     tick_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -617,12 +627,12 @@ async fn run_auto_print_coordinator(server: EdgeServer, mut shutdown_rx: oneshot
         tokio::select! {
             _ = &mut shutdown_rx => break,
             _ = tick_interval.tick() => {
-                tick_pending_stations(&server, &mut machines).await;
+                tick_pending_stations(&pipeline, &station_manager, &mut machines).await;
             }
             evt = sub.recv() => {
                 match evt {
                     Ok(EdgeEvent::ScaleWeight(snapshot)) => {
-                        handle_scale_weight_event(&server, &mut machines, &snapshot).await;
+                        handle_scale_weight_event(&pipeline, &station_manager, &mut machines, &snapshot).await;
                     }
                     Ok(_) | Err(EdgeSubscriptionError::Lagged { .. }) => {}
                     Err(EdgeSubscriptionError::Closed) => break,
@@ -633,11 +643,13 @@ async fn run_auto_print_coordinator(server: EdgeServer, mut shutdown_rx: oneshot
 }
 
 async fn handle_scale_weight_event(
-    server: &EdgeServer,
+    pipeline: &EdgePrintPipeline,
+    station_manager: &StationSessionManager,
     machines: &mut BTreeMap<String, AutoPrintStateMachine>,
     snapshot: &ScaleWeightSnapshot,
 ) {
-    let Ok(profiles) = server.store().list_station_profiles() else {
+    let store = pipeline.store();
+    let Ok(profiles) = store.list_station_profiles() else {
         return;
     };
     for profile in profiles {
@@ -645,12 +657,12 @@ async fn handle_scale_weight_event(
             continue;
         }
         let config = AutoPrintConfig::from_json_value(&profile.auto_print_config);
-        let runtime = server.station_manager().get_runtime(&profile.id);
+        let runtime = station_manager.get_runtime(&profile.id);
         let auto_print_enabled = runtime.auto_print_enabled.unwrap_or(config.enabled);
         let active_wo = runtime
             .active_work_order_id
             .as_deref()
-            .and_then(|id| server.store().get_station_work_order(id).ok().flatten());
+            .and_then(|id| store.get_station_work_order(id).ok().flatten());
         let bounds = active_wo
             .as_ref()
             .map(|wo| WeightToleranceBounds {
@@ -660,8 +672,10 @@ async fn handle_scale_weight_event(
             .unwrap_or_default();
         let armed_and_ready = auto_print_enabled
             && runtime.active_operator.is_some()
-            && server.check_match_verify_print_gate(&profile.id).is_ok();
-        let now_ms = server.now_unix_ms();
+            && station_manager
+                .check_match_verify_print_gate(&store, &profile.id)
+                .is_ok();
+        let now_ms = pipeline.clock_unix_ms();
 
         let machine = machines.entry(profile.id.clone()).or_default();
         let step = machine.evaluate(
@@ -673,7 +687,8 @@ async fn handle_scale_weight_event(
             armed_and_ready,
         );
         apply_step(
-            server,
+            pipeline,
+            station_manager,
             &profile,
             &config,
             Some(snapshot),
@@ -686,7 +701,8 @@ async fn handle_scale_weight_event(
 }
 
 async fn tick_pending_stations(
-    server: &EdgeServer,
+    pipeline: &EdgePrintPipeline,
+    station_manager: &StationSessionManager,
     machines: &mut BTreeMap<String, AutoPrintStateMachine>,
 ) {
     let pending_ids: Vec<String> = machines
@@ -698,17 +714,18 @@ async fn tick_pending_stations(
         return;
     }
 
+    let store = pipeline.store();
     for station_id in pending_ids {
-        let Ok(Some(profile)) = server.store().get_station_profile(&station_id) else {
+        let Ok(Some(profile)) = store.get_station_profile(&station_id) else {
             continue;
         };
         let config = AutoPrintConfig::from_json_value(&profile.auto_print_config);
-        let runtime = server.station_manager().get_runtime(&profile.id);
+        let runtime = station_manager.get_runtime(&profile.id);
         let auto_print_enabled = runtime.auto_print_enabled.unwrap_or(config.enabled);
         let active_wo = runtime
             .active_work_order_id
             .as_deref()
-            .and_then(|id| server.store().get_station_work_order(id).ok().flatten());
+            .and_then(|id| store.get_station_work_order(id).ok().flatten());
         let bounds = active_wo
             .as_ref()
             .map(|wo| WeightToleranceBounds {
@@ -718,8 +735,10 @@ async fn tick_pending_stations(
             .unwrap_or_default();
         let armed_and_ready = auto_print_enabled
             && runtime.active_operator.is_some()
-            && server.check_match_verify_print_gate(&profile.id).is_ok();
-        let now_ms = server.now_unix_ms();
+            && station_manager
+                .check_match_verify_print_gate(&store, &profile.id)
+                .is_ok();
+        let now_ms = pipeline.clock_unix_ms();
 
         let step = machines.get_mut(&station_id).and_then(|machine| {
             machine.tick(&profile.id, &config, bounds, now_ms, armed_and_ready)
@@ -727,7 +746,8 @@ async fn tick_pending_stations(
         if let Some(step) = step {
             let last_weight = runtime.last_weight;
             apply_step(
-                server,
+                pipeline,
+                station_manager,
                 &profile,
                 &config,
                 last_weight.as_ref(),
@@ -751,8 +771,13 @@ struct AutoPrintTrigger {
     triggered_at: String,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal auto-print step executor forwards station state and scale trigger context"
+)]
 async fn apply_step(
-    server: &EdgeServer,
+    pipeline: &EdgePrintPipeline,
+    station_manager: &StationSessionManager,
     profile: &StationProfileRecord,
     config: &AutoPrintConfig,
     snapshot: Option<&ScaleWeightSnapshot>,
@@ -761,7 +786,7 @@ async fn apply_step(
     active_wo_id: Option<String>,
 ) {
     let updated_at = format_unix_ms_rfc3339(now_ms);
-    server.station_manager().set_weighing_state(
+    station_manager.set_weighing_state(
         &profile.id,
         step.phase,
         step.alert.clone(),
@@ -772,9 +797,10 @@ async fn apply_step(
     match step.action {
         AutoPrintAction::None => {
             if step.phase_changed
-                && let Ok(state_snap) = server.build_station_state_snapshot(&profile.id)
+                && let Ok(state_snap) =
+                    station_manager.build_state_snapshot(&pipeline.store(), &profile.id)
             {
-                server.publish_event(EdgeEvent::StationState(Box::new(state_snap)));
+                pipeline.publish_event(EdgeEvent::StationState(Box::new(state_snap)));
             }
         }
         AutoPrintAction::TriggerPrint {
@@ -786,7 +812,8 @@ async fn apply_step(
             scale_id,
         } => {
             dispatch_auto_print_job(
-                server,
+                pipeline,
+                station_manager,
                 profile,
                 config,
                 snapshot,
@@ -807,13 +834,15 @@ async fn apply_step(
 }
 
 async fn dispatch_auto_print_job(
-    server: &EdgeServer,
+    pipeline: &EdgePrintPipeline,
+    station_manager: &StationSessionManager,
     profile: &StationProfileRecord,
     config: &AutoPrintConfig,
     snapshot: Option<&ScaleWeightSnapshot>,
     trigger: AutoPrintTrigger,
 ) {
-    if let Err(err) = server.check_match_verify_print_gate(&profile.id) {
+    let store = pipeline.store();
+    if let Err(err) = station_manager.check_match_verify_print_gate(&store, &profile.id) {
         event!(
             Level::DEBUG,
             station_id = %profile.id,
@@ -822,15 +851,14 @@ async fn dispatch_auto_print_job(
         );
         return;
     }
-    let Ok(state_snap) = server.build_station_state_snapshot(&profile.id) else {
+    let Ok(state_snap) = station_manager.build_state_snapshot(&store, &profile.id) else {
         return;
     };
     let actor_id = state_snap.active_operator.as_ref().map_or_else(
         || format!("station_auto:{}", profile.id),
         |op| format!("station_op:{}", op.id),
     );
-    let Some(commit_id) = server
-        .store()
+    let Some(commit_id) = store
         .get_template(&profile.template_id)
         .ok()
         .flatten()
@@ -860,29 +888,27 @@ async fn dispatch_auto_print_job(
         return;
     };
 
-    let scale_meta = ScaleLedgerMetadata {
+    let scale_meta = PrintScaleMetadata {
         scale_id: trigger.scale_id.clone(),
         weight_mg: trigger.net_mg,
         tare_mg: trigger.tare_mg,
     };
 
-    match server
-        .dispatch_station_print_with_scale(
-            &actor_id,
-            StationDispatchParams {
-                pool_id: profile.pool_id.clone(),
-                template_commit_id: Some(commit_id.clone()),
-                variables: variables.clone(),
-                quantity: 1,
-                idempotency_key: trigger.idempotency_key,
-            },
-            Some(scale_meta),
-        )
-        .await
-    {
-        Ok((_status, job_resp)) if !job_resp.deduplicated => {
+    let print_req = build_station_print_request(
+        profile.pool_id.clone(),
+        trigger.idempotency_key,
+        commit_id.clone(),
+        variables.clone(),
+        1,
+        actor_id,
+        Some(scale_meta),
+    );
+
+    match pipeline.dispatch(print_req).await {
+        Ok(job_resp) if !job_resp.deduplicated => {
             publish_auto_print_success(
-                server,
+                pipeline,
+                station_manager,
                 &state_snap,
                 &commit_id,
                 &variables,
@@ -933,42 +959,41 @@ fn build_auto_print_weight_snapshot(
 }
 
 fn publish_auto_print_success(
-    server: &EdgeServer,
+    pipeline: &EdgePrintPipeline,
+    station_manager: &StationSessionManager,
     state_snap: &StationStateSnapshot,
     commit_id: &str,
     variables: &serde_json::Value,
     active_wo_id: Option<&str>,
     event_payload: AutoPrintTriggeredEvent,
 ) {
+    let store = pipeline.store();
     let station_id = &state_snap.station_id;
-    if let Err(err) = server
-        .store()
-        .record_station_print_job(RecordStationPrintJobInput {
-            job_id: event_payload.job_id.clone(),
-            station_id: station_id.clone(),
-            pool_id: state_snap.pool_id.clone(),
-            template_commit_id: Some(commit_id.to_owned()),
-            variables: variables.clone(),
-            quantity: 1,
-            work_order_id: state_snap
-                .active_work_order
-                .as_ref()
-                .map(|wo| wo.work_order.id.clone()),
-            of_number: state_snap
-                .active_work_order
-                .as_ref()
-                .map(|wo| wo.work_order.of_number.clone()),
-            sku: state_snap
-                .active_work_order
-                .as_ref()
-                .map(|wo| wo.product.sku.clone()),
-            locked_lot: state_snap
-                .active_work_order
-                .as_ref()
-                .map(|wo| wo.work_order.locked_lot.clone()),
-            operator_id: state_snap.active_operator.as_ref().map(|op| op.id.clone()),
-        })
-    {
+    if let Err(err) = store.record_station_print_job(RecordStationPrintJobInput {
+        job_id: event_payload.job_id.clone(),
+        station_id: station_id.clone(),
+        pool_id: state_snap.pool_id.clone(),
+        template_commit_id: Some(commit_id.to_owned()),
+        variables: variables.clone(),
+        quantity: 1,
+        work_order_id: state_snap
+            .active_work_order
+            .as_ref()
+            .map(|wo| wo.work_order.id.clone()),
+        of_number: state_snap
+            .active_work_order
+            .as_ref()
+            .map(|wo| wo.work_order.of_number.clone()),
+        sku: state_snap
+            .active_work_order
+            .as_ref()
+            .map(|wo| wo.product.sku.clone()),
+        locked_lot: state_snap
+            .active_work_order
+            .as_ref()
+            .map(|wo| wo.work_order.locked_lot.clone()),
+        operator_id: state_snap.active_operator.as_ref().map(|op| op.id.clone()),
+    }) {
         event!(
             Level::WARN,
             station_id = %station_id,
@@ -978,17 +1003,15 @@ fn publish_auto_print_success(
         );
     }
     if let Some(wo_id) = active_wo_id {
-        let _ = server
-            .store()
-            .increment_work_order_printed_quantity(wo_id, 1);
+        let _ = store.increment_work_order_printed_quantity(wo_id, 1);
     }
-    server.station_manager().record_last_job(
+    station_manager.record_last_job(
         station_id,
         event_payload.job_id.clone(),
         event_payload.triggered_at.clone(),
     );
-    if let Err(err) = arm_post_print_if_enabled(
-        server,
+    if let Err(err) = station_manager.arm_post_print_if_enabled(
+        &store,
         station_id,
         state_snap,
         variables,
@@ -1003,8 +1026,8 @@ fn publish_auto_print_success(
             "failed to arm post-print Match & Verify after auto-print"
         );
     }
-    server.publish_event(EdgeEvent::AutoPrintTriggered(Box::new(event_payload)));
-    if let Ok(updated_snapshot) = server.build_station_state_snapshot(station_id) {
-        server.publish_event(EdgeEvent::StationState(Box::new(updated_snapshot)));
+    pipeline.publish_event(EdgeEvent::AutoPrintTriggered(Box::new(event_payload)));
+    if let Ok(updated_snapshot) = station_manager.build_state_snapshot(&store, station_id) {
+        pipeline.publish_event(EdgeEvent::StationState(Box::new(updated_snapshot)));
     }
 }

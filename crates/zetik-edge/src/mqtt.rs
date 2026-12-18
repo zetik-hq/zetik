@@ -2,7 +2,7 @@
 //!
 //! Connects to factory Unified Namespace (UNS) and MES brokers using `rumqttc`
 //! with zero OpenSSL or `native-tls` dependencies. Incoming `QoS` 1 print requests
-//! are routed through [`EdgeServer::dispatch_print`] and deduplicated to
+//! are routed through [`EdgePrintPipeline::dispatch`] and deduplicated to
 //! end-to-end exactly-once execution via `idempotency_key` in `print_jobs` and
 //! `print_ledger`. Live pool telemetry and failover/health events publish as
 //! JSON with `retain: true` on current pool state. Broker disconnects recover
@@ -26,7 +26,7 @@ use zetik_spool::{PayloadFormat, PrinterHealth, PrinterSnapshot};
 use crate::error::EdgeError;
 use crate::events::EdgeEvent;
 use crate::models::MqttConfigRecord;
-use crate::server::{EdgePrintRequest, EdgeServer};
+use crate::print_pipeline::{EdgePrintPipeline, PrintAuditMetadata, PrintInput, PrintRequest};
 
 /// Initial reconnect backoff after an MQTT broker disconnect.
 ///
@@ -358,7 +358,7 @@ impl AtomicMetrics {
     }
 }
 
-/// Handle to a running background `rumqttc` UNS bridge wired to [`EdgeServer`].
+/// Handle to a running background `rumqttc` UNS bridge wired to [`EdgePrintPipeline`].
 #[derive(Debug)]
 pub struct MqttBridgeHandle {
     client: AsyncClient,
@@ -378,7 +378,7 @@ impl MqttBridgeHandle {
     ///
     /// Returns [`EdgeError::InvalidConfig`] if `config` is invalid or requests
     /// an unavailable TLS transport.
-    pub fn spawn(server: EdgeServer, config: MqttBridgeConfig) -> Result<Self, EdgeError> {
+    pub fn spawn(pipeline: EdgePrintPipeline, config: MqttBridgeConfig) -> Result<Self, EdgeError> {
         config.validate()?;
 
         let mut options = MqttOptions::new(
@@ -394,7 +394,7 @@ impl MqttBridgeHandle {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let eventloop_task = tokio::spawn(run_eventloop_task(
-            server.clone(),
+            pipeline.clone(),
             config.clone(),
             client.clone(),
             eventloop,
@@ -403,7 +403,7 @@ impl MqttBridgeHandle {
         ));
 
         let publisher_task = tokio::spawn(run_publisher_task(
-            server,
+            pipeline,
             config,
             client.clone(),
             Arc::clone(&metrics),
@@ -449,7 +449,7 @@ const fn map_qos(qos: u8) -> QoS {
 }
 
 async fn run_eventloop_task(
-    server: EdgeServer,
+    pipeline: EdgePrintPipeline,
     config: MqttBridgeConfig,
     client: AsyncClient,
     mut eventloop: rumqttc::EventLoop,
@@ -497,17 +497,17 @@ async fn run_eventloop_task(
                         "failed to enqueue MQTT UNS subscription"
                     );
                 }
-                publish_all_pool_states(&server, &config.record, &client, &metrics).await;
+                publish_all_pool_states(&pipeline, &config.record, &client, &metrics).await;
             }
             Ok(Event::Incoming(Packet::Publish(publish))) => {
                 metrics.requests_received.fetch_add(1, Ordering::Relaxed);
-                let srv = server.clone();
+                let pipe = pipeline.clone();
                 let rec = config.record.clone();
                 let met = Arc::clone(&metrics);
                 let topic = publish.topic;
                 let payload = publish.payload.to_vec();
                 tokio::spawn(async move {
-                    handle_incoming_print_request(&srv, &rec, &met, &topic, &payload).await;
+                    handle_incoming_print_request(&pipe, &rec, &met, &topic, &payload).await;
                 });
             }
             Ok(_) => {}
@@ -543,7 +543,7 @@ async fn run_eventloop_task(
 }
 
 async fn handle_incoming_print_request(
-    server: &EdgeServer,
+    pipeline: &EdgePrintPipeline,
     record: &MqttConfigRecord,
     metrics: &AtomicMetrics,
     topic: &str,
@@ -576,21 +576,33 @@ async fn handle_incoming_print_request(
         return;
     };
 
-    let dispatch_req = EdgePrintRequest {
+    let input = match parsed.raw_payload {
+        Some(raw) => PrintInput::PreRendered {
+            payload: raw.into_bytes(),
+            template_commit_id: parsed.template_commit_id,
+            variables: parsed.variables,
+            quantity: parsed.quantity,
+        },
+        None => PrintInput::Template {
+            template_commit_id: parsed.template_commit_id,
+            variables: parsed.variables,
+            quantity: parsed.quantity,
+        },
+    };
+    let dispatch_req = PrintRequest {
         pool_id,
-        template_commit_id: parsed.template_commit_id,
         idempotency_key: parsed.idempotency_key,
-        variables: parsed.variables,
+        input,
         format: parsed.format,
-        raw_payload: parsed.raw_payload,
-        quantity: parsed.quantity,
         height_um: parsed.height_um,
         gap_um: parsed.gap_um,
         source: "MQTT".to_owned(),
         actor_id: format!("mqtt:{}", record.client_id),
+        audit: PrintAuditMetadata::default(),
+        fingerprint_tag: None,
     };
 
-    match server.dispatch_print(dispatch_req).await {
+    match pipeline.dispatch(dispatch_req).await {
         Ok(resp) => {
             if resp.deduplicated {
                 metrics
@@ -614,15 +626,15 @@ async fn handle_incoming_print_request(
 }
 
 async fn publish_all_pool_states(
-    server: &EdgeServer,
+    pipeline: &EdgePrintPipeline,
     record: &MqttConfigRecord,
     client: &AsyncClient,
     metrics: &AtomicMetrics,
 ) {
-    let Ok(pools) = server.pool_states().await else {
+    let Ok(pools) = pipeline.pool_states().await else {
         return;
     };
-    let timestamp_ms = server.clock_unix_ms();
+    let timestamp_ms = pipeline.clock_unix_ms();
     for pool in pools {
         let payload = MqttPoolEventPayload {
             site_id: record.site_id.clone(),
@@ -644,13 +656,13 @@ async fn publish_all_pool_states(
 }
 
 async fn run_publisher_task(
-    server: EdgeServer,
+    pipeline: EdgePrintPipeline,
     config: MqttBridgeConfig,
     client: AsyncClient,
     metrics: Arc<AtomicMetrics>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
-    let mut events_rx = server.subscribe_events();
+    let mut events_rx = pipeline.subscribe_events();
     let mut cadence: BTreeMap<String, (u64, u64)> = BTreeMap::new();
 
     loop {
@@ -691,7 +703,7 @@ async fn run_publisher_task(
         }
 
         let ctx = PublishCtx {
-            server: &server,
+            pipeline: &pipeline,
             record: &config.record,
             client: &client,
             metrics: &metrics,
@@ -701,7 +713,7 @@ async fn run_publisher_task(
 }
 
 struct PublishCtx<'a> {
-    server: &'a EdgeServer,
+    pipeline: &'a EdgePrintPipeline,
     record: &'a MqttConfigRecord,
     client: &'a AsyncClient,
     metrics: &'a AtomicMetrics,
@@ -712,7 +724,7 @@ async fn handle_edge_event_publish(
     cadence: &mut BTreeMap<String, (u64, u64)>,
     edge_evt: EdgeEvent,
 ) {
-    let ts = ctx.server.clock_unix_ms();
+    let ts = ctx.pipeline.clock_unix_ms();
 
     match edge_evt {
         EdgeEvent::JobCompleted {
@@ -853,7 +865,7 @@ async fn publish_pool_alert_event(
     timestamp_ms: i64,
     detail: Option<serde_json::Value>,
 ) {
-    let printers = pool_wear_snapshots(ctx.server, pool_id).await;
+    let printers = pool_wear_snapshots(ctx.pipeline, pool_id).await;
     publish_retained_pool_event(ctx, pool_id, event_type, timestamp_ms, printers, detail);
 }
 
@@ -864,7 +876,7 @@ async fn publish_pool_telemetry(
     jobs_completed_total: u64,
     timestamp_ms: i64,
 ) {
-    let printers = pool_wear_snapshots(ctx.server, pool_id).await;
+    let printers = pool_wear_snapshots(ctx.pipeline, pool_id).await;
     let telemetry = MqttPoolTelemetry {
         site_id: ctx.record.site_id.clone(),
         pool_id: pool_id.to_owned(),
@@ -903,8 +915,11 @@ fn publish_retained_pool_event(
     }
 }
 
-async fn pool_wear_snapshots(server: &EdgeServer, pool_id: &str) -> Vec<MqttPrinterWearSnapshot> {
-    let Ok(pools) = server.pool_states().await else {
+async fn pool_wear_snapshots(
+    pipeline: &EdgePrintPipeline,
+    pool_id: &str,
+) -> Vec<MqttPrinterWearSnapshot> {
+    let Ok(pools) = pipeline.pool_states().await else {
         return Vec::new();
     };
     pools

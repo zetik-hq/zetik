@@ -2,20 +2,11 @@ import { useEffect, useState, type ChangeEvent, type ReactNode } from "react";
 import { Badge, Button } from "@zetik/ui";
 import { Download, FileCheck2, Fingerprint, KeyRound, QrCode, RotateCcw, Wrench } from "lucide-react";
 
-import type { EdgeApiClient } from "../api.js";
+import type { AirGapPanelClient } from "../api.js";
 import type { FountainProgress, LicenseView, ZfixPreview } from "../types.js";
 
 /** Edge API calls the Air-Gap panel needs. */
-export type AirGapPanelApi = Pick<
-  EdgeApiClient,
-  | "uploadZlic"
-  | "importDelegation"
-  | "submitFountainFrame"
-  | "resetFountain"
-  | "exportZdiag"
-  | "previewZfix"
-  | "applyZfix"
->;
+export type AirGapPanelApi = AirGapPanelClient;
 
 export interface AirGapPanelProps {
   license: LicenseView | null;

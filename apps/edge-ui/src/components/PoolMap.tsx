@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { Badge, Button, SurfaceCard } from "@zetik/ui";
 import type {
-  FailoverRecord,
+  FailoverFeedItem,
   PausedRfidJobSummary,
   PoolOverview,
   PrinterRfidCalibration,
@@ -21,12 +21,7 @@ import type {
 import { DEFAULT_RFID_CALIBRATION, PrinterRfidPanel } from "./PrinterRfidPanel.js";
 import { WearBar } from "./WearBar.js";
 
-export interface FailoverFeedItem {
-  id: string;
-  pool_id: string;
-  timestamp: string;
-  record: FailoverRecord;
-}
+export type { FailoverFeedItem };
 
 export interface PoolMapProps {
   pools: PoolOverview[];

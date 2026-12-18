@@ -13,9 +13,11 @@
 use std::fmt::Debug;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
+use crate::auth::encode_hex;
 use crate::error::EdgeError;
 use crate::ledger::LedgerEventInput;
 use crate::models::{
@@ -24,6 +26,7 @@ use crate::models::{
 };
 use crate::ot::{OtIdempotencyStateRecord, UpsertOtIdempotencyStateInput};
 use crate::sscc::{SsccAllocateRequest, SsccAllocateResponse};
+use crate::store::EdgeStore;
 
 /// Cluster leadership state reported by a [`LeadershipGate`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -399,30 +402,41 @@ impl SyncInstallPort for NoopSyncInstallPort {
     }
 }
 
-/// Boxed future type returned by [`ReplicatedWritePort`] operations.
-pub type ReplicatedWriteFuture<'a, T> =
-    Pin<Box<dyn Future<Output = Result<T, EdgeError>> + Send + 'a>>;
+/// Boxed future type returned by [`EdgeWritePort`] operations.
+pub type EdgeWriteFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, EdgeError>> + Send + 'a>>;
 
-/// Summary receipt returned after appending a replicated `print_ledger` entry.
+/// Summary receipt returned after appending a `print_ledger` entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReplicatedLedgerReceipt {
+pub struct LedgerWriteReceipt {
     /// Monotonic ledger sequence number assigned on commit.
     pub seq_no: u64,
     /// Lowercase hex encoding of the 64-byte `SHA-512` entry hash.
     pub entry_hash_hex: String,
 }
 
-/// Neutral port routing shop-floor state mutations through consensus replication.
+/// Total async write port for shop-floor state mutations.
 ///
-/// Standalone Community deployments leave `EdgeServerConfig::replicated_write_port`
-/// as `None` and commit directly to local SQLite. HA deployments install a
-/// Raft-backed implementation so HTTP mutations replicate before acknowledging.
-pub trait ReplicatedWritePort: Debug + Send + Sync {
+/// Standalone Community deployments default to [`LocalWritePort`], which
+/// executes local SQLite writes off the Tokio worker pool via `spawn_blocking`.
+/// Enterprise HA deployments install `HaReplicatedWritePort`, which routes
+/// writes through Raft consensus before acknowledging.
+pub trait EdgeWritePort: Debug + Send + Sync {
+    /// Returns `true` when writes replicate through a consensus cluster.
+    ///
+    /// Signed Configuration Patch (`.zfix`) guards query this capability to
+    /// refuse local-only applies on HA Cluster voters.
+    fn is_replicated(&self) -> bool;
+
+    /// Binds the server's local [`EdgeStore`] when using a late-bound [`LocalWritePort`].
+    ///
+    /// Replicated and pre-bound adapters ignore this call.
+    fn bind_local_store(&self, _store: &EdgeStore) {}
+
     /// Reserves a deduplicated print job in `DISPATCHING` state.
     fn reserve_print_job(
         &self,
         input: ReservePrintJobInput,
-    ) -> ReplicatedWriteFuture<'_, IdempotencyReservation>;
+    ) -> EdgeWriteFuture<'_, IdempotencyReservation>;
 
     /// Marks a reserved print job as `COMPLETED` by its `idempotency_key`.
     fn complete_print_job<'a>(
@@ -430,32 +444,191 @@ pub trait ReplicatedWritePort: Debug + Send + Sync {
         idempotency_key: &'a str,
         printer_endpoint_id: Option<&'a str>,
         printed_count: u32,
-    ) -> ReplicatedWriteFuture<'a, ()>;
+    ) -> EdgeWriteFuture<'a, ()>;
 
     /// Marks a reserved print job as `FAILED` by its `idempotency_key`.
     fn fail_print_job<'a>(
         &'a self,
         idempotency_key: &'a str,
         error_message: &'a str,
-    ) -> ReplicatedWriteFuture<'a, ()>;
+    ) -> EdgeWriteFuture<'a, ()>;
 
     /// Appends one chained entry to `print_ledger`.
     fn append_ledger_event(
         &self,
         input: LedgerEventInput,
         job_idempotency_key: Option<String>,
-    ) -> ReplicatedWriteFuture<'_, ReplicatedLedgerReceipt>;
+    ) -> EdgeWriteFuture<'_, LedgerWriteReceipt>;
 
     /// Deterministically allocates SSCC-18 serials from `serial_leases`.
     fn allocate_serials<'a>(
         &'a self,
         request: &'a SsccAllocateRequest,
         edge_node_id: &'a str,
-    ) -> ReplicatedWriteFuture<'a, SsccAllocateResponse>;
+    ) -> EdgeWriteFuture<'a, SsccAllocateResponse>;
 
     /// Atomically persists per-line OT idempotency replay state.
     fn upsert_ot_idempotency_state(
         &self,
         input: UpsertOtIdempotencyStateInput,
-    ) -> ReplicatedWriteFuture<'_, OtIdempotencyStateRecord>;
+    ) -> EdgeWriteFuture<'_, OtIdempotencyStateRecord>;
+}
+
+/// Community [`EdgeWritePort`] executing SQLite writes via `spawn_blocking`.
+#[derive(Debug, Clone)]
+pub struct LocalWritePort {
+    store: Arc<OnceLock<EdgeStore>>,
+}
+
+impl LocalWritePort {
+    /// Creates a local write port bound to `store`.
+    #[must_use]
+    pub fn new(store: EdgeStore) -> Self {
+        let cell = OnceLock::new();
+        let _ = cell.set(store);
+        Self {
+            store: Arc::new(cell),
+        }
+    }
+
+    /// Creates a late-bound local write port attached during `EdgeServer::new`.
+    #[must_use]
+    pub fn unbound() -> Self {
+        Self {
+            store: Arc::new(OnceLock::new()),
+        }
+    }
+
+    fn require_store(&self) -> Result<EdgeStore, EdgeError> {
+        self.store.get().cloned().ok_or_else(|| {
+            EdgeError::ServiceUnavailable("local write port is not attached to a store".to_owned())
+        })
+    }
+}
+
+impl EdgeWritePort for LocalWritePort {
+    fn is_replicated(&self) -> bool {
+        false
+    }
+
+    fn bind_local_store(&self, store: &EdgeStore) {
+        let _ = self.store.set(store.clone());
+    }
+
+    fn reserve_print_job(
+        &self,
+        input: ReservePrintJobInput,
+    ) -> EdgeWriteFuture<'_, IdempotencyReservation> {
+        let store_res = self.require_store();
+        Box::pin(async move {
+            let store = store_res?;
+            tokio::task::spawn_blocking(move || store.reserve_print_job(input))
+                .await
+                .map_err(|err| {
+                    EdgeError::Internal(format!("local reserve_print_job task failed: {err}"))
+                })?
+        })
+    }
+
+    fn complete_print_job<'a>(
+        &'a self,
+        idempotency_key: &'a str,
+        printer_endpoint_id: Option<&'a str>,
+        printed_count: u32,
+    ) -> EdgeWriteFuture<'a, ()> {
+        let store_res = self.require_store();
+        let key = idempotency_key.to_owned();
+        let endpoint = printer_endpoint_id.map(str::to_owned);
+        Box::pin(async move {
+            let store = store_res?;
+            tokio::task::spawn_blocking(move || {
+                store.complete_print_job_by_idempotency_key(
+                    &key,
+                    endpoint.as_deref(),
+                    printed_count,
+                )
+            })
+            .await
+            .map_err(|err| {
+                EdgeError::Internal(format!("local complete_print_job task failed: {err}"))
+            })?
+        })
+    }
+
+    fn fail_print_job<'a>(
+        &'a self,
+        idempotency_key: &'a str,
+        error_message: &'a str,
+    ) -> EdgeWriteFuture<'a, ()> {
+        let store_res = self.require_store();
+        let key = idempotency_key.to_owned();
+        let message = error_message.to_owned();
+        Box::pin(async move {
+            let store = store_res?;
+            tokio::task::spawn_blocking(move || {
+                store.fail_print_job_by_idempotency_key(&key, &message)
+            })
+            .await
+            .map_err(|err| {
+                EdgeError::Internal(format!("local fail_print_job task failed: {err}"))
+            })?
+        })
+    }
+
+    fn append_ledger_event(
+        &self,
+        input: LedgerEventInput,
+        _job_idempotency_key: Option<String>,
+    ) -> EdgeWriteFuture<'_, LedgerWriteReceipt> {
+        let store_res = self.require_store();
+        Box::pin(async move {
+            let store = store_res?;
+            tokio::task::spawn_blocking(move || {
+                let entry = store.append_ledger_event(input)?;
+                Ok(LedgerWriteReceipt {
+                    seq_no: entry.seq_no,
+                    entry_hash_hex: encode_hex(entry.entry_hash.as_bytes()),
+                })
+            })
+            .await
+            .map_err(|err| {
+                EdgeError::Internal(format!("local append_ledger_event task failed: {err}"))
+            })?
+        })
+    }
+
+    fn allocate_serials<'a>(
+        &'a self,
+        request: &'a SsccAllocateRequest,
+        edge_node_id: &'a str,
+    ) -> EdgeWriteFuture<'a, SsccAllocateResponse> {
+        let store_res = self.require_store();
+        let req_owned = request.clone();
+        let node_id_owned = edge_node_id.to_owned();
+        Box::pin(async move {
+            let store = store_res?;
+            tokio::task::spawn_blocking(move || store.allocate_sscc(&req_owned, &node_id_owned))
+                .await
+                .map_err(|err| {
+                    EdgeError::Internal(format!("local allocate_serials task failed: {err}"))
+                })?
+        })
+    }
+
+    fn upsert_ot_idempotency_state(
+        &self,
+        input: UpsertOtIdempotencyStateInput,
+    ) -> EdgeWriteFuture<'_, OtIdempotencyStateRecord> {
+        let store_res = self.require_store();
+        Box::pin(async move {
+            let store = store_res?;
+            tokio::task::spawn_blocking(move || store.upsert_ot_idempotency_state(input))
+                .await
+                .map_err(|err| {
+                    EdgeError::Internal(format!(
+                        "local upsert_ot_idempotency_state task failed: {err}"
+                    ))
+                })?
+        })
+    }
 }

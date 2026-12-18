@@ -144,6 +144,13 @@ export interface FailoverRecord {
   failover_latency_ms: number;
 }
 
+export interface FailoverFeedItem {
+  id: string;
+  pool_id: string;
+  timestamp: string;
+  record: FailoverRecord;
+}
+
 export interface WearAlert {
   printer_id: string;
   level: WearAlertLevel;
@@ -635,7 +642,7 @@ export interface ZdiagExport {
 }
 
 /** PLC protocol of an OT Bridge line. */
-export type PlcProtocol = "OPC_UA" | "MODBUS" | "SPARKPLUG_B";
+export type PlcProtocol = "OPC_UA" | "MODBUS" | "MODBUS_SERVER" | "SPARKPLUG_B";
 
 /** ISO 15415/15416 overall print quality grade. */
 export type IsoGrade = "A" | "B" | "C" | "D" | "F";

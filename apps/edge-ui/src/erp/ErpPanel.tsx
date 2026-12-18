@@ -13,7 +13,7 @@ import {
   Webhook,
 } from "lucide-react";
 
-import type { EdgeApiClient } from "../api.js";
+import type { ErpClient } from "../api.js";
 import type {
   ErpBridgeStatus,
   ErpConnectorHealth,
@@ -29,20 +29,7 @@ import type {
 } from "../types.js";
 
 /** Edge API calls the ERP Connectors panel needs. */
-export type ErpPanelApi = Pick<
-  EdgeApiClient,
-  | "getErpStatus"
-  | "listErpProfiles"
-  | "createErpProfile"
-  | "updateErpProfile"
-  | "deleteErpProfile"
-  | "testErpConnection"
-  | "listErpMappings"
-  | "upsertErpMapping"
-  | "deleteErpMapping"
-  | "listErpSubscriptions"
-  | "subscribeErpEvents"
->;
+export type ErpPanelApi = ErpClient;
 
 export interface ErpPanelProps {
   api: ErpPanelApi;

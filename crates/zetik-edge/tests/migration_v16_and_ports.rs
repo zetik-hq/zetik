@@ -46,7 +46,8 @@ fn new_public_types_are_send_and_sync() {
     assert_send_sync::<SyncedFragmentInstall>();
     assert_send_sync::<SyncedRangeLeaseInstall>();
     assert_send_sync::<NoopSyncInstallPort>();
-    assert_send_sync::<zetik_edge::ReplicatedLedgerReceipt>();
+    assert_send_sync::<zetik_edge::LedgerWriteReceipt>();
+    assert_send_sync::<zetik_edge::LocalWritePort>();
 }
 
 fn test_signing_key(seed_byte: u8) -> CompositeSigningKey {

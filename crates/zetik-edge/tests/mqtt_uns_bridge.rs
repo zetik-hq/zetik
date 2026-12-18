@@ -548,7 +548,7 @@ async fn mqtt_qos1_print_request_dispatches_and_deduplicates_redeliveries() {
         )
         .expect("persist mqtt config");
 
-    let bridge = MqttBridgeHandle::spawn(server, MqttBridgeConfig::new(mqtt_cfg))
+    let bridge = MqttBridgeHandle::spawn(server.print_pipeline(), MqttBridgeConfig::new(mqtt_cfg))
         .expect("spawn mqtt bridge");
 
     wait_until(Duration::from_secs(5), || {
@@ -704,7 +704,7 @@ async fn mqtt_publishes_pool_telemetry_and_retained_failover_events() {
         )
         .expect("persist mqtt config");
 
-    let bridge = MqttBridgeHandle::spawn(server.clone(), MqttBridgeConfig::new(mqtt_cfg))
+    let bridge = MqttBridgeHandle::spawn(server.print_pipeline(), MqttBridgeConfig::new(mqtt_cfg))
         .expect("spawn mqtt bridge");
 
     // Initial retained pool_state must be published on connect.
@@ -793,7 +793,7 @@ async fn rfid_reconciliation_required_publishes_a_team_lead_alert() {
             .with_enabled(true),
         )
         .expect("persist mqtt config");
-    let bridge = MqttBridgeHandle::spawn(server.clone(), MqttBridgeConfig::new(mqtt_cfg))
+    let bridge = MqttBridgeHandle::spawn(server.print_pipeline(), MqttBridgeConfig::new(mqtt_cfg))
         .expect("spawn mqtt bridge");
     wait_until(Duration::from_secs(5), || {
         broker
@@ -918,7 +918,8 @@ async fn mqtt_broker_outage_never_blocks_local_rest_printing_and_recovers_automa
     bridge_cfg.reconnect_initial_backoff = Duration::from_millis(40);
     bridge_cfg.reconnect_max_backoff = Duration::from_millis(120);
 
-    let bridge = MqttBridgeHandle::spawn(server, bridge_cfg).expect("spawn mqtt bridge");
+    let bridge =
+        MqttBridgeHandle::spawn(server.print_pipeline(), bridge_cfg).expect("spawn mqtt bridge");
 
     // Wait for at least one failed connect attempt while broker is down.
     wait_until(Duration::from_secs(3), || {
@@ -993,7 +994,7 @@ async fn mqtt_tls_request_fails_closed_without_plaintext_downgrade() {
         )
         .expect("persist tls config");
 
-    let err = MqttBridgeHandle::spawn(server, MqttBridgeConfig::new(tls_cfg))
+    let err = MqttBridgeHandle::spawn(server.print_pipeline(), MqttBridgeConfig::new(tls_cfg))
         .expect_err("use_tls=true must fail closed without plaintext downgrade");
     assert!(matches!(err, EdgeError::InvalidConfig(_)));
 }

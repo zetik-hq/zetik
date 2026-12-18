@@ -182,7 +182,7 @@ describe("@zetik/web-portal B2B conversion routes (/tco, /pricing, /downloads)",
     expect(screen.getByTestId("artifact-row-zetik-os-qcow2-arm64")).toBeInTheDocument();
     expect(screen.getByTestId("artifact-row-zetik-os-img-zst-arm64")).toBeInTheDocument();
     expect(screen.getByTestId("artifact-row-zetik-edge-linux-x86_64-musl")).toBeInTheDocument();
-    expect(screen.getByTestId("artifact-row-erp-addon-odoo")).toBeInTheDocument();
+    expect(screen.getAllByTestId("artifact-row-erp-addon-odoo").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByTestId("artifact-row-erp-addon-erpnext")).toBeInTheDocument();
     expect(screen.getByTestId("artifact-row-erp-addon-dolibarr")).toBeInTheDocument();
 
@@ -198,7 +198,56 @@ describe("@zetik/web-portal B2B conversion routes (/tco, /pricing, /downloads)",
       expect(writeTextMock).toHaveBeenCalledWith(firstArtifact.sha512);
     }
 
+    // Native Linux apt/dnf Community repository section with copyable commands.
+    const pkgRepoSection = screen.getByTestId("downloads-section-pkg-repo");
+    expect(pkgRepoSection).toBeInTheDocument();
+    expect(pkgRepoSection).toHaveTextContent("https://packages.zetik.io/community");
+    expect(pkgRepoSection).toHaveTextContent("https://packages.zetik.io/community/gpg.asc");
+
+    const aptCommands = screen.getByTestId("pkg-repo-apt-commands");
+    expect(aptCommands).toHaveTextContent("https://packages.zetik.io/community/gpg.asc");
+    expect(aptCommands).toHaveTextContent("https://packages.zetik.io/community/apt stable main");
+    expect(aptCommands).toHaveTextContent("apt-get install -y zetik-edge");
+
+    const dnfCommands = screen.getByTestId("pkg-repo-dnf-commands");
+    expect(dnfCommands).toHaveTextContent("https://packages.zetik.io/community/rpm/$basearch");
+    expect(dnfCommands).toHaveTextContent("repo_gpgcheck=1");
+    expect(dnfCommands).toHaveTextContent("gpgkey=https://packages.zetik.io/community/gpg.asc");
+    expect(dnfCommands).toHaveTextContent("dnf install -y zetik-edge");
+
+    await user.click(screen.getByTestId("copy-pkg-repo-apt"));
+    expect(writeTextMock).toHaveBeenCalledWith(aptCommands.textContent);
+
+    await user.click(screen.getByTestId("copy-pkg-repo-dnf"));
+    expect(writeTextMock).toHaveBeenCalledWith(dnfCommands.textContent);
+
     // Zero runtime external fetches.
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    wasmClient.dispose();
+  });
+
+  it("renders /fr/downloads in French with apt/dnf Community repository setup instructions and zero runtime fetches", () => {
+    const wasmClient = createFakeWasmClient();
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/fr/downloads"
+        initialLocale="fr"
+        initialTheme="light"
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    const pkgRepoSection = screen.getByTestId("downloads-section-pkg-repo");
+    expect(pkgRepoSection).toBeInTheDocument();
+    expect(pkgRepoSection).toHaveTextContent(/Paquets Linux natifs/i);
+    expect(pkgRepoSection).toHaveTextContent("https://packages.zetik.io/community");
+    expect(pkgRepoSection).toHaveTextContent("https://packages.zetik.io/community/gpg.asc");
+    expect(screen.getByTestId("pkg-repo-apt-commands")).toHaveTextContent("zetik-edge");
+    expect(screen.getByTestId("pkg-repo-dnf-commands")).toHaveTextContent("zetik-edge");
     expect(fetchSpy).not.toHaveBeenCalled();
 
     wasmClient.dispose();

@@ -130,6 +130,13 @@ export {
   type PricingMatrixRow,
 } from "./pricing/pricing-data.js";
 export {
+  COMMUNITY_PACKAGE_REPOS,
+  COMMUNITY_PACKAGE_REPO_BASE_URL,
+  COMMUNITY_PACKAGE_REPO_GPG_KEY_URL,
+  type CommunityPackageRepoSetup,
+  type PackageManagerId,
+} from "./downloads/package-repo.js";
+export {
   RELEASE_MANIFEST,
   validateReleaseManifest,
   type ColdRootInfo,

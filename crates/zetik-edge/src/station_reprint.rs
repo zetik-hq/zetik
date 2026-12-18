@@ -19,11 +19,16 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use rusqlite::{OptionalExtension as _, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+use zetik_spool::PayloadFormat;
 
 use crate::auth::{ApiKeyScope, extract_station_session_cookie, generate_id};
 use crate::clock::format_unix_ms_rfc3339;
 use crate::error::EdgeError;
-use crate::server::{ApiResult, EdgeServer, StationDispatchParams, StationReprintAudit};
+use crate::ledger::LABEL_REPRINTED_EVENT_TYPE;
+use crate::print_pipeline::{
+    DEFAULT_LABEL_GAP_UM, DEFAULT_LABEL_HEIGHT_UM, PrintAuditMetadata, PrintInput, PrintRequest,
+};
+use crate::server::{ApiResult, EdgeServer};
 use crate::station::{StationOperatorPublic, StationOperatorRole, StationProfileRecord};
 use crate::station_routes::authenticate_supervisor_override;
 use crate::store::EdgeStore;
@@ -674,28 +679,20 @@ async fn station_controlled_reprint_handler(
         _ => generate_id("streprint")?,
     };
 
-    let dispatch_result = server
-        .dispatch_station_reprint(
-            &principal,
-            StationDispatchParams {
-                pool_id: original_job.pool_id,
-                template_commit_id: original_job.template_commit_id,
-                variables: original_job.variables,
-                quantity: original_job.quantity,
-                idempotency_key: idem_key,
-            },
-            StationReprintAudit {
-                station_id: station_id.clone(),
-                original_job_id: original_job_id.clone(),
-                reprint_reason: reprint_reason.clone(),
-                reprint_note: reprint_note.clone(),
-                reprint_operator: reprint_operator.clone(),
-                approver_operator: approver_operator.clone(),
-            },
-        )
-        .await;
+    let reprint_req = build_station_reprint_request(
+        original_job,
+        idem_key,
+        principal.actor_id,
+        &station_id,
+        &original_job_id,
+        &reprint_reason,
+        reprint_note.clone(),
+        &reprint_operator,
+        approver_operator.clone(),
+    );
+    let dispatch_result = server.print_pipeline().dispatch(reprint_req).await;
 
-    let (status, job_resp) = match dispatch_result {
+    let job_resp = match dispatch_result {
         Ok(ok) => ok,
         Err(err) => {
             let _ = server
@@ -703,6 +700,11 @@ async fn station_controlled_reprint_handler(
                 .release_station_job_reprint_slot(&station_id, &original_job_id);
             return Err(err.into());
         }
+    };
+    let status = if job_resp.deduplicated {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
     };
 
     let effective_reprint_count = if job_resp.deduplicated {
@@ -731,4 +733,46 @@ async fn station_controlled_reprint_handler(
             ledger_ref: job_resp.ledger_ref,
         }),
     ))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal reprint request builder maps validated station audit fields into PrintRequest"
+)]
+fn build_station_reprint_request(
+    original_job: StationPrintJobRecord,
+    idempotency_key: String,
+    actor_id: String,
+    station_id: &str,
+    original_job_id: &str,
+    reprint_reason: &str,
+    reprint_note: Option<String>,
+    reprint_operator: &str,
+    approver_operator: Option<String>,
+) -> PrintRequest {
+    PrintRequest {
+        pool_id: original_job.pool_id,
+        idempotency_key,
+        input: PrintInput::Template {
+            template_commit_id: original_job.template_commit_id,
+            variables: original_job.variables,
+            quantity: original_job.quantity,
+        },
+        format: PayloadFormat::Zpl2,
+        height_um: DEFAULT_LABEL_HEIGHT_UM,
+        gap_um: DEFAULT_LABEL_GAP_UM,
+        source: "UI".to_owned(),
+        actor_id,
+        audit: PrintAuditMetadata {
+            event_type: Some(LABEL_REPRINTED_EVENT_TYPE.to_owned()),
+            station_id: Some(station_id.to_owned()),
+            original_job_id: Some(original_job_id.to_owned()),
+            reprint_reason: Some(reprint_reason.to_owned()),
+            reprint_note,
+            reprint_operator: Some(reprint_operator.to_owned()),
+            approver_operator,
+            scale: None,
+        },
+        fingerprint_tag: Some(format!("station-reprint|{station_id}|{original_job_id}")),
+    }
 }

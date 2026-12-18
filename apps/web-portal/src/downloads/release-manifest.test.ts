@@ -1,6 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  COMMUNITY_PACKAGE_REPOS,
+  COMMUNITY_PACKAGE_REPO_BASE_URL,
+  COMMUNITY_PACKAGE_REPO_GPG_KEY_URL,
+} from "./package-repo.js";
+import {
   RELEASE_MANIFEST,
   validateReleaseManifest,
   type ReleaseManifest,
@@ -74,5 +79,34 @@ describe("Static Air-Gap Download Center release manifest", () => {
     expect(errors.length).toBeGreaterThanOrEqual(2);
     expect(errors.some((e) => e.includes("SHA-512"))).toBe(true);
     expect(errors.some((e) => e.includes("air-gap"))).toBe(true);
+  });
+
+  it("exposes signed Community apt and dnf repository setup instructions pointing to packages.zetik.io/community", () => {
+    expect(COMMUNITY_PACKAGE_REPO_BASE_URL).toBe("https://packages.zetik.io/community");
+    expect(COMMUNITY_PACKAGE_REPO_GPG_KEY_URL).toBe("https://packages.zetik.io/community/gpg.asc");
+
+    const apt = COMMUNITY_PACKAGE_REPOS.find((entry) => entry.id === "apt");
+    const dnf = COMMUNITY_PACKAGE_REPOS.find((entry) => entry.id === "dnf");
+    expect(apt).toBeDefined();
+    expect(dnf).toBeDefined();
+
+    if (apt) {
+      expect(apt.commands).toContain("https://packages.zetik.io/community/gpg.asc");
+      expect(apt.commands).toContain(
+        "deb [signed-by=/etc/apt/keyrings/zetik-community.asc] https://packages.zetik.io/community/apt stable main",
+      );
+      expect(apt.commands).toContain("apt-get update");
+      expect(apt.commands).toContain("apt-get install -y zetik-edge");
+    }
+
+    if (dnf) {
+      expect(dnf.commands).toContain("/etc/yum.repos.d/zetik-community.repo");
+      expect(dnf.commands).toContain("baseurl=https://packages.zetik.io/community/rpm/$basearch");
+      expect(dnf.commands).toContain("gpgcheck=0");
+      expect(dnf.commands).toContain("repo_gpgcheck=1");
+      expect(dnf.commands).toContain("gpgkey=https://packages.zetik.io/community/gpg.asc");
+      expect(dnf.commands).toContain("dnf makecache");
+      expect(dnf.commands).toContain("dnf install -y zetik-edge");
+    }
   });
 });

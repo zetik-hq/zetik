@@ -140,6 +140,101 @@ jobs:
           path: dist/community-musl-${{ matrix.arch }}/*.tar.zst
           retention-days: 14
 
+      - name: Package Community .deb and .rpm packages
+        run: |
+          set -euo pipefail
+          bash scripts/package-deb-rpm.sh             --tier community             --arch "${ARCH}"             --version "${RELEASE_VERSION}"             --bin-dir "target/${ARCH}-unknown-linux-musl/release"             --output "dist/community-deb-rpm-${ARCH}"
+
+      - name: Smoke-test Community .deb/.rpm packages
+        if: matrix.arch == 'x86_64'
+        run: |
+          set -euo pipefail
+          bash scripts/smoke-test-deb-rpm.sh             --tier community             --arch "${ARCH}"             --bin-dir "target/${ARCH}-unknown-linux-musl/release"
+
+      - name: Upload Community .deb and .rpm packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: community-deb-rpm-${{ matrix.arch }}
+          path: |
+            dist/community-deb-rpm-${{ matrix.arch }}/*.deb
+            dist/community-deb-rpm-${{ matrix.arch }}/*.rpm
+          retention-days: 14
+
+  pkg-repos:
+    name: pkg-repos (signed Community apt/yum)
+    needs:
+      - verify-boundary
+      - musl-tarballs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_VERSION: ${{ needs.verify-boundary.outputs.version }}
+      IS_TAG: ${{ needs.verify-boundary.outputs.is_tag }}
+      COMMUNITY_REPO_URL: ${{ vars.COMMUNITY_REPO_URL || 'https://packages.zetik.io/community' }}
+      COMMUNITY_REPO_GPG_PRIVATE_KEY: ${{ secrets.COMMUNITY_REPO_GPG_PRIVATE_KEY }}
+      COMMUNITY_REPO_GPG_PASSPHRASE: ${{ secrets.COMMUNITY_REPO_GPG_PASSPHRASE }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Community .deb and .rpm artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: community-deb-rpm-*
+          path: dist/community-deb-rpm-staging
+
+      - name: Build GPG-signed Community apt/yum repositories
+        run: |
+          set -euo pipefail
+          gpg_work="${RUNNER_TEMP}/community-repo-gpg"
+          rm -rf "${gpg_work}"
+          mkdir -p "${gpg_work}"
+          trap 'rm -rf "${gpg_work}"' EXIT
+          chmod 700 "${gpg_work}"
+          key_file="${gpg_work}/signing.key"
+          pass_args=()
+
+          if [ -n "${COMMUNITY_REPO_GPG_PRIVATE_KEY}" ]; then
+            printf '%s\n' "${COMMUNITY_REPO_GPG_PRIVATE_KEY}" > "${key_file}"
+            chmod 600 "${key_file}"
+            if [ -n "${COMMUNITY_REPO_GPG_PASSPHRASE}" ]; then
+              printf '%s' "${COMMUNITY_REPO_GPG_PASSPHRASE}" > "${gpg_work}/passphrase"
+              chmod 600 "${gpg_work}/passphrase"
+              pass_args=(--gpg-passphrase-file "${gpg_work}/passphrase")
+            fi
+          elif [ "${IS_TAG}" = "true" ]; then
+            echo "::error::COMMUNITY_REPO_GPG_PRIVATE_KEY secret is required for tagged Community releases."
+            exit 1
+          else
+            tmp_gnupg="${gpg_work}/gnupg"
+            mkdir -p "${tmp_gnupg}"
+            chmod 700 "${tmp_gnupg}"
+            gpg --homedir "${tmp_gnupg}" --batch --gen-key <<'EOF'
+          Key-Type: EDDSA
+          Key-Curve: ed25519
+          Name-Real: Zetik Community Dry-Run Signing Key
+          Name-Email: community-dryrun@zetik.invalid
+          Creation-Date: 20260101T000000
+          Expire-Date: 0
+          %no-protection
+          %commit
+          EOF
+            gpg --homedir "${tmp_gnupg}" --batch --armor --export-secret-keys > "${key_file}"
+            chmod 600 "${key_file}"
+          fi
+
+          mkdir -p dist/community-repo-bundle
+          python3 scripts/build-pkg-repos.py             --tier community             --input-dir dist/community-deb-rpm-staging             --output-dir dist/community-repo             --gpg-private-key-file "${key_file}"             "${pass_args[@]}"             --repo-url "${COMMUNITY_REPO_URL}"             --offline-tarball "dist/community-repo-bundle/zetik-community-repo-${RELEASE_VERSION}.tar.gz"
+          cp dist/community-repo/gpg.asc "dist/community-repo-bundle/zetik-community-repo-gpg.asc"
+
+      - name: Upload Community signed repository bundle and GPG public key
+        uses: actions/upload-artifact@v4
+        with:
+          name: community-pkg-repo-bundle
+          path: |
+            dist/community-repo-bundle/zetik-community-repo-${{ env.RELEASE_VERSION }}.tar.gz
+            dist/community-repo-bundle/zetik-community-repo-gpg.asc
+          retention-days: 14
+
   appliance-images:
     name: appliance-images (community, ${{ matrix.arch }})
     needs: verify-boundary
@@ -367,6 +462,7 @@ jobs:
     needs:
       - verify-boundary
       - musl-tarballs
+      - pkg-repos
       - appliance-images
       - erp-addons
       - oci-relay

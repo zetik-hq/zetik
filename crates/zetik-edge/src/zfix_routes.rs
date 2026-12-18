@@ -112,7 +112,7 @@ impl EdgeServer {
         let principal = self.authenticate_request(headers)?;
         principal.require_scope(ApiKeyScope::Admin)?;
         self.require_capability(EdgeCapability::AirGapDiagnostics, ZFIX_FEATURE)?;
-        if self.replicated_write_port().is_some() {
+        if self.write_port().is_replicated() {
             // The apply writes the local store only; on an HA Cluster voter it would
             // diverge from the other voters, so refuse it until it is replicated.
             return Err(EdgeError::Conflict(

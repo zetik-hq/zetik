@@ -20,7 +20,10 @@ use crate::error::EdgeError;
 use crate::models::{
     FieldMappingConfig, FixedWidthColumn, WatchedFileFormat, WatchedFolderRuleRecord,
 };
-use crate::server::EdgeServer;
+use crate::print_pipeline::{
+    DEFAULT_LABEL_GAP_UM, DEFAULT_LABEL_HEIGHT_UM, EdgePrintPipeline, PrintAuditMetadata,
+    PrintInput, PrintRequest,
+};
 
 /// Default fallback directory scan interval (2 seconds) for SMB/CIFS and NFS shares.
 ///
@@ -196,7 +199,7 @@ pub fn preview_sample_file(req: &SamplePreviewRequest) -> Result<SamplePreviewRe
 
 /// Spawns the hybrid `notify` + fallback-scan background task for all enabled rules.
 pub(crate) fn spawn_watched_folder_engine(
-    server: EdgeServer,
+    pipeline: EdgePrintPipeline,
     config: WatchedFolderConfig,
     mut reload_rx: mpsc::Receiver<()>,
 ) -> WatchedFolderHandle {
@@ -206,7 +209,7 @@ pub(crate) fn spawn_watched_folder_engine(
         let (fs_tx, mut fs_rx) = mpsc::channel::<()>(WATCHER_EVENT_CHANNEL_CAPACITY);
         let mut state = WatcherRuntimeState::new(fs_tx);
 
-        if let Err(err) = state.sync_watches(&server) {
+        if let Err(err) = state.sync_watches(&pipeline) {
             event!(
                 name: "watched_folder.watch_sync.error",
                 Level::WARN,
@@ -216,7 +219,9 @@ pub(crate) fn spawn_watched_folder_engine(
         }
         // Perform an immediate startup scan to recover any orphaned files in `processing/`
         // or already-dropped files in `incoming/`.
-        state.scan_all_rules(&server, config.stability_window).await;
+        state
+            .scan_all_rules(&pipeline, config.stability_window)
+            .await;
 
         let mut ticker = tokio::time::interval(config.fallback_scan_interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -233,7 +238,7 @@ pub(crate) fn spawn_watched_folder_engine(
                 }
                 Some(()) = reload_rx.recv() => {
                     while reload_rx.try_recv().is_ok() {}
-                    if let Err(err) = state.sync_watches(&server) {
+                    if let Err(err) = state.sync_watches(&pipeline) {
                         event!(
                             name: "watched_folder.watch_sync.error",
                             Level::WARN,
@@ -241,14 +246,14 @@ pub(crate) fn spawn_watched_folder_engine(
                             "failed watched folder watch sync after rule change"
                         );
                     }
-                    state.scan_all_rules(&server, config.stability_window).await;
+                    state.scan_all_rules(&pipeline, config.stability_window).await;
                 }
                 Some(()) = fs_rx.recv() => {
                     while fs_rx.try_recv().is_ok() {}
-                    state.scan_all_rules(&server, config.stability_window).await;
+                    state.scan_all_rules(&pipeline, config.stability_window).await;
                 }
                 _ = ticker.tick() => {
-                    if let Err(err) = state.sync_watches(&server) {
+                    if let Err(err) = state.sync_watches(&pipeline) {
                         event!(
                             name: "watched_folder.watch_sync.error",
                             Level::WARN,
@@ -256,7 +261,7 @@ pub(crate) fn spawn_watched_folder_engine(
                             "failed periodic watched folder watch sync"
                         );
                     }
-                    state.scan_all_rules(&server, config.stability_window).await;
+                    state.scan_all_rules(&pipeline, config.stability_window).await;
                 }
             }
         }
@@ -296,8 +301,8 @@ impl WatcherRuntimeState {
         }
     }
 
-    fn sync_watches(&mut self, server: &EdgeServer) -> Result<(), EdgeError> {
-        let rules = server.store().list_watched_folder_rules()?;
+    fn sync_watches(&mut self, pipeline: &EdgePrintPipeline) -> Result<(), EdgeError> {
+        let rules = pipeline.store().list_watched_folder_rules()?;
         let mut desired = BTreeSet::new();
         for rule in rules {
             if !rule.enabled {
@@ -327,8 +332,8 @@ impl WatcherRuntimeState {
         Ok(())
     }
 
-    async fn scan_all_rules(&mut self, server: &EdgeServer, stability_window: Duration) {
-        let rules = match server.store().list_watched_folder_rules() {
+    async fn scan_all_rules(&mut self, pipeline: &EdgePrintPipeline, stability_window: Duration) {
+        let rules = match pipeline.store().list_watched_folder_rules() {
             Ok(rules) => rules,
             Err(err) => {
                 event!(
@@ -345,14 +350,14 @@ impl WatcherRuntimeState {
             if !rule.enabled {
                 continue;
             }
-            self.process_rule_directory(server, &rule, stability_window)
+            self.process_rule_directory(pipeline, &rule, stability_window)
                 .await;
         }
     }
 
     async fn process_rule_directory(
         &mut self,
-        server: &EdgeServer,
+        pipeline: &EdgePrintPipeline,
         rule: &WatchedFolderRuleRecord,
         stability_window: Duration,
     ) {
@@ -374,7 +379,7 @@ impl WatcherRuntimeState {
         // 1. Recover any orphaned files left in `processing/` from a previous crash/restart.
         if let Ok(orphans) = list_candidate_files(&processing_dir) {
             for proc_path in orphans {
-                process_claimed_file(server, rule, &base_dir, &proc_path).await;
+                process_claimed_file(pipeline, rule, &base_dir, &proc_path).await;
             }
         }
 
@@ -438,7 +443,7 @@ impl WatcherRuntimeState {
                 continue;
             }
             self.stability.remove(&incoming_path);
-            process_claimed_file(server, rule, &base_dir, &proc_path).await;
+            process_claimed_file(pipeline, rule, &base_dir, &proc_path).await;
         }
     }
 }
@@ -491,7 +496,7 @@ struct PipelineFailure {
 }
 
 async fn process_claimed_file(
-    server: &EdgeServer,
+    pipeline: &EdgePrintPipeline,
     rule: &WatchedFolderRuleRecord,
     base_dir: &Path,
     proc_path: &Path,
@@ -506,7 +511,7 @@ async fn process_claimed_file(
         Ok(bytes) => bytes,
         Err(err) => {
             move_to_error_with_sidecar(
-                server,
+                pipeline,
                 rule,
                 base_dir,
                 proc_path,
@@ -523,9 +528,9 @@ async fn process_claimed_file(
         }
     };
 
-    if let Err(failure) = execute_file_rows(server, rule, &file_bytes).await {
+    if let Err(failure) = execute_file_rows(pipeline, rule, &file_bytes).await {
         move_to_error_with_sidecar(
-            server,
+            pipeline,
             rule,
             base_dir,
             proc_path,
@@ -558,7 +563,7 @@ async fn process_claimed_file(
 }
 
 async fn execute_file_rows(
-    server: &EdgeServer,
+    pipeline: &EdgePrintPipeline,
     rule: &WatchedFolderRuleRecord,
     file_bytes: &[u8],
 ) -> Result<(), PipelineFailure> {
@@ -578,7 +583,7 @@ async fn execute_file_rows(
         mapped_rows.push((row_index, variables, quantity));
     }
 
-    let template_commit_id = server
+    let template_commit_id = pipeline
         .store()
         .resolve_template_active_commit(&rule.template_id)
         .map_err(|err| PipelineFailure {
@@ -589,23 +594,31 @@ async fn execute_file_rows(
         })?;
 
     let format = rule.field_mapping.format.unwrap_or(PayloadFormat::Zpl2);
-    let height_um = rule.field_mapping.height_um;
-    let gap_um = rule.field_mapping.gap_um;
+    let height_um = rule
+        .field_mapping
+        .height_um
+        .unwrap_or(DEFAULT_LABEL_HEIGHT_UM);
+    let gap_um = rule.field_mapping.gap_um.unwrap_or(DEFAULT_LABEL_GAP_UM);
 
     for (row_index, variables, quantity) in mapped_rows {
         let idem_key = derive_row_idempotency_key(file_bytes, row_index);
-        server
-            .dispatch_watched_folder_row(
-                &rule.id,
-                &rule.pool_id,
-                template_commit_id.clone(),
-                idem_key,
-                serde_json::Value::Object(variables),
+        pipeline
+            .dispatch(PrintRequest {
+                pool_id: rule.pool_id.clone(),
+                idempotency_key: idem_key,
+                input: PrintInput::Template {
+                    template_commit_id: template_commit_id.clone(),
+                    variables: serde_json::Value::Object(variables),
+                    quantity,
+                },
                 format,
-                quantity,
                 height_um,
                 gap_um,
-            )
+                source: "WATCHED_FOLDER".to_owned(),
+                actor_id: format!("watched_folder:{}", rule.id),
+                audit: PrintAuditMetadata::default(),
+                fingerprint_tag: Some("watched_folder".to_owned()),
+            })
             .await
             .map_err(|err| PipelineFailure {
                 stage: "print",
@@ -619,7 +632,7 @@ async fn execute_file_rows(
 }
 
 fn move_to_error_with_sidecar(
-    server: &EdgeServer,
+    pipeline: &EdgePrintPipeline,
     rule: &WatchedFolderRuleRecord,
     base_dir: &Path,
     proc_path: &Path,
@@ -650,7 +663,7 @@ fn move_to_error_with_sidecar(
         row_index: failure.row_index,
         error_code: failure.error_code.to_owned(),
         message: failure.message.clone(),
-        occurred_at: format_unix_ms_rfc3339(server.now_unix_ms()),
+        occurred_at: format_unix_ms_rfc3339(pipeline.clock_unix_ms()),
     };
 
     let sidecar_name = format!("{file_name}.err.json");

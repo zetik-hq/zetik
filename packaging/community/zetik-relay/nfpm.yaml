@@ -1,0 +1,53 @@
+name: "zetik-relay"
+arch: "${NFPM_ARCH}"
+platform: "linux"
+version: "${VERSION}"
+release: "1"
+section: "net"
+priority: "optional"
+maintainer: "Zetik Maintainers <maintainers@zetik.dev>"
+description: |
+  Zetik Community stateless blind HTTPS 443 relay (AGPL-3.0-only)
+  Stateless TLS 1.3 blind relay for Zetik remote support and persistent
+  outbound node tunnels.
+vendor: "Zetik"
+homepage: "https://github.com/zetik-hq/zetik"
+license: "AGPL-3.0-only"
+mtime: "${NFPM_MTIME}"
+
+deb:
+  fields:
+    License: "AGPL-3.0-only"
+
+contents:
+  - src: "${BIN_PATH}"
+    dst: "/usr/bin/zetik-relay"
+    file_info:
+      mode: 0755
+      owner: root
+      group: root
+  - src: "${MANIFEST_DIR}/zetik-relay.service"
+    dst: "/usr/lib/systemd/system/zetik-relay.service"
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+  - src: "${MANIFEST_DIR}/zetik-relay.env"
+    dst: "/etc/zetik/zetik-relay.env"
+    type: "config|noreplace"
+    file_info:
+      mode: 0640
+      owner: root
+      group: zetik
+  - src: "${REPO_ROOT}/LICENSE"
+    dst: "/usr/share/licenses/zetik-relay/LICENSE"
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+
+scripts:
+  preinstall: "${STAGE_DIR}/preinstall.sh"
+  postinstall: "${STAGE_DIR}/postinstall.sh"
+  preremove: "${STAGE_DIR}/preremove.sh"
+  postremove: "${STAGE_DIR}/postremove.sh"

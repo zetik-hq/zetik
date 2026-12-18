@@ -3,6 +3,7 @@
 // Rust guideline compliant 2026-12-09
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
 use zetik_spool::{FailoverRecord, PrinterSnapshot, WearAlert};
 
 use crate::erp::ErpConnectorStatus;
@@ -296,5 +297,52 @@ impl EdgeEvent {
             Self::OtHandshake(_) => "ot_handshake",
             Self::ErpStatus(_) => "erp_status",
         }
+    }
+}
+
+/// Subscription receive error returned by [`EdgeEventSubscription::recv`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdgeSubscriptionError {
+    /// Event stream closed because the edge pipeline dropped.
+    Closed,
+    /// Subscriber lagged behind the broadcast buffer and missed events.
+    Lagged {
+        /// Number of missed events.
+        skipped: u64,
+    },
+}
+
+/// Owned subscription handle for live [`EdgeEvent`] notifications.
+#[derive(Debug)]
+pub struct EdgeEventSubscription {
+    rx: broadcast::Receiver<EdgeEvent>,
+}
+
+impl EdgeEventSubscription {
+    /// Wraps a broadcast receiver in an [`EdgeEventSubscription`].
+    #[must_use]
+    pub(crate) const fn new(rx: broadcast::Receiver<EdgeEvent>) -> Self {
+        Self { rx }
+    }
+
+    /// Awaits the next [`EdgeEvent`] emitted by the edge pipeline.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeSubscriptionError::Lagged`] if buffered events were overwritten or
+    /// [`EdgeSubscriptionError::Closed`] when the pipeline shuts down.
+    pub async fn recv(&mut self) -> Result<EdgeEvent, EdgeSubscriptionError> {
+        self.rx.recv().await.map_err(|err| match err {
+            broadcast::error::RecvError::Closed => EdgeSubscriptionError::Closed,
+            broadcast::error::RecvError::Lagged(skipped) => {
+                EdgeSubscriptionError::Lagged { skipped }
+            }
+        })
+    }
+
+    /// Attempts to receive a buffered [`EdgeEvent`] without awaiting.
+    #[must_use]
+    pub fn try_recv(&mut self) -> Option<EdgeEvent> {
+        self.rx.try_recv().ok()
     }
 }

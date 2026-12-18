@@ -150,7 +150,8 @@ export interface CreateWatchedFolderInput {
   enabled: boolean;
 }
 
-export interface EdgeApiClient {
+/** Authentication and API key management operations. */
+export interface AuthClient {
   getAuthStatus(): Promise<AuthStatusResponse>;
   bootstrapAdmin(username: string, password: string): Promise<void>;
   loginAdmin(username: string, password: string): Promise<LoginAdminResponse>;
@@ -160,6 +161,10 @@ export interface EdgeApiClient {
   createPairingKey(name?: string): Promise<IssuedPairingKey>;
   rotateApiKey(id: string): Promise<IssuedApiKey>;
   revokeApiKey(id: string): Promise<void>;
+}
+
+/** Fleet pool, printer failover, RFID, template, and ledger operations. */
+export interface PoolClient {
   listPools(): Promise<PoolOverview[]>;
   triggerManualFailover(
     poolId: string,
@@ -176,6 +181,11 @@ export interface EdgeApiClient {
   listPausedRfidJobs?(poolId?: string): Promise<PausedRfidJobSummary[]>;
   resumePausedRfidJob?(jobId: string): Promise<PrintJobResponse>;
   listTemplates(): Promise<TemplateRecord[]>;
+  verifyLedger(): Promise<LedgerVerifyResponse>;
+}
+
+/** Watched folder ingestion rule operations. */
+export interface WatchedFolderClient {
   listWatchedFolders(): Promise<WatchedFolderRuleRecord[]>;
   previewWatchedFolder(req: SamplePreviewRequest): Promise<SamplePreviewResult>;
   createWatchedFolder(input: CreateWatchedFolderInput): Promise<WatchedFolderRuleRecord>;
@@ -184,6 +194,10 @@ export interface EdgeApiClient {
     input: CreateWatchedFolderInput,
   ): Promise<WatchedFolderRuleRecord>;
   deleteWatchedFolder(id: string): Promise<void>;
+}
+
+/** Remote zetik-assist session operations. */
+export interface AssistClient {
   getAssistStatus(): Promise<AssistStatusResponse>;
   startAssistSession(
     level: "level1" | "level2",
@@ -191,7 +205,10 @@ export interface EdgeApiClient {
   ): Promise<AssistStartResponse>;
   extendAssistSession(extendMinutes?: number): Promise<AssistExtendResponse>;
   killAssistSession(reason?: string): Promise<AssistKillResponse>;
-  verifyLedger(): Promise<LedgerVerifyResponse>;
+}
+
+/** Kiosk station profiles, products, work orders, operators, and scales operations. */
+export interface StationClient {
   listStationProfiles(): Promise<StationProfileRecord[]>;
   createStationProfile(input: UpsertStationProfileInput): Promise<StationProfileRecord>;
   updateStationProfile(
@@ -230,11 +247,18 @@ export interface EdgeApiClient {
   deleteScale(id: string): Promise<void>;
   tareScale(id: string): Promise<ScaleWeightSnapshot>;
   zeroScale(id: string): Promise<ScaleWeightSnapshot>;
+}
+
+/** Fleet cockpit SSE subscription seam. */
+export interface EdgeEventsClient {
   subscribeEvents(
     onEvent: (event: EdgeEvent) => void,
     onStateChange?: (connected: boolean) => void,
   ): () => void;
-  getLicense(): Promise<LicenseView>;
+}
+
+/** Air-Gap panel mutation/export operations (`.zlic`, `.ldc`, Fountain, `.zdiag`, `.zfix`). */
+export interface AirGapPanelClient {
   uploadZlic(file: Blob): Promise<LicenseView>;
   importDelegation(file: Blob): Promise<DelegationImportResponse>;
   submitFountainFrame(frame: string): Promise<FountainFrameResponse>;
@@ -242,10 +266,18 @@ export interface EdgeApiClient {
   exportZdiag(): Promise<ZdiagExport>;
   previewZfix(file: Blob): Promise<ZfixPreview>;
   applyZfix(file: Blob, token: string): Promise<ZfixApplyResult>;
+}
+
+/** Full Air-Gap domain client including license status read. */
+export interface AirGapClient extends AirGapPanelClient {
+  getLicense(): Promise<LicenseView>;
+}
+
+/** OT Lines panel operations (PLC profiles, vision cameras, escalation policies, live events). */
+export interface OtPanelClient {
   getOtStatus(): Promise<OtBridgeStatus>;
   listOtProfiles(): Promise<OtPlcProfileRecord[]>;
   createOtProfile(input: OtPlcProfileInput): Promise<OtPlcProfileRecord>;
-  updateOtProfile(lineId: string, input: OtPlcProfileInput): Promise<OtPlcProfileRecord>;
   deleteOtProfile(lineId: string): Promise<void>;
   listOtCameras(lineId?: string): Promise<OtVisionCameraRecord[]>;
   createOtCamera(input: CreateOtVisionCameraInput): Promise<OtVisionCameraRecord>;
@@ -255,13 +287,22 @@ export interface EdgeApiClient {
     lineId: string,
     policy: VisionEscalationPolicy,
   ): Promise<OtEscalationPolicyRecord>;
-  listOtCoders(): Promise<PrinterEndpointRecord[]>;
-  createOtCoder(input: CreateCoderEndpointInput): Promise<PrinterEndpointRecord>;
-  deleteOtCoder(endpointId: string): Promise<void>;
   subscribeOtEvents(
     onEvent: (event: OtHandshakeEvent) => void,
     onStateChange?: (connected: boolean) => void,
   ): () => void;
+}
+
+/** Full OT Bridge domain client including profile updates and inline coder CRUD. */
+export interface OtClient extends OtPanelClient {
+  updateOtProfile(lineId: string, input: OtPlcProfileInput): Promise<OtPlcProfileRecord>;
+  listOtCoders(): Promise<PrinterEndpointRecord[]>;
+  createOtCoder(input: CreateCoderEndpointInput): Promise<PrinterEndpointRecord>;
+  deleteOtCoder(endpointId: string): Promise<void>;
+}
+
+/** Enterprise ERP Connectors domain client. */
+export interface ErpClient {
   getErpStatus(): Promise<ErpBridgeStatus>;
   listErpProfiles(): Promise<ErpConnectorProfileRecord[]>;
   createErpProfile(input: ErpConnectorProfileInput): Promise<ErpConnectorProfileRecord>;
@@ -280,6 +321,40 @@ export interface EdgeApiClient {
     onStateChange?: (connected: boolean) => void,
   ): () => void;
 }
+
+/** Read-only endpoints required to hydrate the cockpit workspace state. */
+export interface EdgeCockpitHydrationClient {
+  listPools(): Promise<PoolOverview[]>;
+  listTemplates(): Promise<TemplateRecord[]>;
+  verifyLedger(): Promise<LedgerVerifyResponse>;
+  getLicense(): Promise<LicenseView>;
+  listPausedRfidJobs?(poolId?: string): Promise<PausedRfidJobSummary[]>;
+  listWatchedFolders(): Promise<WatchedFolderRuleRecord[]>;
+  listApiKeys(): Promise<ApiKeyRecord[]>;
+  getAssistStatus(): Promise<AssistStatusResponse>;
+  listStationProfiles(): Promise<StationProfileRecord[]>;
+  listStationProducts(): Promise<StationProductRecord[]>;
+  listStationWorkOrders(): Promise<StationWorkOrderView[]>;
+  listStationOperators(): Promise<StationOperatorRecord[]>;
+  listScales(): Promise<ScaleWithHealth[]>;
+}
+
+/** Cockpit store client composed from the core domain slices (excluding OT/ERP/Air-Gap mutations). */
+export interface EdgeCockpitClient
+  extends AuthClient,
+    PoolClient,
+    WatchedFolderClient,
+    AssistClient,
+    StationClient,
+    EdgeEventsClient,
+    Pick<AirGapClient, "getLicense"> {}
+
+/** Full Edge API client composed from all domain slices at the application root. */
+export interface EdgeApiClient
+  extends EdgeCockpitClient,
+    AirGapClient,
+    OtClient,
+    ErpClient {}
 
 /** Header carrying the single-use `.zfix` confirmation token. */
 export const ZFIX_TOKEN_HEADER = "X-Zetik-Zfix-Token";

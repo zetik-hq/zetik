@@ -12,6 +12,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use zetik_ir::ValidationProfile;
+use zetik_spool::PayloadFormat;
 
 use crate::auth::{
     ApiKeyScope, DEFAULT_STATION_SESSION_TTL_MS, extract_station_session_cookie,
@@ -21,14 +22,15 @@ use crate::auto_print::{AutoPrintConfig, inject_scale_weight_variables};
 use crate::clock::format_unix_ms_rfc3339;
 use crate::error::EdgeError;
 use crate::events::EdgeEvent;
-use crate::match_verify::{MatchVerifyConfig, PostPrintExpected};
 use crate::match_verify_routes::with_match_verify_routes;
+use crate::print_pipeline::{
+    DEFAULT_LABEL_GAP_UM, DEFAULT_LABEL_HEIGHT_UM, PrintAuditMetadata, PrintInput,
+    PrintJobResponse, PrintRequest, PrintScaleMetadata,
+};
 use crate::render_pipeline::{PreviewResponse, decode_label_document, render_preview};
 use crate::rfid_decision_routes::with_rfid_decision_routes;
 use crate::scale::{ScaleCommand, ScaleStatus, ScaleWeightSnapshot};
-use crate::server::{
-    ApiResult, EdgeServer, PrintJobResponse, ScaleLedgerMetadata, StationDispatchParams,
-};
+use crate::server::{ApiResult, EdgeServer};
 use crate::station::{
     CreateStationOperatorInput, StationKioskSummary, StationOperatorRecord, StationOperatorRole,
     StationProductRecord, StationProfileRecord, StationStateSnapshot, StationWorkOrderView,
@@ -553,7 +555,7 @@ async fn attach_live_scale_variables(
     station_id: &str,
     snapshot: &StationStateSnapshot,
     variables: &mut serde_json::Value,
-) -> Option<ScaleLedgerMetadata> {
+) -> Option<PrintScaleMetadata> {
     let scale_id = snapshot.scale_id.as_ref()?;
     let weight_snap = server.latest_scale_snapshot(scale_id).await?;
     if weight_snap.status != ScaleStatus::Ok || weight_snap.net_mg < 0 {
@@ -564,7 +566,7 @@ async fn attach_live_scale_variables(
     if let Some(map) = variables.as_object_mut() {
         let _ = inject_scale_weight_variables(map, &weight_snap, cfg.gs1_310n_decimals);
     }
-    Some(ScaleLedgerMetadata {
+    Some(PrintScaleMetadata {
         scale_id: scale_id.clone(),
         weight_mg: weight_snap.net_mg,
         tare_mg: weight_snap.tare_mg,
@@ -653,19 +655,23 @@ pub(crate) async fn station_print_handler(
         _ => generate_id("stprint")?,
     };
 
-    let (status, job_resp) = server
-        .dispatch_station_print_with_scale(
-            &principal.actor_id,
-            StationDispatchParams {
-                pool_id: snapshot.pool_id.clone(),
-                template_commit_id: Some(commit_id.clone()),
-                variables: variables.clone(),
-                quantity: req.quantity,
-                idempotency_key: idem_key,
-            },
+    let job_resp = server
+        .print_pipeline()
+        .dispatch(build_station_print_request(
+            snapshot.pool_id.clone(),
+            idem_key,
+            commit_id.clone(),
+            variables.clone(),
+            req.quantity,
+            principal.actor_id,
             scale_meta,
-        )
+        ))
         .await?;
+    let status = if job_resp.deduplicated {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
 
     if !job_resp.deduplicated {
         server
@@ -707,8 +713,8 @@ pub(crate) async fn station_print_handler(
             job_resp.job_id.clone(),
             updated_at.clone(),
         );
-        arm_post_print_if_enabled(
-            &server,
+        server.station_manager().arm_post_print_if_enabled(
+            &server.store(),
             &station_id,
             &snapshot,
             &variables,
@@ -722,56 +728,34 @@ pub(crate) async fn station_print_handler(
     Ok((status, Json(job_resp)))
 }
 
-pub(crate) fn arm_post_print_if_enabled(
-    server: &EdgeServer,
-    station_id: &str,
-    snapshot: &StationStateSnapshot,
-    variables: &serde_json::Value,
-    job_id: &str,
-    updated_at: String,
-) -> Result<(), EdgeError> {
-    if let Some(profile) = server.store().get_station_profile(station_id)? {
-        let mv_config = MatchVerifyConfig::from_profile_json(&profile.match_verify_config);
-        if mv_config.post_print_enabled {
-            let gtin = snapshot
-                .active_work_order
-                .as_ref()
-                .map(|wo| wo.product.gtin.clone())
-                .or_else(|| {
-                    variables
-                        .get("gtin")
-                        .and_then(serde_json::Value::as_str)
-                        .map(ToOwned::to_owned)
-                })
-                .unwrap_or_default();
-            let lot = snapshot
-                .active_work_order
-                .as_ref()
-                .map(|wo| wo.work_order.locked_lot.clone())
-                .or_else(|| {
-                    variables
-                        .get("lot")
-                        .and_then(serde_json::Value::as_str)
-                        .map(ToOwned::to_owned)
-                })
-                .unwrap_or_default();
-            let sscc = variables
-                .get("sscc")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned);
-            server.station_manager().arm_post_print(
-                station_id,
-                PostPrintExpected {
-                    job_id: job_id.to_owned(),
-                    gtin,
-                    lot,
-                    sscc,
-                },
-                updated_at,
-            );
-        }
+pub(crate) fn build_station_print_request(
+    pool_id: String,
+    idempotency_key: String,
+    template_commit_id: String,
+    variables: serde_json::Value,
+    quantity: u32,
+    actor_id: String,
+    scale_meta: Option<PrintScaleMetadata>,
+) -> PrintRequest {
+    PrintRequest {
+        pool_id,
+        idempotency_key,
+        input: PrintInput::Template {
+            template_commit_id: Some(template_commit_id),
+            variables,
+            quantity,
+        },
+        format: PayloadFormat::Zpl2,
+        height_um: DEFAULT_LABEL_HEIGHT_UM,
+        gap_um: DEFAULT_LABEL_GAP_UM,
+        source: "UI".to_owned(),
+        actor_id,
+        audit: PrintAuditMetadata {
+            scale: scale_meta,
+            ..PrintAuditMetadata::default()
+        },
+        fingerprint_tag: Some("station".to_owned()),
     }
-    Ok(())
 }
 
 #[derive(Debug, Deserialize)]

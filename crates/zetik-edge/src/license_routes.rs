@@ -365,12 +365,7 @@ impl EdgeServer {
                 actor_id: event.actor_id,
                 payload,
             };
-            if let Some(write_port) = self.replicated_write_port() {
-                let _ = write_port.append_ledger_event(input, None).await?;
-            } else {
-                let store = self.store();
-                let _ = run_blocking(move || store.append_ledger_event(input)).await?;
-            }
+            let _ = self.write_port().append_ledger_event(input, None).await?;
         }
         Ok(count)
     }

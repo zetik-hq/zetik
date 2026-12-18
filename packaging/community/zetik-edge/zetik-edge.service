@@ -1,0 +1,48 @@
+[Unit]
+Description=Zetik Community Edge Print Daemon
+Documentation=https://github.com/zetik-hq/zetik
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=zetik
+Group=zetik
+Environment=ZETIK_EDGE_BIND=127.0.0.1:4175
+Environment=ZETIK_EDGE_DB=/var/lib/zetik/zetik-edge.db
+EnvironmentFile=-/etc/zetik/zetik-edge.env
+ExecStart=/usr/bin/zetik-edge serve --bind ${ZETIK_EDGE_BIND} --db ${ZETIK_EDGE_DB} $ZETIK_EDGE_EXTRA_ARGS
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+KillMode=mixed
+KillSignal=SIGTERM
+
+# Persistent state and configuration directories
+StateDirectory=zetik
+StateDirectoryMode=0750
+ConfigurationDirectory=zetik
+ConfigurationDirectoryMode=0750
+UMask=0027
+
+# Least-privilege sandboxing
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+MemoryDenyWriteExecute=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

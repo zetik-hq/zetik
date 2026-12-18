@@ -164,6 +164,30 @@ describe("form validation", () => {
       validateProfileForm({ ...profile, protocol: "MODBUS", endpoint_url: "10.0.0.5:502" }).endpoint_url,
     ).toBeUndefined();
     expect(
+      validateProfileForm({ ...profile, protocol: "MODBUS_SERVER", endpoint_url: "127.0.0.1:502" })
+        .endpoint_url,
+    ).toBeUndefined();
+    expect(
+      validateProfileForm({ ...profile, protocol: "MODBUS_SERVER", endpoint_url: "[::1]:15021" })
+        .endpoint_url,
+    ).toBeUndefined();
+    expect(
+      validateProfileForm({ ...profile, protocol: "MODBUS_SERVER", endpoint_url: "127.0.0.1:0" })
+        .endpoint_url,
+    ).toMatch(/host:port/);
+    expect(
+      validateProfileForm({ ...profile, protocol: "MODBUS_SERVER", endpoint_url: "[::1]:0" })
+        .endpoint_url,
+    ).toMatch(/host:port/);
+    expect(
+      validateProfileForm({ ...profile, protocol: "MODBUS_SERVER", endpoint_url: "127.0.0.1:70000" })
+        .endpoint_url,
+    ).toMatch(/host:port/);
+    expect(
+      validateProfileForm({ ...profile, protocol: "MODBUS_SERVER", endpoint_url: "[::1]:70000" })
+        .endpoint_url,
+    ).toMatch(/host:port/);
+    expect(
       validateProfileForm({ ...profile, protocol: "SPARKPLUG_B", endpoint_url: "broker:1883" })
         .endpoint_url,
     ).toMatch(/group\/node/);

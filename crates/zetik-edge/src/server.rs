@@ -28,16 +28,13 @@ use tokio_stream::StreamExt as _;
 use tokio_stream::wrappers::BroadcastStream;
 use tracing::{Level, event};
 use zetik_assist::{AssistLevel, TerminationReason, ZdiagRecipient};
-use zetik_backends::PrintJobConfig;
-use zetik_crypto::{CompositeVerifyingKey, compute_content_hash};
+use zetik_crypto::CompositeVerifyingKey;
 use zetik_http_guard::{
     RateLimitConfig, RateLimitLayerState, RouteRateLimitMatch, SecurityHeadersConfig, ZetikEnv,
     rate_limit_middleware, security_headers_middleware, validate_listener_exposure,
 };
 use zetik_spool::{
-    DEFAULT_TCP_TIMEOUT, FailoverRecord, LabelUnit, PayloadFormat, PoolRole, PrinterConfig,
-    PrinterHealth, PrinterPoolSpooler, PrinterSnapshot, SpoolEvent, SpoolerConfig, WearAlert,
-    WearThresholds,
+    DEFAULT_TCP_TIMEOUT, FailoverRecord, PayloadFormat, PoolRole, PrinterHealth, PrinterSnapshot,
 };
 
 use crate::assist::{
@@ -48,9 +45,9 @@ use crate::assist::{
 use crate::auth::{
     ApiKeyCache, ApiKeyScope, AuthPrincipal, DEFAULT_ADMIN_SESSION_TTL_MS, encode_hex,
     extract_session_cookie, extract_station_session_cookie, format_session_clear_cookie,
-    format_session_set_cookie, generate_id, hash_api_key, hash_domain_32,
+    format_session_set_cookie, hash_api_key,
 };
-use crate::auto_print::{AutoPrintConfig, AutoPrintCoordinatorHandle};
+use crate::auto_print::AutoPrintCoordinatorHandle;
 use crate::cbor::{CborValue, decode_deterministic_cbor, encode_deterministic_cbor};
 use crate::clock::{Clock, format_unix_ms_rfc3339};
 use crate::cloud_tunnel::{
@@ -60,22 +57,18 @@ use crate::entitlement::{CommunityEntitlementProvider, EdgeCapability, Entitleme
 use crate::erp::{DisabledErpBridgePort, ErpBridgePort};
 use crate::erp_routes::with_erp_routes;
 use crate::error::EdgeError;
-use crate::events::{EdgeEvent, OdometerEvent, PoolStateEvent};
-use crate::ledger::{
-    LABEL_REPRINTED_EVENT_TYPE, LedgerEventInput, PRINT_PAUSED_EVENT_TYPE,
-    PRINT_RESUMED_EVENT_TYPE, SealReason,
-};
+use crate::events::{EdgeEvent, EdgeEventSubscription, PoolStateEvent};
+use crate::ledger::{LedgerEventInput, SealReason};
 use crate::license::{LicensePort, NoopCommunityLicensePort};
 use crate::license_routes::with_license_routes;
 use crate::migrate_routes::with_migrate_routes;
 use crate::models::{
     AdminUserRecord, ApiKeyRecord, CreatePrinterEndpointInput, CreatePrinterPoolInput,
     CreateTemplateCommitInput, CreateTemplateInput, CreateWatchedFolderRuleInput,
-    FieldMappingConfig, FragmentRecord, IdempotencyReservation, IssuedApiKey, MqttConfigRecord,
-    PrintJobRecord, PrinterEndpointRecord, PrinterPoolRecord, PrinterRfidCalibration,
-    PrinterVoidLogEntry, ReservePrintJobInput, SerialLeaseRecord, TemplateCommitRecord,
-    TemplateRecord, UpdateWatchedFolderRuleInput, UpsertMqttConfigInput, WatchedFileFormat,
-    WatchedFolderRuleRecord, is_zero_u32,
+    FieldMappingConfig, FragmentRecord, IssuedApiKey, MqttConfigRecord, PrintJobRecord,
+    PrinterEndpointRecord, PrinterPoolRecord, PrinterRfidCalibration, PrinterVoidLogEntry,
+    SerialLeaseRecord, TemplateCommitRecord, TemplateRecord, UpdateWatchedFolderRuleInput,
+    UpsertMqttConfigInput, WatchedFileFormat, WatchedFolderRuleRecord,
 };
 use crate::mqtt::{MqttBridgeConfig, MqttBridgeHandle};
 use crate::ot::{DisabledOtBridgePort, OtBridgePort, is_coder_protocol};
@@ -84,24 +77,19 @@ use crate::pairing::{
     DEFAULT_PAIRING_KEY_TTL_MS, IssuedPairingKey, PairExchangeResponse, decode_pairing_key,
 };
 use crate::ports::{
-    LeadershipGate, LeadershipState, ReplicatedWritePort, StandaloneLeadershipGate,
+    EdgeWritePort, LeadershipGate, LeadershipState, LocalWritePort, StandaloneLeadershipGate,
     SyncedFragmentInstall, SyncedRangeLeaseInstall, SyncedTemplateInstall,
 };
-use crate::render_pipeline::{
-    PreviewResponse, TemplateSchemaResponse, compile_label_stream, decode_label_document,
-    extract_template_schema, render_preview,
+use crate::print_pipeline::{
+    DEFAULT_LABEL_GAP_UM, DEFAULT_LABEL_HEIGHT_UM, EdgePrintPipeline, EdgePrintPipelineConfig,
+    EdgePrintRequest, FailoverTrigger, PrintAuditMetadata, PrintBatchItem, PrintInput,
+    PrintJobResponse, PrintRequest, json_to_cbor,
 };
-use crate::rfid::{JobLabels, RfidPlanRequest, RfidPrintJob, RfidTagRecord};
-use crate::rfid_dispatch::{
-    PersistedReprintMetadata, PersistedScaleMetadata, RfidContinuationState, RfidDispatchContext,
-    RfidDispatchOutcome, RfidJobMetadata, append_decided_row, dispatch_resumed_rfid_job,
-    dispatch_rfid_job, prepare_resumed_rfid_plan, record_operator_void_without_continuation,
-    resume_detached_rfid_decision,
+use crate::render_pipeline::{
+    PreviewResponse, TemplateSchemaResponse, decode_label_document, extract_template_schema,
+    render_preview,
 };
 use crate::rfid_lock::RfidLockSecret;
-use crate::rfid_reconcile::{
-    DetachedPendingDecision, ResolveClaim, RfidDecision, RfidOperatorDecision, RfidReconciler,
-};
 use crate::scale::manager::ScaleManager;
 use crate::scale::{
     CreateScaleInput, EdgeScaleRecord, ScaleCommand, ScaleHealthDiagnostic, ScaleWeightSnapshot,
@@ -132,15 +120,6 @@ use crate::webhook::{
 };
 use crate::zdiag_routes::with_zdiag_routes;
 use crate::zfix_routes::{ZfixTokens, with_zfix_routes};
-
-/// Broadcast channel capacity for live SSE events.
-const SSE_CHANNEL_CAPACITY: usize = 512;
-
-/// Default label height in micrometers (100 mm).
-const DEFAULT_LABEL_HEIGHT_UM: i64 = 100_000;
-
-/// Default inter-label gap in micrometers (3 mm).
-const DEFAULT_LABEL_GAP_UM: i64 = 3_000;
 
 /// Configuration for the `zetik-edge` Axum HTTP/SSE daemon.
 #[derive(Debug, Clone)]
@@ -187,8 +166,8 @@ pub struct EdgeServerConfig {
     pub license: Arc<dyn LicensePort>,
     /// Neutral leadership gate rejecting mutating requests on passive followers.
     pub leadership_gate: Arc<dyn LeadershipGate>,
-    /// Optional consensus replication port for shop-floor write mutations (`None` in standalone).
-    pub replicated_write_port: Option<Arc<dyn ReplicatedWritePort>>,
+    /// Total async write port for shop-floor mutations (defaults to [`LocalWritePort`]).
+    pub write_port: Arc<dyn EdgeWritePort>,
     /// Local address shadow sinks listen on; all IPv4 interfaces by default.
     pub shadow_sink_bind_ip: IpAddr,
     /// Delay between the closing of a shadow campaign and the purge of its raw streams.
@@ -315,7 +294,7 @@ impl Default for EdgeServerConfig {
             entitlement: Arc::new(CommunityEntitlementProvider),
             license: Arc::new(NoopCommunityLicensePort),
             leadership_gate: Arc::new(StandaloneLeadershipGate),
-            replicated_write_port: None,
+            write_port: Arc::new(LocalWritePort::unbound()),
             shadow_sink_bind_ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             shadow_purge_delay: DEFAULT_SHADOW_PURGE_DELAY,
             shadow_maintenance_interval: DEFAULT_SHADOW_MAINTENANCE_INTERVAL,
@@ -336,56 +315,6 @@ impl Default for EdgeServerConfig {
     }
 }
 
-/// Origin of a pool failover, recorded in the `FAILOVER_TRIGGERED` audit entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FailoverTrigger {
-    /// An operator asked for the failover through the REST API.
-    Manual,
-    /// The edge decided on its own, for example after vision escalation.
-    Automatic,
-}
-
-/// Subscription receive error returned by [`EdgeEventSubscription::recv`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EdgeSubscriptionError {
-    /// Event stream closed because the edge server dropped.
-    Closed,
-    /// Subscriber lagged behind the broadcast buffer and missed events.
-    Lagged {
-        /// Number of missed events.
-        skipped: u64,
-    },
-}
-
-/// Owned subscription handle for live [`EdgeEvent`] notifications.
-#[derive(Debug)]
-pub struct EdgeEventSubscription {
-    rx: broadcast::Receiver<EdgeEvent>,
-}
-
-impl EdgeEventSubscription {
-    /// Awaits the next [`EdgeEvent`] emitted by the edge server.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`EdgeSubscriptionError::Lagged`] if buffered events were overwritten or
-    /// [`EdgeSubscriptionError::Closed`] when the server shuts down.
-    pub async fn recv(&mut self) -> Result<EdgeEvent, EdgeSubscriptionError> {
-        self.rx.recv().await.map_err(|err| match err {
-            broadcast::error::RecvError::Closed => EdgeSubscriptionError::Closed,
-            broadcast::error::RecvError::Lagged(skipped) => {
-                EdgeSubscriptionError::Lagged { skipped }
-            }
-        })
-    }
-
-    /// Attempts to receive a buffered [`EdgeEvent`] without awaiting.
-    #[must_use]
-    pub fn try_recv(&mut self) -> Option<EdgeEvent> {
-        self.rx.try_recv().ok()
-    }
-}
-
 /// Shared runtime state backing the `zetik-edge` Axum router.
 #[derive(Clone)]
 pub struct EdgeServer {
@@ -393,20 +322,18 @@ pub struct EdgeServer {
 }
 
 struct EdgeServerInner {
+    pipeline: EdgePrintPipeline,
     store: EdgeStore,
     clock: Arc<dyn Clock>,
     config: EdgeServerConfig,
     api_key_cache: ApiKeyCache,
-    spoolers: Arc<RwLock<BTreeMap<String, PrinterPoolSpooler>>>,
-    events_tx: broadcast::Sender<EdgeEvent>,
     active_assist: Mutex<Option<ActiveAssistSession>>,
     watched_folder_reload: RwLock<Option<mpsc::Sender<()>>>,
     mqtt_bridges: Mutex<BTreeMap<String, MqttBridgeHandle>>,
     scale_manager: ScaleManager,
     allowed_origins: RwLock<BTreeSet<String>>,
     cloud_tunnel_status: Arc<std::sync::Mutex<CloudTunnelStatus>>,
-    station_manager: StationSessionManager,
-    rfid_reconciler: RfidReconciler,
+    station_manager: Arc<StationSessionManager>,
     shadow_sinks: ShadowSinkManager,
     shadow_seen_files: std::sync::Mutex<SeenFiles>,
     zfix_tokens: ZfixTokens,
@@ -462,7 +389,7 @@ impl EdgeServerHandle {
         if let Some(wf) = self.watched_folder_handle.take() {
             wf.shutdown().await;
         }
-        self.server.rfid_reconciler().detach_live_waiters();
+        self.server.print_pipeline().detach_live_rfid_waiters();
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
@@ -481,73 +408,60 @@ impl EdgeServer {
         clock: Arc<dyn Clock>,
         config: EdgeServerConfig,
     ) -> Result<Self, EdgeError> {
-        let (events_tx, _) = broadcast::channel(SSE_CHANNEL_CAPACITY);
+        let pipeline_cfg = EdgePrintPipelineConfig {
+            write_port: Arc::clone(&config.write_port),
+            leadership_gate: Arc::clone(&config.leadership_gate),
+            entitlements: Arc::clone(&config.entitlement),
+            edge_node_id: config.node_id.clone(),
+            spool_tcp_timeout: config.spool_tcp_timeout,
+            spool_probe_timeout: config.spool_probe_timeout,
+            rfid_lock_secret: config.rfid_lock_secret.clone(),
+        };
+        let pipeline = EdgePrintPipeline::new(store.clone(), Arc::clone(&clock), pipeline_cfg)?;
         let scale_manager = ScaleManager::new(
             Arc::clone(&clock),
-            events_tx.clone(),
+            pipeline.event_sender(),
             config.virtual_scales.clone(),
         );
         let initial_origins = store.list_allowed_odoo_origins()?;
-        let rfid_reconciler = RfidReconciler::hydrate(store.clone())?;
         let mut rl_cfg = config.rate_limit.clone();
         rl_cfg.trusted_proxy = config.trusted_proxy || rl_cfg.trusted_proxy;
         let rate_limit_state = RateLimitLayerState::new(rl_cfg, Arc::new(classify_edge_route));
-        let server = Self {
+        Ok(Self {
             inner: Arc::new(EdgeServerInner {
+                pipeline,
                 store,
                 clock,
                 config,
                 api_key_cache: ApiKeyCache::new(),
-                spoolers: Arc::new(RwLock::new(BTreeMap::new())),
-                events_tx,
                 active_assist: Mutex::new(None),
                 watched_folder_reload: RwLock::new(None),
                 mqtt_bridges: Mutex::new(BTreeMap::new()),
                 scale_manager,
                 allowed_origins: RwLock::new(initial_origins),
                 cloud_tunnel_status: Arc::new(std::sync::Mutex::new(CloudTunnelStatus::default())),
-                station_manager: StationSessionManager::new(),
-                rfid_reconciler,
+                station_manager: Arc::new(StationSessionManager::new()),
                 shadow_sinks: ShadowSinkManager::default(),
                 shadow_seen_files: std::sync::Mutex::new(SeenFiles::new()),
                 zfix_tokens: ZfixTokens::default(),
                 rate_limit_state,
             }),
-        };
-        server.hydrate_existing_pools_sync()?;
-        Ok(server)
+        })
+    }
+
+    /// Returns the shared in-process [`EdgePrintPipeline`] backing this server.
+    #[must_use]
+    pub fn print_pipeline(&self) -> EdgePrintPipeline {
+        self.inner.pipeline.clone()
     }
 
     /// Broadcasts an operational [`EdgeEvent`] to SSE subscribers and outbound webhooks.
     pub fn publish_event(&self, event: EdgeEvent) {
-        let _ = self.inner.events_tx.send(event);
+        self.inner.pipeline.publish_event(event);
     }
 
     pub(crate) fn station_manager(&self) -> &StationSessionManager {
         &self.inner.station_manager
-    }
-
-    pub(crate) fn rfid_reconciler(&self) -> &RfidReconciler {
-        &self.inner.rfid_reconciler
-    }
-
-    /// Resolves a pending RFID reconciliation decision, either through a live
-    /// in-process waiter or via decoupled post-restart continuation.
-    pub(crate) async fn resolve_rfid_decision(
-        &self,
-        decision_id: &str,
-        operator_decision: RfidOperatorDecision,
-    ) -> Result<(), EdgeError> {
-        match self
-            .inner
-            .rfid_reconciler
-            .claim_resolve(decision_id, &operator_decision)?
-        {
-            ResolveClaim::LiveDelivered => Ok(()),
-            ResolveClaim::Detached(detached) => {
-                complete_detached_rfid_decision(self, *detached, operator_decision).await
-            }
-        }
     }
 
     pub(crate) fn shadow_sinks(&self) -> &ShadowSinkManager {
@@ -598,13 +512,13 @@ impl EdgeServer {
         Arc::clone(&self.inner.config.license)
     }
 
-    /// Returns the consensus replication port when running in HA cluster mode.
+    /// Returns the active [`EdgeWritePort`] for shop-floor state mutations.
     #[must_use]
-    pub fn replicated_write_port(&self) -> Option<Arc<dyn ReplicatedWritePort>> {
-        self.inner.config.replicated_write_port.clone()
+    pub fn write_port(&self) -> Arc<dyn EdgeWritePort> {
+        Arc::clone(&self.inner.config.write_port)
     }
 
-    /// Appends one chained entry to `print_ledger`, routing through Raft in HA mode.
+    /// Appends one chained entry to `print_ledger` through the active [`EdgeWritePort`].
     ///
     /// # Errors
     ///
@@ -615,20 +529,13 @@ impl EdgeServer {
         input: LedgerEventInput,
         job_idempotency_key: Option<String>,
     ) -> Result<(), EdgeError> {
-        if let Some(port) = &self.inner.config.replicated_write_port {
-            port.append_ledger_event(input, job_idempotency_key)
-                .await
-                .map(|_| ())
-        } else {
-            let store = self.store();
-            tokio::task::spawn_blocking(move || store.append_ledger_event(input))
-                .await
-                .map_err(|err| EdgeError::Internal(format!("ledger task failed: {err}")))?
-                .map(|_| ())
-        }
+        self.write_port()
+            .append_ledger_event(input, job_idempotency_key)
+            .await
+            .map(|_| ())
     }
 
-    /// Atomically persists per-line OT idempotency replay state, routing through Raft in HA mode.
+    /// Atomically persists per-line OT idempotency replay state through the active [`EdgeWritePort`].
     ///
     /// # Errors
     ///
@@ -639,21 +546,12 @@ impl EdgeServer {
         &self,
         input: crate::ot::UpsertOtIdempotencyStateInput,
     ) -> Result<crate::ot::OtIdempotencyStateRecord, EdgeError> {
-        if let Some(port) = &self.inner.config.replicated_write_port {
-            port.upsert_ot_idempotency_state(input).await
-        } else {
-            let store = self.store();
-            tokio::task::spawn_blocking(move || store.upsert_ot_idempotency_state(input))
-                .await
-                .map_err(|err| {
-                    EdgeError::Internal(format!("OT idempotency state task failed: {err}"))
-                })?
-        }
+        self.write_port().upsert_ot_idempotency_state(input).await
     }
 
     /// Returns the node identifier `.zfix` targets and pairing payloads name.
     pub(crate) fn node_id(&self) -> String {
-        resolve_node_id(self)
+        self.inner.pipeline.resolve_node_id()
     }
 
     /// Returns whether the active license policy enables `capability`.
@@ -687,89 +585,16 @@ impl EdgeServer {
         &self,
         station_id: &str,
     ) -> Result<StationStateSnapshot, EdgeError> {
-        let Some(profile) = self.inner.store.get_station_profile(station_id)? else {
-            return Err(EdgeError::NotFound(format!(
-                "station `{station_id}` not found"
-            )));
-        };
-        let runtime = self.inner.station_manager.get_runtime(station_id);
-        let active_work_order = if let Some(ref wo_id) = runtime.active_work_order_id {
-            self.inner.store.get_station_work_order(wo_id)?
-        } else {
-            None
-        };
-        let updated_at = if runtime.updated_at.is_empty() {
-            profile.updated_at.clone()
-        } else {
-            runtime.updated_at
-        };
-        let mv_config =
-            crate::match_verify::MatchVerifyConfig::from_profile_json(&profile.match_verify_config);
-        let match_verify = crate::match_verify::MatchVerifyStatus {
-            pre_print_enabled: mv_config.pre_print_enabled,
-            post_print_enabled: mv_config.post_print_enabled,
-            pre_print_verified: runtime.pre_print_verified,
-            post_print_pending: runtime.post_print_pending,
-            post_print_job_id: runtime
-                .post_print_expected
-                .as_ref()
-                .map(|exp| exp.job_id.clone()),
-            locked: runtime.match_verify_locked,
-            lock_info: runtime.match_verify_lock_info,
-        };
-        let auto_print_cfg = AutoPrintConfig::from_json_value(&profile.auto_print_config);
-        let auto_print_enabled = runtime.auto_print_enabled.unwrap_or(auto_print_cfg.enabled);
-        Ok(StationStateSnapshot {
-            station_id: profile.id,
-            station_name: profile.name,
-            template_id: profile.template_id,
-            pool_id: profile.pool_id,
-            scale_id: profile.scale_id,
-            active_operator: runtime.active_operator,
-            active_work_order,
-            auto_print_enabled,
-            allow_remote_tare_zero: profile.allow_remote_tare_zero,
-            weighing_phase: runtime.weighing_phase,
-            weighing_alert: runtime.weighing_alert,
-            last_weight: runtime.last_weight,
-            match_verify_locked: runtime.match_verify_locked,
-            match_verify,
-            last_job_id: runtime.last_job_id,
-            visible_fields: profile.visible_fields,
-            updated_at,
-        })
+        self.inner
+            .station_manager
+            .build_state_snapshot(&self.inner.store, station_id)
     }
 
     /// Validates that Match & Verify gates allow printing on `station_id`.
-    ///
-    /// Shared by manual print and Auto-Print on Stable Weight so both paths enforce
-    /// mismatch locks, Pre-Print verification, and pending Post-Print checks identically.
     pub(crate) fn check_match_verify_print_gate(&self, station_id: &str) -> Result<(), EdgeError> {
-        let Some(profile) = self.inner.store.get_station_profile(station_id)? else {
-            return Err(EdgeError::NotFound(format!(
-                "station `{station_id}` not found"
-            )));
-        };
-        let runtime = self.inner.station_manager.get_runtime(station_id);
-        if runtime.match_verify_locked {
-            return Err(EdgeError::Conflict(
-                "station is locked by Match & Verify until supervisor unlock".to_owned(),
-            ));
-        }
-        let mv_config =
-            crate::match_verify::MatchVerifyConfig::from_profile_json(&profile.match_verify_config);
-        if mv_config.pre_print_enabled && !runtime.pre_print_verified {
-            return Err(EdgeError::Conflict(
-                "Pre-Print Match & Verify scan required before printing".to_owned(),
-            ));
-        }
-        if mv_config.post_print_enabled && runtime.post_print_pending {
-            return Err(EdgeError::Conflict(
-                "Post-Print Match & Verify scan required for previous job before printing"
-                    .to_owned(),
-            ));
-        }
-        Ok(())
+        self.inner
+            .station_manager
+            .check_match_verify_print_gate(&self.inner.store, station_id)
     }
 
     /// Returns the latest live weight snapshot from a managed scale driver, if active.
@@ -778,125 +603,6 @@ impl EdgeServer {
         scale_id: &str,
     ) -> Option<ScaleWeightSnapshot> {
         self.inner.scale_manager.latest_snapshot(scale_id).await
-    }
-
-    fn prepare_station_labels(
-        &self,
-        params: &StationDispatchParams,
-        idempotency_extra: &str,
-    ) -> Result<(String, [u8; 32], JobLabels), EdgeError> {
-        let (vars_sha512_hex, payload_hash) = compute_idempotency_hashes(
-            params.template_commit_id.as_deref(),
-            &params.pool_id,
-            &params.variables,
-            idempotency_extra.as_bytes(),
-        )?;
-        let pool_render = resolve_pool_render(self, &params.pool_id);
-        let compiled_doc = load_compiled_template_doc(self, params.template_commit_id.as_deref())?;
-        let label_count = usize::try_from(params.quantity).unwrap_or(1);
-        let rfid_job = RfidPrintJob::plan(RfidPlanRequest {
-            doc: compiled_doc.as_ref(),
-            has_raw_payload: false,
-            format: PayloadFormat::Zpl2,
-            dpi: pool_render.dpi,
-            items: vec![params.variables.clone(); label_count],
-            lock_secret: self.inner.config.rfid_lock_secret.as_ref(),
-        })?;
-        if let Some(job) = rfid_job {
-            return Ok((
-                vars_sha512_hex,
-                payload_hash,
-                JobLabels::Rfid(Box::new(job)),
-            ));
-        }
-        let mut labels = Vec::with_capacity(label_count);
-        for idx in 0..u64::from(params.quantity) {
-            labels.push(build_label_unit(
-                compiled_doc.as_ref(),
-                params.template_commit_id.as_deref(),
-                idx,
-                &params.variables,
-                None,
-                PayloadFormat::Zpl2,
-                &pool_render,
-                DEFAULT_LABEL_HEIGHT_UM,
-                DEFAULT_LABEL_GAP_UM,
-            )?);
-        }
-        Ok((vars_sha512_hex, payload_hash, JobLabels::Ready(labels)))
-    }
-
-    pub(crate) async fn dispatch_station_print_with_scale(
-        &self,
-        actor_id: &str,
-        params: StationDispatchParams,
-        scale_meta: Option<ScaleLedgerMetadata>,
-    ) -> Result<(StatusCode, PrintJobResponse), EdgeError> {
-        let extra = format!(
-            "station|{}|{DEFAULT_LABEL_HEIGHT_UM}|{DEFAULT_LABEL_GAP_UM}",
-            params.quantity
-        );
-        let (vars_sha512_hex, payload_hash, labels) =
-            self.prepare_station_labels(&params, &extra)?;
-        dispatch_reserved_print_with_source(
-            self,
-            actor_id,
-            "UI",
-            params.idempotency_key,
-            payload_hash,
-            vars_sha512_hex,
-            params.template_commit_id,
-            params.pool_id,
-            params.quantity,
-            labels,
-            ReprintMetadata {
-                scale: scale_meta,
-                ..ReprintMetadata::default()
-            },
-            &params.variables,
-        )
-        .await
-    }
-
-    pub(crate) async fn dispatch_station_reprint(
-        &self,
-        principal: &AuthPrincipal,
-        params: StationDispatchParams,
-        audit: StationReprintAudit,
-    ) -> Result<(StatusCode, PrintJobResponse), EdgeError> {
-        let extra = format!(
-            "station-reprint|{}|{}|{}|{DEFAULT_LABEL_HEIGHT_UM}|{DEFAULT_LABEL_GAP_UM}",
-            audit.station_id, audit.original_job_id, params.quantity
-        );
-        let (vars_sha512_hex, payload_hash, labels) =
-            self.prepare_station_labels(&params, &extra)?;
-        let reprint = ReprintMetadata {
-            event_type: Some(LABEL_REPRINTED_EVENT_TYPE),
-            station_id: Some(audit.station_id),
-            original_job_id: Some(audit.original_job_id),
-            reason: Some(audit.reprint_reason),
-            note: audit.reprint_note,
-            operator: Some(audit.reprint_operator),
-            approver: audit.approver_operator,
-            scale: None,
-        };
-        let (status, Json(resp)) = dispatch_reserved_print(
-            self,
-            principal,
-            "UI",
-            params.idempotency_key,
-            payload_hash,
-            vars_sha512_hex,
-            params.template_commit_id,
-            params.pool_id,
-            params.quantity,
-            labels,
-            reprint,
-            &params.variables,
-        )
-        .await
-        .map_err(|api_err| api_err.0)?;
-        Ok((status, resp))
     }
 
     /// Returns the current runtime snapshot of the persistent outbound Cloud tunnel.
@@ -1096,14 +802,17 @@ impl EdgeServer {
             let mut guard = self.inner.watched_folder_reload.write().await;
             *guard = Some(reload_tx);
         }
-        let watched_folder_handle =
-            spawn_watched_folder_engine(self.clone(), self.inner.config.watched_folder, reload_rx);
+        let watched_folder_handle = spawn_watched_folder_engine(
+            self.print_pipeline(),
+            self.inner.config.watched_folder,
+            reload_rx,
+        );
 
         let webhook_handle = spawn_webhook_dispatcher(
             self.inner.store.clone(),
             Arc::clone(&self.inner.clock),
-            resolve_node_id(self),
-            self.inner.events_tx.subscribe(),
+            self.node_id(),
+            self.inner.pipeline.event_receiver(),
             &WebhookDeliveryConfig {
                 timeout: self.inner.config.webhook_timeout,
                 max_attempts: self.inner.config.webhook_max_attempts,
@@ -1119,10 +828,13 @@ impl EdgeServer {
             self.clone(),
             self.inner.config.shadow_maintenance_interval,
         );
-        let auto_print_handle = AutoPrintCoordinatorHandle::spawn(self.clone());
+        let auto_print_handle = AutoPrintCoordinatorHandle::spawn(
+            self.print_pipeline(),
+            Arc::clone(&self.inner.station_manager),
+        );
 
         let cloud_tunnel_handle = self.inner.config.cloud_tunnel.clone().map(|tunnel_cfg| {
-            let node_id = resolve_node_id(self);
+            let node_id = self.node_id();
             spawn_cloud_tunnel(
                 node_id,
                 tunnel_cfg,
@@ -1175,7 +887,7 @@ impl EdgeServer {
                 continue;
             }
             let id = cfg.id.clone();
-            match MqttBridgeHandle::spawn(self.clone(), MqttBridgeConfig::new(cfg)) {
+            match MqttBridgeHandle::spawn(self.print_pipeline(), MqttBridgeConfig::new(cfg)) {
                 Ok(handle) => {
                     bridges.insert(id, handle);
                 }
@@ -1200,14 +912,12 @@ impl EdgeServer {
     /// Subscribes to the internal live operational event bus.
     #[must_use]
     pub fn subscribe_events(&self) -> EdgeEventSubscription {
-        EdgeEventSubscription {
-            rx: self.inner.events_tx.subscribe(),
-        }
+        self.inner.pipeline.subscribe_events()
     }
 
     /// Returns a raw receiver of the live operational event bus.
     pub(crate) fn event_receiver(&self) -> broadcast::Receiver<EdgeEvent> {
-        self.inner.events_tx.subscribe()
+        self.inner.pipeline.event_receiver()
     }
 
     /// Starts background scale drivers for all enabled rows in `edge_scales`.
@@ -1310,7 +1020,7 @@ impl EdgeServer {
         };
         finish_and_audit_session(
             &self.inner.store,
-            &self.inner.events_tx,
+            self.inner.pipeline.events_tx_ref(),
             active,
             actor_id,
             reason,
@@ -1400,70 +1110,10 @@ impl EdgeServer {
         actor_id: &str,
         trigger: FailoverTrigger,
     ) -> Result<FailoverRecord, EdgeError> {
-        let spooler = {
-            let guard = self.inner.spoolers.read().await;
-            guard.get(pool_id).cloned()
-        };
-        let Some(spooler) = spooler else {
-            return Err(EdgeError::NotFound(format!(
-                "printer pool `{pool_id}` has no registered printers"
-            )));
-        };
-        let record = spooler
-            .trigger_manual_failover(from_printer_id, reason)
+        self.inner
+            .pipeline
+            .fail_over_printer(pool_id, from_printer_id, reason, actor_id, trigger)
             .await
-            .map_err(EdgeError::Spool)?;
-
-        let snapshots = spooler.snapshots().await;
-        for snap in &snapshots {
-            let status_str = match snap.health {
-                PrinterHealth::Online => "ONLINE",
-                PrinterHealth::Faulted { .. } => "FAULT",
-            };
-            self.inner
-                .store
-                .update_printer_telemetry(&snap.id, snap.total_um, status_str)?;
-        }
-
-        let mut fo_payload = BTreeMap::new();
-        fo_payload.insert("pool_id".to_owned(), CborValue::Text(pool_id.to_owned()));
-        fo_payload.insert(
-            "from_printer_id".to_owned(),
-            CborValue::Text(record.from_printer_id.clone()),
-        );
-        fo_payload.insert(
-            "to_printer_id".to_owned(),
-            CborValue::Text(record.to_printer_id.clone()),
-        );
-        fo_payload.insert("reason".to_owned(), CborValue::Text(record.reason.clone()));
-        fo_payload.insert(
-            "manual".to_owned(),
-            CborValue::Bool(trigger == FailoverTrigger::Manual),
-        );
-        let _ = self.inner.store.append_ledger_event(LedgerEventInput {
-            event_id: generate_id("evt")?,
-            event_type: "FAILOVER_TRIGGERED".to_owned(),
-            job_id: None,
-            actor_id: actor_id.to_owned(),
-            payload: fo_payload,
-        })?;
-
-        let _ = self.inner.events_tx.send(EdgeEvent::PrinterFaulted {
-            pool_id: pool_id.to_owned(),
-            printer_id: record.from_printer_id.clone(),
-            reason: record.reason.clone(),
-        });
-        let _ = self.inner.events_tx.send(EdgeEvent::FailoverTriggered {
-            pool_id: pool_id.to_owned(),
-            record: record.clone(),
-        });
-        let _ = self.inner.events_tx.send(EdgeEvent::PoolState {
-            pools: vec![PoolStateEvent {
-                pool_id: pool_id.to_owned(),
-                printers: snapshots,
-            }],
-        });
-        Ok(record)
     }
 
     /// Returns whether the entitlement in force enables `capability`.
@@ -1474,9 +1124,7 @@ impl EdgeServer {
 
     /// Dispatches one deduplicated print request through the edge pipeline.
     ///
-    /// Used by REST, MQTT UNS, and watched-folder ingestion channels to share
-    /// atomic `idempotency_key` deduplication, `zetik-spool` failover dispatch,
-    /// odometer persistence, and append-only `print_ledger` logging.
+    /// Thin delegate to [`EdgePrintPipeline::dispatch`].
     ///
     /// # Errors
     ///
@@ -1488,66 +1136,7 @@ impl EdgeServer {
         &self,
         request: EdgePrintRequest,
     ) -> Result<PrintJobResponse, EdgeError> {
-        self.inner.config.leadership_gate.require_leader()?;
-        if request.quantity == 0 {
-            return Err(EdgeError::BadRequest(
-                "quantity must be at least 1".to_owned(),
-            ));
-        }
-        let idem_key = request.idempotency_key.trim().to_owned();
-        if idem_key.is_empty() {
-            return Err(EdgeError::BadRequest(
-                "idempotency_key must not be empty".to_owned(),
-            ));
-        }
-        let extra = format!(
-            "single|{}|{}|{}|{}",
-            request.quantity,
-            request.height_um,
-            request.gap_um,
-            request.raw_payload.as_deref().unwrap_or("")
-        );
-        let (vars_sha512_hex, payload_hash) = compute_idempotency_hashes(
-            request.template_commit_id.as_deref(),
-            &request.pool_id,
-            &request.variables,
-            extra.as_bytes(),
-        )?;
-
-        let mut labels = Vec::with_capacity(usize::try_from(request.quantity).unwrap_or(1));
-        for idx in 0..u64::from(request.quantity) {
-            labels.push(LabelUnit {
-                sequence: idx,
-                format: request.format,
-                payload: render_label_payload(
-                    request.template_commit_id.as_deref(),
-                    idx,
-                    &request.variables,
-                    request.raw_payload.as_deref(),
-                ),
-                height_um: request.height_um,
-                gap_um: request.gap_um,
-                rfid_read_back: false,
-            });
-        }
-
-        let (_, response) = dispatch_reserved_print_with_source(
-            self,
-            &request.actor_id,
-            &request.source,
-            idem_key,
-            payload_hash,
-            vars_sha512_hex,
-            request.template_commit_id,
-            request.pool_id,
-            request.quantity,
-            labels.into(),
-            ReprintMetadata::default(),
-            &request.variables,
-        )
-        .await?;
-
-        Ok(response)
+        self.inner.pipeline.dispatch(request.into()).await
     }
 
     /// Returns the current clock timestamp in Unix milliseconds.
@@ -1563,127 +1152,8 @@ impl EdgeServer {
         }
     }
 
-    /// Dispatches a single mapped Watched Folder row through the idempotent print pipeline.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal watched folder dispatch"
-    )]
-    pub(crate) async fn dispatch_watched_folder_row(
-        &self,
-        rule_id: &str,
-        pool_id: &str,
-        template_commit_id: Option<String>,
-        idem_key: String,
-        variables: serde_json::Value,
-        format: PayloadFormat,
-        quantity: u32,
-        height_um: Option<i64>,
-        gap_um: Option<i64>,
-    ) -> Result<PrintJobResponse, EdgeError> {
-        let height_um = height_um.unwrap_or(DEFAULT_LABEL_HEIGHT_UM);
-        let gap_um = gap_um.unwrap_or(DEFAULT_LABEL_GAP_UM);
-        let extra = format!("watched_folder|{quantity}|{height_um}|{gap_um}");
-        let (vars_sha512_hex, payload_hash) = compute_idempotency_hashes(
-            template_commit_id.as_deref(),
-            pool_id,
-            &variables,
-            extra.as_bytes(),
-        )?;
-
-        let mut labels = Vec::with_capacity(usize::try_from(quantity).unwrap_or(1));
-        for idx in 0..u64::from(quantity) {
-            labels.push(LabelUnit {
-                sequence: idx,
-                format,
-                payload: render_label_payload(template_commit_id.as_deref(), idx, &variables, None),
-                height_um,
-                gap_um,
-                rfid_read_back: false,
-            });
-        }
-
-        let principal = AuthPrincipal {
-            actor_id: format!("watched_folder:{rule_id}"),
-            scope: ApiKeyScope::Print,
-            api_key_id: None,
-            session_id: None,
-        };
-        let (_, resp) = dispatch_reserved_print_with_source(
-            self,
-            &principal.actor_id,
-            "WATCHED_FOLDER",
-            idem_key,
-            payload_hash,
-            vars_sha512_hex,
-            template_commit_id,
-            pool_id.to_owned(),
-            quantity,
-            labels.into(),
-            ReprintMetadata::default(),
-            &variables,
-        )
-        .await?;
-        Ok(resp)
-    }
-
-    fn hydrate_existing_pools_sync(&self) -> Result<(), EdgeError> {
-        let pools = self.inner.store.list_printer_pools()?;
-        if let Ok(mut guard) = self.inner.spoolers.try_write() {
-            for pool in pools {
-                let endpoints = self.inner.store.list_printer_endpoints(Some(&pool.id))?;
-                if let Some(spooler) =
-                    build_spooler_for_pool(&pool, &endpoints, &self.inner.config)?
-                {
-                    guard.insert(pool.id, spooler);
-                }
-            }
-        }
-        Ok(())
-    }
-
     pub(crate) async fn rebuild_pool_spooler(&self, pool_id: &str) -> Result<(), EdgeError> {
-        let Some(pool) = self.inner.store.get_printer_pool(pool_id)? else {
-            return Err(EdgeError::NotFound(format!(
-                "printer pool `{pool_id}` not found"
-            )));
-        };
-        let endpoints = self.inner.store.list_printer_endpoints(Some(pool_id))?;
-        let built = build_spooler_for_pool(&pool, &endpoints, &self.inner.config)?;
-        if let Some(spooler) = built {
-            let mut rx = spooler.subscribe();
-            let events_tx = self.inner.events_tx.clone();
-            let pid = pool.id.clone();
-            tokio::spawn(async move {
-                while let Ok(evt) = rx.recv().await {
-                    let mapped = match evt {
-                        SpoolEvent::PrinterFaulted { printer_id, reason } => {
-                            Some(EdgeEvent::PrinterFaulted {
-                                pool_id: pid.clone(),
-                                printer_id,
-                                reason,
-                            })
-                        }
-                        SpoolEvent::FailoverCompleted(record) => {
-                            Some(EdgeEvent::FailoverTriggered {
-                                pool_id: pid.clone(),
-                                record,
-                            })
-                        }
-                        SpoolEvent::WearAlert(alert) => Some(EdgeEvent::WearAlert {
-                            pool_id: pid.clone(),
-                            alert,
-                        }),
-                        SpoolEvent::BurstCompleted { .. } => None,
-                    };
-                    if let Some(edge_evt) = mapped {
-                        let _ = events_tx.send(edge_evt);
-                    }
-                }
-            });
-            let mut guard = self.inner.spoolers.write().await;
-            guard.insert(pool.id, spooler);
-        }
-        Ok(())
+        self.inner.pipeline.rebuild_pool_spooler(pool_id).await
     }
 
     fn authenticate(&self, headers: &HeaderMap) -> Result<AuthPrincipal, EdgeError> {
@@ -1760,95 +1230,13 @@ impl EdgeServer {
     }
 
     async fn collect_pool_states(&self) -> Result<Vec<PoolStateEvent>, EdgeError> {
-        let pools = self.inner.store.list_printer_pools()?;
-        let spoolers = self.inner.spoolers.read().await;
-        let mut out = Vec::with_capacity(pools.len());
-        for pool in pools {
-            let printers = if let Some(spooler) = spoolers.get(&pool.id) {
-                spooler.snapshots().await
-            } else {
-                Vec::new()
-            };
-            out.push(PoolStateEvent {
-                pool_id: pool.id,
-                printers,
-            });
-        }
-        Ok(out)
+        self.inner.pipeline.pool_states().await
     }
 
     /// Checks that every printer pool with endpoints has a live spooler tracking them.
-    ///
-    /// The check stays in process: it never dials a printer, so an unplugged printer
-    /// does not fail a boot assessment. It returns the number of pools checked.
     pub(crate) async fn spooler_self_test(&self) -> Result<usize, EdgeError> {
-        let pools = self.inner.store.list_printer_pools()?;
-        let spoolers = self.inner.spoolers.read().await;
-        let mut checked = 0_usize;
-        for pool in pools {
-            let thermal = self
-                .inner
-                .store
-                .list_printer_endpoints(Some(&pool.id))?
-                .into_iter()
-                .filter(|ep| !is_coder_protocol(&ep.protocol))
-                .count();
-            if thermal == 0 {
-                continue;
-            }
-            let Some(spooler) = spoolers.get(&pool.id) else {
-                return Err(EdgeError::ServiceUnavailable(format!(
-                    "printer pool `{}` has no running spooler",
-                    pool.id
-                )));
-            };
-            let tracked = spooler.snapshots().await.len();
-            if tracked != thermal {
-                return Err(EdgeError::ServiceUnavailable(format!(
-                    "printer pool `{}` spooler tracks {tracked} of {thermal} printers",
-                    pool.id
-                )));
-            }
-            checked += 1;
-        }
-        Ok(checked)
+        self.inner.pipeline.spooler_self_test().await
     }
-}
-
-fn build_spooler_for_pool(
-    pool: &PrinterPoolRecord,
-    endpoints: &[PrinterEndpointRecord],
-    config: &EdgeServerConfig,
-) -> Result<Option<PrinterPoolSpooler>, EdgeError> {
-    let thermal: Vec<&PrinterEndpointRecord> = endpoints
-        .iter()
-        .filter(|ep| !is_coder_protocol(&ep.protocol))
-        .collect();
-    if thermal.is_empty() {
-        return Ok(None);
-    }
-    let mut printers = Vec::with_capacity(thermal.len());
-    for ep in thermal {
-        let ip: IpAddr = ep.host.parse().map_err(|err| {
-            EdgeError::BadRequest(format!(
-                "printer `{}` host `{}` must be a valid IP address: {err}",
-                ep.name, ep.host
-            ))
-        })?;
-        let addr = SocketAddr::new(ip, ep.port);
-        let head_limit_mm = (ep.head_max_um / 1_000).max(1);
-        printers.push(
-            PrinterConfig::tcp(&ep.id, &ep.name, ep.role, addr)
-                .with_head_limit_mm(head_limit_mm)
-                .with_wear_thresholds(WearThresholds::DEFAULT)
-                .with_rfid_capable(ep.rfid.rfid_capable),
-        );
-    }
-    let spooler_cfg = SpoolerConfig::new(&pool.id)
-        .with_window_size(pool.max_in_flight)
-        .with_tcp_timeout(config.spool_tcp_timeout)
-        .with_probe_timeout(config.spool_probe_timeout);
-    Ok(Some(PrinterPoolSpooler::new(spooler_cfg, printers)?))
 }
 
 #[derive(Debug, Serialize)]
@@ -2138,19 +1526,7 @@ struct CreatePairingKeyRequest {
 }
 
 fn resolve_node_id(server: &EdgeServer) -> String {
-    if let Some(configured) = server
-        .inner
-        .config
-        .node_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return configured.to_owned();
-    }
-    let vk_bytes = server.inner.store.verifying_key().to_bytes();
-    let digest = compute_content_hash(&vk_bytes);
-    format!("edge-{}", encode_hex(&digest.as_bytes()[..8]))
+    server.node_id()
 }
 
 async fn create_pairing_key_handler(
@@ -2502,11 +1878,7 @@ async fn allocate_sscc_handler(
     let principal = server.authenticate(&headers)?;
     principal.require_scope(ApiKeyScope::Connector)?;
     let node_id = resolve_node_id(&server);
-    let response = if let Some(port) = &server.inner.config.replicated_write_port {
-        port.allocate_serials(&req, &node_id).await?
-    } else {
-        server.inner.store.allocate_sscc(&req, &node_id)?
-    };
+    let response = server.write_port().allocate_serials(&req, &node_id).await?;
     Ok(Json(response))
 }
 
@@ -2605,11 +1977,11 @@ async fn list_pools_handler(
         ApiKeyScope::Station,
     ])?;
     let pools = server.inner.store.list_printer_pools()?;
-    let spoolers = server.inner.spoolers.read().await;
     let mut out = Vec::with_capacity(pools.len());
     for pool in pools {
         let endpoints = server.inner.store.list_printer_endpoints(Some(&pool.id))?;
-        let live_printers = if let Some(sp) = spoolers.get(&pool.id) {
+        let live_printers = if let Some(sp) = server.inner.pipeline.spooler_for_pool(&pool.id).await
+        {
             sp.snapshots().await
         } else {
             Vec::new()
@@ -2638,8 +2010,7 @@ async fn get_pool_handler(
         return Err(EdgeError::NotFound(format!("printer pool `{pool_id}` not found")).into());
     };
     let endpoints = server.inner.store.list_printer_endpoints(Some(&pool.id))?;
-    let spoolers = server.inner.spoolers.read().await;
-    let live_printers = if let Some(sp) = spoolers.get(&pool.id) {
+    let live_printers = if let Some(sp) = server.inner.pipeline.spooler_for_pool(&pool.id).await {
         sp.snapshots().await
     } else {
         Vec::new()
@@ -2692,11 +2063,7 @@ async fn recover_printer_handler(
     let Some(pool) = server.inner.store.get_printer_pool(&pool_id)? else {
         return Err(EdgeError::NotFound(format!("printer pool `{pool_id}` not found")).into());
     };
-    let spooler = {
-        let guard = server.inner.spoolers.read().await;
-        guard.get(&pool_id).cloned()
-    };
-    let Some(spooler) = spooler else {
+    let Some(spooler) = server.inner.pipeline.spooler_for_pool(&pool_id).await else {
         return Err(EdgeError::NotFound(format!(
             "printer pool `{pool_id}` has no registered printers"
         ))
@@ -2719,7 +2086,7 @@ async fn recover_printer_handler(
             .update_printer_telemetry(&snap.id, snap.total_um, status_str)?;
     }
 
-    let _ = server.inner.events_tx.send(EdgeEvent::PoolState {
+    server.publish_event(EdgeEvent::PoolState {
         pools: vec![PoolStateEvent {
             pool_id: pool_id.clone(),
             printers: snapshots.clone(),
@@ -2805,7 +2172,7 @@ async fn create_printer_handler(
         })?;
     server.rebuild_pool_spooler(&pool_id).await?;
     let pools = server.collect_pool_states().await?;
-    let _ = server.inner.events_tx.send(EdgeEvent::PoolState { pools });
+    server.publish_event(EdgeEvent::PoolState { pools });
     Ok((StatusCode::CREATED, Json(record)))
 }
 
@@ -3043,99 +2410,6 @@ struct PrintSingleRequest {
     reprint_operator: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ScaleLedgerMetadata {
-    pub(crate) scale_id: String,
-    pub(crate) weight_mg: i64,
-    pub(crate) tare_mg: i64,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct StationDispatchParams {
-    pub(crate) pool_id: String,
-    pub(crate) template_commit_id: Option<String>,
-    pub(crate) variables: serde_json::Value,
-    pub(crate) quantity: u32,
-    pub(crate) idempotency_key: String,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct StationReprintAudit {
-    pub(crate) station_id: String,
-    pub(crate) original_job_id: String,
-    pub(crate) reprint_reason: String,
-    pub(crate) reprint_note: Option<String>,
-    pub(crate) reprint_operator: String,
-    pub(crate) approver_operator: Option<String>,
-}
-
-#[derive(Debug, Default, Clone)]
-struct ReprintMetadata {
-    event_type: Option<&'static str>,
-    station_id: Option<String>,
-    original_job_id: Option<String>,
-    reason: Option<String>,
-    note: Option<String>,
-    operator: Option<String>,
-    approver: Option<String>,
-    scale: Option<ScaleLedgerMetadata>,
-}
-
-impl ReprintMetadata {
-    fn from_raw(reason: Option<String>, operator: Option<String>) -> Self {
-        Self {
-            event_type: None,
-            station_id: None,
-            original_job_id: None,
-            reason: reason
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty()),
-            note: None,
-            operator: operator
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty()),
-            approver: None,
-            scale: None,
-        }
-    }
-
-    fn to_persisted(&self) -> PersistedReprintMetadata {
-        PersistedReprintMetadata {
-            is_label_reprint: self.event_type == Some(LABEL_REPRINTED_EVENT_TYPE),
-            station_id: self.station_id.clone(),
-            original_job_id: self.original_job_id.clone(),
-            reason: self.reason.clone(),
-            note: self.note.clone(),
-            operator: self.operator.clone(),
-            approver: self.approver.clone(),
-            scale: self.scale.as_ref().map(|s| PersistedScaleMetadata {
-                scale_id: s.scale_id.clone(),
-                weight_mg: s.weight_mg,
-                tare_mg: s.tare_mg,
-            }),
-        }
-    }
-
-    fn from_persisted(persisted: PersistedReprintMetadata) -> Self {
-        Self {
-            event_type: persisted
-                .is_label_reprint
-                .then_some(LABEL_REPRINTED_EVENT_TYPE),
-            station_id: persisted.station_id,
-            original_job_id: persisted.original_job_id,
-            reason: persisted.reason,
-            note: persisted.note,
-            operator: persisted.operator,
-            approver: persisted.approver,
-            scale: persisted.scale.map(|s| ScaleLedgerMetadata {
-                scale_id: s.scale_id,
-                weight_mg: s.weight_mg,
-                tare_mg: s.tare_mg,
-            }),
-        }
-    }
-}
-
 #[derive(Debug, Deserialize)]
 struct BatchPrintItem {
     #[serde(default)]
@@ -3180,58 +2454,6 @@ const fn default_gap_um() -> i64 {
     DEFAULT_LABEL_GAP_UM
 }
 
-/// Print request dispatched through [`EdgeServer::dispatch_print`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EdgePrintRequest {
-    /// Target printer pool identifier.
-    pub pool_id: String,
-    /// Optional immutable template commit identifier.
-    pub template_commit_id: Option<String>,
-    /// Mandatory caller-supplied deduplication key.
-    pub idempotency_key: String,
-    /// Structured label variable payload.
-    pub variables: serde_json::Value,
-    /// Native printer protocol format (`Zpl2`, `Tspl`, etc.).
-    pub format: PayloadFormat,
-    /// Optional raw printer command payload overriding template rendering.
-    pub raw_payload: Option<String>,
-    /// Number of labels to print (must be at least `1`).
-    pub quantity: u32,
-    /// Label height in integer micrometers.
-    pub height_um: i64,
-    /// Inter-label gap in integer micrometers.
-    pub gap_um: i64,
-    /// Ingestion source recorded in `print_jobs` (`REST`, `MQTT`, `WATCHED_FOLDER`, `CLI`, `UI`).
-    pub source: String,
-    /// Actor identifier recorded in `print_ledger`.
-    pub actor_id: String,
-}
-
-/// Response payload returned by `POST /api/v1/print` and `POST /api/v1/print/batch`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrintJobResponse {
-    /// Stable print job identifier.
-    pub job_id: String,
-    /// Job completion status (`COMPLETED`, `DISPATCHING`, etc.).
-    pub status: String,
-    /// `true` when returned from an idempotent retry without reprinting.
-    pub deduplicated: bool,
-    /// Total number of labels printed; RFID jobs count verified tags only.
-    pub total_labels: usize,
-    /// Labels voided by RFID read-after-write failures, omitted from JSON when zero.
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub void_count: u32,
-    /// Per-printer label count breakdown for newly dispatched bursts.
-    pub printed_by_printer: BTreeMap<String, usize>,
-    /// Automatic failover transitions executed during dispatch.
-    pub failovers: Vec<FailoverRecord>,
-    /// Preventive printhead wear alerts emitted during dispatch.
-    pub wear_alerts: Vec<WearAlert>,
-    /// Optional `print_ledger` entry reference (`sha512:<hex>`) for audit traceability.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ledger_ref: Option<String>,
-}
-
 fn resolve_idempotency_key(
     headers: &HeaderMap,
     fallback: Option<&str>,
@@ -3252,160 +2474,6 @@ fn resolve_idempotency_key(
     ))
 }
 
-fn compute_idempotency_hashes(
-    commit_id: Option<&str>,
-    pool_id: &str,
-    variables_json: &serde_json::Value,
-    extra_fingerprint: &[u8],
-) -> Result<(String, [u8; 32]), EdgeError> {
-    let vars_cbor = encode_deterministic_cbor(&json_to_cbor(variables_json)?);
-    let variables_sha512 = compute_content_hash(&vars_cbor);
-    let variables_sha512_hex = variables_sha512.to_string();
-
-    let mut combined = Vec::new();
-    combined.extend_from_slice(commit_id.unwrap_or("").as_bytes());
-    combined.push(0);
-    combined.extend_from_slice(variables_sha512.as_bytes());
-    combined.push(0);
-    combined.extend_from_slice(pool_id.as_bytes());
-    combined.push(0);
-    combined.extend_from_slice(extra_fingerprint);
-
-    let payload_hash = hash_domain_32(b"zetik:edge:idempotency:v1:", &combined);
-    Ok((variables_sha512_hex, payload_hash))
-}
-
-fn render_label_payload(
-    commit_id: Option<&str>,
-    seq: u64,
-    variables: &serde_json::Value,
-    raw_payload: Option<&str>,
-) -> Vec<u8> {
-    if let Some(raw) = raw_payload {
-        return raw.as_bytes().to_vec();
-    }
-    let commit = commit_id.unwrap_or("adhoc");
-    let vars_str = serde_json::to_string(variables).unwrap_or_else(|_| "{}".to_owned());
-    format!("^XA^FO20,20^FD{commit}|{seq:06}|{vars_str}^FS^XZ").into_bytes()
-}
-
-/// RFID calibration of every printer in the pool, keyed by printer id.
-///
-/// An RFID job compiles each label with the calibration of the printer that
-/// will encode it, so a backup taking over after failover uses its own.
-/// A pool the store cannot list yields an empty map, and the defaults apply.
-fn pool_rfid_calibrations(
-    server: &EdgeServer,
-    pool_id: &str,
-) -> BTreeMap<String, PrinterRfidCalibration> {
-    server
-        .inner
-        .store
-        .list_printer_endpoints(Some(pool_id))
-        .map(|endpoints| {
-            endpoints
-                .into_iter()
-                .map(|endpoint| (endpoint.id, endpoint.rfid))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Render parameters taken from the primary printer of a pool.
-struct PoolRender {
-    dpi: u32,
-    job_config: PrintJobConfig,
-}
-
-fn resolve_pool_render(server: &EdgeServer, pool_id: &str) -> PoolRender {
-    let fallback = || PoolRender {
-        dpi: 203,
-        job_config: PrintJobConfig::default(),
-    };
-    let Ok(endpoints) = server.inner.store.list_printer_endpoints(Some(pool_id)) else {
-        return fallback();
-    };
-    let Some(primary) = endpoints
-        .iter()
-        .find(|ep| ep.role == PoolRole::Primary)
-        .or_else(|| endpoints.first())
-    else {
-        return fallback();
-    };
-    let dpi = match primary.dpi {
-        dpi @ (203 | 300 | 600) => dpi,
-        _ => 203,
-    };
-    PoolRender {
-        dpi,
-        job_config: PrintJobConfig {
-            offset_x_um: primary.offset_x_um,
-            offset_y_um: primary.offset_y_um,
-            ..PrintJobConfig::default()
-        },
-    }
-}
-
-fn load_compiled_template_doc(
-    server: &EdgeServer,
-    commit_id: Option<&str>,
-) -> Result<Option<zetik_ir::LabelDocument>, EdgeError> {
-    let Some(cid) = commit_id else {
-        return Ok(None);
-    };
-    let Some(ir_bytes) = server.inner.store.get_template_commit_ir(cid)? else {
-        return Ok(None);
-    };
-    Ok(decode_label_document(&ir_bytes).ok())
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Internal label builder binds explicit per-unit render parameters without heap indirection"
-)]
-fn build_label_unit(
-    doc: Option<&zetik_ir::LabelDocument>,
-    commit_id: Option<&str>,
-    seq: u64,
-    variables: &serde_json::Value,
-    raw_payload: Option<&str>,
-    format: PayloadFormat,
-    render: &PoolRender,
-    default_height_um: i64,
-    default_gap_um: i64,
-) -> Result<LabelUnit, EdgeError> {
-    if let Some(raw) = raw_payload {
-        return Ok(LabelUnit {
-            sequence: seq,
-            format,
-            payload: raw.as_bytes().to_vec(),
-            height_um: default_height_um,
-            gap_um: default_gap_um,
-            rfid_read_back: false,
-        });
-    }
-    if let Some(label_doc) = doc {
-        let compiled =
-            compile_label_stream(label_doc, variables, render.dpi, format, &render.job_config)?;
-        return Ok(LabelUnit {
-            sequence: seq,
-            format,
-            payload: compiled.payload,
-            height_um: compiled.height_um,
-            gap_um: compiled.gap_um,
-            rfid_read_back: false,
-        });
-    }
-    Ok(LabelUnit {
-        sequence: seq,
-        format,
-        payload: render_label_payload(commit_id, seq, variables, None),
-        height_um: default_height_um,
-        gap_um: default_gap_um,
-        rfid_read_back: false,
-    })
-}
-
 async fn print_single_handler(
     State(server): State<EdgeServer>,
     headers: HeaderMap,
@@ -3414,77 +2482,44 @@ async fn print_single_handler(
     let principal = server.authenticate(&headers)?;
     principal.require_scope(ApiKeyScope::Print)?;
 
-    if req.quantity == 0 {
-        return Err(EdgeError::BadRequest("quantity must be at least 1".to_owned()).into());
-    }
     let idem_key = resolve_idempotency_key(&headers, req.idempotency_key.as_deref())?;
-    let extra = format!(
-        "single|{}|{}|{}|{}",
-        req.quantity,
-        req.height_um,
-        req.gap_um,
-        req.raw_payload.as_deref().unwrap_or("")
-    );
-    let (vars_sha512_hex, payload_hash) = compute_idempotency_hashes(
-        req.template_commit_id.as_deref(),
-        &req.pool_id,
-        &req.variables,
-        extra.as_bytes(),
-    )?;
-
-    let pool_render = resolve_pool_render(&server, &req.pool_id);
-    let compiled_doc = if req.raw_payload.is_none() {
-        load_compiled_template_doc(&server, req.template_commit_id.as_deref())?
-    } else {
-        None
+    let input = match req.raw_payload {
+        Some(raw) => PrintInput::PreRendered {
+            payload: raw.into_bytes(),
+            template_commit_id: req.template_commit_id,
+            variables: req.variables,
+            quantity: req.quantity,
+        },
+        None => PrintInput::Template {
+            template_commit_id: req.template_commit_id,
+            variables: req.variables,
+            quantity: req.quantity,
+        },
     };
-
-    let label_count = usize::try_from(req.quantity).unwrap_or(1);
-    let rfid_job = RfidPrintJob::plan(RfidPlanRequest {
-        doc: compiled_doc.as_ref(),
-        has_raw_payload: req.raw_payload.is_some(),
-        format: req.format,
-        dpi: pool_render.dpi,
-        items: vec![req.variables.clone(); label_count],
-        lock_secret: server.inner.config.rfid_lock_secret.as_ref(),
-    })?;
-    let labels = if let Some(job) = rfid_job {
-        JobLabels::Rfid(Box::new(job))
+    let resp = server
+        .print_pipeline()
+        .dispatch(PrintRequest {
+            pool_id: req.pool_id,
+            idempotency_key: idem_key,
+            input,
+            format: req.format,
+            height_um: req.height_um,
+            gap_um: req.gap_um,
+            source: "REST".to_owned(),
+            actor_id: principal.actor_id,
+            audit: PrintAuditMetadata::from_reprint_fields(
+                req.reprint_reason,
+                req.reprint_operator,
+            ),
+            fingerprint_tag: None,
+        })
+        .await?;
+    let status = if resp.deduplicated {
+        StatusCode::OK
     } else {
-        let mut labels = Vec::with_capacity(label_count);
-        for idx in 0..u64::from(req.quantity) {
-            labels.push(build_label_unit(
-                compiled_doc.as_ref(),
-                req.template_commit_id.as_deref(),
-                idx,
-                &req.variables,
-                req.raw_payload.as_deref(),
-                req.format,
-                &pool_render,
-                req.height_um,
-                req.gap_um,
-            )?);
-        }
-        JobLabels::Ready(labels)
+        StatusCode::CREATED
     };
-
-    let reprint = ReprintMetadata::from_raw(req.reprint_reason, req.reprint_operator);
-
-    dispatch_reserved_print(
-        &server,
-        &principal,
-        "REST",
-        idem_key,
-        payload_hash,
-        vars_sha512_hex,
-        req.template_commit_id,
-        req.pool_id,
-        req.quantity,
-        labels,
-        reprint,
-        &req.variables,
-    )
-    .await
+    Ok((status, Json(resp)))
 }
 
 async fn print_batch_handler(
@@ -3495,1218 +2530,42 @@ async fn print_batch_handler(
     let principal = server.authenticate(&headers)?;
     principal.require_scope(ApiKeyScope::Print)?;
 
-    if req.items.is_empty() {
-        return Err(EdgeError::BadRequest("batch items must not be empty".to_owned()).into());
-    }
     let idem_key = resolve_idempotency_key(&headers, req.idempotency_key.as_deref())?;
-    let batch_vars = serde_json::Value::Array(
-        req.items
-            .iter()
-            .map(|item| {
-                serde_json::json!({
-                    "variables": item.variables,
-                    "raw_payload": item.raw_payload,
-                })
-            })
-            .collect(),
-    );
-    let extra = format!("batch|{}|{}|{}", req.items.len(), req.height_um, req.gap_um);
-    let (vars_sha512_hex, payload_hash) = compute_idempotency_hashes(
-        req.template_commit_id.as_deref(),
-        &req.pool_id,
-        &batch_vars,
-        extra.as_bytes(),
-    )?;
-
-    let quantity = u32::try_from(req.items.len())
-        .map_err(|_| EdgeError::BadRequest("batch size exceeds u32::MAX".to_owned()))?;
-    let pool_render = resolve_pool_render(&server, &req.pool_id);
-    let compiled_doc = load_compiled_template_doc(&server, req.template_commit_id.as_deref())?;
-    let rfid_job = RfidPrintJob::plan(RfidPlanRequest {
-        doc: compiled_doc.as_ref(),
-        has_raw_payload: req.items.iter().any(|item| item.raw_payload.is_some()),
-        format: req.format,
-        dpi: pool_render.dpi,
-        items: req
-            .items
-            .iter()
-            .map(|item| item.variables.clone())
-            .collect(),
-        lock_secret: server.inner.config.rfid_lock_secret.as_ref(),
-    })?;
-    let labels = if let Some(job) = rfid_job {
-        JobLabels::Rfid(Box::new(job))
+    let items = req
+        .items
+        .into_iter()
+        .map(|item| PrintBatchItem {
+            variables: item.variables,
+            raw_payload: item.raw_payload,
+        })
+        .collect();
+    let resp = server
+        .print_pipeline()
+        .dispatch(PrintRequest {
+            pool_id: req.pool_id,
+            idempotency_key: idem_key,
+            input: PrintInput::Batch {
+                template_commit_id: req.template_commit_id,
+                items,
+            },
+            format: req.format,
+            height_um: req.height_um,
+            gap_um: req.gap_um,
+            source: "REST".to_owned(),
+            actor_id: principal.actor_id,
+            audit: PrintAuditMetadata::from_reprint_fields(
+                req.reprint_reason,
+                req.reprint_operator,
+            ),
+            fingerprint_tag: None,
+        })
+        .await?;
+    let status = if resp.deduplicated {
+        StatusCode::OK
     } else {
-        let mut labels = Vec::with_capacity(req.items.len());
-        for (seq, item) in (0_u64..).zip(&req.items) {
-            labels.push(build_label_unit(
-                compiled_doc.as_ref(),
-                req.template_commit_id.as_deref(),
-                seq,
-                &item.variables,
-                item.raw_payload.as_deref(),
-                req.format,
-                &pool_render,
-                req.height_um,
-                req.gap_um,
-            )?);
-        }
-        JobLabels::Ready(labels)
+        StatusCode::CREATED
     };
-
-    let reprint = ReprintMetadata::from_raw(req.reprint_reason, req.reprint_operator);
-
-    dispatch_reserved_print(
-        &server,
-        &principal,
-        "REST",
-        idem_key,
-        payload_hash,
-        vars_sha512_hex,
-        req.template_commit_id,
-        req.pool_id,
-        quantity,
-        labels,
-        reprint,
-        &batch_vars,
-    )
-    .await
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal REST print dispatch wrapper forwards validated request fields"
-)]
-async fn dispatch_reserved_print(
-    server: &EdgeServer,
-    principal: &AuthPrincipal,
-    source: &str,
-    idem_key: String,
-    payload_hash: [u8; 32],
-    vars_sha512_hex: String,
-    template_commit_id: Option<String>,
-    pool_id: String,
-    quantity: u32,
-    labels: JobLabels,
-    reprint: ReprintMetadata,
-    variables: &serde_json::Value,
-) -> ApiResult<(StatusCode, Json<PrintJobResponse>)> {
-    let (status, resp) = dispatch_reserved_print_with_source(
-        server,
-        &principal.actor_id,
-        source,
-        idem_key,
-        payload_hash,
-        vars_sha512_hex,
-        template_commit_id,
-        pool_id,
-        quantity,
-        labels,
-        reprint,
-        variables,
-    )
-    .await?;
     Ok((status, Json(resp)))
-}
-
-/// Labels that count toward the job: physical labels minus voided ones.
-///
-/// The odometer keeps counting every physical label, voided ones included.
-fn verified_label_count(report: &zetik_spool::BurstReport, void_count: u32) -> usize {
-    report
-        .total_labels
-        .saturating_sub(usize::try_from(void_count).unwrap_or(usize::MAX))
-}
-
-/// Prints the job's labels and returns the burst, verified tags and VOID counter.
-async fn dispatch_job_labels(
-    server: &EdgeServer,
-    spooler: &PrinterPoolSpooler,
-    job_id: &str,
-    pool_id: &str,
-    labels: JobLabels,
-    job_meta: &RfidJobMetadata,
-) -> Result<RfidDispatchOutcome, EdgeError> {
-    match labels {
-        JobLabels::Ready(labels) => Ok(RfidDispatchOutcome::plain(
-            spooler.dispatch_burst(&labels).await?,
-        )),
-        JobLabels::Rfid(rfid_job) => {
-            let edge_node_id = resolve_node_id(server);
-            let calibrations = pool_rfid_calibrations(server, pool_id);
-            let ctx = RfidDispatchContext {
-                store: &server.inner.store,
-                events: &server.inner.events_tx,
-                spooler,
-                job_id,
-                pool_id,
-                edge_node_id: &edge_node_id,
-                reconciler: &server.inner.rfid_reconciler,
-                calibrations: &calibrations,
-                job_meta,
-            };
-            dispatch_rfid_job(&ctx, &rfid_job).await
-        }
-    }
-}
-
-/// Completes a persisted RFID reconciliation decision after an Edge restart.
-async fn complete_detached_rfid_decision(
-    server: &EdgeServer,
-    detached: DetachedPendingDecision,
-    answer: RfidOperatorDecision,
-) -> Result<(), EdgeError> {
-    let decision_id = detached.summary.decision_id.clone();
-    let prepared = prepare_detached_continuation(server, &detached).await;
-    let (spooler, continuation_and_job) = match prepared {
-        Ok(ready) => ready,
-        Err(err) => {
-            server
-                .inner
-                .rfid_reconciler
-                .abort_detached_resolve(&decision_id);
-            return Err(err);
-        }
-    };
-
-    if let Err(err) =
-        seal_detached_decision_resolution(server, spooler.as_ref(), &detached.summary, &answer)
-            .await
-    {
-        server
-            .inner
-            .rfid_reconciler
-            .abort_detached_resolve(&decision_id);
-        return Err(err);
-    }
-
-    let Some((spooler, continuation, rfid_job)) = continuation_and_job else {
-        if answer.decision == RfidDecision::Void {
-            record_operator_void_without_continuation(
-                &server.inner.store,
-                &server.inner.events_tx,
-                &detached.summary,
-                &answer.actor_id,
-            )?;
-        }
-        return Ok(());
-    };
-
-    let job_actor_id = continuation.job_actor_id.clone();
-    let idem_key = continuation.idempotency_key.clone();
-    let template_commit_id = Some(continuation.template_commit_id.clone());
-    let vars_sha512_hex = continuation.vars_sha512_hex.clone();
-    let reprint = ReprintMetadata::from_persisted(continuation.reprint.clone());
-    let job_meta = RfidJobMetadata {
-        actor_id: job_actor_id.clone(),
-        idempotency_key: idem_key.clone(),
-        template_commit_id: template_commit_id.clone(),
-        vars_sha512_hex: vars_sha512_hex.clone(),
-        reprint: continuation.reprint.clone(),
-    };
-    let edge_node_id = resolve_node_id(server);
-    let calibrations = pool_rfid_calibrations(server, &detached.summary.pool_id);
-    let ctx = RfidDispatchContext {
-        store: &server.inner.store,
-        events: &server.inner.events_tx,
-        spooler: &spooler,
-        job_id: &detached.summary.job_id,
-        pool_id: &detached.summary.pool_id,
-        edge_node_id: &edge_node_id,
-        reconciler: &server.inner.rfid_reconciler,
-        calibrations: &calibrations,
-        job_meta: &job_meta,
-    };
-
-    let dispatched =
-        resume_detached_rfid_decision(&ctx, &rfid_job, &detached.summary, continuation, answer)
-            .await?;
-    if dispatched.awaiting_decision {
-        return Ok(());
-    }
-
-    let RfidDispatchOutcome {
-        report,
-        tags: rfid_tags,
-        void_count,
-        pause_reason,
-        ..
-    } = dispatched;
-    let end = pause_reason.map_or(JobEnd::Completed, JobEnd::Paused);
-    let _ = record_burst_ledger_and_telemetry(
-        server,
-        &spooler,
-        &job_actor_id,
-        &detached.summary.job_id,
-        &detached.summary.pool_id,
-        idem_key,
-        template_commit_id,
-        vars_sha512_hex,
-        &report,
-        rfid_tags,
-        void_count,
-        reprint,
-        &end,
-    )
-    .await?;
-    Ok(())
-}
-
-async fn seal_detached_decision_resolution(
-    server: &EdgeServer,
-    spooler: Option<&PrinterPoolSpooler>,
-    summary: &crate::rfid_reconcile::RfidPendingDecision,
-    answer: &RfidOperatorDecision,
-) -> Result<(), EdgeError> {
-    append_decided_row(&server.inner.store, summary, answer)?;
-    if let (Some(spooler), Some(printer_id)) = (spooler, &summary.printer_id) {
-        let fresh = spooler.read_rfid_counters(printer_id).await.ok();
-        server.inner.rfid_reconciler.resync(printer_id, fresh)?;
-    }
-    let _ = server
-        .inner
-        .events_tx
-        .send(EdgeEvent::RfidReconciliationResolved {
-            decision_id: summary.decision_id.clone(),
-            job_id: summary.job_id.clone(),
-            pool_id: summary.pool_id.clone(),
-            decision: answer.decision,
-            actor_id: answer.actor_id.clone(),
-        });
-    server.inner.rfid_reconciler.finish_detached_resolve(
-        &summary.decision_id,
-        answer.decision,
-        &answer.actor_id,
-    )
-}
-
-type PreparedDetachedContinuation = (
-    Option<PrinterPoolSpooler>,
-    Option<(PrinterPoolSpooler, RfidContinuationState, RfidPrintJob)>,
-);
-
-async fn prepare_detached_continuation(
-    server: &EdgeServer,
-    detached: &DetachedPendingDecision,
-) -> Result<PreparedDetachedContinuation, EdgeError> {
-    let Some(raw_cont) = detached.continuation_json.as_deref() else {
-        let spooler = resolve_or_rebuild_spooler(server, &detached.summary.pool_id)
-            .await
-            .ok();
-        return Ok((spooler, None));
-    };
-    let continuation: RfidContinuationState = serde_json::from_str(raw_cont).map_err(|err| {
-        EdgeError::Storage(format!("corrupt RFID continuation state in SQLite: {err}"))
-    })?;
-    let spooler = resolve_or_rebuild_spooler(server, &detached.summary.pool_id).await?;
-    let rfid_job = plan_rfid_job_from_continuation(server, &continuation)?;
-    Ok((
-        Some(spooler.clone()),
-        Some((spooler, continuation, rfid_job)),
-    ))
-}
-
-fn plan_rfid_job_from_continuation(
-    server: &EdgeServer,
-    continuation: &RfidContinuationState,
-) -> Result<RfidPrintJob, EdgeError> {
-    let ir_bytes = server
-        .inner
-        .store
-        .get_template_commit_ir(&continuation.template_commit_id)?
-        .ok_or_else(|| {
-            EdgeError::NotFound(format!(
-                "template commit `{}` not found for RFID continuation",
-                continuation.template_commit_id
-            ))
-        })?;
-    let doc = decode_label_document(&ir_bytes)?;
-    RfidPrintJob::plan(RfidPlanRequest {
-        doc: Some(&doc),
-        has_raw_payload: false,
-        format: continuation.format,
-        dpi: continuation.dpi,
-        items: continuation.items.clone(),
-        lock_secret: server.inner.config.rfid_lock_secret.as_ref(),
-    })?
-    .ok_or_else(|| {
-        EdgeError::Conflict(format!(
-            "template commit `{}` no longer configures RFID encoding",
-            continuation.template_commit_id
-        ))
-    })
-}
-
-/// Validated inputs gathered before claiming and resuming a paused RFID job.
-struct ValidatedPausedRfidResume {
-    paused_summary: crate::rfid::PausedRfidJobSummary,
-    serials_released: bool,
-    continuation: RfidContinuationState,
-    spooler: PrinterPoolSpooler,
-    calibrations: BTreeMap<String, PrinterRfidCalibration>,
-    selected_printer_id: String,
-    rfid_job: RfidPrintJob,
-}
-
-async fn validate_paused_rfid_resume(
-    server: &EdgeServer,
-    job_id: &str,
-) -> Result<ValidatedPausedRfidResume, EdgeError> {
-    server.inner.config.leadership_gate.require_leader()?;
-    let Some(existing_job) = server.inner.store.get_print_job(job_id)? else {
-        return Err(EdgeError::NotFound(format!(
-            "print job `{job_id}` not found"
-        )));
-    };
-    if existing_job.status != "PAUSED" {
-        return Err(EdgeError::Conflict(format!(
-            "print job `{job_id}` is in state `{}` and cannot be resumed (must be PAUSED)",
-            existing_job.status
-        )));
-    }
-    let Some((paused_summary, serials_released, raw_continuation)) = server
-        .inner
-        .store
-        .get_paused_rfid_job_with_continuation(job_id)?
-    else {
-        return Err(EdgeError::Conflict(format!(
-            "print job `{job_id}` has no resumable RFID continuation state"
-        )));
-    };
-    let continuation: RfidContinuationState =
-        serde_json::from_str(&raw_continuation).map_err(|err| {
-            EdgeError::Storage(format!("corrupt paused RFID continuation in SQLite: {err}"))
-        })?;
-    let pool_id = &paused_summary.pool_id;
-    let spooler = resolve_or_rebuild_spooler(server, pool_id).await?;
-    let calibrations = pool_rfid_calibrations(server, pool_id);
-    let snapshots = spooler.snapshots().await;
-    let selected_printer_id = snapshots
-        .iter()
-        .find_map(|snap| {
-            let is_rfid = calibrations
-                .get(&snap.id)
-                .is_some_and(|cal| cal.rfid_capable);
-            (matches!(snap.health, PrinterHealth::Online) && is_rfid).then(|| snap.id.clone())
-        })
-        .ok_or_else(|| {
-            EdgeError::Conflict(format!(
-                "no RFID-capable printer is online in pool `{pool_id}`"
-            ))
-        })?;
-    let rfid_job = plan_rfid_job_from_continuation(server, &continuation)?;
-    Ok(ValidatedPausedRfidResume {
-        paused_summary,
-        serials_released,
-        continuation,
-        spooler,
-        calibrations,
-        selected_printer_id,
-        rfid_job,
-    })
-}
-
-async fn append_rfid_resumed_ledger_event(
-    server: &EdgeServer,
-    job_id: &str,
-    pool_id: &str,
-    actor_id: &str,
-    selected_printer_id: &str,
-    plan: &crate::rfid_dispatch::ResumedRfidPlan,
-) -> Result<(), EdgeError> {
-    let mut resume_payload = BTreeMap::new();
-    resume_payload.insert("pool_id".to_owned(), CborValue::Text(pool_id.to_owned()));
-    resume_payload.insert(
-        "resumed_from_sequence".to_owned(),
-        CborValue::Unsigned(plan.resumed_from_sequence),
-    );
-    resume_payload.insert(
-        "remaining_labels".to_owned(),
-        CborValue::Unsigned(plan.remaining_labels),
-    );
-    resume_payload.insert(
-        "printer_id".to_owned(),
-        CborValue::Text(selected_printer_id.to_owned()),
-    );
-    if let Some(sscc) = &plan.resumed_from_sscc {
-        resume_payload.insert(
-            "resumed_from_sscc".to_owned(),
-            CborValue::Text(sscc.clone()),
-        );
-    }
-    let resume_ledger_input = LedgerEventInput {
-        event_id: generate_id("evt")?,
-        event_type: PRINT_RESUMED_EVENT_TYPE.to_owned(),
-        job_id: Some(job_id.to_owned()),
-        actor_id: actor_id.to_owned(),
-        payload: resume_payload,
-    };
-    server
-        .append_ledger_event(resume_ledger_input, None)
-        .await
-        .map(drop)
-}
-
-fn rollback_failed_rfid_resume(
-    server: &EdgeServer,
-    job_id: &str,
-    paused_summary: &crate::rfid::PausedRfidJobSummary,
-    serials_released: bool,
-    reservation: Option<&crate::rfid::SerialReservation>,
-) {
-    if serials_released && let Some(res) = reservation {
-        let confirmed = usize::try_from(paused_summary.confirmed_count).unwrap_or(0);
-        let _ = res.release_unused(&server.inner.store, confirmed);
-    }
-    let printed_u32 = u32::try_from(paused_summary.confirmed_count).unwrap_or(u32::MAX);
-    let _ = server
-        .inner
-        .store
-        .pause_print_job(job_id, &paused_summary.pause_reason, printed_u32);
-}
-
-async fn finalize_resumed_rfid_outcome(
-    server: &EdgeServer,
-    spooler: &PrinterPoolSpooler,
-    job_id: &str,
-    pool_id: &str,
-    job_meta: RfidJobMetadata,
-    dispatched: RfidDispatchOutcome,
-) -> Result<PrintJobResponse, EdgeError> {
-    if dispatched.awaiting_decision {
-        let _ = server.inner.store.delete_paused_rfid_job(job_id);
-        return Err(EdgeError::ServiceUnavailable(
-            "edge server shutting down while RFID reconciliation decision is pending".to_owned(),
-        ));
-    }
-
-    let RfidDispatchOutcome {
-        mut report,
-        tags: rfid_tags,
-        void_count,
-        rfid_failovers,
-        pause_reason,
-        awaiting_decision: _,
-    } = dispatched;
-    let end = pause_reason.map_or(JobEnd::Completed, JobEnd::Paused);
-    if matches!(end, JobEnd::Completed) {
-        server.inner.store.delete_paused_rfid_job(job_id)?;
-    }
-    let reprint = ReprintMetadata::from_persisted(job_meta.reprint);
-    let ledger_ref = record_burst_ledger_and_telemetry(
-        server,
-        spooler,
-        &job_meta.actor_id,
-        job_id,
-        pool_id,
-        job_meta.idempotency_key,
-        job_meta.template_commit_id,
-        job_meta.vars_sha512_hex,
-        &report,
-        rfid_tags,
-        void_count,
-        reprint,
-        &end,
-    )
-    .await?;
-    if let JobEnd::Paused(reason) = end {
-        return Err(EdgeError::Conflict(reason));
-    }
-    report.failovers.extend(rfid_failovers);
-
-    Ok(PrintJobResponse {
-        job_id: job_id.to_owned(),
-        status: "COMPLETED".to_owned(),
-        deduplicated: false,
-        total_labels: verified_label_count(&report, void_count),
-        void_count,
-        printed_by_printer: report.printed_by_printer,
-        failovers: report.failovers,
-        wear_alerts: report.wear_alerts,
-        ledger_ref: Some(ledger_ref),
-    })
-}
-
-/// Resumes a `PAUSED` RFID print job from its next unallocated SSCC.
-///
-/// Validates leadership, `PAUSED` state, persisted RFID continuation, and online
-/// RFID-capable printer availability before mutating state or dispatching labels.
-/// Appends a `PRINT_RESUMED` audit entry carrying `actor_id` and the resumed
-/// sequence/SSCC boundary to `print_ledger` before printing.
-///
-/// # Errors
-///
-/// Returns [`EdgeError::NotFound`] if `job_id` does not exist, [`EdgeError::Conflict`]
-/// if the job is not `PAUSED`, lacks RFID continuation state, or has no online
-/// RFID-capable printer in its pool, or another [`EdgeError`] on dispatch/storage failure.
-pub(crate) async fn resume_paused_rfid_job_impl(
-    server: &EdgeServer,
-    job_id: &str,
-    actor_id: &str,
-) -> Result<PrintJobResponse, EdgeError> {
-    let ValidatedPausedRfidResume {
-        paused_summary,
-        serials_released,
-        continuation,
-        spooler,
-        calibrations,
-        selected_printer_id,
-        rfid_job,
-    } = validate_paused_rfid_resume(server, job_id).await?;
-    let pool_id = paused_summary.pool_id.clone();
-
-    // Atomically transition PAUSED -> DISPATCHING before any serial allocation or ledger write.
-    server.inner.store.claim_paused_print_job(job_id)?;
-
-    let edge_node_id = resolve_node_id(server);
-    let plan = match prepare_resumed_rfid_plan(
-        &server.inner.store,
-        &edge_node_id,
-        &rfid_job,
-        &continuation,
-        serials_released,
-    ) {
-        Ok(plan) => plan,
-        Err(err) => {
-            rollback_failed_rfid_resume(server, job_id, &paused_summary, false, None);
-            return Err(err);
-        }
-    };
-
-    if let Err(err) = append_rfid_resumed_ledger_event(
-        server,
-        job_id,
-        &pool_id,
-        actor_id,
-        &selected_printer_id,
-        &plan,
-    )
-    .await
-    {
-        rollback_failed_rfid_resume(
-            server,
-            job_id,
-            &paused_summary,
-            serials_released,
-            Some(&plan.reservation),
-        );
-        return Err(err);
-    }
-
-    let _ = server.inner.events_tx.send(EdgeEvent::RfidResumed {
-        job_id: job_id.to_owned(),
-        pool_id: pool_id.clone(),
-        actor_id: actor_id.to_owned(),
-        resumed_from_sequence: plan.resumed_from_sequence,
-        sscc: plan.resumed_from_sscc.clone(),
-    });
-
-    let job_meta = RfidJobMetadata {
-        actor_id: continuation.job_actor_id.clone(),
-        idempotency_key: continuation.idempotency_key.clone(),
-        template_commit_id: Some(continuation.template_commit_id.clone()),
-        vars_sha512_hex: continuation.vars_sha512_hex.clone(),
-        reprint: continuation.reprint.clone(),
-    };
-    let ctx = RfidDispatchContext {
-        store: &server.inner.store,
-        events: &server.inner.events_tx,
-        spooler: &spooler,
-        job_id,
-        pool_id: &pool_id,
-        edge_node_id: &edge_node_id,
-        reconciler: &server.inner.rfid_reconciler,
-        calibrations: &calibrations,
-        job_meta: &job_meta,
-    };
-
-    let dispatched =
-        match dispatch_resumed_rfid_job(&ctx, &rfid_job, continuation, &plan.reservation).await {
-            Ok(dispatched) => dispatched,
-            Err(failed) => {
-                if failed.progress_persisted {
-                    let printed_u32 = u32::try_from(failed.confirmed_count).unwrap_or(u32::MAX);
-                    let _ = server.inner.store.pause_print_job(
-                        job_id,
-                        &failed.error.to_string(),
-                        printed_u32,
-                    );
-                } else {
-                    rollback_failed_rfid_resume(
-                        server,
-                        job_id,
-                        &paused_summary,
-                        serials_released,
-                        Some(&plan.reservation),
-                    );
-                }
-                return Err(failed.error);
-            }
-        };
-    finalize_resumed_rfid_outcome(server, &spooler, job_id, &pool_id, job_meta, dispatched).await
-}
-
-async fn resolve_or_rebuild_spooler(
-    server: &EdgeServer,
-    pool_id: &str,
-) -> Result<PrinterPoolSpooler, EdgeError> {
-    if let Some(sp) = server.inner.spoolers.read().await.get(pool_id).cloned() {
-        return Ok(sp);
-    }
-    server.rebuild_pool_spooler(pool_id).await?;
-    server
-        .inner
-        .spoolers
-        .read()
-        .await
-        .get(pool_id)
-        .cloned()
-        .ok_or_else(|| {
-            EdgeError::NotFound(format!(
-                "printer pool `{pool_id}` has no registered printers"
-            ))
-        })
-}
-
-/// Marks a reserved job failed, through the replicated write port when one is set.
-async fn mark_print_job_failed(server: &EdgeServer, idem_key: &str, job_id: &str, err: &EdgeError) {
-    if let Some(port) = &server.inner.config.replicated_write_port {
-        let _ = port.fail_print_job(idem_key, &err.to_string()).await;
-    } else {
-        let _ = server.inner.store.fail_print_job(job_id, &err.to_string());
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "internal print pipeline coordinates idempotency, spooling, RFID reconciliation, and ledger commit"
-)]
-async fn dispatch_reserved_print_with_source(
-    server: &EdgeServer,
-    actor_id: &str,
-    source: &str,
-    idem_key: String,
-    payload_hash: [u8; 32],
-    vars_sha512_hex: String,
-    template_commit_id: Option<String>,
-    pool_id: String,
-    quantity: u32,
-    labels: JobLabels,
-    reprint: ReprintMetadata,
-    variables: &serde_json::Value,
-) -> Result<(StatusCode, PrintJobResponse), EdgeError> {
-    let spooler = resolve_or_rebuild_spooler(server, &pool_id).await?;
-
-    let reserve_input = ReservePrintJobInput {
-        idempotency_key: idem_key.clone(),
-        payload_hash,
-        template_commit_id: template_commit_id.clone(),
-        pool_id: pool_id.clone(),
-        quantity,
-        source: source.to_owned(),
-    };
-    let reservation = if let Some(port) = &server.inner.config.replicated_write_port {
-        port.reserve_print_job(reserve_input).await?
-    } else {
-        server.inner.store.reserve_print_job(reserve_input)?
-    };
-
-    let job = match reservation {
-        IdempotencyReservation::Replay(existing) => {
-            return Ok((
-                StatusCode::OK,
-                PrintJobResponse {
-                    job_id: existing.id,
-                    status: existing.status,
-                    deduplicated: true,
-                    total_labels: usize::try_from(existing.printed_count).unwrap_or(0),
-                    void_count: existing.void_count,
-                    printed_by_printer: BTreeMap::new(),
-                    failovers: Vec::new(),
-                    wear_alerts: Vec::new(),
-                    ledger_ref: existing.ledger_ref,
-                },
-            ));
-        }
-        IdempotencyReservation::Conflict { existing_job_id } => {
-            return Err(EdgeError::Conflict(format!(
-                "Idempotency-Key `{idem_key}` already bound to job `{existing_job_id}` with a different payload"
-            )));
-        }
-        IdempotencyReservation::Created(created) => created,
-    };
-
-    let flight = FlightCapture {
-        job_id: &job.id,
-        pool_id: &pool_id,
-        template_commit_id: template_commit_id.as_deref(),
-        variables,
-        sample: LabelSample::of(&labels),
-    };
-    let job_meta = RfidJobMetadata {
-        actor_id: actor_id.to_owned(),
-        idempotency_key: idem_key.clone(),
-        template_commit_id: template_commit_id.clone(),
-        vars_sha512_hex: vars_sha512_hex.clone(),
-        reprint: reprint.to_persisted(),
-    };
-    let dispatched =
-        match dispatch_job_labels(server, &spooler, &job.id, &pool_id, labels, &job_meta).await {
-            Ok(dispatched) => dispatched,
-            Err(err) => {
-                capture_flight_frame(server, &flight, None, Some(&err));
-                mark_print_job_failed(server, &idem_key, &job.id, &err).await;
-                return Err(err);
-            }
-        };
-    if dispatched.awaiting_decision {
-        return Err(EdgeError::ServiceUnavailable(
-            "edge server shutting down while RFID reconciliation decision is pending".to_owned(),
-        ));
-    }
-    let RfidDispatchOutcome {
-        mut report,
-        tags: rfid_tags,
-        void_count,
-        rfid_failovers,
-        pause_reason,
-        awaiting_decision: _,
-    } = dispatched;
-    capture_flight_frame(server, &flight, Some(&report), None);
-    // No RFID backup left: the job pauses, and the tags it verified are sealed.
-    let end = pause_reason.map_or(JobEnd::Completed, JobEnd::Paused);
-    let ledger_ref = record_burst_ledger_and_telemetry(
-        server,
-        &spooler,
-        actor_id,
-        &job.id,
-        &pool_id,
-        idem_key,
-        template_commit_id,
-        vars_sha512_hex,
-        &report,
-        rfid_tags,
-        void_count,
-        reprint,
-        &end,
-    )
-    .await?;
-    if let JobEnd::Paused(reason) = end {
-        return Err(EdgeError::Conflict(reason));
-    }
-    // RFID failovers were sealed in the ledger as they happened; only report them.
-    report.failovers.extend(rfid_failovers);
-
-    Ok((
-        StatusCode::CREATED,
-        PrintJobResponse {
-            job_id: job.id,
-            status: "COMPLETED".to_owned(),
-            deduplicated: false,
-            total_labels: verified_label_count(&report, void_count),
-            void_count,
-            printed_by_printer: report.printed_by_printer,
-            failovers: report.failovers,
-            wear_alerts: report.wear_alerts,
-            ledger_ref: Some(ledger_ref),
-        },
-    ))
-}
-
-/// Thermal payload sampled from a job before dispatch consumes its labels.
-struct LabelSample {
-    payload: Vec<u8>,
-    format: PayloadFormat,
-}
-
-impl LabelSample {
-    /// Keeps the first compiled label; RFID labels compile later, so only the format is known.
-    fn of(labels: &JobLabels) -> Option<Self> {
-        match labels {
-            JobLabels::Ready(units) => units.first().map(|unit| Self {
-                payload: unit.payload.clone(),
-                format: unit.format,
-            }),
-            JobLabels::Rfid(job) => Some(Self {
-                payload: Vec::new(),
-                format: job.format(),
-            }),
-        }
-    }
-}
-
-/// Print transaction context a Flight Recorder frame is built from.
-struct FlightCapture<'a> {
-    job_id: &'a str,
-    pool_id: &'a str,
-    template_commit_id: Option<&'a str>,
-    variables: &'a serde_json::Value,
-    sample: Option<LabelSample>,
-}
-
-/// Status flags a canonical `~HS` fault name implies; counters stay unknown (zero).
-fn status_from_fault(reason: &str) -> Option<zetik_assist::PrinterStatusSnapshot> {
-    let mut status = zetik_assist::PrinterStatusSnapshot::default();
-    match reason {
-        "ribbon_out" => status.ribbon_out = true,
-        "paper_out" => status.paper_out = true,
-        "head_open" => status.head_open = true,
-        "paused" => status.paused = true,
-        "buffer_full" => status.buffer_full = true,
-        _ => return None,
-    }
-    Some(status)
-}
-
-/// Records one Flight Recorder frame for a dispatched job; failures only log.
-///
-/// The frame names the printer that printed most labels (the pool primary when
-/// none printed), the template IR, the ERP variables, the first label payload,
-/// and the last failover or dispatch error as the fault.
-fn capture_flight_frame(
-    server: &EdgeServer,
-    flight: &FlightCapture<'_>,
-    report: Option<&zetik_spool::BurstReport>,
-    error: Option<&EdgeError>,
-) {
-    let endpoints = server
-        .inner
-        .store
-        .list_printer_endpoints(Some(flight.pool_id))
-        .unwrap_or_default();
-    let busiest = report.and_then(|r| {
-        r.printed_by_printer
-            .iter()
-            .max_by_key(|(_, count)| **count)
-            .map(|(id, _)| id.clone())
-    });
-    let endpoint = busiest
-        .as_deref()
-        .and_then(|id| endpoints.iter().find(|ep| ep.id == id))
-        .or_else(|| endpoints.iter().find(|ep| ep.role == PoolRole::Primary))
-        .or_else(|| endpoints.first());
-    let protocol = flight
-        .sample
-        .as_ref()
-        .and_then(|sample| serde_json::to_value(sample.format).ok())
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or_default();
-    let printer = zetik_assist::PrinterProfile {
-        printer_id: endpoint
-            .map(|ep| ep.id.clone())
-            .or(busiest)
-            .unwrap_or_else(|| flight.pool_id.to_owned()),
-        host: endpoint.map(|ep| ep.host.clone()),
-        protocol,
-        dpi: endpoint.map_or(203, |ep| ep.dpi),
-    };
-
-    let mut fault_kind = None;
-    let mut status = None;
-    let mut fault_metadata = BTreeMap::new();
-    if let Some(failover) = report.and_then(|r| r.failovers.last()) {
-        status = status_from_fault(&failover.reason);
-        fault_kind = Some(failover.reason.clone());
-        fault_metadata.insert(
-            "from_printer_id".to_owned(),
-            failover.from_printer_id.clone(),
-        );
-        fault_metadata.insert("to_printer_id".to_owned(), failover.to_printer_id.clone());
-        fault_metadata.insert("at_sequence".to_owned(), failover.at_sequence.to_string());
-    }
-    if let Some(err) = error {
-        fault_kind.get_or_insert_with(|| "dispatch_failed".to_owned());
-        fault_metadata.insert("error".to_owned(), err.to_string());
-    }
-
-    let template_ir_json = flight.template_commit_id.and_then(|cid| {
-        let bytes = server.inner.store.get_template_commit_ir(cid).ok()??;
-        decode_label_document(&bytes).ok()?.to_canonical_json().ok()
-    });
-    let frame = zetik_assist::FlightRecorderFrame {
-        recorded_at_utc: crate::clock::format_unix_ms_rfc3339(server.now_unix_ms()),
-        job_id: Some(flight.job_id.to_owned()),
-        template_commit_id: flight.template_commit_id.map(str::to_owned),
-        template_ir_json,
-        variables_json: serde_json::to_string(flight.variables).ok(),
-        printer,
-        payload: flight
-            .sample
-            .as_ref()
-            .map(|sample| sample.payload.clone())
-            .unwrap_or_default(),
-        status,
-        fault_kind,
-        fault_metadata,
-    };
-    if let Err(err) = server.inner.store.record_flight_frame(&frame) {
-        event!(
-            Level::WARN,
-            job_id = flight.job_id,
-            error = %err,
-            "flight recorder frame was not recorded"
-        );
-    }
-}
-
-async fn record_spool_alerts_to_ledger(
-    server: &EdgeServer,
-    job_id: &str,
-    idem_key: &str,
-    pool_id: &str,
-    report: &zetik_spool::BurstReport,
-) -> Result<(), EdgeError> {
-    for fo in &report.failovers {
-        let mut fo_payload = BTreeMap::new();
-        fo_payload.insert("pool_id".to_owned(), CborValue::Text(pool_id.to_owned()));
-        fo_payload.insert(
-            "from_printer_id".to_owned(),
-            CborValue::Text(fo.from_printer_id.clone()),
-        );
-        fo_payload.insert(
-            "to_printer_id".to_owned(),
-            CborValue::Text(fo.to_printer_id.clone()),
-        );
-        fo_payload.insert("reason".to_owned(), CborValue::Text(fo.reason.clone()));
-        fo_payload.insert(
-            "at_sequence".to_owned(),
-            CborValue::Unsigned(fo.at_sequence),
-        );
-        fo_payload.insert(
-            "failover_latency_ms".to_owned(),
-            CborValue::Unsigned(fo.failover_latency_ms),
-        );
-        let input = LedgerEventInput {
-            event_id: generate_id("evt")?,
-            event_type: "FAILOVER_TRIGGERED".to_owned(),
-            job_id: Some(job_id.to_owned()),
-            actor_id: "system:zetik-spool".to_owned(),
-            payload: fo_payload,
-        };
-        if let Some(port) = &server.inner.config.replicated_write_port {
-            let _ = port
-                .append_ledger_event(input, Some(idem_key.to_owned()))
-                .await?;
-        } else {
-            let _ = server.inner.store.append_ledger_event(input)?;
-        }
-    }
-
-    for alert in &report.wear_alerts {
-        let mut w_payload = BTreeMap::new();
-        w_payload.insert("pool_id".to_owned(), CborValue::Text(pool_id.to_owned()));
-        w_payload.insert(
-            "printer_id".to_owned(),
-            CborValue::Text(alert.printer_id.clone()),
-        );
-        w_payload.insert(
-            "head_odometer_mm".to_owned(),
-            CborValue::Integer(alert.head_odometer_mm),
-        );
-        w_payload.insert(
-            "head_limit_mm".to_owned(),
-            CborValue::Integer(alert.head_limit_mm),
-        );
-        let input = LedgerEventInput {
-            event_id: generate_id("evt")?,
-            event_type: "PRINTHEAD_WEAR_ALERT".to_owned(),
-            job_id: Some(job_id.to_owned()),
-            actor_id: "system:zetik-spool".to_owned(),
-            payload: w_payload,
-        };
-        if let Some(port) = &server.inner.config.replicated_write_port {
-            let _ = port
-                .append_ledger_event(input, Some(idem_key.to_owned()))
-                .await?;
-        } else {
-            let _ = server.inner.store.append_ledger_event(input)?;
-        }
-    }
-    Ok(())
-}
-
-/// Adds the station, reprint, approval and scale fields to a print payload.
-fn insert_reprint_metadata(payload: &mut BTreeMap<String, CborValue>, reprint: ReprintMetadata) {
-    let texts = [
-        ("station_id", reprint.station_id),
-        ("original_job_id", reprint.original_job_id),
-        ("reprint_reason", reprint.reason),
-        ("reprint_note", reprint.note),
-        ("reprint_operator", reprint.operator),
-        ("approver_operator", reprint.approver),
-    ];
-    for (key, value) in texts {
-        if let Some(value) = value {
-            payload.insert(key.to_owned(), CborValue::Text(value));
-        }
-    }
-    if let Some(scale) = reprint.scale {
-        payload.insert("scale_id".to_owned(), CborValue::Text(scale.scale_id));
-        payload.insert("weight_mg".to_owned(), CborValue::Integer(scale.weight_mg));
-        payload.insert("tare_mg".to_owned(), CborValue::Integer(scale.tare_mg));
-    }
-}
-
-/// How a dispatched job ends once its labels have printed.
-enum JobEnd {
-    /// Every label printed; the job completes.
-    Completed,
-    /// The job paused mid-run for this reason; its verified labels stay sealed.
-    Paused(String),
-}
-
-/// Moves the job to `COMPLETED` or `PAUSED` with its verified label count.
-async fn end_print_job(
-    server: &EdgeServer,
-    job_id: &str,
-    idem_key: &str,
-    primary_printer: Option<&str>,
-    printed: u32,
-    end: &JobEnd,
-) -> Result<(), EdgeError> {
-    match end {
-        JobEnd::Completed => {
-            if let Some(port) = &server.inner.config.replicated_write_port {
-                port.complete_print_job(idem_key, primary_printer, printed)
-                    .await
-            } else {
-                server
-                    .inner
-                    .store
-                    .complete_print_job(job_id, primary_printer, printed)
-            }
-        }
-        JobEnd::Paused(reason) => {
-            // The verified tags must still reach the ledger, so a failed status
-            // update is logged rather than returned.
-            if let Err(err) = server.inner.store.pause_print_job(job_id, reason, printed) {
-                event!(Level::WARN, job_id = %job_id, error = %err, "failed to mark print job paused");
-            }
-            Ok(())
-        }
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal post-burst helper writes telemetry, job completion, and ledger entry"
-)]
-async fn record_burst_ledger_and_telemetry(
-    server: &EdgeServer,
-    spooler: &PrinterPoolSpooler,
-    actor_id: &str,
-    job_id: &str,
-    pool_id: &str,
-    idem_key: String,
-    template_commit_id: Option<String>,
-    vars_sha512_hex: String,
-    report: &zetik_spool::BurstReport,
-    rfid_tags: Vec<RfidTagRecord>,
-    void_count: u32,
-    reprint: ReprintMetadata,
-    end: &JobEnd,
-) -> Result<String, EdgeError> {
-    let printed_labels = verified_label_count(report, void_count);
-    record_spool_alerts_to_ledger(server, job_id, &idem_key, pool_id, report).await?;
-
-    let snapshots = spooler.snapshots().await;
-    for snap in &snapshots {
-        let status_str = match snap.health {
-            PrinterHealth::Online => "ONLINE",
-            PrinterHealth::Faulted { .. } => "FAULT",
-        };
-        server
-            .inner
-            .store
-            .update_printer_telemetry(&snap.id, snap.total_um, status_str)?;
-        let _ = server
-            .inner
-            .events_tx
-            .send(EdgeEvent::OdometerUpdated(OdometerEvent {
-                pool_id: pool_id.to_owned(),
-                printer_id: snap.id.clone(),
-                head_odometer_mm: snap.head_odometer_mm,
-                total_um: snap.total_um,
-                head_limit_mm: snap.head_limit_mm,
-            }));
-    }
-
-    let primary_printer = report.printed_by_printer.keys().next().map(String::as_str);
-    let printed_u32 = u32::try_from(printed_labels).unwrap_or(u32::MAX);
-    end_print_job(server, job_id, &idem_key, primary_printer, printed_u32, end).await?;
-
-    let mut print_payload = BTreeMap::new();
-    print_payload.insert("pool_id".to_owned(), CborValue::Text(pool_id.to_owned()));
-    print_payload.insert(
-        "idempotency_key".to_owned(),
-        CborValue::Text(idem_key.clone()),
-    );
-    if let Some(cid) = template_commit_id {
-        print_payload.insert("commit_id".to_owned(), CborValue::Text(cid));
-    }
-    print_payload.insert(
-        "variables_sha512".to_owned(),
-        CborValue::Text(vars_sha512_hex),
-    );
-    print_payload.insert(
-        "printed_count".to_owned(),
-        CborValue::Unsigned(u64::try_from(printed_labels).unwrap_or(0)),
-    );
-    if void_count > 0 {
-        print_payload.insert(
-            "void_count".to_owned(),
-            CborValue::Unsigned(u64::from(void_count)),
-        );
-    }
-    let event_type = match end {
-        JobEnd::Completed => reprint.event_type.unwrap_or("PRINT_COMPLETED"),
-        JobEnd::Paused(reason) => {
-            print_payload.insert("reason".to_owned(), CborValue::Text(reason.clone()));
-            PRINT_PAUSED_EVENT_TYPE
-        }
-    }
-    .to_owned();
-    insert_reprint_metadata(&mut print_payload, reprint);
-    if !rfid_tags.is_empty() {
-        print_payload.insert(
-            "rfid".to_owned(),
-            CborValue::Array(rfid_tags.iter().map(RfidTagRecord::to_cbor).collect()),
-        );
-    }
-    let ledger_input = LedgerEventInput {
-        event_id: generate_id("evt")?,
-        event_type,
-        job_id: Some(job_id.to_owned()),
-        actor_id: actor_id.to_owned(),
-        payload: print_payload,
-    };
-    let ledger_ref = if let Some(port) = &server.inner.config.replicated_write_port {
-        let receipt = port
-            .append_ledger_event(ledger_input, Some(idem_key))
-            .await?;
-        format!("sha512:{}", receipt.entry_hash_hex)
-    } else {
-        let entry = server.inner.store.append_ledger_event(ledger_input)?;
-        format!("sha512:{}", encode_hex(entry.entry_hash.as_bytes()))
-    };
-
-    if matches!(end, JobEnd::Completed) {
-        let _ = server.inner.events_tx.send(EdgeEvent::JobCompleted {
-            job_id: job_id.to_owned(),
-            pool_id: pool_id.to_owned(),
-            total_labels: printed_labels,
-            rfid: rfid_tags,
-            void_count,
-        });
-    }
-    let _ = server.inner.events_tx.send(EdgeEvent::PoolState {
-        pools: vec![PoolStateEvent {
-            pool_id: pool_id.to_owned(),
-            printers: snapshots,
-        }],
-    });
-    Ok(ledger_ref)
 }
 
 async fn get_job_handler(
@@ -4977,8 +2836,8 @@ async fn start_assist_handler(
         &server.inner.store,
         server.inner.clock.as_ref(),
         runtime_cfg,
-        server.inner.spoolers.clone(),
-        &server.inner.events_tx,
+        server.inner.pipeline.spoolers_arc(),
+        server.inner.pipeline.events_tx_ref(),
         req,
     )
     .await?;
@@ -5001,7 +2860,7 @@ async fn extend_assist_handler(
         .as_mut()
         .ok_or_else(|| EdgeError::NotFound("no active assist session".to_owned()))?;
 
-    let response = extend_session(active, &server.inner.events_tx, &req).await?;
+    let response = extend_session(active, server.inner.pipeline.events_tx_ref(), &req).await?;
     Ok(Json(response))
 }
 
@@ -5223,7 +3082,7 @@ async fn events_sse_handler(
     let initial_event = EdgeEvent::PoolState {
         pools: initial_pools,
     };
-    let rx = server.inner.events_tx.subscribe();
+    let rx = server.inner.pipeline.event_receiver();
 
     let initial_stream = tokio_stream::once(Ok(encode_sse_event(&initial_event)));
     // OT handshake and ERP status telemetry need the Admin scope and their Enterprise
@@ -5243,36 +3102,4 @@ async fn events_sse_handler(
 pub(crate) fn encode_sse_event(edge_evt: &EdgeEvent) -> Event {
     let data = serde_json::to_string(edge_evt).unwrap_or_else(|_| "{}".to_owned());
     Event::default().event(edge_evt.event_name()).data(data)
-}
-
-fn json_to_cbor(value: &serde_json::Value) -> Result<CborValue, EdgeError> {
-    match value {
-        serde_json::Value::Null => Ok(CborValue::Null),
-        serde_json::Value::Bool(b) => Ok(CborValue::Bool(*b)),
-        serde_json::Value::Number(n) => {
-            if let Some(u) = n.as_u64() {
-                Ok(CborValue::Unsigned(u))
-            } else if let Some(i) = n.as_i64() {
-                Ok(CborValue::Integer(i))
-            } else {
-                // Canonical decimal text representation for non-integer JSON numbers
-                Ok(CborValue::Text(n.to_string()))
-            }
-        }
-        serde_json::Value::String(s) => Ok(CborValue::Text(s.clone())),
-        serde_json::Value::Array(items) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                out.push(json_to_cbor(item)?);
-            }
-            Ok(CborValue::Array(out))
-        }
-        serde_json::Value::Object(map) => {
-            let mut out = BTreeMap::new();
-            for (k, v) in map {
-                out.insert(k.clone(), json_to_cbor(v)?);
-            }
-            Ok(CborValue::Map(out))
-        }
-    }
 }

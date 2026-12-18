@@ -22,13 +22,22 @@ export const DOWNLOADS_DICTIONARY = {
     catErpTitle: "3. Open-Source External ERP Addons (GPL-3.0-or-later)",
     catErpDesc:
       "Native connectors for Odoo, ERPNext, and Dolibarr with idempotent print dispatch and audit logging.",
+    catPkgRepoTitle: "4. Native Linux Packages (Signed Community apt & dnf Repository)",
+    catPkgRepoDesc:
+      "Install and update zetik-edge (and zetik-relay) via native Debian/Ubuntu or RHEL/Rocky/AlmaLinux package managers with GPG-verified repository metadata.",
+    pkgRepoUrlLabel: "Repository Base URL",
+    pkgRepoGpgKeyLabel: "GPG Public Key",
+    pkgRepoCopyApt: "Copy apt commands",
+    pkgRepoCopyDnf: "Copy dnf commands",
+    pkgRepoStaticHint:
+      "Commands are displayed as static text with zero external requests on page load. Run them from a connected staging host or mirror into your air-gapped repository.",
     colArtifact: "Artifact",
     colPlatform: "Format / Arch",
     colLicense: "License / Size",
     colChecksum: "SHA-512 Checksum",
     copySha512: "Copy SHA-512",
     downloadPathLabel: "Artifact path",
-    nis2Title: "4. NIS2 & ANSSI Post-Quantum Compliance Matrix",
+    nis2Title: "5. NIS2 & ANSSI Post-Quantum Compliance Matrix",
     nis2Desc:
       "Security Architecture Dossier (PAS) mapping regulatory requirements to native Zetik capabilities and verifiable CISO proofs.",
     colRequirement: "NIS2 / ANSSI Requirement",
@@ -58,13 +67,22 @@ export const DOWNLOADS_DICTIONARY = {
     catErpTitle: "3. Addons ERP externes Open Source (GPL-3.0-or-later)",
     catErpDesc:
       "Connecteurs natifs pour Odoo, ERPNext et Dolibarr avec envoi idempotent et journalisation d'audit.",
+    catPkgRepoTitle: "4. Paquets Linux natifs (Depot Community signe apt & dnf)",
+    catPkgRepoDesc:
+      "Installez et mettez a jour zetik-edge (et zetik-relay) via les gestionnaires de paquets natifs Debian/Ubuntu ou RHEL/Rocky/AlmaLinux avec metadonnees verifiees par GPG.",
+    pkgRepoUrlLabel: "URL de base du depot",
+    pkgRepoGpgKeyLabel: "Cle publique GPG",
+    pkgRepoCopyApt: "Copier les commandes apt",
+    pkgRepoCopyDnf: "Copier les commandes dnf",
+    pkgRepoStaticHint:
+      "Les commandes sont affichees en texte statique sans aucune requete externe au chargement. Executez-les depuis un hote connecte ou synchronisez-les vers votre depot air-gap.",
     colArtifact: "Artefact",
     colPlatform: "Format / Arch",
     colLicense: "Licence / Taille",
     colChecksum: "Empreinte SHA-512",
     copySha512: "Copier SHA-512",
     downloadPathLabel: "Chemin artefact",
-    nis2Title: "4. Matrice de conformite NIS2 & ANSSI Post-Quantique",
+    nis2Title: "5. Matrice de conformite NIS2 & ANSSI Post-Quantique",
     nis2Desc:
       "Dossier d'architecture securite (PAS) associant chaque exigence reglementaire a la reponse native Zetik et a sa preuve verifiable RSSI.",
     colRequirement: "Exigence NIS2 / ANSSI",

@@ -404,6 +404,69 @@ async fn profile_crud_validates_input_and_reloads_the_bridge() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn modbus_server_profile_round_trips_and_validates_bind_address_and_ack_width() {
+    let rig = rig(enterprise, |store| seed_pool(store, "pool-line")).await;
+
+    let mut body = profile_body("line-ms-1");
+    body["endpoint_url"] = serde_json::json!("127.0.0.1:15020");
+    body["profile"]["protocol"] = serde_json::json!("MODBUS_SERVER");
+
+    let created = rig.send("POST", "/api/v1/ot/profiles", Some(&body)).await;
+    assert_eq!(created.status, 201, "{}", created.body);
+    let record = created.json();
+    assert_eq!(record["line_id"], "line-ms-1");
+    assert_eq!(record["protocol"], "MODBUS_SERVER");
+    assert_eq!(record["endpoint_url"], "127.0.0.1:15020");
+
+    let fetched = rig.send("GET", "/api/v1/ot/profiles/line-ms-1", None).await;
+    assert_eq!(fetched.status, 200, "{}", fetched.body);
+    assert_eq!(fetched.json()["protocol"], "MODBUS_SERVER");
+
+    // IPv6 and hostname bind addresses are also accepted.
+    let mut ipv6 = body.clone();
+    ipv6["endpoint_url"] = serde_json::json!("[::1]:15021");
+    let updated = rig
+        .send("PUT", "/api/v1/ot/profiles/line-ms-1", Some(&ipv6))
+        .await;
+    assert_eq!(updated.status, 200, "{}", updated.body);
+    assert_eq!(updated.json()["endpoint_url"], "[::1]:15021");
+
+    // Invalid bind addresses must be rejected with 400.
+    for bad_addr in [
+        "127.0.0.1",
+        "127.0.0.1:0",
+        "127.0.0.1:70000",
+        ":502",
+        "modbus://127.0.0.1:502",
+        "127.0.0.1:502/path",
+        "bad host:502",
+        "[::1]",
+    ] {
+        let mut bad = body.clone();
+        bad["profile"]["line_id"] = serde_json::json!("line-ms-bad-addr");
+        bad["endpoint_url"] = serde_json::json!(bad_addr);
+        let refused = rig.send("POST", "/api/v1/ot/profiles", Some(&bad)).await;
+        assert_eq!(
+            refused.status, 400,
+            "expected 400 for invalid bind addr `{bad_addr}`, got {}: {}",
+            refused.status, refused.body
+        );
+    }
+
+    // Narrow ack_seq must be rejected just like PlcProtocol::Modbus.
+    let mut narrow_ack = body.clone();
+    narrow_ack["profile"]["line_id"] = serde_json::json!("line-ms-narrow-ack");
+    narrow_ack["profile"]["trigger_seq"] = serde_json::json!("hr:100:2");
+    narrow_ack["profile"]["ack_seq"] = serde_json::json!("hr:102:1");
+    let refused = rig
+        .send("POST", "/api/v1/ot/profiles", Some(&narrow_ack))
+        .await;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+
+    rig.handle.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn camera_and_escalation_policy_crud_round_trip() {
     let rig = rig(enterprise, |store| {
         seed_pool(store, "pool-line");

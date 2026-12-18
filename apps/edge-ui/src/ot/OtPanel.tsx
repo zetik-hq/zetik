@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from
 import { Badge, Button } from "@zetik/ui";
 import { Activity, Camera, Cable, Printer, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
 
-import type { EdgeApiClient } from "../api.js";
+import type { OtPanelClient } from "../api.js";
 import type {
   GradeCAction,
   IsoGrade,
@@ -19,19 +19,7 @@ import type {
 } from "../types.js";
 
 /** Edge API calls the OT Lines panel needs. */
-export type OtPanelApi = Pick<
-  EdgeApiClient,
-  | "getOtStatus"
-  | "listOtProfiles"
-  | "createOtProfile"
-  | "deleteOtProfile"
-  | "listOtCameras"
-  | "createOtCamera"
-  | "deleteOtCamera"
-  | "getOtEscalationPolicy"
-  | "putOtEscalationPolicy"
-  | "subscribeOtEvents"
->;
+export type OtPanelApi = OtPanelClient;
 
 export interface OtPanelProps {
   api: OtPanelApi;
@@ -78,6 +66,7 @@ export function needsDiverterWarning(policy: VisionEscalationPolicy): boolean {
 const PROTOCOL_LABELS: Record<PlcProtocol, string> = {
   OPC_UA: "OPC-UA",
   MODBUS: "Modbus TCP",
+  MODBUS_SERVER: "Modbus TCP Server",
   SPARKPLUG_B: "Sparkplug B",
 };
 
@@ -140,8 +129,21 @@ function checkField(value: string, max: number): string | undefined {
   return undefined;
 }
 
-const HOST_PORT = /^[^\s/:]+:\d{1,5}$/;
 const SPARKPLUG = /^[^\s/:]+:\d{1,5}\/[^\s/]+\/[^\s/]+$/;
+
+function isValidModbusHostPort(url: string): boolean {
+  if (url.includes("://") || url.includes("/") || /\s/.test(url)) return false;
+  const bracketed = /^\[([0-9a-fA-F:.]+)\]:(\d{1,5})$/.exec(url);
+  if (bracketed) {
+    const host = bracketed[1];
+    const port = bracketed[2];
+    return host !== undefined && host.includes(":") && port !== undefined && parsePort(port) !== null;
+  }
+  const plain = /^([^\s/:[\]]+):(\d{1,5})$/.exec(url);
+  if (!plain) return false;
+  const port = plain[2];
+  return port !== undefined && parsePort(port) !== null;
+}
 
 function endpointError(protocol: PlcProtocol, url: string): string | undefined {
   const basic = checkField(url, MAX_OT_ENDPOINT_LEN);
@@ -150,7 +152,10 @@ function endpointError(protocol: PlcProtocol, url: string): string | undefined {
     case "OPC_UA":
       return url.startsWith("opc.tcp://") ? undefined : "OPC-UA endpoints start with opc.tcp://";
     case "MODBUS":
-      return HOST_PORT.test(url) ? undefined : "Modbus TCP endpoints are host:port.";
+    case "MODBUS_SERVER":
+      return isValidModbusHostPort(url)
+        ? undefined
+        : "Modbus TCP endpoints are host:port or [ipv6]:port (port 1-65535).";
     case "SPARKPLUG_B":
       return SPARKPLUG.test(url) ? undefined : "Sparkplug B endpoints are host:port/group/node.";
   }
@@ -747,7 +752,9 @@ export function OtPanel({ api, pollMs = 3_000 }: OtPanelProps) {
                     ? "opc.tcp://10.0.0.5:4840/zetik"
                     : profile.protocol === "MODBUS"
                       ? "10.0.0.5:502"
-                      : "broker:1883/group/node"
+                      : profile.protocol === "MODBUS_SERVER"
+                        ? "127.0.0.1:502"
+                        : "broker:1883/group/node"
                 }
                 value={profile.endpoint_url}
                 onChange={(e) => setProfile({ ...profile, endpoint_url: e.target.value })}

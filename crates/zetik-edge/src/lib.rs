@@ -31,6 +31,7 @@ mod ot_routes;
 mod ot_store;
 pub mod pairing;
 pub mod ports;
+pub mod print_pipeline;
 pub mod render_pipeline;
 pub mod rfid;
 mod rfid_decision_routes;
@@ -111,7 +112,10 @@ pub use erp::{
 #[doc(inline)]
 pub use error::EdgeError;
 #[doc(inline)]
-pub use events::{AutoPrintTriggeredEvent, EdgeEvent, OdometerEvent, PoolStateEvent};
+pub use events::{
+    AutoPrintTriggeredEvent, EdgeEvent, EdgeEventSubscription, EdgeSubscriptionError,
+    OdometerEvent, PoolStateEvent,
+};
 #[doc(inline)]
 pub use flight_recorder::{
     FLIGHT_RECORDER_MAX_BYTES, FLIGHT_RECORDER_MAX_FRAMES, FlightRecorderUsage,
@@ -187,10 +191,17 @@ pub use pairing::{
 };
 #[doc(inline)]
 pub use ports::{
-    DomainMutation, DomainMutationHook, LeadershipGate, LeadershipState, LocalSerialPoolPolicy,
-    NoopDomainMutationHook, NoopSyncInstallPort, ReplicatedLedgerReceipt, ReplicatedWriteFuture,
-    ReplicatedWritePort, SerialPoolMode, SerialPoolPolicy, StandaloneLeadershipGate,
-    SyncInstallPort, SyncedFragmentInstall, SyncedRangeLeaseInstall, SyncedTemplateInstall,
+    DomainMutation, DomainMutationHook, EdgeWriteFuture, EdgeWritePort, LeadershipGate,
+    LeadershipState, LedgerWriteReceipt, LocalSerialPoolPolicy, LocalWritePort,
+    NoopDomainMutationHook, NoopSyncInstallPort, SerialPoolMode, SerialPoolPolicy,
+    StandaloneLeadershipGate, SyncInstallPort, SyncedFragmentInstall, SyncedRangeLeaseInstall,
+    SyncedTemplateInstall,
+};
+#[doc(inline)]
+pub use print_pipeline::{
+    DEFAULT_LABEL_GAP_UM, DEFAULT_LABEL_HEIGHT_UM, EdgePrintPipeline, EdgePrintPipelineConfig,
+    EdgePrintRequest, FailoverTrigger, PrintAuditMetadata, PrintBatchItem, PrintInput,
+    PrintJobResponse, PrintRequest, PrintScaleMetadata,
 };
 #[doc(inline)]
 pub use render_pipeline::{
@@ -219,9 +230,8 @@ pub use scale::{
 };
 #[doc(inline)]
 pub use server::{
-    AuthStatusResponse, EdgeEventSubscription, EdgePrintRequest, EdgeServer, EdgeServerConfig,
-    EdgeServerHandle, EdgeSubscriptionError, FailoverTrigger, LedgerEntryView,
-    LedgerVerifyResponse, PoolOverview, PrintJobResponse,
+    AuthStatusResponse, EdgeServer, EdgeServerConfig, EdgeServerHandle, LedgerEntryView,
+    LedgerVerifyResponse, PoolOverview,
 };
 #[doc(inline)]
 pub use shadow::{

@@ -702,7 +702,72 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "024_rfid_paused_jobs",
         sql: MIGRATION_024_RFID_PAUSED_JOBS,
     },
+    Migration {
+        version: 25,
+        name: "025_modbus_server_protocol",
+        sql: MIGRATION_025_MODBUS_SERVER_PROTOCOL,
+    },
 ];
+
+/// Migration v25: allows `MODBUS_SERVER` in `ot_plc_handshake_profiles.protocol`
+/// and `print_jobs.source`.
+const MIGRATION_025_MODBUS_SERVER_PROTOCOL: &str = r"
+CREATE TABLE print_jobs_v25 (
+    id TEXT PRIMARY KEY,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    payload_hash BLOB NOT NULL CHECK (length(payload_hash) = 32),
+    template_commit_id TEXT REFERENCES template_commits(id) ON DELETE RESTRICT,
+    pool_id TEXT NOT NULL REFERENCES printer_pools(id) ON DELETE RESTRICT,
+    printer_endpoint_id TEXT REFERENCES printer_endpoints(id) ON DELETE RESTRICT,
+    quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity >= 1),
+    printed_count INTEGER NOT NULL DEFAULT 0 CHECK (printed_count >= 0),
+    status TEXT NOT NULL DEFAULT 'QUEUED'
+        CHECK (status IN ('QUEUED', 'DISPATCHING', 'PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED')),
+    source TEXT NOT NULL DEFAULT 'REST'
+        CHECK (source IN (
+            'REST', 'WATCHED_FOLDER', 'MQTT', 'CLI', 'UI',
+            'OPC_UA', 'MODBUS', 'MODBUS_SERVER', 'SPARKPLUG_B', 'ERP'
+        )),
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+INSERT INTO print_jobs_v25 (
+    id, idempotency_key, payload_hash, template_commit_id, pool_id, printer_endpoint_id,
+    quantity, printed_count, status, source, error_message, created_at, updated_at
+)
+SELECT
+    id, idempotency_key, payload_hash, template_commit_id, pool_id, printer_endpoint_id,
+    quantity, printed_count, status, source, error_message, created_at, updated_at
+FROM print_jobs;
+
+DROP TABLE print_jobs;
+ALTER TABLE print_jobs_v25 RENAME TO print_jobs;
+CREATE INDEX idx_print_jobs_pool_status ON print_jobs(pool_id, status);
+
+CREATE TABLE ot_plc_handshake_profiles_v25 (
+    id TEXT PRIMARY KEY,
+    line_id TEXT NOT NULL UNIQUE,
+    protocol TEXT NOT NULL CHECK (protocol IN ('OPC_UA', 'MODBUS', 'MODBUS_SERVER', 'SPARKPLUG_B')),
+    endpoint_url TEXT NOT NULL,
+    pool_id TEXT REFERENCES printer_pools(id) ON DELETE RESTRICT,
+    profile_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+INSERT INTO ot_plc_handshake_profiles_v25 (
+    id, line_id, protocol, endpoint_url, pool_id, profile_json, enabled, created_at, updated_at
+)
+SELECT
+    id, line_id, protocol, endpoint_url, pool_id, profile_json, enabled, created_at, updated_at
+FROM ot_plc_handshake_profiles;
+
+DROP TABLE ot_plc_handshake_profiles;
+ALTER TABLE ot_plc_handshake_profiles_v25 RENAME TO ot_plc_handshake_profiles;
+";
 
 /// Migration v24: durable paused RFID job continuation state for authorized operator resume.
 const MIGRATION_024_RFID_PAUSED_JOBS: &str = r"
@@ -775,7 +840,7 @@ CREATE TABLE ot_idempotency_state (
 ";
 
 /// Migration versions that rebuild referenced tables, so they run with foreign keys off.
-const FOREIGN_KEYS_OFF_REBUILDS: &[u32] = &[20];
+const FOREIGN_KEYS_OFF_REBUILDS: &[u32] = &[20, 25];
 
 /// Migration v21: ERP Bridge non-secret configuration, subscription state, and dedup tables (EPIC 4.2).
 ///

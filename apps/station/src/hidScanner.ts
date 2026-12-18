@@ -2,7 +2,7 @@ import {
   normalizeKeyboardWedgePayload,
   type NormalizeHidScanOptions,
 } from "@zetik/ui";
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 
 export { normalizeKeyboardWedgePayload };
 export type NormalizeWedgeOptions = Pick<NormalizeHidScanOptions, "forceAzertyDigits">;
@@ -67,7 +67,9 @@ export function useGlobalHidScanner({
   const nowRef = useRef(now);
   nowRef.current = now;
 
-  useEffect(() => {
+  // Attach synchronously during commit so rapid keyboard-wedge bursts after a modal
+  // or lock overlay closes never race ahead of a passive effect.
+  useLayoutEffect(() => {
     if (!enabled) {
       return;
     }

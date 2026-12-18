@@ -27,11 +27,11 @@ use zetik_edge::{
     ApiKeyScope, CborValue, CreatePrinterEndpointInput, CreatePrinterPoolInput,
     CreateTemplateCommitInput, CreateTemplateInput, CreateWatchedFolderRuleInput, EdgeCapability,
     EdgeError, EdgeServer, EdgeServerConfig, EdgeServerHandle, EdgeStore, EdgeStoreConfig,
-    EntitlementProvider, FieldMappingConfig, IdempotencyReservation, LedgerEventInput,
-    LifecycleState, ManualClock, ReplicatedLedgerReceipt, ReplicatedWriteFuture,
-    ReplicatedWritePort, ReservePrintJobInput, SUPPORT_ASSIST_ACTION_EVENT_TYPE,
-    SsccAllocateRequest, SsccAllocateResponse, UpsertMqttConfigInput, WatchedFileFormat,
-    ZFIX_APPLY_ACTION, ZfixApplyReport, ZfixChange, ZfixImportedCommit, decode_deterministic_cbor,
+    EdgeWriteFuture, EdgeWritePort, EntitlementProvider, FieldMappingConfig,
+    IdempotencyReservation, LedgerEventInput, LedgerWriteReceipt, LifecycleState, ManualClock,
+    ReservePrintJobInput, SUPPORT_ASSIST_ACTION_EVENT_TYPE, SsccAllocateRequest,
+    SsccAllocateResponse, UpsertMqttConfigInput, WatchedFileFormat, ZFIX_APPLY_ACTION,
+    ZfixApplyReport, ZfixChange, ZfixImportedCommit, decode_deterministic_cbor,
 };
 use zetik_spool::PoolRole;
 
@@ -83,11 +83,15 @@ impl Rig {
 #[derive(Debug)]
 struct HaVoterPort;
 
-impl ReplicatedWritePort for HaVoterPort {
+impl EdgeWritePort for HaVoterPort {
+    fn is_replicated(&self) -> bool {
+        true
+    }
+
     fn reserve_print_job(
         &self,
         _input: ReservePrintJobInput,
-    ) -> ReplicatedWriteFuture<'_, IdempotencyReservation> {
+    ) -> EdgeWriteFuture<'_, IdempotencyReservation> {
         Box::pin(async {
             Err(EdgeError::Internal(
                 "unexpected replicated write".to_owned(),
@@ -100,7 +104,7 @@ impl ReplicatedWritePort for HaVoterPort {
         _idempotency_key: &'a str,
         _printer_endpoint_id: Option<&'a str>,
         _printed_count: u32,
-    ) -> ReplicatedWriteFuture<'a, ()> {
+    ) -> EdgeWriteFuture<'a, ()> {
         Box::pin(async {
             Err(EdgeError::Internal(
                 "unexpected replicated write".to_owned(),
@@ -112,7 +116,7 @@ impl ReplicatedWritePort for HaVoterPort {
         &'a self,
         _idempotency_key: &'a str,
         _error_message: &'a str,
-    ) -> ReplicatedWriteFuture<'a, ()> {
+    ) -> EdgeWriteFuture<'a, ()> {
         Box::pin(async {
             Err(EdgeError::Internal(
                 "unexpected replicated write".to_owned(),
@@ -124,7 +128,7 @@ impl ReplicatedWritePort for HaVoterPort {
         &self,
         _input: LedgerEventInput,
         _job_idempotency_key: Option<String>,
-    ) -> ReplicatedWriteFuture<'_, ReplicatedLedgerReceipt> {
+    ) -> EdgeWriteFuture<'_, LedgerWriteReceipt> {
         Box::pin(async {
             Err(EdgeError::Internal(
                 "unexpected replicated write".to_owned(),
@@ -136,7 +140,7 @@ impl ReplicatedWritePort for HaVoterPort {
         &'a self,
         _request: &'a SsccAllocateRequest,
         _edge_node_id: &'a str,
-    ) -> ReplicatedWriteFuture<'a, SsccAllocateResponse> {
+    ) -> EdgeWriteFuture<'a, SsccAllocateResponse> {
         Box::pin(async {
             Err(EdgeError::Internal(
                 "unexpected replicated write".to_owned(),
@@ -147,7 +151,7 @@ impl ReplicatedWritePort for HaVoterPort {
     fn upsert_ot_idempotency_state(
         &self,
         _input: zetik_edge::UpsertOtIdempotencyStateInput,
-    ) -> ReplicatedWriteFuture<'_, zetik_edge::OtIdempotencyStateRecord> {
+    ) -> EdgeWriteFuture<'_, zetik_edge::OtIdempotencyStateRecord> {
         Box::pin(async {
             Err(EdgeError::Internal(
                 "unexpected replicated write".to_owned(),
@@ -185,7 +189,7 @@ async fn rig_full(enterprise: bool, cold_root_configured: bool, ha_voter: bool) 
         config.zfix_cold_root = Some(cold_root().verifying_key());
     }
     if ha_voter {
-        config.replicated_write_port = Some(Arc::new(HaVoterPort));
+        config.write_port = Arc::new(HaVoterPort);
     }
     let server = EdgeServer::new(store.clone(), clock.clone(), config).expect("server");
     let handle = server

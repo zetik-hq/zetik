@@ -810,6 +810,155 @@ impl StationSessionManager {
             .and_then(|guard| guard.get(station_id).cloned())
             .unwrap_or_default()
     }
+
+    /// Builds a live operational [`StationStateSnapshot`] from `store` and runtime state.
+    pub(crate) fn build_state_snapshot(
+        &self,
+        store: &crate::store::EdgeStore,
+        station_id: &str,
+    ) -> Result<StationStateSnapshot, EdgeError> {
+        let Some(profile) = store.get_station_profile(station_id)? else {
+            return Err(EdgeError::NotFound(format!(
+                "station `{station_id}` not found"
+            )));
+        };
+        let runtime = self.get_runtime(station_id);
+        let active_work_order = if let Some(ref wo_id) = runtime.active_work_order_id {
+            store.get_station_work_order(wo_id)?
+        } else {
+            None
+        };
+        let updated_at = if runtime.updated_at.is_empty() {
+            profile.updated_at.clone()
+        } else {
+            runtime.updated_at
+        };
+        let mv_config =
+            crate::match_verify::MatchVerifyConfig::from_profile_json(&profile.match_verify_config);
+        let match_verify = crate::match_verify::MatchVerifyStatus {
+            pre_print_enabled: mv_config.pre_print_enabled,
+            post_print_enabled: mv_config.post_print_enabled,
+            pre_print_verified: runtime.pre_print_verified,
+            post_print_pending: runtime.post_print_pending,
+            post_print_job_id: runtime
+                .post_print_expected
+                .as_ref()
+                .map(|exp| exp.job_id.clone()),
+            locked: runtime.match_verify_locked,
+            lock_info: runtime.match_verify_lock_info,
+        };
+        let auto_print_cfg =
+            crate::auto_print::AutoPrintConfig::from_json_value(&profile.auto_print_config);
+        let auto_print_enabled = runtime.auto_print_enabled.unwrap_or(auto_print_cfg.enabled);
+        Ok(StationStateSnapshot {
+            station_id: profile.id,
+            station_name: profile.name,
+            template_id: profile.template_id,
+            pool_id: profile.pool_id,
+            scale_id: profile.scale_id,
+            active_operator: runtime.active_operator,
+            active_work_order,
+            auto_print_enabled,
+            allow_remote_tare_zero: profile.allow_remote_tare_zero,
+            weighing_phase: runtime.weighing_phase,
+            weighing_alert: runtime.weighing_alert,
+            last_weight: runtime.last_weight,
+            match_verify_locked: runtime.match_verify_locked,
+            match_verify,
+            last_job_id: runtime.last_job_id,
+            visible_fields: profile.visible_fields,
+            updated_at,
+        })
+    }
+
+    /// Validates that Match & Verify gates allow printing on `station_id`.
+    pub(crate) fn check_match_verify_print_gate(
+        &self,
+        store: &crate::store::EdgeStore,
+        station_id: &str,
+    ) -> Result<(), EdgeError> {
+        let Some(profile) = store.get_station_profile(station_id)? else {
+            return Err(EdgeError::NotFound(format!(
+                "station `{station_id}` not found"
+            )));
+        };
+        let runtime = self.get_runtime(station_id);
+        if runtime.match_verify_locked {
+            return Err(EdgeError::Conflict(
+                "station is locked by Match & Verify until supervisor unlock".to_owned(),
+            ));
+        }
+        let mv_config =
+            crate::match_verify::MatchVerifyConfig::from_profile_json(&profile.match_verify_config);
+        if mv_config.pre_print_enabled && !runtime.pre_print_verified {
+            return Err(EdgeError::Conflict(
+                "Pre-Print Match & Verify scan required before printing".to_owned(),
+            ));
+        }
+        if mv_config.post_print_enabled && runtime.post_print_pending {
+            return Err(EdgeError::Conflict(
+                "Post-Print Match & Verify scan required for previous job before printing"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Arms the Post-Print Match & Verify gate when enabled on `station_id`.
+    pub(crate) fn arm_post_print_if_enabled(
+        &self,
+        store: &crate::store::EdgeStore,
+        station_id: &str,
+        snapshot: &StationStateSnapshot,
+        variables: &serde_json::Value,
+        job_id: &str,
+        updated_at: String,
+    ) -> Result<(), EdgeError> {
+        if let Some(profile) = store.get_station_profile(station_id)? {
+            let mv_config = crate::match_verify::MatchVerifyConfig::from_profile_json(
+                &profile.match_verify_config,
+            );
+            if mv_config.post_print_enabled {
+                let gtin = snapshot
+                    .active_work_order
+                    .as_ref()
+                    .map(|wo| wo.product.gtin.clone())
+                    .or_else(|| {
+                        variables
+                            .get("gtin")
+                            .and_then(serde_json::Value::as_str)
+                            .map(ToOwned::to_owned)
+                    })
+                    .unwrap_or_default();
+                let lot = snapshot
+                    .active_work_order
+                    .as_ref()
+                    .map(|wo| wo.work_order.locked_lot.clone())
+                    .or_else(|| {
+                        variables
+                            .get("lot")
+                            .and_then(serde_json::Value::as_str)
+                            .map(ToOwned::to_owned)
+                    })
+                    .unwrap_or_default();
+                let sscc = variables
+                    .get("sscc")
+                    .and_then(serde_json::Value::as_str)
+                    .map(ToOwned::to_owned);
+                self.arm_post_print(
+                    station_id,
+                    PostPrintExpected {
+                        job_id: job_id.to_owned(),
+                        gtin,
+                        lot,
+                        sscc,
+                    },
+                    updated_at,
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 const fn default_operator_role() -> StationOperatorRole {

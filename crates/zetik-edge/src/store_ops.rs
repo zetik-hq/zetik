@@ -149,6 +149,21 @@ pub(crate) fn append_ledger_in_current_tx(
     Ok(())
 }
 
+enum PrintJobLookup {
+    Id(String),
+    IdempotencyKey(String),
+}
+
+enum PrintJobOutcome {
+    Completed {
+        printer_endpoint_id: Option<String>,
+        printed_count: u32,
+    },
+    Failed {
+        error_message: String,
+    },
+}
+
 impl EdgeStore {
     /// Returns `true` when at least one local administrator account exists.
     ///
@@ -1568,6 +1583,93 @@ impl EdgeStore {
         })
     }
 
+    fn transition_print_job(
+        &self,
+        lookup: PrintJobLookup,
+        outcome: PrintJobOutcome,
+    ) -> Result<(), EdgeError> {
+        let hook = self.mutation_hook();
+        self.run_write(move |conn, _, now_ms, _, _, _| {
+            let now_str = format_unix_ms_rfc3339(now_ms);
+            let tx_name = match &outcome {
+                PrintJobOutcome::Completed { .. } => "complete_print_job",
+                PrintJobOutcome::Failed { .. } => "fail_print_job",
+            };
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| map_sqlite_err(&format!("failed to begin {tx_name} tx"), &err))?;
+
+            let (job_id, pool_id) = match lookup {
+                PrintJobLookup::Id(jid) => {
+                    let pool_id: String = tx
+                        .query_row(
+                            "SELECT pool_id FROM print_jobs WHERE id = ?1",
+                            params![jid],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(|err| map_sqlite_err("failed to look up print_job pool", &err))?
+                        .unwrap_or_default();
+                    (jid, pool_id)
+                }
+                PrintJobLookup::IdempotencyKey(key) => {
+                    let Some((jid, pool_id)): Option<(String, String)> = tx
+                        .query_row(
+                            "SELECT id, pool_id FROM print_jobs WHERE idempotency_key = ?1",
+                            params![key],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()
+                        .map_err(|err| map_sqlite_err("failed to look up print_job by key", &err))?
+                    else {
+                        return Err(EdgeError::NotFound(format!(
+                            "unknown print job for idempotency_key `{key}`"
+                        )));
+                    };
+                    (jid, pool_id)
+                }
+            };
+
+            let (status, printed_count) = match outcome {
+                PrintJobOutcome::Completed {
+                    printer_endpoint_id,
+                    printed_count,
+                } => {
+                    tx.execute(
+                        "UPDATE print_jobs
+                         SET status = 'COMPLETED', printed_count = ?1, printer_endpoint_id = ?2, updated_at = ?3
+                         WHERE id = ?4",
+                        params![i64::from(printed_count), printer_endpoint_id, now_str, job_id],
+                    )
+                    .map_err(|err| map_sqlite_err("failed to complete print_job", &err))?;
+                    ("COMPLETED", printed_count)
+                }
+                PrintJobOutcome::Failed { error_message } => {
+                    tx.execute(
+                        "UPDATE print_jobs
+                         SET status = 'FAILED', error_message = ?1, updated_at = ?2
+                         WHERE id = ?3",
+                        params![error_message, now_str, job_id],
+                    )
+                    .map_err(|err| map_sqlite_err("failed to mark print_job failed", &err))?;
+                    ("FAILED", 0)
+                }
+            };
+
+            let mutation = DomainMutation::PrintJobTransition {
+                job_id,
+                pool_id,
+                status: status.to_owned(),
+                printed_count,
+            };
+            hook.before_mutation(&mutation)?;
+            tx.commit()
+                .map_err(|err| map_sqlite_err(&format!("failed to commit {tx_name}"), &err))?;
+            hook.after_mutation(&mutation);
+            Ok(())
+        })
+    }
+
     /// Marks a print job as completed with its printed label count.
     ///
     /// # Errors
@@ -1579,42 +1681,34 @@ impl EdgeStore {
         printer_endpoint_id: Option<&str>,
         printed_count: u32,
     ) -> Result<(), EdgeError> {
-        let jid = job_id.to_owned();
-        let pid = printer_endpoint_id.map(ToOwned::to_owned);
-        let hook = self.mutation_hook();
-        self.run_write(move |conn, _, now_ms, _, _, _| {
-            let now_str = format_unix_ms_rfc3339(now_ms);
-            let tx = conn
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|err| map_sqlite_err("failed to begin complete_print_job tx", &err))?;
-            let pool_id: String = tx
-                .query_row(
-                    "SELECT pool_id FROM print_jobs WHERE id = ?1",
-                    params![jid],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|err| map_sqlite_err("failed to look up print_job pool", &err))?
-                .unwrap_or_default();
-            tx.execute(
-                "UPDATE print_jobs
-                 SET status = 'COMPLETED', printed_count = ?1, printer_endpoint_id = ?2, updated_at = ?3
-                 WHERE id = ?4",
-                params![i64::from(printed_count), pid, now_str, jid],
-            )
-            .map_err(|err| map_sqlite_err("failed to complete print_job", &err))?;
-            let mutation = DomainMutation::PrintJobTransition {
-                job_id: jid,
-                pool_id,
-                status: "COMPLETED".to_owned(),
+        self.transition_print_job(
+            PrintJobLookup::Id(job_id.to_owned()),
+            PrintJobOutcome::Completed {
+                printer_endpoint_id: printer_endpoint_id.map(ToOwned::to_owned),
                 printed_count,
-            };
-            hook.before_mutation(&mutation)?;
-            tx.commit()
-                .map_err(|err| map_sqlite_err("failed to commit complete_print_job", &err))?;
-            hook.after_mutation(&mutation);
-            Ok(())
-        })
+            },
+        )
+    }
+
+    /// Marks a print job as completed by its `idempotency_key`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::NotFound`] if no job exists for `idempotency_key`, or
+    /// [`EdgeError::Storage`] on SQLite error.
+    pub fn complete_print_job_by_idempotency_key(
+        &self,
+        idempotency_key: &str,
+        printer_endpoint_id: Option<&str>,
+        printed_count: u32,
+    ) -> Result<(), EdgeError> {
+        self.transition_print_job(
+            PrintJobLookup::IdempotencyKey(idempotency_key.to_owned()),
+            PrintJobOutcome::Completed {
+                printer_endpoint_id: printer_endpoint_id.map(ToOwned::to_owned),
+                printed_count,
+            },
+        )
     }
 
     /// Marks a print job as failed with an error message.
@@ -1623,42 +1717,31 @@ impl EdgeStore {
     ///
     /// Returns [`EdgeError::Storage`] on SQLite error.
     pub fn fail_print_job(&self, job_id: &str, error_message: &str) -> Result<(), EdgeError> {
-        let jid = job_id.to_owned();
-        let msg = error_message.to_owned();
-        let hook = self.mutation_hook();
-        self.run_write(move |conn, _, now_ms, _, _, _| {
-            let now_str = format_unix_ms_rfc3339(now_ms);
-            let tx = conn
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|err| map_sqlite_err("failed to begin fail_print_job tx", &err))?;
-            let pool_id: String = tx
-                .query_row(
-                    "SELECT pool_id FROM print_jobs WHERE id = ?1",
-                    params![jid],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|err| map_sqlite_err("failed to look up print_job pool", &err))?
-                .unwrap_or_default();
-            tx.execute(
-                "UPDATE print_jobs
-                 SET status = 'FAILED', error_message = ?1, updated_at = ?2
-                 WHERE id = ?3",
-                params![msg, now_str, jid],
-            )
-            .map_err(|err| map_sqlite_err("failed to mark print_job failed", &err))?;
-            let mutation = DomainMutation::PrintJobTransition {
-                job_id: jid,
-                pool_id,
-                status: "FAILED".to_owned(),
-                printed_count: 0,
-            };
-            hook.before_mutation(&mutation)?;
-            tx.commit()
-                .map_err(|err| map_sqlite_err("failed to commit fail_print_job", &err))?;
-            hook.after_mutation(&mutation);
-            Ok(())
-        })
+        self.transition_print_job(
+            PrintJobLookup::Id(job_id.to_owned()),
+            PrintJobOutcome::Failed {
+                error_message: error_message.to_owned(),
+            },
+        )
+    }
+
+    /// Marks a print job as failed by its `idempotency_key`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::NotFound`] if no job exists for `idempotency_key`, or
+    /// [`EdgeError::Storage`] on SQLite error.
+    pub fn fail_print_job_by_idempotency_key(
+        &self,
+        idempotency_key: &str,
+        error_message: &str,
+    ) -> Result<(), EdgeError> {
+        self.transition_print_job(
+            PrintJobLookup::IdempotencyKey(idempotency_key.to_owned()),
+            PrintJobOutcome::Failed {
+                error_message: error_message.to_owned(),
+            },
+        )
     }
 
     /// Marks a print job as paused, waiting for an RFID-capable printer.

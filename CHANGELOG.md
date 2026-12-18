@@ -5,7 +5,23 @@ All notable changes to Zetik are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.0] - Unreleased
+## [1.1.0] - 2026-12-18
+
+Post-MVP feature release adding Modbus TCP server mode in the OT Bridge, reproducible native Debian and RPM packages, GPG-signed `apt`/`yum` repositories, and CI workflow secret-cleanup guardrails.
+
+### Added
+
+- **Modbus TCP Server Mode (`crates/enterprise/zetik-ot`, `crates/enterprise/zetik-edge-enterprise`, `crates/zetik-edge`, `crates/enterprise/zetik-hub`, `apps/edge-ui`, `apps/hub-ui`)**: Wired Modbus TCP server mode into the OT Bridge with leader-gated Raft HA lifecycle management, persistent SQLite configuration, IPv4/IPv6 bind-address validation, and Edge/Hub supervision UI support (Spec `#243`).
+- **Native Community & Enterprise `.deb`/`.rpm` Packages (`packaging/`, `scripts/package-deb-rpm.sh`, `scripts/ensure-nfpm.sh`, `scripts/smoke-test-deb-rpm.sh`)**: Added reproducible `nFPM` package definitions, hardened `systemd` service units, maintainer lifecycle scripts, mutual `zetik-edge` / `zetik-edge-enterprise` conflict enforcement, and containerized Debian/Rocky install smoke tests (Spec `#243`).
+- **GPG-Signed `apt`/`yum` Package Repositories & Offline Enterprise Archive (`scripts/build-pkg-repos.py`, `.github/workflows/release-enterprise.yml`, `scripts/export-community.py`)**: Added deterministic GPG-signed Debian (`InRelease`, `Release.gpg`, `Packages.gz`) and RPM (`repomd.xml`, `repomd.xml.asc`) repository generation, private offline Enterprise repository tarball publishing, and split Community/Enterprise release workflow integration (Spec `#243`).
+- **Scoped Local CI & Workflow Secret-Cleanup Guardrails (`scripts/verify.sh`, `scripts/check-workflow-guards.py`)**: Added `verify.sh --scoped` mode for non-code packaging, script, workflow, and documentation diffs, plus automated workflow checks enforcing `EXIT` trap cleanup on temporary directories holding signing keys (PR `#247`).
+
+### Changed
+
+- **Fail-Closed Archive Leakage Scanning (`scripts/check-community-leakage.py`)**: Extended the ADR-0019 Community export zero-leakage gate to inspect packaged `.deb`, `.rpm`, `.gz`, and `.tar.gz` artifacts and fail closed on unreadable or corrupt archives.
+- **Workspace & SBOM Version Alignment**: Bumped the Rust workspace, lockfile, all nine workspace frontend applications and shared TypeScript packages, and the embedded CycloneDX 1.6 SBOM to `1.1.0` while keeping unchanged External ERP Addons (Odoo, ERPNext, Dolibarr) at `1.0.0`.
+
+## [1.0.0] - 2026-12-17
 
 First General Availability (GA) release of the Zetik industrial thermal labeling, GS1 Sunrise 2027 / Digital Product Passport (DPP), and post-quantum Air-Gap printing platform.
 

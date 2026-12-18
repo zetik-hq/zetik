@@ -198,7 +198,12 @@ fn escalation_policy_round_trips_the_database_codes_and_refuses_a_zero_threshold
 fn protocol_and_vendor_codes_match_the_schema_checks() {
     assert_eq!(PlcProtocol::OpcUa.as_str(), "OPC_UA");
     assert_eq!(PlcProtocol::Modbus.as_str(), "MODBUS");
+    assert_eq!(PlcProtocol::ModbusServer.as_str(), "MODBUS_SERVER");
     assert_eq!(PlcProtocol::SparkplugB.as_str(), "SPARKPLUG_B");
+    assert_eq!(
+        PlcProtocol::from_str("MODBUS_SERVER").expect("parse"),
+        PlcProtocol::ModbusServer
+    );
     assert_eq!(
         PlcProtocol::from_str("SPARKPLUG_B").expect("parse"),
         PlcProtocol::SparkplugB

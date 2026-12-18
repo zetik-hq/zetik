@@ -2907,7 +2907,7 @@ dependencies = [
 
 [[package]]
 name = "zetik-assist"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "futures-util",
  "png",
@@ -2936,7 +2936,7 @@ dependencies = [
 
 [[package]]
 name = "zetik-backends"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "miniz_oxide 0.9.1",
  "pdf-writer",
@@ -2953,7 +2953,7 @@ dependencies = [
 
 [[package]]
 name = "zetik-crypto"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "aes-gcm",
  "crypto-bigint",
@@ -2976,7 +2976,7 @@ dependencies = [
 
 [[package]]
 name = "zetik-edge"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "axum",
  "csv",
@@ -3020,7 +3020,7 @@ dependencies = [
 
 [[package]]
 name = "zetik-expr"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "thiserror",
  "unicode-normalization",
@@ -3028,7 +3028,7 @@ dependencies = [
 
 [[package]]
 name = "zetik-gs1"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "thiserror",
@@ -3037,7 +3037,7 @@ dependencies = [
 
 [[package]]
 name = "zetik-http-guard"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "axum",
  "http",
@@ -3050,7 +3050,7 @@ dependencies = [
 
 [[package]]
 name = "zetik-ir"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3060,7 +3060,7 @@ dependencies = [
 
 [[package]]
 name = "zetik-migrate"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3074,7 +3074,7 @@ dependencies = [
 
 [[package]]
 name = "zetik-os"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64",
  "crossterm",
@@ -3097,7 +3097,7 @@ dependencies = [
 
 [[package]]
 name = "zetik-relay"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
@@ -3119,7 +3119,7 @@ dependencies = [
 
 [[package]]
 name = "zetik-render"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "datamatrix",
  "png",
@@ -3135,7 +3135,7 @@ dependencies = [
 
 [[package]]
 name = "zetik-spool"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3146,7 +3146,7 @@ dependencies = [
 
 [[package]]
 name = "zetik-wasm"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",

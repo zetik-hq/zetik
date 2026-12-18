@@ -9,9 +9,10 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::ApiKeyScope;
+use crate::print_pipeline::PrintJobResponse;
 use crate::rfid::PausedRfidJobSummary;
-use crate::rfid_reconcile::{RfidDecision, RfidOperatorDecision, RfidPendingDecision};
-use crate::server::{ApiResult, EdgeServer, PrintJobResponse, resume_paused_rfid_job_impl};
+use crate::rfid_reconcile::{RfidDecision, RfidPendingDecision};
+use crate::server::{ApiResult, EdgeServer};
 
 /// Optional pool filter for `GET /api/v1/rfid/paused-jobs`.
 #[derive(Debug, Default, Deserialize)]
@@ -63,7 +64,7 @@ async fn list_rfid_decisions_handler(
 ) -> ApiResult<Json<Vec<RfidPendingDecision>>> {
     let principal = server.authenticate_request(&headers)?;
     principal.require_any_scope(&DECISION_SCOPES)?;
-    Ok(Json(server.rfid_reconciler().pending()))
+    Ok(Json(server.print_pipeline().pending_rfid_decisions()))
 }
 
 async fn resolve_rfid_decision_handler(
@@ -75,13 +76,8 @@ async fn resolve_rfid_decision_handler(
     let principal = server.authenticate_request(&headers)?;
     principal.require_any_scope(&DECISION_SCOPES)?;
     server
-        .resolve_rfid_decision(
-            &decision_id,
-            RfidOperatorDecision {
-                decision: req.decision,
-                actor_id: principal.actor_id.clone(),
-            },
-        )
+        .print_pipeline()
+        .resolve_rfid_decision(&decision_id, req.decision, &principal.actor_id)
         .await?;
     Ok(Json(RfidDecisionResponse {
         decision_id,
@@ -109,6 +105,9 @@ async fn resume_paused_rfid_job_handler(
 ) -> ApiResult<Json<PrintJobResponse>> {
     let principal = server.authenticate_request(&headers)?;
     principal.require_any_scope(&DECISION_SCOPES)?;
-    let resp = resume_paused_rfid_job_impl(&server, &job_id, &principal.actor_id).await?;
+    let resp = server
+        .print_pipeline()
+        .resume_paused_rfid_job(&job_id, &principal.actor_id)
+        .await?;
     Ok(Json(resp))
 }

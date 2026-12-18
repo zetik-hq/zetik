@@ -102,6 +102,10 @@ _Avoid_: ERP middleware, ERP proxy, Windows print gateway
 A commercial adapter (EPIC 4.2, `zetik-erp`) that receives print jobs from SAP, Microsoft Dynamics 365, or Sage X3 under the `EnterpriseErp` capability, recorded with `print_jobs.source = 'ERP'`.
 _Avoid_: ERP plugin, ERP sync, ERP addon (addons are the open-source ERPNext and Dolibarr modules)
 
+**EdgeWritePort**:
+The total async write port in `zetik-edge` for shop-floor state mutations (print job reservation/completion/failure keyed by `idempotency_key`, `print_ledger` appends, SSCC-18 allocation, and OT idempotency state), satisfied by `LocalWritePort` in Community builds (executing SQLite writes via `spawn_blocking`) and `HaReplicatedWritePort` in Enterprise HA Cluster builds (Raft consensus), exposing `is_replicated()` for Signed Configuration Patch (`.zfix`) guards with zero Community-to-Enterprise dependencies.
+_Avoid_: ReplicatedWritePort, optional write hook, write replication port
+
 **ErpBridgePort**:
 The neutral Community trait in `zetik-edge` that composes the commercial ERP Bridge into `zetik-edge-enterprise` while defaulting to `DisabledErpBridgePort` in Community builds with zero Community-to-Enterprise dependencies.
 _Avoid_: ERP interface, ERP hook

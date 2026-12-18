@@ -534,6 +534,21 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
     await expect(page.getByTestId("downloads-section-appliance")).toBeVisible();
     await expect(page.getByTestId("downloads-section-edge")).toBeVisible();
     await expect(page.getByTestId("downloads-section-erp")).toBeVisible();
+    await expect(page.getByTestId("downloads-section-pkg-repo")).toBeVisible();
+    await expect(page.getByTestId("pkg-repo-apt-commands")).toContainText(
+      "https://packages.zetik.io/community/gpg.asc",
+    );
+    await expect(page.getByTestId("pkg-repo-apt-commands")).toContainText(
+      "https://packages.zetik.io/community/apt stable main",
+    );
+    await expect(page.getByTestId("pkg-repo-apt-commands")).toContainText("zetik-edge");
+    await expect(page.getByTestId("pkg-repo-dnf-commands")).toContainText(
+      "https://packages.zetik.io/community/rpm/$basearch",
+    );
+    await expect(page.getByTestId("pkg-repo-dnf-commands")).toContainText(
+      "https://packages.zetik.io/community/gpg.asc",
+    );
+    await expect(page.getByTestId("pkg-repo-dnf-commands")).toContainText("zetik-edge");
     await expect(page.getByTestId("nis2-compliance-matrix")).toBeVisible();
 
     airGap.assertZeroExternalRequests();
@@ -576,6 +591,18 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
       await expect(page.getByTestId("zero-cloud-banner")).toContainText(/0 octet/i);
       await expect(page.getByTestId(route.testId)).toBeVisible();
     }
+
+    // Last route visited in the loop above is /fr/downloads/: verify French apt/dnf repo setup.
+    await expect(page.getByTestId("downloads-section-pkg-repo")).toBeVisible();
+    await expect(page.getByTestId("downloads-section-pkg-repo")).toContainText(
+      /Paquets Linux natifs/i,
+    );
+    await expect(page.getByTestId("pkg-repo-apt-commands")).toContainText(
+      "https://packages.zetik.io/community/gpg.asc",
+    );
+    await expect(page.getByTestId("pkg-repo-dnf-commands")).toContainText(
+      "https://packages.zetik.io/community/rpm/$basearch",
+    );
 
     // Verify thermal Wasm rendering on nested /fr/ and /fr/checker/ plus FR -> EN sync.
     await page.goto(`${WEB_PORTAL_ORIGIN}/fr/`);
