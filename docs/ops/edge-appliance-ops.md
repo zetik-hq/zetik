@@ -50,7 +50,7 @@ Before staging a `.zos` bundle onto a shop-floor appliance, verify its Cold Root
 
 ```bash
 zetik-image verify-zos \
-  --trust-root zetik-cold-root-2026-v1.pub \
+  --trust-root zetik-cold-root-2026-v2.pub \
   --arch x86_64 \
   --edition enterprise \
   --zos zetik-os-enterprise-1.0.0-x86_64.zos

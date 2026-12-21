@@ -29,7 +29,7 @@ use crate::error::{OsError, io_context};
 use crate::paths::{confine_path, read_bounded, validate_file_name, write_atomic};
 
 /// Default Cold Root key identifier exported into release directories.
-pub const DEFAULT_COLD_ROOT_KEY_ID: &str = "zetik-cold-root-2026-v1";
+pub const DEFAULT_COLD_ROOT_KEY_ID: &str = "zetik-cold-root-2026-v2";
 
 /// Human-readable composite suite label recorded in `release-manifest.json`.
 pub const COLD_ROOT_SUITE_LABEL: &str = "Ed25519 + SLH-DSA-SHA2-256s";

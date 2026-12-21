@@ -159,5 +159,5 @@ curl -sS -H "Authorization: $HUB_AUTH" "$HUB/api/v1/compliance/sbom" -o zetik.cd
 zetik-edge-enterprise appliance-iq --dr-state-root /var/lib/zetik --json > appliance-iq.json
 ```
 
-5. **Attach NIS2 / SLSA provenance evidence**: include the sealed `SHA512SUMS`, `SHA512SUMS.sig`, `zetik-cold-root-2026-v1.pub`, and `gh attestation verify` output for the deployed release version.
+5. **Attach NIS2 / SLSA provenance evidence**: include the sealed `SHA512SUMS`, `SHA512SUMS.sig`, `zetik-cold-root-2026-v2.pub`, and `gh attestation verify` output for the deployed release version.
 6. **Incident notification timeline (NIS2)**: Preserve raw logs, `print_ledger` segments, and `.zdiag` bundles before remediation; issue the 24-hour early warning and 72-hour incident notification to your national CSIRT per your organization's NIS2 procedure.
