@@ -1,0 +1,78 @@
+---
+title: Print your first label
+description: Load a sample food label in Zetik Studio, export it, and send one print job through Zetik Edge.
+kind: how-to
+templateId: agrifood-fresh-weight-price-60x80
+sidebar:
+  order: 1
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+This guide shows you how to export a sample **Fraîcheur & Co** label from Zetik Studio and print it through Zetik Edge.
+
+## What you need
+
+- A desktop browser with Zetik Studio open.
+- A running `zetik-edge` server with one printer pool or the `zetik-printer-sim` test printer.
+- An administrator login for the Edge dashboard.
+- `curl` and `jq` on your workstation.
+
+## Steps
+
+1. Open Zetik Studio and click **Templates** in the left panel. Pick the **Fresh Deli Weight-Price (60x80 mm, EU INCO)** label.
+
+   ![Zetik Studio left panel with the Templates tab outlined in orange](/screenshots/studio-open-templates-en.png)
+
+2. Click **Print / Export** on the right side of the toolbar.
+
+   ![Zetik Studio toolbar with the Print / Export button outlined in orange](/screenshots/studio-print-export-en.png)
+
+3. Select `Zebra ZPL II (.zpl)` as the output format. Click **Compile & Download** to save `fresh-quiche-lorraine.zpl`.
+
+   ![Export dialog in Zetik Studio with the Compile & Download button outlined in orange](/screenshots/studio-export-dialog-en.png)
+
+4. Sign in to the Edge dashboard and open **Fleet Pools**. Check that **Line 1 Printer A** is online.
+
+   ![Edge dashboard Fleet Pools card for Line 1 Fresh Deli with Line 1 Printer A outlined in orange](/screenshots/edge-ui-fleet-pools-en.png)
+
+5. Open the **API Keys** tab and enter `line-1-first-print` as the key name. Click **Create API Key** and copy the key shown on screen.
+
+   ![Edge dashboard Scoped API Keys card with the Create API Key button outlined in orange](/screenshots/edge-ui-create-api-key-en.png)
+
+6. Export the copied key and send your label file to the print endpoint.
+
+   ```bash
+   export ZETIK_API_KEY="ztk_paste_your_key_here"
+   jq -n \
+     --arg pool "pool-line-1" \
+     --arg key "first-label-0001" \
+     --rawfile payload fresh-quiche-lorraine.zpl \
+     '{
+       pool_id: $pool,
+       idempotency_key: $key,
+       format: "ZPL2",
+       raw_payload: $payload,
+       quantity: 1
+     }' |
+     curl -fsS -X POST http://127.0.0.1:4175/api/v1/print \
+       -H "Authorization: Bearer $ZETIK_API_KEY" \
+       -H "Content-Type: application/json" \
+       -d @- | jq .
+   ```
+
+## Check that it worked
+
+- The API returns HTTP `201` with a `job_id`.
+- **Line 1 Printer A** prints one **QUICHE LORRAINE FRAICHE** label for **Alderbrook Valley Foods**.
+- If you used `zetik-printer-sim`, `http://127.0.0.1:9180/labels` reports a count of `1`.
+
+## Next step
+
+Continue to the [Zetik Station Quickstart](/print/station-quickstart/) to print from a shop-floor touch screen.
+
+For request fields and print log details, see the [Edge REST API reference](/reference/edge-rest-api/).

@@ -130,7 +130,7 @@ export function PoolMap({
         <div
           role="alert"
           data-testid="pool-map-action-error"
-          className="rounded-[var(--radius-inner)] border border-[#EF4444]/40 bg-[#EF4444]/10 px-4 py-2.5 text-xs text-[#b91c1c] dark:text-[#f87171]"
+          className="rounded-[var(--radius-inner)] border border-[#EF4444]/40 bg-[#EF4444]/10 px-4 py-2.5 text-xs text-[var(--color-safety-red-text)]"
         >
           {actionError}
         </div>
@@ -144,7 +144,7 @@ export function PoolMap({
         >
           <div className="mb-3 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <TriangleAlert className="h-4 w-4 text-[#EF4444]" aria-hidden="true" />
+              <TriangleAlert className="h-4 w-4 text-[var(--color-safety-red-text)]" aria-hidden="true" />
               <h2 className="text-sm font-semibold text-[var(--text-primary)]">
                 Paused RFID Print Jobs
               </h2>
@@ -263,10 +263,13 @@ export function PoolMap({
                     Failover Active
                   </Badge>
                 ) : faultedPrimary ? (
-                  <Badge variant="safety">Pool Degraded</Badge>
+                  <Badge variant="safety">
+                    <TriangleAlert className="h-3 w-3" aria-hidden="true" />
+                    Pool Degraded
+                  </Badge>
                 ) : (
                   <Badge variant="optical">
-                    <CheckCircle2 className="h-3 w-3" />
+                    <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                     Nominal
                   </Badge>
                 )}
@@ -275,9 +278,9 @@ export function PoolMap({
               {faultedPrimary && activeStandby && (
                 <div
                   data-testid="failover-transition-banner"
-                  className="flex flex-wrap items-center gap-2 rounded-[var(--radius-inner)] border border-[#F59E0B]/50 bg-[#F59E0B]/12 px-3 py-2 text-xs text-[#92400e] dark:text-[#fbbf24]"
+                  className="flex flex-wrap items-center gap-2 rounded-[var(--radius-inner)] border border-[#F59E0B]/50 bg-[#F59E0B]/12 px-3 py-2 text-xs text-[var(--color-amber-text)]"
                 >
-                  <TriangleAlert className="h-4 w-4 shrink-0 text-[#F59E0B]" />
+                  <TriangleAlert className="h-4 w-4 shrink-0 text-[var(--color-amber-text)]" />
                   <span className="font-semibold">{faultedPrimary.name}</span>
                   <span className="font-mono">
                     ({faultedPrimary.health.state === "faulted" ? faultedPrimary.health.reason : "Faulted"})
@@ -325,6 +328,13 @@ export function PoolMap({
                               }
                               data-testid={`printer-status-${printer.id}`}
                             >
+                              {isFaulted ? (
+                                <TriangleAlert className="h-3 w-3" aria-hidden="true" />
+                              ) : isStandbyActive ? (
+                                <Zap className="h-3 w-3" aria-hidden="true" />
+                              ) : (
+                                <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                              )}
                               {isFaulted
                                 ? `FAULT: ${printer.health.state === "faulted" ? printer.health.reason : ""}`
                                 : roleLabel(printer.role, isStandbyActive)}

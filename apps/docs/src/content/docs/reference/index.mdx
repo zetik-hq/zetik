@@ -1,0 +1,38 @@
+---
+title: Reference
+description: Look up CLI commands, relay administration, REST API endpoints, Zetik IR schemas, zetik-expr formulas, architecture, PQC security, protocols, and optical standards.
+sidebar:
+  order: 0
+  label: Overview
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+  <EditionBadge edition="pro" />
+  <EditionBadge edition="enterprise" />
+</div>
+
+Use these technical references when configuring `zetik-edge` or `zetik-relay`, integrating APIs, authoring templates, validating hardware protocols, or auditing security and regulatory controls.
+
+## Prerequisites
+
+These pages are standalone lookup tables. If you are setting up Zetik for the first time, start with [Install](/install/) or [Design a label](/design-a-label/) first.
+
+## Pages in this section
+
+- [CLI Reference (v1.2.0)](/reference/cli/) — user-run commands, flags, environment variables, and exit codes for `zetik-edge`, `zetik-dr`, `zetik-os`, and `zetik-printer-sim`.
+- [Zetik Edge REST API & Idempotency](/reference/edge-rest-api/) — HTTP routes, auth scopes, and idempotency semantics.
+- [Zetik IR JSON Format](/reference/zetik-ir/) — canonical label schema and layer definitions.
+- [zetik-expr Formula Reference](/reference/zetik-expr/) — expression syntax, date math, and allergen helpers.
+- [Self-Hosted `zetik-relay` Administration](/reference/zetik-relay/) — production flags, `ZETIK_RELAY_NODE_TOKENS`, TLS 1.3 DER requirements, and deployment limits.
+- [Architecture, Storage & Appliance Lifecycle](/reference/architecture-and-storage/) — SQLite WAL, Tokio print spooler, Wasm integer geometry, A/B Root Slots, packaging, and Zetik Hub control plane.
+- [Security, Print Ledger & Post-Quantum Cryptography](/reference/security-and-cryptography/) — `print_ledger`, PQC suite IDs, Cold Root artifacts (`.zlic`, `.zdiag`, `.zfix`, `.zdr`), 21 CFR Part 11 lifecycle, `PDF/A-2b` dossiers, and RFID lock key derivation.
+- [Protocols, Hardware, ERP & OT Reference](/reference/protocols-and-hardware/) — industrial scales, UHF RFID/NFC, legacy migration & Shadow Mode, External ERP Addons, Enterprise ERP Connectors, and OT Bridge protocols.
+- [Standards & Optical Quality Reference](/reference/standards-and-optical-quality/) — GS1 AIs, Digital Link profiles, nanometer Dot-Snapping, EU INCO 1169/2011 rules, and GHS/CLP bicolor mode.
+- [Documentation Style Guide](/reference/style-guide/) — plain-language template, tone, screenshot rules, and banned jargon list for Zetik user guides.
+
+## Next step
+
+For repository design history and contributor resources, see [Contribute](/contribute/).

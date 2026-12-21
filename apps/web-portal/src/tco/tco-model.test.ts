@@ -3,6 +3,7 @@ import {
   DEFAULT_COMPETITOR_ASSUMPTIONS,
   SCENARIO_A_PRESET,
   SCENARIO_B_PRESET,
+  TCO_MAX_PER_PRINTER_ANNUAL_EUR,
   ZETIK_ANNUAL_DISCOUNT_PERCENT,
   ZETIK_TIER_MONTHLY_RATE_CENTS,
   calculateTco36Months,
@@ -160,6 +161,18 @@ describe("calculateTco36Months — integer euro-cent financial model (PRD 09)", 
     expect(custom.competitorSoftwareYearlyCents).toEqual([17_500_000, 19_600_000, 21_952_000]);
     expect(custom.competitorSoftware36mCents).toBe(59_052_000);
     expect(custom.competitorTotal36mCents).toBe(59_052_000);
+
+    const capped = calculateTco36Months({
+      ...SCENARIO_A_PRESET,
+      referenceDate: "2026-04-01",
+      assumptions: {
+        ...DEFAULT_COMPETITOR_ASSUMPTIONS,
+        perPrinterAnnualLicenseCents: 99_999_900,
+      },
+    });
+    expect(capped.assumptions.perPrinterAnnualLicenseCents).toBe(
+      TCO_MAX_PER_PRINTER_ANNUAL_EUR * 100,
+    );
   });
 
   it("formats integer euro cents and basis points deterministically for EN and FR", () => {

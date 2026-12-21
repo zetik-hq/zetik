@@ -151,7 +151,7 @@ jobs:
             --bin-dir "${BIN_DIR}" --trust-root target/os-image-trust-root.pub \
             --out "${IMAGE_DIR}"
 
-      - name: Package .ova, .qcow2, .img.zst, and .zos
+      - name: Package .ova, .qcow2, .vhdx, .img.zst, and .zos
         run: |
           set -euo pipefail
           os/scripts/package.sh --arch "${ARCH}" --edition "${EDITION}" \
@@ -197,6 +197,7 @@ jobs:
           path: |
             ${{ env.DIST_DIR }}/*.ova
             ${{ env.DIST_DIR }}/*.qcow2
+            ${{ env.DIST_DIR }}/*.vhdx
             ${{ env.DIST_DIR }}/*.img.zst
             ${{ env.DIST_DIR }}/*.zos
             ${{ env.DIST_DIR }}/*.trust-root.pub

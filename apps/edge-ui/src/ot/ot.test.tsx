@@ -224,7 +224,11 @@ describe("OtPanel live status", () => {
     expect(within(modbus).getByText(/PLC offline/i)).toBeInTheDocument();
     const fGrade = screen.getByTestId("ot-grade-line-modbus");
     expect(fGrade).toHaveAttribute("data-tone", "safety");
-    expect(fGrade).toHaveStyle({ backgroundColor: SAFETY_RED_HEX });
+    expect(fGrade).toHaveStyle({
+      backgroundColor: SAFETY_RED_HEX,
+      color: "var(--color-thermal-orange-ink)",
+    });
+    expect(fGrade.querySelector("svg")).not.toBeNull();
     expect(fGrade).toHaveTextContent("F");
 
     const coder = screen.getByTestId("ot-coder-line-modbus");

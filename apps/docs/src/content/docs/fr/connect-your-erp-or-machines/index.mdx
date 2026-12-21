@@ -1,0 +1,51 @@
+---
+title: Connecter votre ERP ou vos machines
+description: Configurez Odoo, ERPNext, Dolibarr, les ERP Enterprise, les automates, les caméras de vision ou les codeurs en ligne avec Zetik Edge.
+sidebar:
+  order: 0
+  label: Présentation
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+Déclenchez vos étiquettes automatiquement depuis votre ERP, un automate, une caméra de vision ou un codeur en ligne. Vous pouvez démarrer ici dès qu'un site sait imprimer une étiquette de test.
+
+## Prérequis
+
+Vérifiez ces quatre points avant de connecter un système :
+
+- [Installer](/fr/install/) un serveur `zetik-edge` accessible depuis votre ERP ou le réseau d'atelier.
+- [Connecter une imprimante](/fr/connect-a-printer/) dans un pool comme `pool-line-1`.
+- [Concevoir une étiquette](/fr/design-a-label/) approuvée avec les champs envoyés par votre ERP ou votre ligne.
+- [Imprimer](/fr/print/) une étiquette de test pour vérifier que l'imprimante répond.
+
+Les connecteurs ERP Enterprise et l'OT Bridge exigent aussi une licence Enterprise. Pour un ERP hébergé dans le cloud, déployez `zetik-relay` depuis [Installer](/fr/install/docker-and-binaries/) afin de n'ouvrir aucun port entrant.
+
+## Comparer les connecteurs
+
+Les cinq guides ci-dessous suivent les mêmes cinq étapes : installer ou activer, appairer ou créer les identifiants, mapper champs et pool, lancer un test, puis vérifier l'état.
+
+| Connecteur | Édition | Emplacement | Authentification | Déclencheur ou protocole | Clé de relance |
+| --- | --- | --- | --- | --- | --- |
+| [Odoo (16–19)](/fr/connect-your-erp-or-machines/odoo/) | Community | Addon dans Odoo | Clé unique `ztk_pair_...` | Expéditions, code-barres, MRP, SSCC | `odoo:{db}:{model}:{id}:rule:{rule_id}:v{seq}` |
+| [ERPNext (v14/v15+)](/fr/connect-your-erp-or-machines/erpnext/) | Community | App Frappe Bench | Clé unique `ztk_pair_...` | 7 DocTypes + bouton manuel | `erpnext:{site}:{doctype}:{docname}:{trigger}:v{seq}` |
+| [Dolibarr (18–20)](/fr/connect-your-erp-or-machines/dolibarr/) | Community | Module dans Dolibarr | Clé unique `ztk_pair_...` | 5 déclencheurs + boutons fiche | `dolibarr:{entity}:{event}:{object_type}:{id}:v{seq}` |
+| [ERP Enterprise](/fr/connect-your-erp-or-machines/enterprise-erp/) | Enterprise | Dans `zetik-edge` | Variable/fichier `ZETIK_ERP_SECRET_*` | SAP, Dynamics 365, Sage X3 | Clé document (`sap:...`, `sagex3:...`) |
+| [OT Bridge](/fr/connect-your-erp-or-machines/ot-bridge/) | Enterprise | Dans `zetik-edge` | Clé `admin` + licence Enterprise | OPC-UA, Modbus, Sparkplug B, vision, codeurs | `(session_epoch, trigger_seq)` |
+
+## Pages de cette section
+
+1. [Connecter Odoo (16–19)](/fr/connect-your-erp-or-machines/odoo/)
+2. [Connecter ERPNext (v14/v15+)](/fr/connect-your-erp-or-machines/erpnext/)
+3. [Connecter Dolibarr (18–20)](/fr/connect-your-erp-or-machines/dolibarr/)
+4. [Connecter un ERP Enterprise (SAP, Dynamics 365, Sage X3)](/fr/connect-your-erp-or-machines/enterprise-erp/)
+5. [Connecter vos machines avec l'OT Bridge](/fr/connect-your-erp-or-machines/ot-bridge/)
+
+## Étape suivante
+
+Lorsque vos connecteurs impriment, passez à [Migrer vos anciennes étiquettes](/fr/move-from-your-old-labels/) pour importer vos anciens modèles dans Zetik.

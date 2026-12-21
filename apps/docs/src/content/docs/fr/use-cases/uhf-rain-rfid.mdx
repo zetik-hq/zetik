@@ -1,0 +1,85 @@
+---
+title: Encodage RFID UHF Gen2 RAIN
+description: Calibrez une imprimante RFID, réservez des séries uniques, encodez une puce par tâche et reprenez les puces défectueuses sans trou ni doublon.
+kind: how-to
+sidebar:
+  order: 3
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+  <EditionBadge edition="pro" locale="fr" />
+</div>
+
+Ce guide montre à **Alderbrook Valley Foods** comment activer la RFID UHF sur **Line 1 Printer A** et reprendre les puces mortes sans doublon.
+
+## Ce dont vous avez besoin
+
+- Un hôte `zetik-edge` actif avec une imprimante thermique compatible RFID dans `pool-line-1` (voir [Installer](/fr/install/) et [Ajouter une imprimante ou un simulateur](/fr/connect-a-printer/add-a-printer/)).
+- Un modèle d'étiquette RFID créé dans [Concevoir une étiquette](/fr/design-a-label/studio-quickstart/) qui cible une puce par tâche (`copies: 1`).
+- Une clé API de portée `station`, `supervise` ou `admin` exportée dans `ZETIK_AUTH`, ainsi que `curl`.
+- En option (Pro / Enterprise) : Zetik Hub actif pour allouer des plages multi-sites (voir [Superviser plusieurs sites avec Zetik Hub](/fr/supervise/hub-quickstart/)).
+
+## Étapes
+
+1. Connectez-vous au tableau de bord Edge et ouvrez **Fleet Pools**. Vérifiez que **Line 1 Printer A** (`avf-prt-01`) est en ligne dans `pool-line-1`.
+
+   ![Carte Fleet Pools du tableau de bord Edge pour Line 1 Fresh Deli avec Line 1 Printer A entourée en orange](/screenshots/edge-ui-fleet-pools-en.png)
+
+   Pour ajouter une imprimante RFID de secours, suivez [Ajouter une imprimante ou un simulateur](/fr/connect-a-printer/add-a-printer/).
+
+2. Réservez des numéros de série `SSCC_18` ou `SGTIN` sans chevauchement afin que deux lignes n'encodent jamais le même EPC. En multi-sites, allouez une tranche dans Zetik Hub sous **Serial Pools & Leases**.
+
+   ![Tableau Offline Collision-Free Range Leases de Zetik Hub affichant la tranche 1 à 1000 pour Lyon Edge 01 avec Allocate Range Lease entouré en orange](/screenshots/supervise-hub-leases-en.png)
+
+   Sur un site unique, transmettez chaque série depuis votre connecteur ERP (voir [Connecter votre ERP ou vos machines](/fr/connect-your-erp-or-machines/)).
+
+3. Cliquez sur **RFID Calibration** sur **Line 1 Printer A**. Cochez **RFID-capable**, réglez `Max Attempts` à `3`, `Write Power` à `18`, `Encode Position` à `F0`, `Consecutive VOID Threshold` à `3`, puis cliquez sur **Save Calibration**.
+
+   ![Panneau RFID Calibration du tableau de bord Edge pour Line 1 Printer A avec RFID-capable coché et Save Calibration entouré en orange](/screenshots/usecase-edge-rfid-calibration-en.png)
+
+   Laissez `read_back` activé (par défaut) pour que Edge relise l'EPC écrit et l'identifiant d'usine de la puce après impression.
+
+4. Envoyez une tâche d'impression et d'encodage par puce (`copies: 1`) via Edge. Consultez [Envoyer des impressions avec Zetik Edge](/fr/print/edge-quickstart/) pour créer une clé API et envoyer des requêtes sans risque de doublon.
+
+   Si une puce échoue après `max_attempts`, l'imprimante la barre en `VOID`. Edge inscrit `VOID_RFID` dans `print_ledger` et réémet le même numéro de série sur l'étiquette suivante.
+
+5. Si une réponse de relecture se perd et que les compteurs ne concordent pas, Edge met la tâche en pause sans deviner. Contrôlez l'étiquette physique, tranchez et reprenez la file.
+
+   ```bash
+   # 1. Lister les décisions RFID en attente
+   curl -sS -H "Authorization: $ZETIK_AUTH" "$EDGE/api/v1/rfid/decisions"
+
+   # 2. Confirmer une puce valide ("confirm") ou annuler une puce morte ("void")
+   curl -sS -X POST -H "Authorization: $ZETIK_AUTH" \
+     -H "Content-Type: application/json" \
+     -d '{"decision": "void"}' \
+     "$EDGE/api/v1/rfid/decisions/$DECISION_ID"
+
+   # 3. Lister les tâches RFID en pause (filtre optionnel ?pool_id=pool-line-1)
+   curl -sS -H "Authorization: $ZETIK_AUTH" "$EDGE/api/v1/rfid/paused-jobs"
+
+   # 4. Reprendre après levée du blocage physique
+   curl -sS -X POST -H "Authorization: $ZETIK_AUTH" \
+     "$EDGE/api/v1/jobs/$JOB_ID/resume"
+   ```
+
+<Aside type="caution">
+Quand un modèle active `rfid.lock_epc: true`, Edge verrouille chaque puce avec la clé `<db>.rfid-lock.key`. Sauvegardez-la avec `zetik-edge.db` et `zetik-edge.db.key`. Pour la rotation et la reprise, suivez le [Runbook clé de verrouillage RFID](https://github.com/zetik-hq/zetik/blob/main/docs/ops/rfid-lock-key.md).
+</Aside>
+
+## Vérifier que cela fonctionne
+
+- **Line 1 Printer A** affiche le badge `RFID-capable` dans **Fleet Pools**.
+- Les puces mortes sortent barrées en `VOID`, créent une entrée `VOID_RFID` dans `print_ledger` et réutilisent la même série.
+- Un écart de compteur ambigu bloque la tâche en `PAUSED` jusqu'à décision opérateur.
+- `GET /api/v1/rfid/paused-jobs` renvoie une liste vide une fois la ligne débloquée.
+
+## Étape suivante
+
+Passez à [Conformité réglementée : 21 CFR Part 11 et GHS/CLP](/fr/use-cases/regulated-compliance/) pour les fûts chimiques, les approbations et les dossiers de rappel.
+
+Pour `SSCC-96`, `SGTIN-96`, NFC NDEF, `RfidEncodeJob`, les compteurs `~RV` et le verrouillage EPC, consultez [Encodage UHF Gen2 RAIN RFID et NFC](/fr/reference/protocols-and-hardware/#encodage-uhf-gen2-rain-rfid-et-nfc).

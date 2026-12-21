@@ -1,0 +1,77 @@
+---
+import {
+  BANNED_JARGON,
+  HOWTO_HEADINGS,
+  MAX_SCREENSHOT_BYTES,
+  MAX_SENTENCE_WORDS,
+} from "../plain-language/rules.mjs";
+
+export interface Props {
+  locale?: "en" | "fr";
+}
+
+const { locale } = Astro.props;
+const activeLocale = locale ?? (Astro.currentLocale === "fr" ? "fr" : "en");
+const isFr = activeLocale === "fr";
+const maxKiB = Math.round(MAX_SCREENSHOT_BYTES / 1024);
+const headings = HOWTO_HEADINGS[activeLocale];
+const jargonRows = BANNED_JARGON.filter((entry) =>
+  entry.locales.includes(activeLocale),
+);
+---
+
+<section aria-labelledby="style-guide-limits-heading">
+  <h2 id="style-guide-limits-heading">
+    {isFr ? "Limites automatiques" : "Automated limits"}
+  </h2>
+  <ul>
+    <li>
+      {isFr
+        ? `Longueur maximale d'une phrase : ${MAX_SENTENCE_WORDS} mots.`
+        : `Maximum sentence length: ${MAX_SENTENCE_WORDS} words.`}
+    </li>
+    <li>
+      {isFr
+        ? `Taille maximale d'une capture d'écran : ${maxKiB} Kio (${MAX_SCREENSHOT_BYTES} octets).`
+        : `Maximum screenshot size: ${maxKiB} KiB (${MAX_SCREENSHOT_BYTES} bytes).`}
+    </li>
+    <li>
+      {isFr
+        ? "Chaque page pratique contient au moins une capture avec un texte alternatif."
+        : "Every how-to page needs at least one screenshot with descriptive alt text."}
+    </li>
+  </ul>
+</section>
+
+<section aria-labelledby="style-guide-headings-heading">
+  <h2 id="style-guide-headings-heading">
+    {isFr ? "Titres obligatoires (dans l'ordre)" : "Required headings (in order)"}
+  </h2>
+  <ol>
+    {headings.map((heading) => (
+      <li><code>## {heading}</code></li>
+    ))}
+  </ol>
+</section>
+
+<section aria-labelledby="style-guide-jargon-heading">
+  <h2 id="style-guide-jargon-heading">
+    {isFr ? "Jargon interdit hors blocs de code" : "Banned jargon outside code spans"}
+  </h2>
+  <table>
+    <thead>
+      <tr>
+        <th>{isFr ? "Terme à éviter" : "Avoid"}</th>
+        <th>{isFr ? "Formulation recommandée" : "Use instead"}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {jargonRows.map((entry) => (
+        <tr>
+          <td><code>{entry.term}</code></td>
+          <td>{entry.replacement[activeLocale]}</td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+</section>

@@ -27,6 +27,12 @@ const DEFAULT_PORTAL_URL = (
   ] ?? ""
 ).trim();
 
+const DEFAULT_DOCS_URL = (
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.[
+    "VITE_DOCS_URL"
+  ] ?? ""
+).trim();
+
 export interface WebPortalAppProps {
   wasmClient?: WasmClient;
   /** Optional initial path for deterministic routing tests (e.g. "/checker", "/fr/"). */
@@ -36,6 +42,8 @@ export interface WebPortalAppProps {
   studioUrl?: string;
   /** Optional commercial B2B/Partner Portal URL (defaults to VITE_PORTAL_URL when set). */
   portalUrl?: string;
+  /** Optional documentation site origin (defaults to VITE_DOCS_URL when set). */
+  docsUrl?: string;
   maxHandoffFragmentLength?: number;
   /** Optional deterministic YYYY-MM-DD reference date for Wasm rendering & PDFs. */
   referenceDate?: string;
@@ -60,13 +68,14 @@ function triggerBrowserDownload(fileName: string, blob: Blob): void {
 
 interface PortalRouteOutletProps extends PortalPageProps {
   pages: Partial<Record<PortalRouteId, ComponentType<PortalPageProps>>>;
+  docsUrl?: string;
 }
 
-function PortalRouteOutlet({ pages, ...pageProps }: PortalRouteOutletProps) {
+function PortalRouteOutlet({ pages, docsUrl, ...pageProps }: PortalRouteOutletProps) {
   const { location } = usePortalRouter();
   const ActivePage = pages[location.route] ?? DEFAULT_PORTAL_PAGES[location.route];
   return (
-    <PortalLayout>
+    <PortalLayout {...(docsUrl !== undefined ? { docsUrl } : {})}>
       <ActivePage {...pageProps} />
     </PortalLayout>
   );
@@ -80,6 +89,7 @@ export function WebPortalApp({
   initialTheme,
   studioUrl = DEFAULT_STUDIO_URL,
   portalUrl = DEFAULT_PORTAL_URL,
+  docsUrl = DEFAULT_DOCS_URL,
   maxHandoffFragmentLength = MAX_HANDOFF_FRAGMENT_LENGTH,
   referenceDate = new Date().toISOString().slice(0, 10),
   pages = {},
@@ -117,6 +127,7 @@ export function WebPortalApp({
         <PortalRouterProvider {...(initialPath !== undefined ? { initialPath } : {})}>
           <PortalRouteOutlet
             pages={pages}
+            docsUrl={docsUrl}
             client={activeClient}
             studioUrl={studioUrl}
             portalUrl={portalUrl}

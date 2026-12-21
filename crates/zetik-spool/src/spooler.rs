@@ -2,7 +2,7 @@
 
 // Rust guideline compliant 2026-12-09
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,8 +14,12 @@ use tracing::{Level, event};
 use crate::error::SpoolError;
 use crate::odometer::{HeadOdometer, WearAlertLevel, WearThresholds};
 use crate::protocol::RfidCounters;
+use crate::sim_rfid::RfidCommands;
 use crate::snmp::{SnmpStatus, query_snmp_status};
-use crate::transport::{PayloadFormat, ProbeReply, Tcp9100Connection, TransportKind};
+use crate::transport::{
+    PayloadFormat, ProbeReply, READ_BUF_BYTES, StreamingReplyReader, Tcp9100Connection,
+    TransportKind, duration_ms,
+};
 
 /// Default `SNMPv2c` community string used for Printer-MIB health polling.
 const DEFAULT_SNMP_COMMUNITY: &str = "public";
@@ -804,6 +808,88 @@ impl PrinterPoolSpooler {
         Ok(record)
     }
 
+    /// Returns the configured maximum in-flight window size (`1..=8`).
+    #[must_use]
+    pub const fn window_size(&self) -> usize {
+        self.config.window_size
+    }
+
+    /// Opens a pipelined RFID session bound to one online RFID-capable printer.
+    ///
+    /// Returns the session together with any failovers executed while locating
+    /// a healthy target. When any pool member is flagged `rfid_capable`, only
+    /// RFID-capable printers are eligible.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpoolError::PoolExhausted`] if no healthy printer remains.
+    pub async fn open_rfid_session(
+        &self,
+    ) -> Result<(RfidPipelineSession, Vec<FailoverRecord>), SpoolError> {
+        let mut failovers = Vec::new();
+        let mut pending_failover: Option<PendingFailover> = None;
+
+        loop {
+            let mut st = self.state.lock().await;
+            let Some(printer_idx) = st.select_next_printer(true) else {
+                return Err(SpoolError::PoolExhausted {
+                    pool_id: self.config.pool_id.clone(),
+                });
+            };
+            let target_id = st.printers[printer_idx].config.id.clone();
+
+            if let Some(reason) =
+                probe_snmp_fault(&st.printers[printer_idx], self.config.probe_timeout).await
+            {
+                let fo = begin_failover(&mut st.printers[printer_idx], reason, 0, &self.events);
+                pending_failover.get_or_insert(fo);
+                continue;
+            }
+
+            if let Err(err) = st.printers[printer_idx]
+                .ensure_connected(self.config.tcp_timeout)
+                .await
+            {
+                let fo = begin_failover(
+                    &mut st.printers[printer_idx],
+                    err.to_string(),
+                    0,
+                    &self.events,
+                );
+                pending_failover.get_or_insert(fo);
+                continue;
+            }
+
+            if let Some(pending) = pending_failover.take() {
+                failovers.push(pending.complete(&self.config.pool_id, &target_id, &self.events));
+            }
+
+            let Some(connection) = st.printers[printer_idx].connection.take() else {
+                let fo = begin_failover(
+                    &mut st.printers[printer_idx],
+                    "missing active TCP connection".to_owned(),
+                    0,
+                    &self.events,
+                );
+                pending_failover.get_or_insert(fo);
+                continue;
+            };
+
+            return Ok((
+                RfidPipelineSession {
+                    spooler: self.clone(),
+                    printer_id: target_id,
+                    connection: Some(connection),
+                    in_flight: VecDeque::new(),
+                    reader: StreamingReplyReader::default(),
+                    read_err: None,
+                    started_at: Instant::now(),
+                },
+                failovers,
+            ));
+        }
+    }
+
     /// Dispatches a burst of labels with bounded send window and `< 1s` HA failover.
     ///
     /// Guarantees zero lost labels and zero duplicates when failing over to a
@@ -1012,19 +1098,390 @@ fn unprinted_in_window(status: &crate::protocol::HostStatus, window_len: usize) 
         .clamp(1, window_len)
 }
 
-/// Matches read-back lines, in order, to the printed labels flagged `rfid_read_back`.
+/// Outcome of polling the oldest in-flight label in an [`RfidPipelineSession`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RfidHeadOutcome {
+    /// The oldest in-flight label matched its expected EPC and was confirmed.
+    Matched {
+        /// Physical label sequence submitted to [`RfidPipelineSession::send_label`].
+        sequence: u64,
+        /// Tag read-back reported by the printer.
+        read_back: RfidReadBack,
+        /// Printhead wear alerts crossed by this label.
+        wear_alerts: Vec<WearAlert>,
+    },
+    /// An anomaly, timeout, or transport error requires draining the window.
+    NeedsDrain,
+}
+
+/// Summary returned after draining an [`RfidPipelineSession`] with `~HS`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RfidDrainReport {
+    /// Identifier of the printer that handled the session.
+    pub printer_id: String,
+    /// Remaining physical sequences confirmed as printed during drain.
+    pub printed_sequences: Vec<u64>,
+    /// Physical sequences not printed because the printer reported a fault.
+    pub unprinted_sequences: Vec<u64>,
+    /// Read-backs correlated to `printed_sequences` (missing entries got no reply).
+    pub read_backs: BTreeMap<u64, RfidReadBack>,
+    /// Printhead wear alerts crossed by `printed_sequences`.
+    pub wear_alerts: Vec<WearAlert>,
+    /// Fault reason reported by `~HS` when the printer went offline mid-window.
+    pub faulted_reason: Option<String>,
+    /// Wall-clock duration of the session from open through drain.
+    pub elapsed: Duration,
+}
+
+#[derive(Debug)]
+struct InFlightRfid {
+    label: LabelUnit,
+    expected_epc_hex: Option<String>,
+}
+
+/// Bounded sliding-window ZPL2 RFID session over a single TCP 9100 connection.
 ///
-/// The seam for per-label RFID outcomes: a flagged label left without a
-/// read-back stays absent from `read_backs`.
+/// Dropping a session without calling [`Self::drain`] discards the socket so no
+/// half-read stream returns to the pool.
+#[derive(Debug)]
+pub struct RfidPipelineSession {
+    spooler: PrinterPoolSpooler,
+    printer_id: String,
+    connection: Option<Tcp9100Connection>,
+    in_flight: VecDeque<InFlightRfid>,
+    reader: StreamingReplyReader,
+    read_err: Option<SpoolError>,
+    started_at: Instant,
+}
+
+impl RfidPipelineSession {
+    /// Returns the identifier of the printer bound to this session.
+    #[must_use]
+    pub fn printer_id(&self) -> &str {
+        &self.printer_id
+    }
+
+    /// Returns the number of labels sent whose read-back is still in flight.
+    #[must_use]
+    pub fn in_flight_len(&self) -> usize {
+        self.in_flight.len()
+    }
+
+    /// Writes one label to the printer socket without waiting for its `^HV` reply.
+    ///
+    /// # Errors
+    ///
+    /// Faults the bound printer and returns [`SpoolError`] on a write timeout or I/O failure.
+    pub async fn send_label(
+        &mut self,
+        label: &LabelUnit,
+        expected_epc_hex: Option<&str>,
+    ) -> Result<(), SpoolError> {
+        let Some(conn) = self.connection.as_mut() else {
+            return Err(SpoolError::Protocol(
+                "missing active TCP connection".to_owned(),
+            ));
+        };
+        if let Err(err) = conn
+            .write_raw(&label.payload, self.spooler.config.tcp_timeout)
+            .await
+        {
+            self.connection = None;
+            self.fault_bound_printer(err.to_string(), label.sequence)
+                .await;
+            return Err(err);
+        }
+        let expected_epc_hex = expected_epc_hex
+            .map(str::to_ascii_uppercase)
+            .or_else(|| RfidCommands::parse(&label.payload).map(|cmd| cmd.epc_hex));
+        self.in_flight.push_back(InFlightRfid {
+            label: label.clone(),
+            expected_epc_hex,
+        });
+        Ok(())
+    }
+
+    /// Reads asynchronously until the oldest in-flight label confirms or an anomaly occurs.
+    ///
+    /// Returns [`RfidHeadOutcome::NeedsDrain`] without dropping any buffered tag
+    /// when a reply is out of order, mismatched, delayed past `probe_timeout`,
+    /// or fails to read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpoolError`] only when recording printhead wear fails.
+    pub async fn poll_head(&mut self) -> Result<RfidHeadOutcome, SpoolError> {
+        let Some(expected) = self
+            .in_flight
+            .front()
+            .and_then(|item| item.expected_epc_hex.clone())
+        else {
+            return Ok(RfidHeadOutcome::NeedsDrain);
+        };
+        if self.connection.is_none() || self.read_err.is_some() {
+            return Ok(RfidHeadOutcome::NeedsDrain);
+        }
+
+        let probe_timeout = self.spooler.config.probe_timeout;
+        let probe_ms = duration_ms(probe_timeout);
+        let deadline = tokio::time::Instant::now() + probe_timeout;
+        let mut buf = [0u8; READ_BUF_BYTES];
+
+        loop {
+            if let Some(tag) = self.reader.peek_completed_tag() {
+                if tag.epc_hex.eq_ignore_ascii_case(&expected)
+                    && let (Some(read_back), Some(item)) =
+                        (self.reader.pop_completed_tag(), self.in_flight.pop_front())
+                {
+                    let sequence = item.label.sequence;
+                    let wear_alerts = self.record_printed(&[item.label]).await?;
+                    return Ok(RfidHeadOutcome::Matched {
+                        sequence,
+                        wear_alerts,
+                        read_back,
+                    });
+                }
+                return Ok(RfidHeadOutcome::NeedsDrain);
+            }
+
+            let Some(conn) = self.connection.as_mut() else {
+                return Ok(RfidHeadOutcome::NeedsDrain);
+            };
+            match conn.read_chunk(&mut buf, deadline, probe_ms).await {
+                Ok(n) => {
+                    if let Err(err) = self.reader.push(&buf[..n]) {
+                        self.read_err = Some(err);
+                        return Ok(RfidHeadOutcome::NeedsDrain);
+                    }
+                }
+                Err(SpoolError::Timeout { .. }) => {
+                    // Timeout waiting for a head reply may be a silent dead chip; drain with `~HS`.
+                    return Ok(RfidHeadOutcome::NeedsDrain);
+                }
+                Err(err) => {
+                    self.read_err = Some(err);
+                    return Ok(RfidHeadOutcome::NeedsDrain);
+                }
+            }
+        }
+    }
+
+    /// Sends `~HS`, drains all remaining `^HV` replies, and returns the socket to the pool.
+    ///
+    /// # Errors
+    ///
+    /// Faults the bound printer and returns [`SpoolError`] on a transport,
+    /// timeout, or protocol failure.
+    pub async fn drain(mut self) -> Result<RfidDrainReport, SpoolError> {
+        if self.in_flight.is_empty() {
+            if let Some(conn) = self.connection.take() {
+                self.restore_connection(conn).await;
+            }
+            return Ok(RfidDrainReport {
+                printer_id: self.printer_id,
+                printed_sequences: Vec::new(),
+                unprinted_sequences: Vec::new(),
+                read_backs: BTreeMap::new(),
+                wear_alerts: Vec::new(),
+                faulted_reason: None,
+                elapsed: self.started_at.elapsed(),
+            });
+        }
+
+        let first_seq = self.in_flight.front().map_or(0, |item| item.label.sequence);
+        if let Some(err) = self.read_err.take() {
+            self.connection = None;
+            self.fault_bound_printer(err.to_string(), first_seq).await;
+            return Err(err);
+        }
+        let Some(mut conn) = self.connection.take() else {
+            let err = SpoolError::Protocol("missing active TCP connection".to_owned());
+            self.fault_bound_printer(err.to_string(), first_seq).await;
+            return Err(err);
+        };
+
+        let status = match conn
+            .read_hs_and_tags(
+                &mut self.reader,
+                self.in_flight.len(),
+                self.spooler.config.tcp_timeout,
+                self.spooler.config.probe_timeout,
+            )
+            .await
+        {
+            Ok(status) => status,
+            Err(err) => {
+                self.fault_bound_printer(err.to_string(), first_seq).await;
+                return Err(err);
+            }
+        };
+
+        if let Err(err) = self.reader.finish_outside() {
+            self.fault_bound_printer(err.to_string(), first_seq).await;
+            return Err(err);
+        }
+        let tags = self.reader.drain_completed_tags();
+
+        let items: Vec<InFlightRfid> = self.in_flight.drain(..).collect();
+        let (printed_len, faulted_reason) = if status.is_healthy() {
+            self.restore_connection(conn).await;
+            (items.len(), None)
+        } else {
+            let reason = status.fault_reason().unwrap_or("hardware_fault").to_owned();
+            let unprinted = unprinted_in_window(&status, items.len());
+            let printed_len = items.len().saturating_sub(unprinted);
+            let at_seq = items
+                .get(printed_len)
+                .map_or(first_seq, |i| i.label.sequence);
+            self.fault_bound_printer(reason.clone(), at_seq).await;
+            (printed_len, Some(reason))
+        };
+
+        let printed_items = &items[..printed_len];
+        let unprinted_items = &items[printed_len..];
+        let printed_labels: Vec<LabelUnit> =
+            printed_items.iter().map(|i| i.label.clone()).collect();
+        let printed_sequences: Vec<u64> = printed_labels.iter().map(|l| l.sequence).collect();
+        let unprinted_sequences: Vec<u64> =
+            unprinted_items.iter().map(|i| i.label.sequence).collect();
+
+        let mut read_backs = BTreeMap::new();
+        let slots: Vec<(u64, Option<&str>)> = printed_items
+            .iter()
+            .filter(|item| item.label.rfid_read_back)
+            .map(|item| (item.label.sequence, item.expected_epc_hex.as_deref()))
+            .collect();
+        correlate_read_backs(&slots, tags, &mut read_backs);
+
+        let wear_alerts = self.record_printed(&printed_labels).await?;
+
+        Ok(RfidDrainReport {
+            printer_id: self.printer_id,
+            printed_sequences,
+            unprinted_sequences,
+            read_backs,
+            wear_alerts,
+            faulted_reason,
+            elapsed: self.started_at.elapsed(),
+        })
+    }
+
+    async fn record_printed(&self, labels: &[LabelUnit]) -> Result<Vec<WearAlert>, SpoolError> {
+        if labels.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut st = self.spooler.state.lock().await;
+        let Some(printer) = st
+            .printers
+            .iter_mut()
+            .find(|p| p.config.id == self.printer_id)
+        else {
+            return Ok(Vec::new());
+        };
+        let mut printed_by_printer = BTreeMap::new();
+        let mut wear_alerts = Vec::new();
+        record_printed_labels(
+            printer,
+            labels,
+            &mut printed_by_printer,
+            &mut wear_alerts,
+            &self.spooler.events,
+        )?;
+        Ok(wear_alerts)
+    }
+
+    async fn restore_connection(&self, conn: Tcp9100Connection) {
+        let mut st = self.spooler.state.lock().await;
+        if let Some(printer) = st
+            .printers
+            .iter_mut()
+            .find(|p| p.config.id == self.printer_id)
+            && printer.is_online()
+            && printer.connection.is_none()
+        {
+            printer.connection = Some(conn);
+        }
+    }
+
+    async fn fault_bound_printer(&self, reason: String, at_sequence: u64) {
+        let mut st = self.spooler.state.lock().await;
+        if let Some(printer) = st
+            .printers
+            .iter_mut()
+            .find(|p| p.config.id == self.printer_id)
+        {
+            let _ = begin_failover(printer, reason, at_sequence, &self.spooler.events);
+        }
+    }
+}
+
+/// Matches read-back lines to printed labels flagged `rfid_read_back` by expected EPC.
+///
+/// Exact EPC matches are consumed in FIFO order first so a silent dead chip
+/// does not shift subsequent labels' replies. Remaining mismatched replies are
+/// assigned in order only when their count equals the number of unmatched slots.
 fn assign_read_backs(
     printed: &[LabelUnit],
     lines: &[String],
     read_backs: &mut BTreeMap<u64, RfidReadBack>,
 ) {
     let tags = RfidReadBack::parse_lines(lines);
-    let flagged = printed.iter().filter(|label| label.rfid_read_back);
-    for (label, tag) in flagged.zip(tags) {
-        read_backs.insert(label.sequence, tag);
+    let expected: Vec<Option<String>> = printed
+        .iter()
+        .filter(|label| label.rfid_read_back)
+        .map(|label| RfidCommands::parse(&label.payload).map(|cmd| cmd.epc_hex))
+        .collect();
+    let slots: Vec<(u64, Option<&str>)> = printed
+        .iter()
+        .filter(|label| label.rfid_read_back)
+        .zip(expected.iter())
+        .map(|(label, epc)| (label.sequence, epc.as_deref()))
+        .collect();
+    correlate_read_backs(&slots, tags, read_backs);
+}
+
+fn correlate_read_backs(
+    slots: &[(u64, Option<&str>)],
+    tags: Vec<RfidReadBack>,
+    read_backs: &mut BTreeMap<u64, RfidReadBack>,
+) {
+    let mut matched = vec![false; slots.len()];
+    let mut unmatched_tags = Vec::new();
+
+    for tag in tags {
+        let hit = slots.iter().enumerate().position(|(idx, (_, expected))| {
+            !matched[idx] && expected.is_some_and(|exp| exp.eq_ignore_ascii_case(&tag.epc_hex))
+        });
+        if let Some(idx) = hit {
+            matched[idx] = true;
+            read_backs.insert(slots[idx].0, tag);
+        } else {
+            unmatched_tags.push(tag);
+        }
+    }
+
+    let unmatched_slots: Vec<usize> = matched
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &is_matched)| (!is_matched).then_some(idx))
+        .collect();
+
+    if unmatched_tags.is_empty() {
+        return;
+    }
+    if unmatched_tags.len() == unmatched_slots.len() {
+        for (idx, tag) in unmatched_slots.into_iter().zip(unmatched_tags) {
+            read_backs.insert(slots[idx].0, tag);
+        }
+        return;
+    }
+    // Fall back to positional matching only when no unmatched slot carried a known EPC.
+    if unmatched_slots.iter().all(|&idx| slots[idx].1.is_none()) {
+        for (idx, tag) in unmatched_slots.into_iter().zip(unmatched_tags) {
+            read_backs.insert(slots[idx].0, tag);
+        }
     }
 }
 

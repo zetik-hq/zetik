@@ -2,10 +2,13 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { Badge, Button } from "@zetik/ui";
 import {
   Activity,
+  AlertTriangle,
   Check,
+  CheckCircle2,
   Copy,
   Database,
   GitBranch,
+  OctagonX,
   Pencil,
   PlugZap,
   Plus,
@@ -295,7 +298,7 @@ function Field({
       {children}
       {hint ? <p className="text-[11px] text-[var(--text-muted)]">{hint}</p> : null}
       {error ? (
-        <p id={`${id}-error`} role="alert" className="text-xs text-[#b91c1c] dark:text-[#f87171]">
+        <p id={`${id}-error`} role="alert" className="text-xs text-[var(--color-safety-red-text)]">
           {error}
         </p>
       ) : null}
@@ -305,6 +308,14 @@ function Field({
 
 function HealthBadge({ health, testId }: { health: ErpConnectorHealth; testId: string }) {
   const tone = healthTone(health);
+  const Icon =
+    tone === "safety"
+      ? OctagonX
+      : tone === "amber"
+        ? AlertTriangle
+        : tone === "optical"
+          ? CheckCircle2
+          : Database;
   return (
     <Badge
       variant={tone}
@@ -312,10 +323,15 @@ function HealthBadge({ health, testId }: { health: ErpConnectorHealth; testId: s
       data-tone={tone}
       style={
         tone === "safety"
-          ? { backgroundColor: SAFETY_RED_HEX, borderColor: SAFETY_RED_HEX, color: "#ffffff" }
+          ? {
+              backgroundColor: SAFETY_RED_HEX,
+              borderColor: SAFETY_RED_HEX,
+              color: "var(--color-thermal-orange-ink)",
+            }
           : undefined
       }
     >
+      <Icon className="h-3 w-3" aria-hidden="true" />
       {health}
     </Badge>
   );
@@ -592,12 +608,12 @@ export function ErpPanel({ api, pollMs = 5_000, baseOrigin }: ErpPanelProps) {
   return (
     <div className="space-y-4" data-testid="erp-panel">
       {message ? (
-        <p data-testid="erp-message" role="status" className="text-xs text-[#047857] dark:text-[#34d399]">
+        <p data-testid="erp-message" role="status" className="text-xs text-[var(--color-optical-text)]">
           {message}
         </p>
       ) : null}
       {error ? (
-        <p data-testid="erp-error" role="alert" className="text-xs text-[#b91c1c] dark:text-[#f87171]">
+        <p data-testid="erp-error" role="alert" className="text-xs text-[var(--color-safety-red-text)]">
           {error}
         </p>
       ) : null}
@@ -867,8 +883,11 @@ export function ErpPanel({ api, pollMs = 5_000, baseOrigin }: ErpPanelProps) {
                   {probe ? (
                     <p
                       data-testid={`erp-test-result-${p.id}`}
-                      className="font-mono text-[11px]"
-                      style={{ color: probe.ok ? "#047857" : SAFETY_RED_HEX }}
+                      className={`font-mono text-[11px] ${
+                        probe.ok
+                          ? "text-[var(--color-optical-text)]"
+                          : "text-[var(--color-safety-red-text)]"
+                      }`}
                     >
                       {probe.ok ? "OK" : "FAILED"} · {probe.latency_ms} ms · {probe.diagnostic}
                     </p>
@@ -1037,7 +1056,7 @@ export function ErpPanel({ api, pollMs = 5_000, baseOrigin }: ErpPanelProps) {
               </div>
             ))}
             {mappingErrors.rules ? (
-              <p role="alert" className="text-xs text-[#b91c1c] dark:text-[#f87171]">
+              <p role="alert" className="text-xs text-[var(--color-safety-red-text)]">
                 {mappingErrors.rules}
               </p>
             ) : null}

@@ -161,7 +161,7 @@ export function LanguageSwitcher({ className }: LanguageSwitcherProps) {
             className={cn(
               "font-mono cursor-pointer rounded-[var(--radius-control)] px-2 py-1 text-xs font-semibold uppercase tracking-wide transition-colors",
               active
-                ? "bg-[var(--color-thermal-orange)] text-white"
+                ? "bg-[var(--color-thermal-orange)] text-[var(--color-thermal-orange-ink)] hover:bg-[var(--color-thermal-orange-hover)]"
                 : "text-[var(--text-secondary)] hover:bg-[var(--surface-1)] hover:text-[var(--text-primary)]",
             )}
           >

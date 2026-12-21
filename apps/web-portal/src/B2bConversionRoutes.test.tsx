@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeWasmClient } from "@zetik/wasm-client/testing";
 import { WebPortalApp } from "./App.js";
-import { RELEASE_MANIFEST } from "./downloads/release-manifest.js";
+import { RELEASE_MANIFEST, type ReleaseManifest } from "./downloads/release-manifest.js";
+import { DownloadsPage } from "./pages/DownloadsPage.js";
 
 function readBlobBytes(blob: Blob): Promise<Uint8Array> {
   return new Promise<Uint8Array>((resolve, reject) => {
@@ -99,6 +100,7 @@ describe("@zetik/web-portal B2B conversion routes (/tco, /pricing, /downloads)",
   });
 
   it("renders /pricing matrix with Phase 0 notice when VITE_PORTAL_URL is unset and routes commercial CTAs when configured", async () => {
+    const user = userEvent.setup();
     const wasmClient = createFakeWasmClient();
 
     const { rerender } = render(
@@ -119,11 +121,29 @@ describe("@zetik/web-portal B2B conversion routes (/tco, /pricing, /downloads)",
     expect(screen.getByTestId("pricing-matrix")).toBeInTheDocument();
     expect(screen.getByTestId("pricing-row-printers-users")).toHaveTextContent(/Unlimited/i);
 
-    // Unset portalUrl shows honest Phase 0 guidance notice and no stubbed portal link.
-    expect(screen.getByTestId("pricing-phase0-notice")).toBeInTheDocument();
+    // Unset portalUrl shows honest Phase 0 guidance notice without exposing raw env var names.
+    const enNotice = screen.getByTestId("pricing-phase0-notice");
+    expect(enNotice).toBeInTheDocument();
+    expect(enNotice).not.toHaveTextContent(/VITE_PORTAL_URL/);
+    expect(enNotice).not.toHaveTextContent(/EPIC 4\.4/i);
+    expect(enNotice).toHaveTextContent(/sales@zetik\.io/i);
+    expect(enNotice).toHaveTextContent(/Download Center/i);
+    expect(enNotice).toHaveTextContent(/TCO/i);
     expect(screen.queryByTestId("pricing-cta-pro")).not.toBeInTheDocument();
 
-    // Configured portalUrl hides Phase 0 notice and routes Pro/Enterprise CTAs to VITE_PORTAL_URL.
+    // French /fr/pricing notice also hides internal env var names and preserves commercial guidance.
+    await user.click(screen.getByRole("button", { name: "FR" }));
+    expect(window.location.pathname).toBe("/fr/pricing");
+    const frNotice = screen.getByTestId("pricing-phase0-notice");
+    expect(frNotice).toBeInTheDocument();
+    expect(frNotice).not.toHaveTextContent(/VITE_PORTAL_URL/);
+    expect(frNotice).not.toHaveTextContent(/EPIC 4\.4/i);
+    expect(frNotice).toHaveTextContent(/sales@zetik\.io/i);
+    expect(frNotice).toHaveTextContent(/Téléchargements/i);
+    expect(frNotice).toHaveTextContent(/TCO/i);
+
+    // Switch back to EN and verify configured portalUrl hides Phase 0 notice.
+    await user.click(screen.getByRole("button", { name: "EN" }));
     rerender(
       <WebPortalApp
         wasmClient={wasmClient}
@@ -248,6 +268,371 @@ describe("@zetik/web-portal B2B conversion routes (/tco, /pricing, /downloads)",
     expect(pkgRepoSection).toHaveTextContent("https://packages.zetik.io/community/gpg.asc");
     expect(screen.getByTestId("pkg-repo-apt-commands")).toHaveTextContent("zetik-edge");
     expect(screen.getByTestId("pkg-repo-dnf-commands")).toHaveTextContent("zetik-edge");
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    wasmClient.dispose();
+  });
+
+  it("frames /tco with a hero band, proportional comparison bars, working copy-link control, and zero fake competitor brand presets", () => {
+    const wasmClient = createFakeWasmClient();
+
+    render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/tco"
+        initialLocale="en"
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    const hero = screen.getByTestId("tco-hero");
+    expect(hero).toHaveClass("zetik-hero-grid");
+    expect(hero.querySelector('[aria-hidden="true"].zetik-hero-rulers')).toBeInTheDocument();
+
+    expect(screen.getByTestId("tco-bar-legacy")).toBeInTheDocument();
+    expect(screen.getByTestId("tco-bar-zetik")).toBeInTheDocument();
+    expect(screen.getByTestId("tco-breakdown-card")).not.toHaveClass("zetik-hero-grid");
+
+    const tcoCopyBtn = screen.getByTestId("tco-copy-link-button");
+    expect(tcoCopyBtn).toHaveTextContent(/Copy share link/i);
+    expect(tcoCopyBtn.className).toContain("min-h-[44px]");
+    expect(tcoCopyBtn.className).not.toContain("sm:min-h-[34px]");
+    expect(screen.queryByRole("button", { name: /teklynx/i })).not.toBeInTheDocument();
+    expect(screen.getByTestId("tco-download-pdf-button").className).not.toContain("text-white");
+
+    wasmClient.dispose();
+  });
+
+  it("syncs /tco edits via replaceState, preserves unrelated query/hash state, copies clean EN/FR share URLs, and surfaces clipboard failures", async () => {
+    const user = userEvent.setup();
+    const wasmClient = createFakeWasmClient();
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    window.history.replaceState(null, "", "/tco?utm=eval-1#breakdown");
+    const historyLengthBefore = window.history.length;
+    const replaceSpy = vi.spyOn(window.history, "replaceState");
+    const pushSpy = vi.spyOn(window.history, "pushState");
+
+    render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/tco?utm=eval-1"
+        initialLocale="en"
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    // Move sliders and toggle options — URL replaces without creating history entries.
+    fireEvent.change(screen.getByTestId("tco-sites-slider"), { target: { value: "4" } });
+    fireEvent.change(screen.getByTestId("tco-printers-slider"), { target: { value: "65" } });
+    await user.click(screen.getByTestId("tco-windows-sql-toggle"));
+    await user.click(screen.getByTestId("tco-part11-toggle"));
+    await user.selectOptions(screen.getByTestId("tco-tier-select"), "enterprise_490");
+    await user.click(screen.getByTestId("tco-annual-discount-toggle"));
+
+    expect(window.history.length).toBe(historyLengthBefore);
+    expect(replaceSpy).toHaveBeenCalled();
+    expect(pushSpy).not.toHaveBeenCalled();
+    expect(window.location.hash).toBe("#breakdown");
+    const barParams = new URLSearchParams(window.location.search);
+    expect(barParams.get("utm")).toBe("eval-1");
+    expect(barParams.get("sites")).toBe("4");
+    expect(barParams.get("printers")).toBe("65");
+    expect(barParams.get("winsql")).toBe("0");
+    expect(barParams.get("part11")).toBe("1");
+    expect(barParams.get("tier")).toBe("enterprise_490");
+    expect(barParams.get("annual")).toBe("1");
+
+    // Copy share link produces clean neutral EN URL (no unrelated utm/hash) with icon swap.
+    const copyBtn = screen.getByTestId("tco-copy-link-button");
+    await user.click(copyBtn);
+    const expectedQuery =
+      "?sites=4&printers=65&winsql=0&part11=1&tier=enterprise_490&annual=1&license=280&escalation=10&infra=4000&maint=1000&gov=1500";
+    expect(writeTextMock).toHaveBeenCalledWith(`${window.location.origin}/tco${expectedQuery}`);
+    expect(copyBtn.querySelector(".zetik-icon-swap")).toBeInTheDocument();
+    expect(copyBtn).toHaveTextContent("Link copied!");
+    expect(screen.getByTestId("tco-copy-link-status")).toHaveTextContent("Link copied!");
+
+    // Changing an input resets the copied state so feedback never misleads about a stale URL.
+    fireEvent.change(screen.getByTestId("tco-sites-slider"), { target: { value: "5" } });
+    expect(copyBtn).toHaveTextContent("Copy share link");
+
+    // Switching EN -> FR preserves all TCO query parameters on /fr/tco.
+    await user.click(screen.getByRole("button", { name: "FR" }));
+    expect(window.location.pathname).toBe("/fr/tco");
+    expect(new URLSearchParams(window.location.search).get("sites")).toBe("5");
+    expect(new URLSearchParams(window.location.search).get("printers")).toBe("65");
+
+    // French copy button copies /fr/tco?... and shows accented French feedback.
+    expect(copyBtn).toHaveTextContent("Copier le lien de partage");
+    await user.click(copyBtn);
+    const expectedFrQuery =
+      "?sites=5&printers=65&winsql=0&part11=1&tier=enterprise_490&annual=1&license=280&escalation=10&infra=4000&maint=1000&gov=1500";
+    expect(writeTextMock).toHaveBeenLastCalledWith(
+      `${window.location.origin}/fr/tco${expectedFrQuery}`,
+    );
+    expect(copyBtn).toHaveTextContent("Lien copié !");
+
+    // Clipboard failure shows an honest alert instead of "Copied".
+    writeTextMock.mockRejectedValueOnce(new Error("Clipboard denied"));
+    await user.click(copyBtn);
+    expect(await screen.findByTestId("tco-copy-link-error")).toHaveAttribute("role", "alert");
+    expect(copyBtn).toHaveTextContent("Copier le lien de partage");
+
+    wasmClient.dispose();
+  });
+
+  it("restores shared /tco and /fr/tco query parameters and safely clamps or falls back on invalid values without NaN", () => {
+    const wasmClient = createFakeWasmClient();
+
+    const sharedQuery =
+      "?sites=3&printers=80&winsql=0&part11=1&tier=enterprise_890&annual=1&license=320&escalation=12&infra=5000&maint=1200&gov=2000&ignored=xyz";
+    const { unmount } = render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath={`/fr/tco${sharedQuery}`}
+        initialLocale="fr"
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    expect(screen.getByTestId("tco-sites-value")).toHaveTextContent("3");
+    expect(screen.getByTestId("tco-printers-value")).toHaveTextContent("80");
+    expect(screen.getByTestId("tco-windows-sql-toggle")).not.toBeChecked();
+    expect(screen.getByTestId("tco-part11-toggle")).toBeChecked();
+    expect(screen.getByTestId("tco-tier-select")).toHaveValue("enterprise_890");
+    expect(screen.getByTestId("tco-annual-discount-toggle")).toBeChecked();
+    // Custom assumptions auto-open the drawer and restore every numeric input.
+    expect(screen.getByTestId("tco-assumptions-drawer")).toBeInTheDocument();
+    expect(screen.getByTestId("tco-assumption-per-printer")).toHaveValue(320);
+    expect(screen.getByTestId("tco-assumption-escalation")).toHaveValue(12);
+    expect(screen.getByTestId("tco-assumption-winsql")).toHaveValue(5000);
+    expect(screen.getByTestId("tco-assumption-it-maint")).toHaveValue(1200);
+    expect(screen.getByTestId("tco-assumption-part11")).toHaveValue(2000);
+    unmount();
+
+    // Clamping + negative/non-numeric fallback + zero NaN.
+    render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/tco?sites=999&printers=-10&license=notanumber&escalation=90&winsql=invalid&foo=bar"
+        initialLocale="en"
+        referenceDate="2026-04-01"
+      />,
+    );
+    expect(screen.getByTestId("tco-sites-value")).toHaveTextContent("50");
+    expect(screen.getByTestId("tco-printers-value")).toHaveTextContent("15");
+    expect(screen.getByTestId("tco-windows-sql-toggle")).toBeChecked();
+    expect(screen.getByTestId("tco-assumptions-drawer")).toBeInTheDocument();
+    expect(screen.getByTestId("tco-assumption-per-printer")).toHaveValue(280);
+    expect(screen.getByTestId("tco-assumption-escalation")).toHaveValue(50);
+    expect(screen.getByTestId("tco-page").textContent).not.toContain("NaN");
+
+    wasmClient.dispose();
+  });
+
+  it("frames /pricing with a hero band, 15% annual discount note, carbon-dark ink on orange Pro CTAs, and plain matrix surface", () => {
+    const wasmClient = createFakeWasmClient();
+
+    const { rerender } = render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/pricing"
+        initialLocale="en"
+        portalUrl=""
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    const hero = screen.getByTestId("pricing-hero");
+    expect(hero).toHaveClass("zetik-hero-grid");
+    expect(hero.querySelector('[aria-hidden="true"].zetik-hero-rulers')).toBeInTheDocument();
+    expect(screen.getByTestId("pricing-matrix")).not.toHaveClass("zetik-hero-grid");
+    expect(screen.getByTestId("pricing-card-enterprise")).toHaveTextContent(/€590/);
+    expect(screen.getByTestId("pricing-annual-discount-note")).toHaveTextContent(/15%/);
+
+    const unsetProCta = screen.getByTestId("pricing-cta-pro-tco");
+    expect(unsetProCta.className).toContain("text-[var(--color-thermal-orange-ink)]");
+    expect(unsetProCta.className).not.toContain("text-white");
+
+    rerender(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/pricing"
+        initialLocale="en"
+        portalUrl="https://portal.zetik.example/"
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    const liveProCta = screen.getByTestId("pricing-cta-pro");
+    expect(liveProCta.className).toContain("text-[var(--color-thermal-orange-ink)]");
+    expect(liveProCta.className).not.toContain("text-white");
+    expect(
+      screen.getByText(new RegExp(`signed v${RELEASE_MANIFEST.releaseVersion} appliances`)),
+    ).toBeInTheDocument();
+
+    wasmClient.dispose();
+  });
+
+  it("frames /downloads with sealed release appliance cards, zero .xva/.vhdx placeholders, working binary/repo tabs, and mechanical copy icon swap", async () => {
+    const user = userEvent.setup();
+    const wasmClient = createFakeWasmClient();
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/downloads"
+        initialLocale="en"
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    const hero = screen.getByTestId("downloads-hero");
+    expect(hero).toHaveClass("zetik-hero-grid");
+    expect(hero.querySelector('[aria-hidden="true"].zetik-hero-rulers')).toBeInTheDocument();
+    expect(hero).toHaveTextContent(`v${RELEASE_MANIFEST.releaseVersion}`);
+    expect(hero).not.toHaveTextContent(/v1\.4\.2/i);
+
+    const page = screen.getByTestId("downloads-page");
+    expect(page).not.toHaveTextContent(/\.xva\b/i);
+    expect(page).not.toHaveTextContent(/\.vhdx\b/i);
+    expect(screen.getByTestId("nis2-compliance-matrix")).not.toHaveClass("zetik-hero-grid");
+
+    // Primary appliance card download link uses carbon-dark ink on orange.
+    const primaryLink = screen.getByTestId("artifact-link-zetik-os-ova-x86_64");
+    expect(primaryLink.className).not.toContain("text-white");
+
+    // Binary architecture filter tab.
+    await user.click(screen.getByTestId("downloads-edge-tab-ARM64"));
+    expect(
+      screen.queryByTestId("artifact-row-zetik-edge-linux-x86_64-musl"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("artifact-row-zetik-edge-linux-aarch64-musl")).toBeInTheDocument();
+    await user.click(screen.getByTestId("downloads-edge-tab-all"));
+    expect(screen.getByTestId("artifact-row-zetik-edge-linux-x86_64-musl")).toBeInTheDocument();
+
+    // Package manager filter tab.
+    await user.click(screen.getByTestId("downloads-pkg-tab-dnf"));
+    expect(screen.queryByTestId("pkg-repo-apt")).not.toBeInTheDocument();
+    expect(screen.getByTestId("pkg-repo-dnf")).toBeInTheDocument();
+    await user.click(screen.getByTestId("downloads-pkg-tab-all"));
+    expect(screen.getByTestId("pkg-repo-apt")).toBeInTheDocument();
+
+    // Mechanical icon confirmation flip on copy.
+    const copyBtn = screen.getByTestId("copy-cold-root-fingerprint");
+    await user.click(copyBtn);
+    expect(copyBtn.querySelector(".zetik-icon-swap")).toBeInTheDocument();
+    expect(copyBtn).toHaveTextContent(/Copied/i);
+
+    wasmClient.dispose();
+  });
+
+  it("renders the documentation category in EN and FR when present in the manifest and omits an empty section on v1.1.0", async () => {
+    const user = userEvent.setup();
+    const wasmClient = createFakeWasmClient();
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    // Live v1.1.0 manifest has no documentation artifact yet -> no empty section, NIS2 stays #5.
+    const { unmount } = render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/downloads"
+        initialLocale="en"
+        referenceDate="2026-04-01"
+      />,
+    );
+    expect(screen.queryByTestId("downloads-section-documentation")).not.toBeInTheDocument();
+    expect(screen.getByTestId("nis2-compliance-matrix")).toHaveTextContent(/^5\./);
+    unmount();
+
+    const docsSha512 = "c".repeat(128);
+    const manifestWithDocs: ReleaseManifest = {
+      ...RELEASE_MANIFEST,
+      releaseVersion: "1.2.0",
+      artifacts: [
+        ...RELEASE_MANIFEST.artifacts,
+        {
+          id: "zetik-docs-offline",
+          category: "documentation",
+          name: "Zetik Offline Documentation (EN / FR + Pagefind)",
+          nameFr: "Documentation hors-ligne Zetik (EN / FR + Pagefind)",
+          fileName: "zetik-docs-1.2.0.tar.gz",
+          format: ".tar.gz",
+          arch: "noarch",
+          sizeLabel: "4.2 MiB",
+          license: "AGPL-3.0-only",
+          targetSummary:
+            "Self-contained bilingual EN/FR documentation with offline Pagefind search and local fonts",
+          targetSummaryFr:
+            "Documentation bilingue EN/FR autonome avec recherche Pagefind hors-ligne et polices locales",
+          downloadPath: "/releases/v1.2.0/zetik-docs-1.2.0.tar.gz",
+          sha512: docsSha512,
+        },
+      ],
+    };
+
+    const enRender = render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/downloads"
+        initialLocale="en"
+        referenceDate="2026-04-01"
+        pages={{ downloads: () => <DownloadsPage manifest={manifestWithDocs} /> }}
+      />,
+    );
+    expect(screen.getByTestId("downloads-section-documentation")).toHaveTextContent(
+      /5\. Offline Documentation Archive/i,
+    );
+    expect(screen.getByTestId("nis2-compliance-matrix")).toHaveTextContent(/^6\./);
+    const docsRow = screen.getByTestId("artifact-row-zetik-docs-offline");
+    expect(docsRow).toHaveTextContent("Zetik Offline Documentation (EN / FR + Pagefind)");
+    expect(screen.getByTestId("artifact-link-zetik-docs-offline")).toHaveAttribute(
+      "href",
+      "/releases/v1.2.0/zetik-docs-1.2.0.tar.gz",
+    );
+    expect(screen.getByTestId("artifact-link-zetik-docs-offline")).toHaveAttribute(
+      "download",
+      "zetik-docs-1.2.0.tar.gz",
+    );
+    expect(screen.getByTestId("artifact-sha512-zetik-docs-offline")).toHaveTextContent(docsSha512);
+    const copyDocsBtn = screen.getByTestId("copy-sha512-zetik-docs-offline");
+    await user.click(copyDocsBtn);
+    expect(writeTextMock).toHaveBeenCalledWith(docsSha512);
+    expect(copyDocsBtn.querySelector(".zetik-icon-swap")).toBeInTheDocument();
+    enRender.unmount();
+
+    // French localization.
+    render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/fr/downloads"
+        initialLocale="fr"
+        referenceDate="2026-04-01"
+        pages={{ downloads: () => <DownloadsPage manifest={manifestWithDocs} /> }}
+      />,
+    );
+    expect(screen.getByTestId("downloads-section-documentation")).toHaveTextContent(
+      /5\. Archive de documentation hors-ligne/i,
+    );
+    expect(screen.getByTestId("artifact-row-zetik-docs-offline")).toHaveTextContent(
+      "Documentation hors-ligne Zetik (EN / FR + Pagefind)",
+    );
+    expect(screen.getByTestId("nis2-compliance-matrix")).toHaveTextContent(/^6\./);
     expect(fetchSpy).not.toHaveBeenCalled();
 
     wasmClient.dispose();

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
+import { runA11yAudit, toggleThemeAndSettle } from "./a11y-helper.js";
 import { installAirGapGuard } from "./airgap-guard.js";
 import {
   allocateFreeTcpPort,
@@ -153,10 +154,16 @@ test.describe("Zetik Edge Screen 4 Fleet Supervision Cockpit E2E (live zetik-edg
       expect(rootResponse?.status()).toBe(200);
       expect(rootResponse?.headers()["x-zetik-ui-fallback"]).toBeUndefined();
 
-      // 1. Admin bootstrap + sign-in flow.
+      // 1. Admin bootstrap + sign-in flow (verify default dark theme + dark/light WCAG 2.2 AA).
       await expect(
         page.getByText("Initialize Edge Administrator"),
       ).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe("dark");
+      await runA11yAudit(page);
+      await toggleThemeAndSettle(page, "Switch to light theme", "light");
+      await runA11yAudit(page);
+      await toggleThemeAndSettle(page, "Switch to dark theme", "dark");
+
       await page.getByLabel("Password", { exact: true }).fill("factory-secret-99");
       await page.getByLabel("Confirm Password", { exact: true }).fill("factory-secret-99");
       await page.getByRole("button", { name: "Create Admin & Sign In" }).click();
@@ -176,6 +183,10 @@ test.describe("Zetik Edge Screen 4 Fleet Supervision Cockpit E2E (live zetik-edg
         page.getByText("Zetik Edge · Fleet Supervision Cockpit"),
       ).toBeVisible();
       await expect(page.getByTestId("sse-status-badge")).toContainText("SSE Live");
+      await runA11yAudit(page);
+      await toggleThemeAndSettle(page, "Switch to light theme", "light");
+      await runA11yAudit(page);
+      await toggleThemeAndSettle(page, "Switch to dark theme", "dark");
 
       // 2. Create a scoped `print` API key from Screen 4 and capture the one-time secret.
       await page.getByTestId("tab-api-keys").click();

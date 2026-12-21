@@ -1,0 +1,68 @@
+---
+title: Concevoir une étiquette dans Zetik Studio
+description: Ouvrez un gabarit dans Zetik Studio, ajustez ses dimensions en millimètres, enregistrez un fichier .zetik.json et exportez un fichier d'impression.
+kind: how-to
+templateId: logistics-gs1-a5-pallet
+sidebar:
+  order: 1
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+Ce guide vous montre comment ouvrir un gabarit dans Zetik Studio, modifier sa taille, l'enregistrer localement et exporter un fichier d'impression.
+
+## Ce dont vous avez besoin
+
+- Un navigateur de bureau récent (Chromium, Firefox ou Safari).
+- Un accès à [Zetik Studio](https://studio.zetik.io) ou à la page Studio servie par votre serveur local `zetik-edge`.
+- Le format d'étiquette visé et le langage de votre imprimante (`ZPL II`, `TSPL2`, `SBPL`, `DPL` ou `PDF/A-2b`).
+
+## Étapes
+
+1. Ouvrez Zetik Studio et cliquez sur **Gabarits (25)** dans le panneau gauche.
+
+   ![Panneau gauche de Zetik Studio avec l'onglet Gabarits (25) entouré en orange](/screenshots/studio-open-templates-fr.png)
+
+2. Filtrez par famille ou recherchez un nom. Cliquez sur **Ouvrir** sur **Etiquette Palette GS1 A5 (SSCC-18)** (`148 × 210 mm`).
+
+   ![Galerie Gabarits de Zetik Studio avec les quatre filtres de famille et le bouton Ouvrir de la palette GS1 A5 entouré en orange](/screenshots/design-templates-gallery-fr.png)
+
+   Le catalogue compte 25 gabarits prêts à l'emploi en quatre familles : **Logistique** (7), **Agroalimentaire** (6), **Industrie** (6) et **Chimie & Santé** (6). Les étapes suivantes utilisent l'étiquette d'exemple **Alderbrook Valley Foods** (`60 × 80 mm`, **Fraîcheur & Co**).
+
+3. Sélectionnez un calque dans l'onglet **Calques** ou sur l'étiquette. Modifiez sa position et sa taille en millimètres dans **Inspecteur**.
+
+   ![Panneau Inspecteur de Zetik Studio pour le calque dm_fresh avec le champ Largeur (mm) entouré en orange](/screenshots/design-inspector-geometry-fr.png)
+
+   Cliquez sur le fond vide pour régler la largeur, la hauteur, le rayon d'angle, l'espace ou le support. Utilisez la barre d'outils pour insérer codes-barres, textes ou formes.
+
+4. Cliquez sur l'icône `.zetik.json` dans la barre d'outils pour télécharger une copie modifiable de votre étiquette.
+
+   ![Barre d'outils secondaire de Zetik Studio avec le bouton d'enregistrement .zetik.json entouré en orange](/screenshots/design-save-json-fr.png)
+
+   Cliquez sur **Brouillons** pour garder des copies dans le navigateur. Pour rouvrir un fichier, cliquez sur **Importer** ou déposez le `.zetik.json` sur le canevas. Studio ouvre aussi les liens `#ir=` localement sans rien envoyer vers un serveur.
+
+5. Cliquez sur **Imprimer / Exporter** à droite de la barre d'outils.
+
+   ![Barre d'outils de Zetik Studio avec le bouton Imprimer / Exporter entouré en orange](/screenshots/studio-print-export-fr.png)
+
+6. Choisissez le langage imprimante et la résolution (`203 DPI`, `300 DPI` ou `600 DPI`). Cliquez sur **Compiler & Télécharger**.
+
+   ![Fenêtre d'export de Zetik Studio avec le bouton Compiler & Télécharger entouré en orange](/screenshots/studio-export-dialog-fr.png)
+
+   Les formats proposés sont `Zebra ZPL II (.zpl)`, `TSC TSPL2 (.tspl)`, `SATO SBPL (.sbpl)`, `Datamax-O'Neil DPL (.dpl)` et `PDF/A-2b (.pdf)`.
+
+## Vérifier que cela fonctionne
+
+- Votre navigateur télécharge un fichier `.zetik.json` ainsi que votre fichier d'impression ou PDF compilé.
+- La barre d'état en bas affiche `MOTEUR ZETIK-WASM LOCAL · 0 OCTET CLOUD`.
+- Rouvrir le fichier `.zetik.json` avec **Importer** rétablit exactement les mêmes calques et dimensions.
+
+## Étape suivante
+
+Poursuivez avec [Vérifier la qualité d'un code-barres](/fr/design-a-label/check-barcode-quality/), ou passez directement à [Imprimer votre première étiquette](/fr/print/print-your-first-label/).
+
+Pour le rendu navigateur, la géométrie exacte, les limites `#ir=` et l'empreinte des fichiers, consultez [Moteur Wasm Studio et géométrie entière](/fr/reference/architecture-and-storage/#moteur-wasm-studio-et-géométrie-entière).

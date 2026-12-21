@@ -1,0 +1,94 @@
+---
+title: "Référence normes et qualité optique"
+description: "Référence sur les AI GS1, les profils Digital Link, le Dot-Snapping nanométrique, les seuils normatifs de module et de zone calme, EU INCO 1169/2011 et le mode bicolore GHS/CLP."
+sidebar:
+  order: 9
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+Cette page centralise les invariants codes-barres, typographiques réglementaires et bicolores chimiques appliqués par `zetik-gs1`, `zetik-ir`, `zetik-expr` et `zetik-render`.
+
+## Identifiants d'application GS1 et profils Digital Link
+
+- **Validation du dictionnaire AI** : valide les AI numériques de longueur fixe (`00` SSCC-18, `01` GTIN-14, `02` GTIN contenu, `11`/`15`/`17` dates `YYMMDD`) et alphanumériques de longueur variable (`10` lot, `21` série, `91` balise d'authentification) selon les jeux `Numeric`, `CSET 82`, `CSET 39` et `CSET 64` et leurs longueurs maximales.
+- **Clés de contrôle Modulo-10** : vérifie **GTIN-8**, **GTIN-12**, **GTIN-13**, **GTIN-14** et **SSCC-18**.
+- **Dates calendaires** : valide les dates `YYMMDD` selon le calendrier grégorien réel (années bissextiles incluses) avec une année de référence explicite pour lever l'ambiguïté de siècle.
+- **Optimisation `0x1D` / FNC1** : place les AI fixes sans séparateur superflu, émet le séparateur ASCII `0x1D` / FNC1 strictement après un AI de longueur variable suivi d'un autre élément et omet tout `0x1D` final.
+
+| Profil réglementaire | Fonction de validation | Transport requis | Clé primaire requise | Qualificatifs / Attributs requis |
+| --- | --- | --- | --- | --- |
+| **Sunrise 2027** | `validate_sunrise_2027` | `https://` | AI `01` (GTIN) | Ordre standard des qualificatifs GS1 Digital Link |
+| **Passeport Batterie UE 2027** (Règl. (UE) 2023/1542) | `validate_eu_battery_passport_2027` | `https://` | AI `01` (GTIN) | AI `21` (série) ; option stricte exigeant l'AI `91` (`KMAC256`, voir [Sécurité et cryptographie](/fr/reference/security-and-cryptography/#balises-anti-contrefaçon-kmac256-ai-91)) |
+
+Les deux validateurs refusent `http://` en clair et toute clé primaire autre que GTIN avant rendu.
+
+## Dot-Snapping nanométrique et seuils normatifs
+
+Chaque module de code-barres est aligné en **nanomètres** entiers signés (`i64`) sur le pas physique des résistances de la tête thermique afin d'éliminer les largeurs fractionnaires :
+
+| Profil de tête thermique | Densité nominale | Pas physique (`dot_pitch_nm`) | Module 2 points | Module 3 points |
+| --- | --- | --- | --- | --- |
+| **203 DPI** | 8 points/mm | `125,000 nm` (0,125 mm) | `0,250 mm` | `0,375 mm` |
+| **300 DPI** | 12 points/mm | `84,667 nm` (~0,0847 mm) | `0,169 mm` | `0,254 mm` |
+| **600 DPI** | 24 points/mm | `42,333 nm` (~0,0423 mm) | `0,085 mm` | `0,127 mm` |
+
+### Règle de promotion plancher → plafond
+
+```text
+dots = floor(target_module_um * 1000 / dot_pitch_nm)
+if dots * dot_pitch_nm < min_target_module_um * 1000:
+    dots = dots + 1
+```
+
+Dès que la valeur plancher descend sous le minimum normatif, Zetik promeut la largeur à `dots + 1` et émet un diagnostic de rendu structuré.
+
+### Seuils normatifs de module et de zone calme
+
+| Symbologie | Clé IR | Module min (`min_target_module_um`) | Zone calme min | Référence normative |
+| --- | --- | --- | --- | --- |
+| **GS1-128** | `gs1_128` | `250 µm` (0,250 mm) | `10X` | Spécifications générales GS1 / ISO/IEC 15417 |
+| **ITF-14** | `itf_14` | `495 µm` (0,495 mm) | `10X` | Spécifications générales GS1 / ISO/IEC 16390 |
+| **EAN-13** | `ean_13` | `249 µm` (0,249 mm, 75 % thermique) | `12X` | Tolérance thermique à la demande GS1 (ADR 0001) |
+| **Code 128 (brut)** | `code128_raw` / `code128_b` | `190 µm` (0,190 mm) | `10X` | ISO/IEC 15417 |
+| **GS1 DataMatrix** | `gs1_datamatrix` | `255 µm` (0,255 mm) | `1X` | Spécifications générales GS1 / ISO/IEC 16022 |
+| **GS1 Digital Link QR** | `gs1_digital_link_qr` | `375 µm` (0,375 mm) | `4X` | Spécifications générales GS1 / ISO/IEC 18004 |
+| **QR / DataMatrix (brut)** | `qr_raw` / `datamatrix_raw` | `250 µm` (0,250 mm) | `4X` / `1X` | ISO/IEC 18004 / ISO/IEC 16022 |
+
+Pour EAN-13, l'ADR 0001 associe le plancher thermique `0,249 mm` à une zone calme `12X` (`12 × 0,249 mm = 2,988 mm >= 11 × 0,264 mm`) afin que les étiquettes 203 DPI 2 points (`0,250 mm`) ne basculent pas vers 3 points (`0,375 mm`). La qualité de lecture à 2 points en 203 DPI n'est **pas mesurée** sur matériel par Zetik ; vérifiez-la avec vos lecteurs de ligne avant bascule.
+
+## Règles agroalimentaires EU INCO 1169/2011
+
+- **14 allergènes de l'Annexe II** : céréales contenant du gluten (blé, seigle, orge, avoine, épeautre, kamut), crustacés, œufs, poissons, arachides, soja, lait (lactose, beurre, crème, lactosérum, caséine), fruits à coque (amandes, noisettes, noix, cajou, pécan, Brésil, pistaches, macadamia), céleri, moutarde, graines de sésame, anhydride sulfureux et sulfites, lupin et mollusques.
+- **Langues prises en charge** : `FR`, `EN`, `DE`, `ES`, `IT`, `NL` (insensible à la casse).
+- **Sortie neutre vis-à-vis du rendu** : `format_eu_inco_allergens` produit des segments `StyledSpan` (`Normal` / `AllergenEmphasis`) reproduisant la chaîne d'entrée octet pour octet, avec correspondance NFKD insensible aux diacritiques, radicaux composés (*Weizenmehl*, *Melkpoeder*) et exclusions culinaires anti faux positifs.
+- **Planchers typographiques légaux (article 13(2))** :
+
+| Constante de validation | Plancher légal | Portée |
+| --- | --- | --- |
+| `INCO_STANDARD_MIN_FONT_UM` | `1200 µm` (1,2 mm) | Profil EU INCO 1169/2011 par défaut |
+| `INCO_SMALL_PACKAGE_MIN_FONT_UM` | `900 µm` (0,9 mm) | Petits emballages dont la plus grande face `< 80 cm²` |
+
+- **Invariants `auto_shrink_min_um`** : la validation IR rejette tout calque `rich_text` EU INCO où `auto_shrink_min_um <= 0`, `auto_shrink_min_um > font_size_um` ou `auto_shrink_min_um < effective_inco_floor_um`. Si le texte déborde encore à `auto_shrink_min_um`, le rendu lève une erreur déterministe plutôt que de réduire sous le seuil légal.
+- **Protection anti-perte de fût à 203 DPI** : la préservation des traits verticaux d'un point maintient la lisibilité des textes de `1200 µm` (< 10 points au pas de `125,000 nm`) à 203, 300 et 600 DPI.
+- **Arithmétique de dates déterministe** : voir [Référence des formules `zetik-expr`](/fr/reference/zetik-expr/#arithmétique-de-dates-et-calcul-de-dlc--ddm).
+
+## Mode bicolore GHS/CLP et BS 5609
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+`Zetik IR` `1.1` modélise les losanges de danger chimiques rouges via `media_type: "die_cut_bicolor_ghs"`, `ink_channel: "spot_red"` et des calques `polygon` (`PolygonLayer::diamond`) :
+
+| `BicolorMode` | Matériel cible | Comportement et prévention des losanges vides |
+| --- | --- | --- |
+| `dual_head` | Imprimantes thermiques double tête synchronisée BS 5609 | Émet le plan noir puis le plan rouge par étiquette. Seuls les pictogrammes actifs sont imprimés sur la tête rouge, éliminant les cadres pré-imprimés vides. |
+| `preprinted_stock` (`slots`) | Imprimantes mono-tête avec consommable à losanges rouges pré-imprimés | Vérifie que chaque losange `spot_red` tombe sur un `PreprintedSlot` déclaré (micromètres, tolérance dérivée du trait) ; échoue en `PreprintedStockMismatch` en cas de désalignement et n'émet que le plan noir. |
+| `monochrome` (défaut) | Imprimantes thermiques standard à ruban noir unique | **Échoue (fail-closed)** avec `UnsupportedFeature` dès qu'un calque `spot_red` existe, empêchant toute dégradation silencieuse en noir seul. |
+| Cible `PDF/A-2b` | Archivage / laser et jet d'encre couleur | Rend toujours les calques `spot_red` en couleur réelle quel que soit `BicolorMode`. |

@@ -266,9 +266,9 @@ export function Scenario2Migrate({
                   data-testid={`migrate-preset-${preset.id}`}
                   aria-pressed={active}
                   onClick={() => handleSelectPreset(preset.id)}
-                  className={`cursor-pointer rounded-[var(--radius-inner)] border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  className={`zetik-transition-fast zetik-press min-h-[44px] cursor-pointer rounded-[var(--radius-inner)] border px-3 py-1.5 text-xs font-semibold sm:min-h-[34px] ${
                     active
-                      ? "border-[var(--color-thermal-orange)] bg-[var(--color-thermal-orange)] text-white"
+                      ? "border-[var(--color-thermal-orange)] bg-[var(--color-thermal-orange)] text-[var(--color-thermal-orange-ink)] hover:bg-[var(--color-thermal-orange-hover)]"
                       : "border-[var(--border-subtle)] bg-[var(--surface-0)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -303,7 +303,7 @@ export function Scenario2Migrate({
               : "border-[var(--border-strong)] bg-[var(--surface-0)] hover:border-[var(--color-thermal-orange)]"
           }`}
         >
-          <Upload className="h-4 w-4 text-[var(--color-thermal-orange)]" strokeWidth={1.75} />
+          <Upload className="h-4 w-4 text-[var(--color-thermal-orange-text)]" strokeWidth={1.75} />
           <span className="text-xs font-medium text-[var(--text-primary)]">
             {t("s2DropzoneTitle")}
           </span>
@@ -336,7 +336,7 @@ export function Scenario2Migrate({
                 setStreamText(e.target.value);
               }}
               spellCheck={false}
-              className="rounded-[var(--radius-inner)] border border-[var(--border-strong)] bg-[var(--surface-0)] p-3 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--color-thermal-orange)]"
+              className="rounded-[var(--radius-inner)] border border-[var(--border-strong)] bg-[var(--surface-0)] p-3 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--focus-ring)]"
             />
           </label>
 
@@ -355,9 +355,9 @@ export function Scenario2Migrate({
                       data-testid={`migrate-dpi-${candidate}`}
                       aria-pressed={active}
                       onClick={() => handleDpiChange(candidate)}
-                      className={`cursor-pointer rounded-[var(--radius-inner)] border px-2 py-1.5 font-mono text-xs font-semibold transition-colors ${
+                      className={`zetik-transition-fast zetik-press min-h-[44px] cursor-pointer rounded-[var(--radius-inner)] border px-2 py-1.5 font-mono text-xs font-semibold sm:min-h-[34px] ${
                         active
-                          ? "border-[var(--color-thermal-orange)] bg-[var(--color-thermal-orange)] text-white"
+                          ? "border-[var(--color-thermal-orange)] bg-[var(--color-thermal-orange)] text-[var(--color-thermal-orange-ink)] hover:bg-[var(--color-thermal-orange-hover)]"
                           : "border-[var(--border-subtle)] bg-[var(--surface-0)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
                       }`}
                     >
@@ -373,6 +373,7 @@ export function Scenario2Migrate({
               variant="primary"
               size="md"
               data-testid="migrate-run-button"
+              className="min-h-[44px] sm:min-h-[36px]"
               disabled={isRunning}
               onClick={() => void executeMigration(streamText, dpi)}
             >
@@ -443,9 +444,9 @@ export function Scenario2Migrate({
                     data-testid={`migrate-view-${mode.id}`}
                     aria-pressed={active}
                     onClick={() => setCompareView(mode.id)}
-                    className={`cursor-pointer rounded-[var(--radius-inner)] border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    className={`zetik-transition-fast zetik-press min-h-[44px] cursor-pointer rounded-[var(--radius-inner)] border px-3 py-1.5 text-xs font-semibold sm:min-h-[34px] ${
                       active
-                        ? "border-[var(--color-thermal-orange)] bg-[var(--color-thermal-orange)] text-white"
+                        ? "border-[var(--color-thermal-orange)] bg-[var(--color-thermal-orange)] text-[var(--color-thermal-orange-ink)] hover:bg-[var(--color-thermal-orange-hover)]"
                         : "border-[var(--border-subtle)] bg-[var(--surface-0)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
                     }`}
                   >
@@ -455,13 +456,22 @@ export function Scenario2Migrate({
               })}
             </div>
 
-            <div className="antigravity-surface-0 flex min-h-56 items-center justify-center p-4">
+            <div
+              data-theme="dark"
+              className="flex min-h-56 flex-col items-center justify-center gap-2 rounded-[var(--radius-inner)] border border-[#25282d] bg-[#090a0b] p-4"
+            >
+              <div aria-hidden="true" className="zetik-ruler-h w-full opacity-75" />
               {activeFrame && (
-                <ThermalCanvas
-                  frame={activeFrame}
-                  testId="migrate-comparison-canvas"
-                  className="antigravity-canvas-paper max-h-[260px] max-w-full rounded-[var(--radius-control)] border border-[var(--border-strong)]"
-                />
+                <div
+                  key={`${compareView}-${dpi}`}
+                  className="zetik-crossfade max-w-full rounded-[var(--radius-control)] border border-[#363b42] bg-white p-2"
+                >
+                  <ThermalCanvas
+                    frame={activeFrame}
+                    testId="migrate-comparison-canvas"
+                    className="antigravity-canvas-paper block max-h-[260px] max-w-full"
+                  />
+                </div>
               )}
             </div>
 
@@ -491,6 +501,7 @@ export function Scenario2Migrate({
                 variant="primary"
                 size="md"
                 data-testid="migrate-handoff-button"
+                className="min-h-[44px] max-w-full whitespace-normal py-2 text-center leading-tight sm:min-h-[36px] sm:whitespace-nowrap"
                 onClick={() => void handleStudioHandoff()}
               >
                 {t("s2OpenInStudio")}
@@ -499,7 +510,7 @@ export function Scenario2Migrate({
               {handoffFallbackActive && (
                 <span
                   data-testid="migrate-handoff-fallback"
-                  className="rounded-[var(--radius-inner)] border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3 py-1.5 text-xs text-[#b45309] dark:text-[#fbbf24]"
+                  className="rounded-[var(--radius-inner)] border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3 py-1.5 text-xs text-[var(--color-amber-text)]"
                 >
                   {t("s2HandoffFallback")}
                 </span>
@@ -511,7 +522,7 @@ export function Scenario2Migrate({
           <SurfaceCard elevation={1} className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 text-xs font-semibold">
-                <Layers className="h-4 w-4 text-[var(--color-thermal-orange)]" strokeWidth={1.75} />
+                <Layers className="h-4 w-4 text-[var(--color-thermal-orange-text)]" strokeWidth={1.75} />
                 {t("s2LayersTitle", { count: result.reconstructedDocument.layers.length })}
               </span>
               <span className="font-mono text-[11px] text-[var(--text-muted)]">
@@ -576,7 +587,7 @@ export function Scenario2Migrate({
                 className="rounded-[var(--radius-inner)] border border-[var(--border-subtle)] bg-[var(--surface-0)] p-2.5 font-mono text-[11px]"
               >
                 {diagnosticCount === 0 ? (
-                  <p className="text-[#047857] dark:text-[#34d399]">{t("s2NoDiagnostics")}</p>
+                  <p className="text-[var(--color-optical-text)]">{t("s2NoDiagnostics")}</p>
                 ) : (
                   <ul className="flex flex-col gap-1.5">
                     {result.report.skipped_commands.map((cmd, idx) => (

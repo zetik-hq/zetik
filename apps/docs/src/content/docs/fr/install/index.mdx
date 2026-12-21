@@ -1,0 +1,40 @@
+---
+title: Installer
+description: Choisissez une méthode d'installation et démarrez votre premier serveur zetik-edge sous Linux, Docker, appliance Zetik OS ou site Air-Gap.
+sidebar:
+  order: 0
+  label: Présentation
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+  <EditionBadge edition="pro" locale="fr" />
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+Choisissez une méthode d'installation ci-dessous, puis suivez ce seul guide pour démarrer votre premier serveur `zetik-edge`.
+
+## Prérequis
+
+Cette section est la première étape du parcours Zetik. Avant de commencer, vérifiez que vous disposez de :
+
+- Un serveur Linux, un hôte de machines virtuelles ou un matériel bare-metal pris en charge (`x86_64` ou `arm64`).
+- Un accès administrateur (`sudo` ou root) sur cette machine.
+- Un accès à `packages.zetik.io`, aux images de conteneurs ou aux archives hors ligne vérifiées pour un site Air-Gap.
+
+## Choisir une méthode d'installation
+
+Choisissez la ligne qui correspond à votre site. Ne mélangez pas deux méthodes sur la même machine.
+
+| Méthode | Meilleur choix pour | Éditions |
+| --- | --- | --- |
+| [Paquets Linux (`apt` / `dnf`)](/fr/install/linux-packages/) | Serveur standard Debian 12+, Ubuntu 22.04+, RHEL 9+, Rocky Linux 9+ ou AlmaLinux 9+. | Community |
+| [Appliance Zetik OS](/fr/install/zetik-os-appliance/) | VM d'hyperviseur (`.ova`, `.vhdx`, `.qcow2`) ou matériel bare-metal (`.img.zst`). Sans SSH ni shell. | Community, Enterprise |
+| [Docker Compose et binaires statiques](/fr/install/docker-and-binaries/) | Alpine, NixOS, Linux sur mesure ou hôtes de conteneurs. Couvre aussi `zetik-relay`. | Community, Enterprise |
+| [Site Air-Gap](/fr/install/air-gapped-deployment/) | Usines sans accès Internet. Couvre la vérification hors ligne, les licences `.zlic` et le support hors ligne. | Community, Pro, Enterprise |
+
+## Étape suivante
+
+Une fois `zetik-edge` actif et opérationnel, passez à [Connecter une imprimante](/fr/connect-a-printer/).

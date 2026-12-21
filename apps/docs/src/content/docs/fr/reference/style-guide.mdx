@@ -1,0 +1,37 @@
+---
+title: Guide de rédaction
+description: Modèle de page pratique, ton, règles de captures d'écran et liste du jargon interdit pour la documentation Zetik.
+sidebar:
+  order: 10
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+import StyleGuideRules from "../../../../components/StyleGuideRules.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+Utilisez ce guide lorsque vous rédigez ou relisez une page pratique Zetik. Ajoutez `kind: how-to` dans l'en-tête YAML de la page pour activer le contrôle automatique.
+
+## Structure d'une page
+
+- Commencez par une seule phrase qui résume l'objectif, sans titre au-dessus.
+- Déplacez les détails techniques (moteur de stockage, signatures, protocoles) dans la section Référence. Ajoutez un seul lien vers la page de Référence à la fin.
+- Placez une capture d'écran par étape clé, pas à chaque sous-action.
+
+## Ton et langage
+
+- **Français :** vouvoyez le lecteur et utilisez l'impératif (« Cliquez sur **Imprimer / Exporter** »).
+- **Anglais :** utilisez « you » et l'impératif (« Click **Print / Export** »).
+- Écrivez des phrases courtes et directes. Préférez les mots simples au jargon technique.
+- Placez les options CLI, formats de fichiers, champs d'API et identifiants entre apostrophes inverses pour que le contrôle ignore ces termes.
+
+## Captures d'écran
+
+- Générez toutes les captures avec `pnpm capture:docs` à partir de `e2e/docs-capture/manifest.json`. Ne validez jamais de capture manuelle.
+- Capturez Studio en anglais et en français. Capturez `edge-ui`, Hub et Station en anglais et réutilisez-les sur les pages françaises.
+- Recadrez sur le panneau utile et entourez le contrôle à cliquer. N'écrivez aucun texte sur l'image.
+- Ajoutez un texte alternatif descriptif sur chaque capture.
+
+<StyleGuideRules locale="fr" />

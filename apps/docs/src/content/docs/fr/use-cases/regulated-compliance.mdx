@@ -1,0 +1,93 @@
+---
+title: "Conformité réglementée : 21 CFR Part 11 et GHS/CLP"
+description: Concevez des étiquettes de fûts à losanges rouges, validez en quatre-yeux, envoyez depuis l'ERP Enterprise et exportez vos dossiers de rappel signés.
+kind: how-to
+templateId: chemicals-ghs-clp-drum-200l
+sidebar:
+  order: 4
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+Ce guide accompagne **Alderbrook Valley Foods** sur une étiquette de fût chimique de 200 L, du design bicolore aux dossiers de rappel signés.
+
+## Ce dont vous avez besoin
+
+- Une licence Zetik Enterprise avec Zetik Hub déployé (voir [Superviser plusieurs sites avec Zetik Hub](/fr/supervise/hub-quickstart/)).
+- Deux comptes distincts dans Hub : un auteur de modèle et un approbateur qualité.
+- Un hôte `zetik-edge` actif relié à une imprimante bicolore ou à des rouleaux pré-imprimés rouges (voir [Installer](/fr/install/) et [Connecter une imprimante](/fr/connect-a-printer/)).
+- Un accès à Zetik Studio (voir [Concevoir une étiquette](/fr/design-a-label/studio-quickstart/)), `curl`, votre session `HUB_AUTH` et votre `TENANT_ID`.
+
+## Étapes
+
+1. Ouvrez l'onglet **Gabarits** dans Studio, filtrez sur **Chimie & Santé**, puis cliquez sur **Ouvrir** sur `chemicals-ghs-clp-drum-200l`.
+
+   ![Onglet Gabarits de Zetik Studio filtré sur Chimie et Santé avec le bouton Ouvrir du modèle fût GHS 200 L entouré en orange](/screenshots/usecase-studio-ghs-template-fr.png)
+
+   Pour modifier des calques ou exporter en `.zetik.json`, suivez [Concevoir une étiquette](/fr/design-a-label/studio-quickstart/).
+
+2. Contrôlez l'étiquette de fût `148 × 210 mm` sur le plan de travail. Vérifiez que chaque pictogramme actif figure dans un losange rouge net, sans aucun losange rouge vide.
+
+   ![Zone de prévisualisation de Zetik Studio affichant l'étiquette fût chimique GHS/CLP UN 1219 de 148 par 210 mm avec deux losanges rouges entourée en orange](/screenshots/usecase-studio-ghs-canvas-fr.png)
+
+   Choisissez le mode adapté à votre imprimante :
+
+   - `dual_head` : imprime le noir puis le rouge uniquement pour les losanges actifs.
+   - `preprinted_stock` : contrôle l'alignement sur les emplacements rouges pré-imprimés et n'imprime que le noir.
+   - `monochrome` : refuse tout modèle contenant `spot_red` pour éviter de dégrader un cadre rouge en noir.
+
+3. Soumettez la révision dans Zetik Hub pour l'approbation quatre-yeux. Elle passe de `DRAFT` à `QA_REVIEW`, puis `APPROVED_PROD`, et enfin `RETIRED` quand elle devient obsolète.
+
+   L'approbateur doit différer de l'auteur et valider une nouvelle connexion (ou un PIN local de 8 caractères). Il choisit un sens de signature et saisit un motif (10 caractères minimum). Hub scelle l'approbation par signature numérique et écrit un journal immuable.
+
+4. Configurez votre profil de connecteur ERP Enterprise pour envoyer les ordres de fabrication approuvés vers la bonne usine et le bon groupe d'imprimantes.
+
+   ![Formulaire de profil connecteur ERP du tableau de bord Edge rempli pour SAP Plant 01 avec Save Profile entouré en orange](/screenshots/erp-connector-profile-en.png)
+
+   Consultez [Connecter un ERP Enterprise](/fr/connect-your-erp-or-machines/enterprise-erp/) pour SAP, Dynamics 365 et Sage X3, et [Envoyer des impressions avec Zetik Edge](/fr/print/edge-quickstart/) pour contrôler le journal.
+
+5. Contrôlez le journal d'impression répliqué dans Zetik Hub sous **Print Ledger & WORM**. Cliquez sur **Verify SHA-512 Chain & PQC Seals** pour confirmer son intégrité.
+
+   ![Explorateur Consolidated Print Ledger and WORM de Zetik Hub avec la bannière Cryptographic Verification PASSED entourée en orange](/screenshots/supervise-hub-ledger-en.png)
+
+6. Exportez les rapports de qualification, les dossiers de rappel de lot ou la nomenclature logicielle (SBOM) à la demande d'un auditeur.
+
+   ```bash
+   # Enregistrements JSON de qualification d'installation (IQ) et opérationnelle (OQ)
+   curl -fsS -X POST -H "Authorization: $HUB_AUTH" -H "Content-Type: application/json" \
+     -d "{\"tenant_id\":\"$TENANT_ID\"}" "$HUB/api/v1/compliance/qualification/iq" -o iq.json
+   curl -fsS -X POST -H "Authorization: $HUB_AUTH" -H "Content-Type: application/json" \
+     -d "{\"tenant_id\":\"$TENANT_ID\"}" "$HUB/api/v1/compliance/qualification/oq" -o oq.json
+
+   # Recherche de rappel de lot et dossier d'inspection PDF/A-2b scellé
+   curl -fsS -H "Authorization: $HUB_AUTH" \
+     "$HUB/api/v1/compliance/inspection/search?tenant_id=$TENANT_ID&lot=AVF2649"
+   curl -fsS -H "Authorization: $HUB_AUTH" \
+     "$HUB/api/v1/compliance/inspection/$ENTRY_ID/dossier.pdf" -o recall.pdf
+
+   # Export SBOM CycloneDX 1.6
+   curl -fsS -H "Authorization: $HUB_AUTH" "$HUB/api/v1/compliance/sbom" -o sbom.json
+   ```
+
+<Aside type="note">
+Pour la gestion d'incident et la garde Cold Root, suivez le [Runbook de réponse à incident 21 CFR Part 11 / NIS2](https://github.com/zetik-hq/zetik/blob/main/docs/ops/incident-response-compliance.md).
+</Aside>
+
+## Vérifier que cela fonctionne
+
+- Une imprimante noir et blanc refuse un modèle portant un calque rouge `spot_red`.
+- Zetik Hub bloque l'auto-approbation et enregistre le second signataire, le motif et la signature dans `APPROVED_PROD`.
+- **Print Ledger & WORM** affiche **Cryptographic Verification PASSED**.
+- Les routes IQ et OQ enregistrent des fichiers JSON contenant les champs `pdf_base64` et `signature_base64`.
+- La route de rappel télécharge un PDF signé portant les en-têtes `x-zetik-compliance-signature` et `x-zetik-compliance-key-id`.
+
+## Étape suivante
+
+Vous avez terminé les cas d'usage métiers. Retrouvez tous les contrats API, commandes CLI et champs de schéma dans [Référence](/fr/reference/).
+
+Pour les règles quatre-yeux, les suites `SuiteId`, les limites `PDF/A-2b` et les modes bicolores GHS/CLP, consultez [Cycle 21 CFR Part 11 et dossiers PDF/A-2b](/fr/reference/security-and-cryptography/#cycle-21-cfr-part-11-et-dossiers-pdfa-2b).

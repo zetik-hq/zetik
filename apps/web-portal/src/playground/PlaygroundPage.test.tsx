@@ -405,4 +405,43 @@ describe("@zetik/web-portal Zetik Playground (/playground & /fr/playground)", ()
     }
     wasmClient.dispose();
   });
+
+  it("frames Playground in the graphite hero band and unified Studio chrome with carbon-dark ink on active orange controls", async () => {
+    const user = userEvent.setup();
+    const wasmClient = createFakeWasmClient();
+
+    render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/playground?scenario=1"
+        initialLocale="en"
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    const hero = screen.getByTestId("playground-hero");
+    expect(hero).toHaveClass("zetik-hero-grid");
+    expect(hero.querySelector('[aria-hidden="true"].zetik-hero-rulers')).toBeInTheDocument();
+    expect(screen.getByTestId("playground-studio-chrome")).toBeInTheDocument();
+
+    const activeLang = screen.getByTestId("inco-lang-en");
+    expect(activeLang.className).toContain("text-[var(--color-thermal-orange-ink)]");
+    expect(activeLang.className).not.toContain("text-white");
+
+    await user.click(screen.getByTestId("playground-tab-2"));
+    await waitFor(() => {
+      expect(screen.getByTestId("migrate-view-overlay")).toBeInTheDocument();
+    });
+    for (const id of [
+      "migrate-preset-bartender-zpl-shipping",
+      "migrate-dpi-203",
+      "migrate-view-overlay",
+    ]) {
+      const btn = screen.getByTestId(id);
+      expect(btn.className).toContain("text-[var(--color-thermal-orange-ink)]");
+      expect(btn.className).not.toContain("text-white");
+    }
+
+    wasmClient.dispose();
+  });
 });

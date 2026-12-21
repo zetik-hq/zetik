@@ -1,0 +1,83 @@
+---
+title: Monitor one site in Edge
+description: Check live printer health, printhead wear, manual failover, and the print log for one site in the Edge dashboard.
+kind: how-to
+sidebar:
+  order: 1
+---
+
+import { Aside, Tabs, TabItem } from "@astrojs/starlight/components";
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+This guide shows you how to monitor printer health, test backup failover, and check the print log for one site in `edge-ui`.
+
+## What you need
+
+- A running `zetik-edge` server at `http://127.0.0.1:4175` (see [Install](/install/)).
+- Two printers or simulators in `pool-line-1` for **Alderbrook Valley Foods** (see [Add a printer or simulator](/connect-a-printer/add-a-printer/)).
+- An administrator login for the Edge dashboard.
+- Optional: a `supervise` or `admin` API key for HTTP log checks, plus `curl` and `jq`.
+
+## Steps
+
+1. Sign in to the Edge dashboard and check the header status. Confirm the `SSE Live` badge is green so live events reach your screen.
+
+   ![Edge dashboard header with the SSE Live badge outlined in orange](/screenshots/install-edge-status-en.png)
+
+   If the badge reads `SSE Reconnecting`, check your network connection to `zetik-edge`.
+
+2. Open **Fleet Pools** and inspect each printer card in `pool-line-1`. Read the **Thermal Printhead Wear** bar before a shift starts.
+
+   ![Edge dashboard Fleet Pools card for Line 1 Fresh Deli with Line 1 Printer A outlined in orange](/screenshots/edge-ui-fleet-pools-en.png)
+
+   The bar turns amber at 80% wear and red at 95%. Schedule a printhead replacement once a printer reaches amber.
+
+3. Test backup failover on **Line 1 Printer A** by clicking **Failover**. Zetik marks the primary printer faulted and shifts traffic to **Line 1 Printer B**.
+
+   ![Edge dashboard Fleet Pools card showing Failover Active on Line 1 Printer A with the Recover button outlined in orange](/screenshots/supervise-edge-failover-en.png)
+
+   The pool header switches to **Failover Active**, and **Line 1 Printer B** shows `STANDBY ACTIVE`. The panel below the cards logs the transition time.
+
+4. After you clear the fault on **Line 1 Printer A**, click **Recover**. The pool returns to **Nominal** and **Line 1 Printer A** resumes primary printing.
+
+   <Aside type="tip">
+   Click **zetik-assist** in the top bar when support needs a time-limited diagnostic session for one printer.
+   </Aside>
+
+5. Check the `Ledger #` badge in the header and verify the tamper-evident print log. Use a `supervise` or `admin` API key for the HTTP check.
+
+   <Tabs>
+     <TabItem label="HTTP API">
+     ```bash
+     export ZETIK_SUPERVISE_KEY="ztk_paste_your_supervise_or_admin_key"
+     curl -fsS -H "Authorization: Bearer $ZETIK_SUPERVISE_KEY" \
+       http://127.0.0.1:4175/api/v1/ledger/verify | jq .
+     ```
+     </TabItem>
+     <TabItem label="Offline CLI">
+     ```bash
+     zetik-edge verify-ledger \
+       --db /var/lib/zetik/zetik-edge.db \
+       --signing-key /var/lib/zetik/zetik-edge.db.key
+     ```
+     </TabItem>
+   </Tabs>
+
+   ![Edge dashboard header with the Ledger sequence badge outlined in orange](/screenshots/print-edge-ledger-status-en.png)
+
+## Check that it worked
+
+- The header shows `SSE Live` and an up-to-date `Ledger #` count.
+- **Line 1 Printer B** shows `STANDBY ACTIVE` while **Line 1 Printer A** is faulted.
+- **Line 1 — Fresh Deli** returns to **Nominal** after you click **Recover**.
+- `GET /api/v1/ledger/verify` or `zetik-edge verify-ledger` returns `"valid": true`.
+
+## Next step
+
+To manage several plants from one place, continue to [Supervise multiple sites with Zetik Hub](/supervise/hub-quickstart/).
+
+For local database storage and background service details, see the [Edge storage and service reference](/reference/architecture-and-storage/#edge-daemon--sqlite-wal-storage).

@@ -1,0 +1,75 @@
+---
+title: Connect ERPNext (v14/v15+)
+description: Pair the open-source erpnext_zetik_print Frappe app with Zetik Edge so deliveries, stock entries, and work orders print automatically.
+kind: how-to
+sidebar:
+  order: 2
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+Connect ERPNext (Frappe v14 or v15+) to `zetik-edge` so deliveries, stock entries, and work orders print labels automatically.
+
+## What you need
+
+- Frappe and ERPNext `>= 14.0.0` on Python `>= 3.10`.
+- A running Community or Pro `zetik-edge` node with `pool-line-1` and an administrator login.
+- An approved label template for **Fraîcheur & Co** products.
+- For cloud-hosted ERPNext, a `zetik-relay` URL so no inbound factory port opens.
+
+`erpnext_zetik_print` (`GPL-3.0-or-later`) needs no Enterprise license and has no extra Python runtime dependencies.
+
+## Steps
+
+1. **Install the Frappe app.** Add `erpnext_zetik_print` to your Bench (or build an archive with `scripts/package-erpnext-addon.py`) and restart workers:
+
+   ```bash
+   bench get-app erpnext_zetik_print https://github.com/zetik-hq/zetik.git
+   bench --site <your-site> install-app erpnext_zetik_print
+   bench --site <your-site> migrate
+   bench build --app erpnext_zetik_print
+   bench restart
+   ```
+
+2. **Pair ERPNext with Zetik Edge.** Open the Edge dashboard, click **API Keys**, and click **Generate Pairing Key**.
+
+   ![Edge dashboard 1-Click Odoo / ERP Pairing card with the Generate Pairing Key button outlined in orange](/screenshots/erp-pairing-key-en.png)
+
+   Copy the single-use `ztk_pair_...` key. In ERPNext Desk, open **Zetik Print Settings**, paste the key, and click **Pair with Zetik Edge**. ERPNext detects `lan` or `cloud_relay` automatically and saves the `connector` key and webhook secret in encrypted `Password` fields. Click **Test Connection** to check `/healthz`, pools, and templates.
+
+3. **Map DocTypes, fields, and target pool.** Edit `doctype_rules_json` in **Zetik Print Settings**. Set `pool_id` (or `default_pool_id`), `template_commit_id`, `default_format` (`ZPL2` by default), `granularity` (`record`, `per_line`, or `per_unit`), `line_field`, and `qty_field`.
+
+   The app adds automatic triggers and a **Print Label** button to seven DocTypes:
+
+   - `Delivery Note`, `Stock Entry`, `Work Order`, and `Purchase Receipt` (`on_submit`)
+   - `Batch` and `Serial No` (`after_insert`)
+   - `Item` (`on_update`)
+
+4. **Send a test print.** Submit a test `Delivery Note` for **Alderbrook Valley Foods** or click **Print Label** on the form. ERPNext posts directly to `POST /api/v1/print` or `POST /api/v1/print/batch`.
+
+5. **Verify status and retry safety.** Open **Fleet Pools** in the Edge dashboard to confirm **Line 1 Printer A** printed one label.
+
+   ![Edge dashboard Fleet Pools card showing Line 1 Printer A outlined in orange with 1 labels printed](/screenshots/printer-test-print-done-en.png)
+
+   Background retries reuse `Idempotency-Key` (`erpnext:{site}:{doctype}:{docname}:{trigger}:v{seq}`). Controlled reprints require a reason and authenticated operator and use `:reprint:{seq}`.
+
+## Check that it worked
+
+- **Test Connection** in **Zetik Print Settings** returns healthy status and lists `pool-line-1`.
+- **Line 1 Printer A** counter increments by `1` in **Fleet Pools**.
+- The offline Python and JavaScript test suites pass without Bench, MariaDB, or Redis:
+
+  ```bash
+  python3 -m unittest discover -s addons/erpnext_zetik_print/tests -p "test_unit_*.py" -v
+  node --test addons/erpnext_zetik_print/tests_js/*.mjs
+  ```
+
+## Next step
+
+Continue to [Move from your old labels](/move-from-your-old-labels/) to bring existing label files into Zetik.
+
+For version limits, DocTypes, and key patterns, see the [External ERP Addons reference](/reference/protocols-and-hardware/#external-erp-addons-open-source-no-enterprise-license).

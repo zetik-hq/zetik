@@ -1,0 +1,420 @@
+---
+import EditLink from "virtual:starlight/components/EditLink";
+import LastUpdated from "virtual:starlight/components/LastUpdated";
+import Pagination from "virtual:starlight/components/Pagination";
+import config from "virtual:starlight/user-config";
+import { Icon } from "@astrojs/starlight/components";
+import pkgJson from "../../../package.json";
+import { buildDocsArchiveUrl } from "../../../scripts/docs-archive.mjs";
+import { isNotFoundRoute, toEnPath, toFrPath } from "./locale";
+
+const isFr = Astro.currentLocale === "fr";
+const offlineDocsUrl = buildDocsArchiveUrl(pkgJson.version);
+const hasSidebar = Astro.locals.starlightRoute.hasSidebar;
+const pathname = Astro.url.pathname;
+const isNotFound = isNotFoundRoute(Astro.locals.starlightRoute.entry.id, pathname);
+
+const enPath = toEnPath(pathname, isNotFound);
+const frPath = toFrPath(pathname, isNotFound);
+
+const portalBase = isFr ? "https://zetik.io/fr" : "https://zetik.io";
+const prefix = isFr ? "/fr" : "";
+
+const labels = isFr
+  ? {
+      copyright: "© 2026 Zetik. Tous droits réservés.",
+      origin: "Fabriqué en Europe.",
+      langLabel: "Langue",
+      productsTitle: "Produits",
+      complianceTitle: "Conformité",
+      resourcesTitle: "Ressources",
+      securityTitle: "Sécurité",
+      linkStudioLive: "Studio Live",
+      linkPlayground: "Playground",
+      linkTco: "TCO / ROI",
+      linkPricing: "Tarifs",
+      linkDownloads: "Téléchargements",
+      linkGs1: "GS1 Sunrise 2027",
+      linkInco: "UE INCO 1169/2011",
+      linkMigrate: "Zetik Migrate",
+      linkPart11: "21 CFR Part 11",
+      linkDocs: "Documentation",
+      linkOfflineDocs: "Docs hors-ligne (.tar.gz)",
+      linkStudio: "Zetik Studio",
+      linkGithub: "GitHub",
+      linkArch: "Architecture (ADR)",
+      linkAirGap: "Architecture air-gap",
+      linkColdRoot: "Cold Root & SHA-512",
+      linkNis2: "NIS2 / ANSSI PQC",
+      linkContact: "Contact",
+    }
+  : {
+      copyright: "© 2026 Zetik. All rights reserved.",
+      origin: "Made in Europe.",
+      langLabel: "Language",
+      productsTitle: "Products",
+      complianceTitle: "Compliance",
+      resourcesTitle: "Resources",
+      securityTitle: "Security",
+      linkStudioLive: "Studio Live",
+      linkPlayground: "Playground",
+      linkTco: "TCO / ROI",
+      linkPricing: "Pricing",
+      linkDownloads: "Downloads",
+      linkGs1: "GS1 Sunrise 2027",
+      linkInco: "EU INCO 1169/2011",
+      linkMigrate: "Zetik Migrate",
+      linkPart11: "21 CFR Part 11",
+      linkDocs: "Documentation",
+      linkOfflineDocs: "Offline docs (.tar.gz)",
+      linkStudio: "Zetik Studio",
+      linkGithub: "GitHub",
+      linkArch: "Architecture (ADR)",
+      linkAirGap: "Air-Gap Architecture",
+      linkColdRoot: "Cold Root & SHA-512",
+      linkNis2: "NIS2 / ANSSI PQC",
+      linkContact: "Contact",
+    };
+---
+
+<footer
+  class:list={["sl-flex zetik-footer-landmark", !hasSidebar && "zetik-footer--wide"]}
+  data-testid="docs-footer"
+>
+  <div class="sl-flex zetik-footer-starlight">
+    <div class="meta sl-flex">
+      <EditLink />
+      <LastUpdated />
+    </div>
+    <Pagination />
+    {config.credits && (
+      <a class="kudos sl-flex" href="https://starlight.astro.build">
+        <Icon name="starlight" /> {Astro.locals.t("builtWithStarlight.label")}
+      </a>
+    )}
+  </div>
+
+  <div class="zetik-footer">
+    <div class="zetik-footer-grid">
+    <div class="zetik-footer-brand">
+      <a href={`${prefix}/`} class="zetik-footer-logo">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 32 32"
+          width="18"
+          height="18"
+          fill="none"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <path d="M4 5H28L23 10.5H4V5Z" fill="currentColor"></path>
+          <path d="M21 12.25H28L11 19.75H4L21 12.25Z" fill="#f97316"></path>
+          <path d="M9 21.5H28V27H4L9 21.5Z" fill="currentColor"></path>
+        </svg>
+        <span>ZETIK</span>
+      </a>
+      <a
+        href="https://github.com/zetik-hq/zetik"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="zetik-footer-org"
+      >
+        zetik-hq
+      </a>
+      <p class="zetik-footer-copy">{labels.copyright}</p>
+      <p class="zetik-footer-copy">{labels.origin}</p>
+      <label class="zetik-footer-lang">
+        <span class="zetik-sr-only">{labels.langLabel}</span>
+        <select
+          data-testid="footer-language-select"
+          data-zetik-footer-lang
+          aria-label={labels.langLabel}
+        >
+          <option value={enPath} selected={!isFr}>English (EN)</option>
+          <option value={frPath} selected={isFr}>Français (FR)</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="zetik-footer-columns">
+      <div data-testid="footer-col-products" class="zetik-footer-col">
+        <h2>{labels.productsTitle}</h2>
+        <ul>
+          <li>
+            <a href={`${portalBase}/`} target="_blank" rel="noopener noreferrer">
+              {labels.linkStudioLive}
+            </a>
+          </li>
+          <li>
+            <a href={`${portalBase}/playground`} target="_blank" rel="noopener noreferrer">
+              {labels.linkPlayground}
+            </a>
+          </li>
+          <li>
+            <a href={`${portalBase}/tco`} target="_blank" rel="noopener noreferrer">
+              {labels.linkTco}
+            </a>
+          </li>
+          <li>
+            <a href={`${portalBase}/pricing`} target="_blank" rel="noopener noreferrer">
+              {labels.linkPricing}
+            </a>
+          </li>
+          <li>
+            <a href={`${portalBase}/downloads`} target="_blank" rel="noopener noreferrer">
+              {labels.linkDownloads}
+            </a>
+          </li>
+        </ul>
+      </div>
+
+      <div data-testid="footer-col-compliance" class="zetik-footer-col">
+        <h2>{labels.complianceTitle}</h2>
+        <ul>
+          <li><a href={`${prefix}/use-cases/gs1-sunrise-2027/`}>{labels.linkGs1}</a></li>
+          <li><a href={`${prefix}/use-cases/eu-inco-agrifood/`}>{labels.linkInco}</a></li>
+          <li><a href={`${prefix}/move-from-your-old-labels/zetik-migrate/`}>{labels.linkMigrate}</a></li>
+          <li><a href={`${prefix}/use-cases/regulated-compliance/`}>{labels.linkPart11}</a></li>
+        </ul>
+      </div>
+
+      <div data-testid="footer-col-resources" class="zetik-footer-col">
+        <h2>{labels.resourcesTitle}</h2>
+        <ul>
+          <li><a href={`${prefix}/`}>{labels.linkDocs}</a></li>
+          <li>
+            <a
+              href={offlineDocsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="footer-offline-docs-link"
+            >
+              {labels.linkOfflineDocs}
+            </a>
+          </li>
+          <li>
+            <a href="https://studio.zetik.io" target="_blank" rel="noopener noreferrer">
+              {labels.linkStudio}
+            </a>
+          </li>
+          <li>
+            <a href="https://github.com/zetik-hq/zetik" target="_blank" rel="noopener noreferrer">
+              {labels.linkGithub}
+            </a>
+          </li>
+          <li><a href={`${prefix}/contribute/`}>{labels.linkArch}</a></li>
+        </ul>
+      </div>
+
+      <div data-testid="footer-col-security" class="zetik-footer-col">
+        <h2>{labels.securityTitle}</h2>
+        <ul>
+          <li>
+            <a href={`${prefix}/install/air-gapped-deployment/`}>{labels.linkAirGap}</a>
+          </li>
+          <li>
+            <a href={`${prefix}/contribute/`}>{labels.linkColdRoot}</a>
+          </li>
+          <li>
+            <a href={`${prefix}/use-cases/regulated-compliance/`}>{labels.linkNis2}</a>
+          </li>
+          <li><a href="mailto:sales@zetik.io">{labels.linkContact}</a></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  </div>
+</footer>
+
+<script>
+  document
+    .querySelectorAll<HTMLSelectElement>("select[data-zetik-footer-lang]")
+    .forEach((select) => {
+      if (select.dataset.zetikBound === "true") {
+        return;
+      }
+      select.dataset.zetikBound = "true";
+      select.addEventListener("change", () => {
+        if (select.value.startsWith("/") && !select.value.startsWith("//")) {
+          window.location.pathname = select.value;
+        }
+      });
+    });
+</script>
+
+<style>
+  @layer starlight.core {
+    .zetik-footer-landmark,
+    .zetik-footer-starlight {
+      flex-direction: column;
+      gap: 1.5rem;
+    }
+
+    .meta {
+      gap: 0.75rem 3rem;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      margin-top: 3rem;
+      font-size: var(--sl-text-sm);
+      color: var(--sl-color-gray-3);
+    }
+
+    .meta > :global(p:only-child) {
+      margin-inline-start: auto;
+    }
+
+    .kudos {
+      align-items: center;
+      gap: 0.5em;
+      margin: 1.5rem auto;
+      font-size: var(--sl-text-xs);
+      text-decoration: none;
+      color: var(--sl-color-gray-3);
+    }
+
+    .kudos:hover {
+      color: var(--sl-color-white);
+    }
+  }
+
+  @layer starlight.components {
+    .kudos :global(svg) {
+      color: var(--sl-color-orange);
+    }
+  }
+
+  .zetik-footer {
+    margin-top: 1rem;
+    padding-top: 2rem;
+    padding-bottom: 1.5rem;
+    border-top: 1px solid var(--zetik-border-subtle);
+  }
+
+  .zetik-footer-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 2rem;
+  }
+
+  .zetik-footer-brand {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.35rem;
+  }
+
+  .zetik-footer-logo {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-height: 2rem;
+    font-size: 0.875rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--zetik-text-primary);
+    text-decoration: none;
+  }
+
+  .zetik-footer-org {
+    display: inline-flex;
+    align-items: center;
+    min-height: 1.5rem;
+    font-family: var(--sl-font-mono);
+    font-size: 0.75rem;
+    color: var(--zetik-text-muted);
+    text-decoration: none;
+  }
+
+  .zetik-footer-org:hover {
+    color: var(--zetik-text-primary);
+  }
+
+  .zetik-footer-copy {
+    margin: 0;
+    font-size: 0.75rem;
+    line-height: 1.45;
+    color: var(--zetik-text-muted);
+  }
+
+  .zetik-footer-lang {
+    margin-top: 0.4rem;
+    display: inline-flex;
+  }
+
+  .zetik-footer-lang select {
+    min-height: 2.25rem;
+    padding: 0.3rem 1.25rem 0.3rem 0.7rem;
+    border: 1px solid var(--zetik-border-subtle);
+    border-radius: 6px;
+    background-color: var(--zetik-surface-1);
+    color: var(--zetik-text-primary);
+    font-size: 0.75rem;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .zetik-footer-lang select:hover {
+    border-color: var(--zetik-border-strong);
+  }
+
+  .zetik-footer-columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.5rem 1.25rem;
+  }
+
+  .zetik-footer-col h2 {
+    margin: 0 0 0.65rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--zetik-text-primary);
+  }
+
+  .zetik-footer-col ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+  }
+
+  .zetik-footer-col li {
+    margin: 0;
+  }
+
+  .zetik-footer-col a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    font-size: 0.75rem;
+    line-height: 1.35;
+    color: var(--zetik-text-secondary);
+    text-decoration: none;
+    transition: color var(--zetik-duration-fast) var(--zetik-ease-mechanical);
+  }
+
+  .zetik-footer-col a:hover {
+    color: var(--zetik-text-primary);
+  }
+
+  @media (min-width: 40rem) {
+    .zetik-footer-columns {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+
+    .zetik-footer-col a {
+      min-height: 1.75rem;
+    }
+  }
+
+  @media (min-width: 56rem) {
+    .zetik-footer--wide .zetik-footer-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 3fr);
+      gap: 2.5rem;
+      align-items: start;
+    }
+  }
+</style>

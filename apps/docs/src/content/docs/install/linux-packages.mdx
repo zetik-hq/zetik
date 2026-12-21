@@ -1,0 +1,116 @@
+---
+title: Install with Linux packages (apt / dnf)
+description: Install signed Zetik Community v1.2.0 packages (zetik-edge, zetik-relay) on Debian, Ubuntu, RHEL, Rocky Linux, and AlmaLinux.
+kind: how-to
+sidebar:
+  order: 1
+---
+
+import { Aside, Tabs, TabItem } from "@astrojs/starlight/components";
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+This guide shows you how to install signed Zetik `v1.2.0` packages on Debian, Ubuntu, RHEL, Rocky Linux, or AlmaLinux.
+
+## What you need
+
+- A Linux server running Debian 12+, Ubuntu 22.04+, RHEL 9+, Rocky Linux 9+, or AlmaLinux 9+ (`x86_64` or `arm64`).
+- `sudo` access on the server.
+- Network access to `https://packages.zetik.io/community`.
+- `curl` and a web browser to check the dashboard.
+
+## Steps
+
+1. Add the Zetik package repository and install `zetik-edge`. Pick the tab that matches your Linux family.
+
+   <Tabs>
+     <TabItem label="Debian / Ubuntu (apt)">
+     ```bash
+     sudo install -d -m 0755 /etc/apt/keyrings
+     curl -fsSL https://packages.zetik.io/community/gpg.asc | sudo tee /etc/apt/keyrings/zetik-community.asc > /dev/null
+     printf 'deb [signed-by=/etc/apt/keyrings/zetik-community.asc] https://packages.zetik.io/community/apt stable main\n' | sudo tee /etc/apt/sources.list.d/zetik-community.list > /dev/null
+     sudo apt-get update
+     sudo apt-get install -y zetik-edge
+     ```
+
+     To install the optional `zetik-relay` remote-support relay on a bastion host too:
+
+     ```bash
+     sudo apt-get install -y zetik-relay
+     ```
+     </TabItem>
+     <TabItem label="RHEL / Rocky / AlmaLinux (dnf)">
+     ```bash
+     sudo tee /etc/yum.repos.d/zetik-community.repo > /dev/null <<'EOF'
+     [zetik-community]
+     name=Zetik Community Repository
+     baseurl=https://packages.zetik.io/community/rpm/$basearch
+     enabled=1
+     gpgcheck=0
+     repo_gpgcheck=1
+     gpgkey=https://packages.zetik.io/community/gpg.asc
+     EOF
+     sudo dnf makecache
+     sudo dnf install -y zetik-edge
+     ```
+
+     To install `zetik-relay` too:
+
+     ```bash
+     sudo dnf install -y zetik-relay
+     ```
+     </TabItem>
+   </Tabs>
+
+   <Aside type="note">
+   On RPM systems, `repo_gpgcheck=1` checks the signature on repository metadata. For offline sites, use [Install on an air-gapped site](/install/air-gapped-deployment/).
+   </Aside>
+
+2. Enable and start `zetik-edge`.
+
+   ```bash
+   sudo systemctl enable --now zetik-edge
+   sudo systemctl status zetik-edge
+   ```
+
+3. Open `/etc/zetik/zetik-edge.env` if you need to change the listen address or database path. By default, `zetik-edge` listens on `127.0.0.1:4175` only.
+
+   ```ini
+   ZETIK_EDGE_BIND=127.0.0.1:4175
+   ZETIK_EDGE_DB=/var/lib/zetik/zetik-edge.db
+   ZETIK_EDGE_EXTRA_ARGS=
+   ```
+
+   <Aside type="caution">
+   If you expose `zetik-edge` on a LAN interface, put a TLS reverse proxy in front of it. Check the Reference link below for `ZETIK_TRUSTED_PROXY`.
+   </Aside>
+
+4. Open `http://127.0.0.1:4175` in your browser. On first launch, create the administrator account. On later visits, sign in to the Edge dashboard.
+
+   ![Edge dashboard Local Administrator Sign In card with the Sign In button outlined in orange](/screenshots/install-edge-login-en.png)
+
+   To bootstrap the administrator from the command line instead, run:
+
+   ```bash
+   curl -fsS -X POST http://127.0.0.1:4175/api/v1/auth/bootstrap \
+     -H "Content-Type: application/json" \
+     -d '{"username":"admin","password":"replace-with-strong-password"}'
+   ```
+
+5. Upgrade later with `sudo apt-get upgrade` or `sudo dnf upgrade zetik-edge`. Package upgrades keep `/etc/zetik/zetik-edge.env`, `/var/lib/zetik/zetik-edge.db`, and your `<db>.key` file intact.
+
+## Check that it worked
+
+- `curl -fsS http://127.0.0.1:4175/healthz` returns a healthy response.
+- After you sign in, the Edge dashboard header shows `SSE Live`.
+
+![Edge dashboard header showing Zetik Edge Cockpit with the SSE Live badge outlined in orange](/screenshots/install-edge-status-en.png)
+
+## Next step
+
+Continue to [Connect a printer](/connect-a-printer/) to add your first thermal printer.
+
+For package URLs, user isolation, and proxy settings, see [Architecture, Storage & Appliance Lifecycle](/reference/architecture-and-storage/#edge-daemon--sqlite-wal-storage).

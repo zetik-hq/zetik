@@ -211,7 +211,7 @@ export function AirGapPanel({ license, api, onLicenseChange, onDownload = saveBl
         <div
           data-testid="airgap-message"
           role="status"
-          className="rounded-[var(--radius-inner)] border border-[#10b981]/40 bg-[#10b981]/12 px-3 py-2 text-xs text-[#047857] dark:text-[#34d399]"
+          className="rounded-[var(--radius-inner)] border border-[#10b981]/40 bg-[#10b981]/12 px-3 py-2 text-xs text-[var(--color-optical-text)]"
         >
           {message}
         </div>
@@ -220,7 +220,7 @@ export function AirGapPanel({ license, api, onLicenseChange, onDownload = saveBl
         <div
           data-testid="airgap-error"
           role="alert"
-          className="rounded-[var(--radius-inner)] border border-[#ef4444]/40 bg-[#ef4444]/12 px-3 py-2 text-xs text-[#b91c1c] dark:text-[#f87171]"
+          className="rounded-[var(--radius-inner)] border border-[#ef4444]/40 bg-[#ef4444]/12 px-3 py-2 text-xs text-[var(--color-safety-red-text)]"
         >
           {error}
         </div>
@@ -387,12 +387,12 @@ export function AirGapPanel({ license, api, onLicenseChange, onDownload = saveBl
                       </td>
                       <td className="py-1 pr-2">{change.field}</td>
                       <td
-                        className="py-1 pr-2 text-[#b91c1c] line-through dark:text-[#f87171]"
+                        className="py-1 pr-2 text-[var(--color-safety-red-text)] line-through "
                         data-testid={`zfix-before-${idx}`}
                       >
                         {change.before ?? "(none)"}
                       </td>
-                      <td className="py-1 text-[#047857] dark:text-[#34d399]" data-testid={`zfix-after-${idx}`}>
+                      <td className="py-1 text-[var(--color-optical-text)]" data-testid={`zfix-after-${idx}`}>
                         {change.after}
                       </td>
                     </tr>

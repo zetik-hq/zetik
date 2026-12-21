@@ -33,7 +33,7 @@ export function RfidFailoverBanner({
     <div
       role="alert"
       data-testid={paused ? "rfid-paused-banner" : "rfid-failover-banner"}
-      className="col-span-full flex flex-wrap items-center gap-4 rounded-[8px] border border-[#EF4444] bg-[#EF4444] px-5 py-3 text-[#FFFFFF]"
+      className="col-span-full flex flex-wrap items-center gap-4 rounded-[8px] border border-[#EF4444] bg-[#EF4444] px-5 py-3 text-[var(--color-thermal-orange-ink)]"
     >
       <AlertTriangle className="h-6 w-6 shrink-0" aria-hidden="true" />
       <div className="min-w-0 flex-1 space-y-0.5">
@@ -69,7 +69,7 @@ export function RfidFailoverBanner({
           <p
             role="status"
             data-testid="rfid-resume-error"
-            className="mt-1 rounded bg-[#09090B]/30 px-2.5 py-1 text-xs font-bold text-[#FEF2F2]"
+            className="mt-1 rounded bg-[var(--color-thermal-orange-ink)]/80 px-2.5 py-1 text-xs font-bold text-[#FEF2F2]"
           >
             {resumeError}
           </p>

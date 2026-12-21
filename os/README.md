@@ -139,6 +139,7 @@ Outputs `zetik-os-<edition>-<version>-<arch>`:
   manifest, and a streamOptimized VMDK from `qemu-img`. `zetik-image ova`
   writes it; `zetik-image verify-ova` checks it.
 - `.qcow2`: `qemu-img convert -c`.
+- `.vhdx`: dynamic Hyper-V Gen2 VHDX (`qemu-img convert -f raw -O vhdx -o subformat=dynamic`).
 - `.img.zst`: the raw disk, zstd-compressed.
 - `.zos`: the signed update bundle (slot A rootfs, verity tree, UKI, roothash),
   which `zetik-os update` verifies against the trust root.

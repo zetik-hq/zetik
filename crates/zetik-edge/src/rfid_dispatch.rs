@@ -1,32 +1,34 @@
-//! Per-label RFID dispatch with dead-chip voiding and same-serial re-issue.
+//! Pipelined RFID dispatch with dead-chip voiding and same-serial re-issue.
 //!
-//! On ZPL2, each label goes to the printer on its own so the
-//! edge can check its read-back before it spends the next serial. A tag that
-//! fails verification is voided: the edge appends one `VOID_RFID` ledger row,
-//! broadcasts an `rfid_voided` event, and re-issues the same SSCC on the next
-//! physical label. The serial cursor only advances on a confirmed tag, so a job
-//! keeps a contiguous SSCC range with no gap and no duplicate. A job that pauses
-//! returns the serials it did not print to their lease.
+//! On ZPL2, the dispatcher keeps up to `pool.max_in_flight` labels with distinct
+//! expected EPCs in flight over TCP 9100 and matches incoming `^HV` read-backs
+//! asynchronously. A tag that fails verification is voided: the edge appends
+//! one `VOID_RFID` ledger row, broadcasts an `rfid_voided` event, and re-issues
+//! the same SSCC on the next physical label. Confirmed tags stay sorted in
+//! logical sequence order with a contiguous SSCC range, no gap, and no
+//! duplicate. A job that pauses returns only the unconfirmed suffix beyond its
+//! highest confirmed sequence to its lease.
 //!
 //! After `max_consecutive_voids` dead chips in a row, the printer is faulted
-//! and the job fails over to an RFID-capable backup that resumes at the
-//! serial cursor. With no such backup online, the job pauses instead: no
+//! and the job fails over to an RFID-capable backup that resumes at the first
+//! unconfirmed serial. With no such backup online, the job pauses instead: no
 //! label of an RFID job ever goes to a printer without an encoder.
 //!
-//! A label whose read-back is lost is reconciled from the printer's `~RV`
-//! counters (see [`crate::rfid_reconcile`]). When the counters cannot explain
-//! it, the job pauses until an operator confirms or voids the label.
+//! Missing read-backs are reconciled from the printer's `~RV` counters once the
+//! window has drained (see [`crate::rfid_reconcile`]). When the counters
+//! cannot explain the delta, the job pauses until an operator confirms or voids
+//! each unresolved label.
 
 // Rust guideline compliant 2026-12-09
 
-use std::collections::BTreeMap;
-use std::time::Duration;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use zetik_spool::{
     BurstReport, FailoverRecord, LabelUnit, PayloadFormat, PrinterPoolSpooler, RfidCounters,
-    SpoolError,
+    RfidDrainReport, RfidHeadOutcome, RfidReadBack, SpoolError, WearAlert,
 };
 
 use crate::auth::generate_id;
@@ -96,6 +98,22 @@ pub(crate) struct RfidJobMetadata {
     pub(crate) reprint: PersistedReprintMetadata,
 }
 
+/// Unconfirmed in-flight attempt persisted across an operator reconciliation pause.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct UnresolvedRfidAttempt {
+    pub(crate) sequence: u64,
+    pub(crate) physical_sequence: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sscc: Option<String>,
+    pub(crate) intended_epc: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) printer_id: Option<String>,
+    pub(crate) attempt: u32,
+    /// True when at least one verified tag sat before this label after the previous unresolved slot.
+    #[serde(default)]
+    pub(crate) reset_streak_before: bool,
+}
+
 /// Persisted RFID job state used to finish reconciliation cleanly after restart.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct RfidContinuationState {
@@ -121,6 +139,12 @@ pub(crate) struct RfidContinuationState {
     pub(crate) attempt: u32,
     #[serde(default)]
     pub(crate) reprint: PersistedReprintMetadata,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) attempts_by_sequence: BTreeMap<u64, u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) unresolved_in_flight: Vec<UnresolvedRfidAttempt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tripped_streak: Option<VoidStreak>,
 }
 
 /// Where an RFID job runs and reports.
@@ -188,9 +212,10 @@ impl RfidDispatchOutcome {
 
 /// Prints an RFID job and returns its confirmed tags and VOID counter.
 ///
-/// On ZPL2, labels go out one at a time and every tag is read back. The other
-/// thermal languages cannot report a tag, so their labels go out as one burst
-/// and rely on the printer's own retry and VOID.
+/// On ZPL2, up to `pool.max_in_flight` labels with distinct EPCs stay in
+/// flight while `^HV` read-backs are matched asynchronously. The other thermal
+/// languages cannot report a tag, so their labels go out as one burst and rely
+/// on the printer's own retry and VOID.
 ///
 /// A run of `max_consecutive_voids` dead chips fails the job over to an
 /// RFID-capable backup, or ends it early with `pause_reason` set and the
@@ -224,24 +249,76 @@ pub(crate) async fn dispatch_rfid_job(
         tags: Vec::with_capacity(job.label_count()),
         ..RfidDispatchOutcome::plain(empty_report(ctx.pool_id))
     };
-    let mut cursor = LoopCursor {
-        start_sequence: 0,
-        initial_attempt: 0,
-        physical_sequence: 0,
-        consecutive_voids: 0,
-        detached_mode: false,
-    };
-    dispatch_rfid_loop(ctx, job, &reservation, &mut outcome, &mut cursor).await?;
+    let mut state = LoopState::new(
+        reservation.serials.len(),
+        &outcome.tags,
+        BTreeMap::new(),
+        0,
+        0,
+        false,
+    );
+    dispatch_rfid_loop(ctx, job, &reservation, &mut outcome, &mut state).await?;
     Ok(outcome)
 }
 
-/// Cursor where [`dispatch_rfid_loop`] starts or resumes printing.
-struct LoopCursor {
-    start_sequence: usize,
-    initial_attempt: u32,
+/// Mutable scheduling and counter state across pipelined RFID windows.
+struct LoopState {
+    pending: VecDeque<usize>,
+    attempts_by_sequence: BTreeMap<u64, u32>,
     physical_sequence: u64,
     consecutive_voids: u32,
     detached_mode: bool,
+}
+
+impl LoopState {
+    fn new(
+        total_labels: usize,
+        confirmed_tags: &[RfidTagRecord],
+        attempts_by_sequence: BTreeMap<u64, u32>,
+        physical_sequence: u64,
+        consecutive_voids: u32,
+        detached_mode: bool,
+    ) -> Self {
+        let confirmed = confirmed_sequence_set(confirmed_tags);
+        let pending = (0..total_labels)
+            .filter(|idx| {
+                let seq = u64::try_from(*idx).unwrap_or(u64::MAX);
+                !confirmed.contains(&seq)
+            })
+            .collect();
+        Self {
+            pending,
+            attempts_by_sequence,
+            physical_sequence,
+            consecutive_voids,
+            detached_mode,
+        }
+    }
+}
+
+/// One physical label sent in the current pipelined window.
+struct SentAttempt {
+    label: LabelUnit,
+    plan: RfidLabelPlan,
+    attempt: u32,
+}
+
+/// Pending hardware failover context carried from a faulted session to the next open session.
+struct HardwareFailover {
+    from_printer_id: String,
+    reason: String,
+    at_sequence: u64,
+    started_at: Instant,
+}
+
+enum WindowResolution {
+    Continue,
+    Stop,
+}
+
+enum DrainedOutcome {
+    Confirmed,
+    Void(VoidCause),
 }
 
 /// Completes reconciliation for a pending decision resolved after an Edge restart.
@@ -273,40 +350,116 @@ pub(crate) async fn resume_detached_rfid_decision(
         awaiting_decision: false,
     };
     let reservation = SerialReservation::from_parts(continuation.serials, continuation.lease);
-    let paused_seq_idx = usize::try_from(pending.sequence)
-        .map_err(|_| EdgeError::BadRequest("RFID sequence out of range".to_owned()))?;
+    let mut attempts_by_sequence = continuation.attempts_by_sequence;
     let mut consecutive_voids = continuation.consecutive_voids;
+    let mut tripped_streak = continuation.tripped_streak;
+    let mut unresolved_in_flight: VecDeque<UnresolvedRfidAttempt> =
+        continuation.unresolved_in_flight.into();
 
-    let cursor = match answer.decision {
+    apply_detached_decision(
+        ctx,
+        pending,
+        continuation.paused_physical_sequence,
+        continuation.attempt,
+        answer,
+        &mut outcome,
+        &mut attempts_by_sequence,
+        &mut consecutive_voids,
+        &mut tripped_streak,
+    )?;
+    sort_tags(&mut outcome.tags);
+
+    if let Some(next) = unresolved_in_flight.pop_front() {
+        if next.reset_streak_before {
+            consecutive_voids = 0;
+        }
+        let remaining: Vec<UnresolvedRfidAttempt> = unresolved_in_flight.into_iter().collect();
+        let snapshot = ContinuationSnapshot {
+            job,
+            reservation: &reservation,
+            outcome: &outcome,
+            consecutive_voids,
+            next_physical_sequence: continuation.next_physical_sequence,
+            detached_mode: true,
+            attempts_by_sequence: &attempts_by_sequence,
+            unresolved_in_flight: &remaining,
+            tripped_streak: tripped_streak.as_ref(),
+        };
+        open_next_detached_decision(ctx, &next, pending, &snapshot)?;
+        outcome.awaiting_decision = true;
+        return Ok(outcome);
+    }
+
+    if let Some(streak) = tripped_streak {
+        let Some(record) = fail_over_rfid(ctx, &streak).await? else {
+            pause_on_void_streak(
+                ctx,
+                job,
+                &reservation,
+                &mut outcome,
+                &streak,
+                continuation.next_physical_sequence,
+                &attempts_by_sequence,
+            )?;
+            return Ok(outcome);
+        };
+        outcome.rfid_failovers.push(record);
+        consecutive_voids = 0;
+    }
+
+    let mut state = LoopState::new(
+        reservation.serials.len(),
+        &outcome.tags,
+        attempts_by_sequence,
+        continuation.next_physical_sequence,
+        consecutive_voids,
+        true,
+    );
+    dispatch_rfid_loop(ctx, job, &reservation, &mut outcome, &mut state).await?;
+    Ok(outcome)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "applies one resolved operator decision onto detached continuation state"
+)]
+fn apply_detached_decision(
+    ctx: &RfidDispatchContext<'_>,
+    pending: &RfidPendingDecision,
+    paused_physical_sequence: u64,
+    attempt: u32,
+    answer: RfidOperatorDecision,
+    outcome: &mut RfidDispatchOutcome,
+    attempts_by_sequence: &mut BTreeMap<u64, u32>,
+    consecutive_voids: &mut u32,
+    tripped_streak: &mut Option<VoidStreak>,
+) -> Result<(), EdgeError> {
+    match answer.decision {
         RfidDecision::Confirm => {
             outcome.tags.push(RfidTagRecord {
                 sequence: pending.sequence,
                 sscc: pending.sscc.clone(),
                 epc_hex: pending.intended_epc.clone(),
                 tid_hex: None,
-                attempts: continuation.attempt,
+                attempts: attempt,
                 read_back: Some(RfidReadBackStatus::Missing),
             });
-            LoopCursor {
-                start_sequence: paused_seq_idx + 1,
-                initial_attempt: 0,
-                physical_sequence: continuation.next_physical_sequence,
-                consecutive_voids: 0,
-                detached_mode: true,
-            }
+            attempts_by_sequence.remove(&pending.sequence);
+            *consecutive_voids = 0;
         }
         RfidDecision::Void => {
             outcome.void_count += 1;
-            consecutive_voids += 1;
+            *consecutive_voids += 1;
+            attempts_by_sequence.insert(pending.sequence, attempt);
             record_void_fields(
                 ctx,
                 VoidFields {
                     sequence: pending.sequence,
-                    physical_sequence: continuation.paused_physical_sequence,
+                    physical_sequence: paused_physical_sequence,
                     sscc: pending.sscc.as_deref(),
                     intended_epc: &pending.intended_epc,
                     printer_id: pending.printer_id.as_deref(),
-                    attempt: continuation.attempt,
+                    attempt,
                 },
                 VoidCause {
                     reason: RfidVoidReason::OperatorVoid,
@@ -318,40 +471,47 @@ pub(crate) async fn resume_detached_rfid_decision(
             let max_consecutive_voids = ctx
                 .calibration_of(pending.printer_id.as_deref())
                 .max_consecutive_voids;
-            if consecutive_voids >= max_consecutive_voids {
-                let streak = VoidStreak {
+            if *consecutive_voids >= max_consecutive_voids && tripped_streak.is_none() {
+                *tripped_streak = Some(VoidStreak {
                     sequence: pending.sequence,
                     sscc: pending.sscc.clone(),
                     printer_id: pending.printer_id.clone(),
-                    consecutive_voids,
-                };
-                let Some(record) = fail_over_rfid(ctx, &streak).await? else {
-                    pause_on_void_streak(
-                        ctx,
-                        job,
-                        &reservation,
-                        &mut outcome,
-                        &streak,
-                        continuation.next_physical_sequence,
-                    )?;
-                    return Ok(outcome);
-                };
-                outcome.rfid_failovers.push(record);
-                consecutive_voids = 0;
-            }
-            LoopCursor {
-                start_sequence: paused_seq_idx,
-                initial_attempt: continuation.attempt,
-                physical_sequence: continuation.next_physical_sequence,
-                consecutive_voids,
-                detached_mode: true,
+                    consecutive_voids: *consecutive_voids,
+                });
             }
         }
-    };
+    }
+    Ok(())
+}
 
-    let mut cursor = cursor;
-    dispatch_rfid_loop(ctx, job, &reservation, &mut outcome, &mut cursor).await?;
-    Ok(outcome)
+fn open_next_detached_decision(
+    ctx: &RfidDispatchContext<'_>,
+    next: &UnresolvedRfidAttempt,
+    previous: &RfidPendingDecision,
+    snapshot: &ContinuationSnapshot<'_>,
+) -> Result<(), EdgeError> {
+    // Keep the original drained-window `expected`/`observed` snapshot so every
+    // operator decision in this ambiguous batch shows the same counter delta.
+    let next_pending = RfidPendingDecision {
+        decision_id: generate_id("rfd")?,
+        job_id: ctx.job_id.to_owned(),
+        pool_id: ctx.pool_id.to_owned(),
+        printer_id: next.printer_id.clone(),
+        sequence: next.sequence,
+        sscc: next.sscc.clone(),
+        intended_epc: next.intended_epc.clone(),
+        expected: previous.expected,
+        observed: previous.observed,
+    };
+    let continuation_json =
+        serialize_continuation(ctx, next.physical_sequence, next.attempt, snapshot)?;
+    append_required_row_fields(ctx, next.physical_sequence, &next_pending)?;
+    ctx.reconciler
+        .open_detached(next_pending.clone(), continuation_json)?;
+    let _ = ctx
+        .events
+        .send(EdgeEvent::RfidReconciliationRequired(next_pending));
+    Ok(())
 }
 
 async fn dispatch_rfid_loop(
@@ -359,108 +519,485 @@ async fn dispatch_rfid_loop(
     job: &RfidPrintJob,
     reservation: &SerialReservation,
     outcome: &mut RfidDispatchOutcome,
-    cursor: &mut LoopCursor,
+    state: &mut LoopState,
 ) -> Result<(), EdgeError> {
-    let mut first_label = true;
+    let window_size = ctx.spooler.window_size().max(1);
+    let mut pending_hw_failover: Option<HardwareFailover> = None;
 
-    for (seq_idx, sscc) in reservation
-        .serials
-        .iter()
-        .enumerate()
-        .skip(cursor.start_sequence)
-    {
-        let sequence = u64::try_from(seq_idx)
-            .map_err(|_| EdgeError::BadRequest("RFID sequence out of range".to_owned()))?;
-        let mut attempt = if first_label {
-            first_label = false;
-            cursor.initial_attempt
-        } else {
-            0_u32
-        };
-        loop {
-            attempt += 1;
-            // Compiled for the printer that will encode it, a backup after failover.
-            let calibration = ctx.next_calibration(true).await;
-            let (label, plan) = job.compile_attempt(
-                cursor.physical_sequence,
-                sequence,
-                sscc.clone(),
-                &calibration,
-            )?;
-            let burst = ctx
-                .spooler
-                .dispatch_burst(std::slice::from_ref(&label))
-                .await?;
-            let read_back = burst
-                .rfid_read_backs
-                .get(&cursor.physical_sequence)
-                .cloned();
-            let printer_id = burst.printed_by_printer.keys().next().cloned();
-            merge_report(&mut outcome.report, burst);
-            cursor.physical_sequence += 1;
+    while !state.pending.is_empty() {
+        let (mut session, open_failovers) = ctx.spooler.open_rfid_session().await?;
+        let printer_id = session.printer_id().to_owned();
+        if let Some(hw) = pending_hw_failover.take() {
+            let latency_ms = u64::try_from(hw.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            outcome.report.failovers.push(FailoverRecord {
+                from_printer_id: hw.from_printer_id,
+                to_printer_id: printer_id.clone(),
+                reason: hw.reason,
+                at_sequence: hw.at_sequence,
+                failover_latency_ms: latency_ms,
+            });
+        }
+        outcome.report.failovers.extend(open_failovers);
+        let calibration = ctx.calibration_of(Some(&printer_id));
 
-            let printed = PrintedAttempt {
-                label: &label,
-                plan: &plan,
-                attempt,
-                printer_id,
-            };
-            let snapshot = ContinuationSnapshot {
+        let in_flight = fill_and_slide_window(
+            ctx,
+            job,
+            reservation,
+            outcome,
+            state,
+            &mut session,
+            &printer_id,
+            &calibration,
+            window_size,
+            &mut pending_hw_failover,
+        )
+        .await?;
+        if pending_hw_failover.is_some() && in_flight.is_empty() {
+            continue;
+        }
+
+        let drained = session.drain().await?;
+        let (printed_attempts, first_unprinted_phys) =
+            partition_drained_attempts(in_flight, &drained, state)?;
+        let faulted_reason = drained.faulted_reason.clone();
+        record_drained_report(&mut outcome.report, drained);
+
+        if let Some(reason) = faulted_reason {
+            pending_hw_failover = Some(HardwareFailover {
+                from_printer_id: printer_id.clone(),
+                reason,
+                at_sequence: first_unprinted_phys.unwrap_or(state.physical_sequence),
+                started_at: Instant::now(),
+            });
+        }
+
+        if matches!(
+            settle_drained_window(
+                ctx,
                 job,
                 reservation,
                 outcome,
-                consecutive_voids: cursor.consecutive_voids,
-                next_physical_sequence: cursor.physical_sequence,
-                detached_mode: cursor.detached_mode,
+                state,
+                &printer_id,
+                &calibration,
+                printed_attempts,
+                &mut pending_hw_failover,
+            )
+            .await?,
+            WindowResolution::Stop
+        ) {
+            return Ok(());
+        }
+    }
+
+    sort_tags(&mut outcome.tags);
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "sliding window loop carries dispatch context, session, calibration, and failover state"
+)]
+async fn fill_and_slide_window(
+    ctx: &RfidDispatchContext<'_>,
+    job: &RfidPrintJob,
+    reservation: &SerialReservation,
+    outcome: &mut RfidDispatchOutcome,
+    state: &mut LoopState,
+    session: &mut zetik_spool::RfidPipelineSession,
+    printer_id: &str,
+    calibration: &PrinterRfidCalibration,
+    window_size: usize,
+    pending_hw_failover: &mut Option<HardwareFailover>,
+) -> Result<VecDeque<SentAttempt>, EdgeError> {
+    let mut in_flight: VecDeque<SentAttempt> = VecDeque::new();
+    let mut in_flight_epcs: BTreeSet<String> = BTreeSet::new();
+
+    loop {
+        while in_flight.len() < window_size {
+            let Some(&seq_idx) = state.pending.front() else {
+                break;
             };
-            let cause = match settle_attempt(ctx, &printed, read_back.as_ref(), &snapshot).await? {
-                Settled::Confirmed(record) => {
-                    outcome.tags.push(record);
-                    cursor.consecutive_voids = 0;
+            let sequence = u64::try_from(seq_idx)
+                .map_err(|_| EdgeError::BadRequest("RFID sequence out of range".to_owned()))?;
+            let sscc = reservation.serials.get(seq_idx).cloned().flatten();
+            let (label, plan) =
+                job.compile_attempt(state.physical_sequence, sequence, sscc, calibration)?;
+            let epc_upper = plan.epc_hex().to_ascii_uppercase();
+            // Keep distinct expected EPCs inside one window so `^HV` replies stay attributable.
+            if in_flight_epcs.contains(&epc_upper) {
+                break;
+            }
+            state.pending.pop_front();
+            let attempt = state
+                .attempts_by_sequence
+                .get(&sequence)
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(1);
+            state.attempts_by_sequence.insert(sequence, attempt);
+
+            if let Err(err) = session.send_label(&label, Some(&epc_upper)).await {
+                if in_flight.is_empty() && ctx.spooler.next_printer_id(true).await.is_some() {
+                    rollback_attempt(&mut state.attempts_by_sequence, sequence, attempt);
+                    state.pending.push_front(seq_idx);
+                    *pending_hw_failover = Some(HardwareFailover {
+                        from_printer_id: printer_id.to_owned(),
+                        reason: err.to_string(),
+                        at_sequence: label.sequence,
+                        started_at: Instant::now(),
+                    });
                     break;
                 }
-                Settled::Void(cause) => cause,
-                Settled::AwaitingDecision => {
-                    outcome.awaiting_decision = true;
-                    return Ok(());
-                }
-            };
-            outcome.void_count += 1;
-            cursor.consecutive_voids += 1;
-            record_void(ctx, &printed, cause, outcome.void_count)?;
-            let max_consecutive_voids = printed
-                .printer_id
-                .as_deref()
-                .map_or(calibration.max_consecutive_voids, |id| {
-                    ctx.calibration_of(Some(id)).max_consecutive_voids
-                });
-            if cursor.consecutive_voids < max_consecutive_voids {
-                continue;
+                // Fail closed when earlier labels are already in flight so we never
+                // re-issue an SSCC whose physical outcome cannot be confirmed.
+                return Err(err.into());
             }
-            let streak = VoidStreak {
-                sequence: plan.sequence(),
-                sscc: plan.sscc().map(str::to_owned),
-                printer_id: printed.printer_id,
-                consecutive_voids: cursor.consecutive_voids,
-            };
-            let Some(record) = fail_over_rfid(ctx, &streak).await? else {
-                // Every tag of the current serial is voided, so it and the
-                // serials after it are on no valid tag.
-                pause_on_void_streak(
+
+            state.physical_sequence += 1;
+            in_flight_epcs.insert(epc_upper);
+            in_flight.push_back(SentAttempt {
+                label,
+                plan,
+                attempt,
+            });
+        }
+
+        if pending_hw_failover.is_some()
+            || window_size <= 1
+            || state.pending.is_empty()
+            || in_flight.len() < window_size
+        {
+            break;
+        }
+
+        match session.poll_head().await? {
+            RfidHeadOutcome::Matched {
+                sequence: phys_seq,
+                read_back,
+                wear_alerts,
+            } => {
+                let Some(sent) = in_flight.pop_front() else {
+                    break;
+                };
+                in_flight_epcs.remove(&sent.plan.epc_hex().to_ascii_uppercase());
+                record_physical_label(
+                    &mut outcome.report,
+                    printer_id,
+                    phys_seq,
+                    read_back.clone(),
+                    wear_alerts,
+                );
+                match verify_tag(&sent.plan, Some(&read_back), sent.attempt) {
+                    RfidTagOutcome::Verified(record) => {
+                        ctx.reconciler.record_verified(printer_id)?;
+                        outcome.tags.push(record);
+                        state.attempts_by_sequence.remove(&sent.plan.sequence());
+                        state.consecutive_voids = 0;
+                    }
+                    RfidTagOutcome::Unverified { .. } => {
+                        // Defensive fallback: drain so the full window settles uniformly.
+                        in_flight.push_front(sent);
+                        break;
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+
+    Ok(in_flight)
+}
+
+fn partition_drained_attempts(
+    in_flight: VecDeque<SentAttempt>,
+    drained: &RfidDrainReport,
+    state: &mut LoopState,
+) -> Result<(Vec<SentAttempt>, Option<u64>), EdgeError> {
+    let printed_set: BTreeSet<u64> = drained.printed_sequences.iter().copied().collect();
+    let mut printed_attempts = Vec::new();
+    let mut unprinted_indices = Vec::new();
+    let mut first_unprinted_phys = None;
+    for sent in in_flight {
+        if printed_set.contains(&sent.label.sequence) {
+            printed_attempts.push(sent);
+        } else {
+            first_unprinted_phys.get_or_insert(sent.label.sequence);
+            let seq_idx = usize::try_from(sent.plan.sequence())
+                .map_err(|_| EdgeError::BadRequest("RFID sequence out of range".to_owned()))?;
+            rollback_attempt(
+                &mut state.attempts_by_sequence,
+                sent.plan.sequence(),
+                sent.attempt,
+            );
+            unprinted_indices.push(seq_idx);
+        }
+    }
+    for seq_idx in unprinted_indices.into_iter().rev() {
+        state.pending.push_front(seq_idx);
+    }
+    Ok((printed_attempts, first_unprinted_phys))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "window settlement requires dispatch context, reservation, state, printer, calibration, and drained attempts"
+)]
+async fn settle_drained_window(
+    ctx: &RfidDispatchContext<'_>,
+    job: &RfidPrintJob,
+    reservation: &SerialReservation,
+    outcome: &mut RfidDispatchOutcome,
+    state: &mut LoopState,
+    printer_id: &str,
+    calibration: &PrinterRfidCalibration,
+    printed_attempts: Vec<SentAttempt>,
+    pending_hw_failover: &mut Option<HardwareFailover>,
+) -> Result<WindowResolution, EdgeError> {
+    if printed_attempts.is_empty() {
+        return Ok(WindowResolution::Continue);
+    }
+
+    let (mut settled_slots, missing_slots) =
+        classify_drained_attempts(ctx, outcome, state, printer_id, &printed_attempts)?;
+
+    if !missing_slots.is_empty() {
+        match ctx
+            .reconciler
+            .reconcile_missing_batch(ctx.spooler, Some(printer_id), missing_slots.len())
+            .await?
+        {
+            Reconciliation::Confirmed => {
+                for &idx in &missing_slots {
+                    let sent = &printed_attempts[idx];
+                    outcome.tags.push(sent.plan.record_missing(sent.attempt));
+                    state.attempts_by_sequence.remove(&sent.plan.sequence());
+                    settled_slots[idx] = Some(DrainedOutcome::Confirmed);
+                }
+                sort_tags(&mut outcome.tags);
+            }
+            Reconciliation::Voided => {
+                for &idx in &missing_slots {
+                    settled_slots[idx] = Some(DrainedOutcome::Void(VoidCause::system(None)));
+                }
+            }
+            Reconciliation::Unexplained { expected, observed } => {
+                if !resolve_unexplained_batch(
                     ctx,
                     job,
                     reservation,
                     outcome,
-                    &streak,
-                    cursor.physical_sequence,
-                )?;
-                return Ok(());
-            };
-            outcome.rfid_failovers.push(record);
-            cursor.consecutive_voids = 0;
+                    state,
+                    printer_id,
+                    &printed_attempts,
+                    &missing_slots,
+                    &mut settled_slots,
+                    expected,
+                    observed,
+                )
+                .await?
+                {
+                    outcome.awaiting_decision = true;
+                    return Ok(WindowResolution::Stop);
+                }
+            }
         }
     }
-    Ok(())
+
+    let tripped_streak = apply_drained_outcomes(
+        ctx,
+        outcome,
+        state,
+        printer_id,
+        calibration.max_consecutive_voids,
+        &printed_attempts,
+        &mut settled_slots,
+    )?;
+
+    if let Some(streak) = tripped_streak {
+        let Some(record) = fail_over_rfid(ctx, &streak).await? else {
+            pause_on_void_streak(
+                ctx,
+                job,
+                reservation,
+                outcome,
+                &streak,
+                state.physical_sequence,
+                &state.attempts_by_sequence,
+            )?;
+            return Ok(WindowResolution::Stop);
+        };
+        outcome.rfid_failovers.push(record);
+        state.consecutive_voids = 0;
+        *pending_hw_failover = None;
+    }
+
+    Ok(WindowResolution::Continue)
+}
+
+fn classify_drained_attempts(
+    ctx: &RfidDispatchContext<'_>,
+    outcome: &mut RfidDispatchOutcome,
+    state: &mut LoopState,
+    printer_id: &str,
+    printed_attempts: &[SentAttempt],
+) -> Result<(Vec<Option<DrainedOutcome>>, Vec<usize>), EdgeError> {
+    let mut settled_slots: Vec<Option<DrainedOutcome>> =
+        (0..printed_attempts.len()).map(|_| None).collect();
+    let mut missing_slots = Vec::new();
+    for (idx, sent) in printed_attempts.iter().enumerate() {
+        let read_back = outcome.report.rfid_read_backs.get(&sent.label.sequence);
+        match verify_tag(&sent.plan, read_back, sent.attempt) {
+            RfidTagOutcome::Verified(record) => {
+                ctx.reconciler.record_verified(printer_id)?;
+                outcome.tags.push(record);
+                state.attempts_by_sequence.remove(&sent.plan.sequence());
+                settled_slots[idx] = Some(DrainedOutcome::Confirmed);
+            }
+            RfidTagOutcome::Unverified {
+                read_back_epc_hex: Some(epc),
+                ..
+            } => {
+                ctx.reconciler.record_voided(printer_id)?;
+                settled_slots[idx] = Some(DrainedOutcome::Void(VoidCause::system(Some(epc))));
+            }
+            RfidTagOutcome::Unverified {
+                read_back_epc_hex: None,
+                ..
+            } => missing_slots.push(idx),
+        }
+    }
+    sort_tags(&mut outcome.tags);
+    Ok((settled_slots, missing_slots))
+}
+
+fn apply_drained_outcomes(
+    ctx: &RfidDispatchContext<'_>,
+    outcome: &mut RfidDispatchOutcome,
+    state: &mut LoopState,
+    printer_id: &str,
+    max_consecutive_voids: u32,
+    printed_attempts: &[SentAttempt],
+    settled_slots: &mut [Option<DrainedOutcome>],
+) -> Result<Option<VoidStreak>, EdgeError> {
+    let mut voided_indices = Vec::new();
+    let mut tripped_streak = None;
+    for (idx, sent) in printed_attempts.iter().enumerate() {
+        match settled_slots[idx].take() {
+            Some(DrainedOutcome::Confirmed) => {
+                state.consecutive_voids = 0;
+            }
+            Some(DrainedOutcome::Void(cause)) => {
+                outcome.void_count += 1;
+                state.consecutive_voids += 1;
+                let printed = PrintedAttempt {
+                    label: &sent.label,
+                    plan: &sent.plan,
+                    attempt: sent.attempt,
+                    printer_id: Some(printer_id.to_owned()),
+                };
+                record_void(ctx, &printed, cause, outcome.void_count)?;
+                let seq_idx = usize::try_from(sent.plan.sequence())
+                    .map_err(|_| EdgeError::BadRequest("RFID sequence out of range".to_owned()))?;
+                voided_indices.push(seq_idx);
+                if state.consecutive_voids >= max_consecutive_voids && tripped_streak.is_none() {
+                    tripped_streak = Some(VoidStreak {
+                        sequence: sent.plan.sequence(),
+                        sscc: sent.plan.sscc().map(str::to_owned),
+                        printer_id: Some(printer_id.to_owned()),
+                        consecutive_voids: state.consecutive_voids,
+                    });
+                }
+            }
+            None => {}
+        }
+    }
+    voided_indices.sort_unstable();
+    voided_indices.dedup();
+    for seq_idx in voided_indices.into_iter().rev() {
+        state.pending.push_front(seq_idx);
+    }
+    Ok(tripped_streak)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "operator batch reconciliation carries window context, unresolved slots, and counter snapshot"
+)]
+async fn resolve_unexplained_batch(
+    ctx: &RfidDispatchContext<'_>,
+    job: &RfidPrintJob,
+    reservation: &SerialReservation,
+    outcome: &mut RfidDispatchOutcome,
+    state: &mut LoopState,
+    printer_id: &str,
+    printed_attempts: &[SentAttempt],
+    missing_slots: &[usize],
+    settled_slots: &mut [Option<DrainedOutcome>],
+    expected: Option<RfidCounters>,
+    observed: Option<RfidCounters>,
+) -> Result<bool, EdgeError> {
+    for (pos, &slot_idx) in missing_slots.iter().enumerate() {
+        let sent = &printed_attempts[slot_idx];
+        let remaining_unresolved: Vec<UnresolvedRfidAttempt> = missing_slots[pos + 1..]
+            .iter()
+            .enumerate()
+            .map(|(rem_pos, &rem_idx)| {
+                let prev_idx = missing_slots[pos + rem_pos];
+                let reset_streak_before = settled_slots[prev_idx + 1..rem_idx]
+                    .iter()
+                    .any(|slot| matches!(slot, Some(DrainedOutcome::Confirmed)));
+                let rem = &printed_attempts[rem_idx];
+                UnresolvedRfidAttempt {
+                    sequence: rem.plan.sequence(),
+                    physical_sequence: rem.label.sequence,
+                    sscc: rem.plan.sscc().map(str::to_owned),
+                    intended_epc: rem.plan.epc_hex().to_owned(),
+                    printer_id: Some(printer_id.to_owned()),
+                    attempt: rem.attempt,
+                    reset_streak_before,
+                }
+            })
+            .collect();
+        let printed = PrintedAttempt {
+            label: &sent.label,
+            plan: &sent.plan,
+            attempt: sent.attempt,
+            printer_id: Some(printer_id.to_owned()),
+        };
+        let snapshot = ContinuationSnapshot {
+            job,
+            reservation,
+            outcome,
+            consecutive_voids: state.consecutive_voids,
+            next_physical_sequence: state.physical_sequence,
+            detached_mode: state.detached_mode,
+            attempts_by_sequence: &state.attempts_by_sequence,
+            unresolved_in_flight: &remaining_unresolved,
+            tripped_streak: None,
+        };
+        let Some(answer) = await_operator(ctx, &printed, expected, observed, &snapshot).await?
+        else {
+            return Ok(false);
+        };
+        match answer.decision {
+            RfidDecision::Confirm => {
+                outcome.tags.push(sent.plan.record_missing(sent.attempt));
+                state.attempts_by_sequence.remove(&sent.plan.sequence());
+                sort_tags(&mut outcome.tags);
+                settled_slots[slot_idx] = Some(DrainedOutcome::Confirmed);
+            }
+            RfidDecision::Void => {
+                settled_slots[slot_idx] = Some(DrainedOutcome::Void(VoidCause {
+                    reason: RfidVoidReason::OperatorVoid,
+                    actor_id: answer.actor_id,
+                    read_back_epc_hex: None,
+                }));
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Prepared serial reservation and sequence boundary for resuming a paused RFID job.
@@ -469,13 +1006,14 @@ pub(crate) struct ResumedRfidPlan {
     pub(crate) resumed_from_sequence: u64,
     pub(crate) resumed_from_sscc: Option<String>,
     pub(crate) remaining_labels: u64,
+    pub(crate) reserved_prefix_len: usize,
 }
 
 /// Re-establishes the SSCC reservation for a paused RFID job without gaps or duplicates.
 ///
-/// When the pause released the unused tail back to its SSCC lease, allocates
-/// fresh serials for the remaining labels from the lease cursor. Otherwise
-/// reuses the still-reserved tail stored in the continuation snapshot.
+/// When the pause released the unused tail back to its SSCC lease, preserves
+/// every serial up to the highest confirmed sequence (including any unconfirmed
+/// gap) and allocates fresh serials only for the released suffix.
 ///
 /// # Errors
 ///
@@ -487,29 +1025,32 @@ pub(crate) fn prepare_resumed_rfid_plan(
     continuation: &RfidContinuationState,
     serials_released: bool,
 ) -> Result<ResumedRfidPlan, EdgeError> {
-    let start_sequence = continuation.confirmed_tags.len();
     let total_labels = job.label_count();
-    let remaining = total_labels.saturating_sub(start_sequence);
+    let keep_len =
+        reserved_prefix_len(&continuation.confirmed_tags).min(continuation.serials.len());
+    let first_unconfirmed = first_unconfirmed_index(total_labels, &continuation.confirmed_tags);
+    let remaining = total_labels.saturating_sub(continuation.confirmed_tags.len());
     let reservation = if serials_released {
-        let confirmed_prefix: Vec<Option<String>> = continuation
-            .confirmed_tags
-            .iter()
-            .map(|tag| tag.sscc.clone())
-            .collect();
-        job.allocate_serials_from(store, edge_node_id, &confirmed_prefix)?
+        let reserved_prefix = &continuation.serials[..keep_len];
+        job.allocate_serials_from(store, edge_node_id, reserved_prefix)?
     } else {
-        SerialReservation::from_resumed_parts(continuation.serials.clone(), None, start_sequence)
+        SerialReservation::from_resumed_parts(continuation.serials.clone(), None, keep_len)
     };
-    let resumed_from_sequence = u64::try_from(start_sequence)
+    let resumed_from_sequence = u64::try_from(first_unconfirmed)
         .map_err(|_| EdgeError::BadRequest("RFID sequence out of range".to_owned()))?;
     let remaining_labels = u64::try_from(remaining)
         .map_err(|_| EdgeError::BadRequest("RFID remaining count out of range".to_owned()))?;
-    let resumed_from_sscc = reservation.serials.get(start_sequence).cloned().flatten();
+    let resumed_from_sscc = reservation
+        .serials
+        .get(first_unconfirmed)
+        .cloned()
+        .flatten();
     Ok(ResumedRfidPlan {
         reservation,
         resumed_from_sequence,
         resumed_from_sscc,
         remaining_labels,
+        reserved_prefix_len: keep_len,
     })
 }
 
@@ -520,13 +1061,13 @@ pub(crate) struct ResumedRfidDispatchError {
     pub(crate) progress_persisted: bool,
 }
 
-/// Continues RFID dispatch for a paused job from its next unconfirmed sequence.
+/// Continues RFID dispatch for a paused job across every unconfirmed sequence.
 ///
 /// The caller must already have appended `PRINT_RESUMED` to `print_ledger` and
 /// verified that an RFID-capable printer is online in the pool. If a failure
-/// occurs after confirming additional labels mid-loop, unused serials from the
-/// updated cursor are released and the updated paused continuation is persisted
-/// so rollback never reverts past already-confirmed labels.
+/// occurs after confirming additional labels mid-loop, only serials strictly
+/// after the highest confirmed sequence are released and the updated paused
+/// continuation is persisted.
 ///
 /// # Errors
 ///
@@ -538,11 +1079,11 @@ pub(crate) async fn dispatch_resumed_rfid_job(
     continuation: RfidContinuationState,
     reservation: &SerialReservation,
 ) -> Result<RfidDispatchOutcome, ResumedRfidDispatchError> {
-    let start_sequence = continuation.confirmed_tags.len();
+    let start_confirmed = continuation.confirmed_tags.len();
     if let Err(error) = ctx.reconciler.baseline(ctx.spooler).await {
         return Err(ResumedRfidDispatchError {
             error,
-            confirmed_count: start_sequence,
+            confirmed_count: start_confirmed,
             progress_persisted: false,
         });
     }
@@ -557,25 +1098,32 @@ pub(crate) async fn dispatch_resumed_rfid_job(
         pause_reason: None,
         awaiting_decision: false,
     };
-    let mut cursor = LoopCursor {
-        start_sequence,
-        initial_attempt: 0,
-        physical_sequence: continuation.next_physical_sequence,
-        consecutive_voids: 0,
-        detached_mode: false,
-    };
-    if let Err(error) = dispatch_rfid_loop(ctx, job, reservation, &mut outcome, &mut cursor).await {
+    let mut state = LoopState::new(
+        reservation.serials.len(),
+        &outcome.tags,
+        continuation.attempts_by_sequence,
+        continuation.next_physical_sequence,
+        0,
+        false,
+    );
+    if let Err(error) = dispatch_rfid_loop(ctx, job, reservation, &mut outcome, &mut state).await {
         let confirmed_count = outcome.tags.len();
-        if confirmed_count > start_sequence {
+        if confirmed_count > start_confirmed {
+            let keep_len = reserved_prefix_len(&outcome.tags);
+            let first_unconfirmed = first_unconfirmed_index(job.label_count(), &outcome.tags);
             let serials_released = reservation
-                .release_unused(ctx.store, confirmed_count)
+                .release_unused(ctx.store, keep_len)
                 .unwrap_or(false);
             let reason = error.to_string();
             let streak = VoidStreak {
-                sequence: u64::try_from(confirmed_count).unwrap_or(u64::MAX),
-                sscc: reservation.serials.get(confirmed_count).cloned().flatten(),
+                sequence: u64::try_from(first_unconfirmed).unwrap_or(u64::MAX),
+                sscc: reservation
+                    .serials
+                    .get(first_unconfirmed)
+                    .cloned()
+                    .flatten(),
                 printer_id: None,
-                consecutive_voids: cursor.consecutive_voids,
+                consecutive_voids: state.consecutive_voids,
             };
             let progress_persisted = persist_paused_rfid_job(
                 ctx,
@@ -584,9 +1132,10 @@ pub(crate) async fn dispatch_resumed_rfid_job(
                     reservation,
                     outcome: &outcome,
                     streak: &streak,
-                    next_physical_sequence: cursor.physical_sequence,
+                    next_physical_sequence: state.physical_sequence,
                     serials_released,
                     pause_reason: &reason,
+                    attempts_by_sequence: &state.attempts_by_sequence,
                 },
             )
             .is_ok();
@@ -598,14 +1147,14 @@ pub(crate) async fn dispatch_resumed_rfid_job(
         }
         return Err(ResumedRfidDispatchError {
             error,
-            confirmed_count: start_sequence,
+            confirmed_count: start_confirmed,
             progress_persisted: false,
         });
     }
     Ok(outcome)
 }
 
-/// Releases unused serials and persists the paused RFID job continuation state.
+/// Releases unconfirmed suffix serials and persists the paused RFID job state.
 fn pause_on_void_streak(
     ctx: &RfidDispatchContext<'_>,
     job: &RfidPrintJob,
@@ -613,27 +1162,43 @@ fn pause_on_void_streak(
     outcome: &mut RfidDispatchOutcome,
     streak: &VoidStreak,
     next_physical_sequence: u64,
+    attempts_by_sequence: &BTreeMap<u64, u32>,
 ) -> Result<(), EdgeError> {
-    let serial = streak
-        .sscc
+    let first_unconfirmed = first_unconfirmed_index(job.label_count(), &outcome.tags);
+    let pause_sscc = reservation
+        .serials
+        .get(first_unconfirmed)
+        .cloned()
+        .flatten()
+        .or_else(|| streak.sscc.clone());
+    let pause_sequence = u64::try_from(first_unconfirmed).unwrap_or(streak.sequence);
+    let serial = pause_sscc
         .as_deref()
         .map_or_else(String::new, |sscc| format!(" on SSCC {sscc}"));
     let reason = format!(
-        "RFID label {} voided {} times in a row{serial}; \
+        "RFID label {pause_sequence} voided {} times in a row{serial}; \
          no RFID-capable backup printer is online",
-        streak.sequence, streak.consecutive_voids
+        streak.consecutive_voids
     );
-    let serials_released = reservation.release_unused(ctx.store, outcome.tags.len())?;
+    let keep_len = reserved_prefix_len(&outcome.tags);
+    let serials_released = reservation.release_unused(ctx.store, keep_len)?;
+    let pause_streak = VoidStreak {
+        sequence: pause_sequence,
+        sscc: pause_sscc,
+        printer_id: streak.printer_id.clone(),
+        consecutive_voids: streak.consecutive_voids,
+    };
     persist_paused_rfid_job(
         ctx,
         &PausedJobSnapshot {
             job,
             reservation,
             outcome,
-            streak,
+            streak: &pause_streak,
             next_physical_sequence,
             serials_released,
             pause_reason: &reason,
+            attempts_by_sequence,
         },
     )?;
     outcome.pause_reason = Some(reason);
@@ -649,6 +1214,7 @@ struct PausedJobSnapshot<'a> {
     next_physical_sequence: u64,
     serials_released: bool,
     pause_reason: &'a str,
+    attempts_by_sequence: &'a BTreeMap<u64, u32>,
 }
 
 fn persist_paused_rfid_job(
@@ -658,6 +1224,8 @@ fn persist_paused_rfid_job(
     let Some(template_commit_id) = ctx.job_meta.template_commit_id.clone() else {
         return Ok(());
     };
+    let mut confirmed_tags = snap.outcome.tags.clone();
+    sort_tags(&mut confirmed_tags);
     let state = RfidContinuationState {
         job_actor_id: ctx.job_meta.actor_id.clone(),
         idempotency_key: ctx.job_meta.idempotency_key.clone(),
@@ -668,7 +1236,7 @@ fn persist_paused_rfid_job(
         dpi: snap.job.dpi(),
         serials: snap.reservation.serials.clone(),
         lease: snap.reservation.lease(),
-        confirmed_tags: snap.outcome.tags.clone(),
+        confirmed_tags,
         total_physical_labels: snap.outcome.report.total_labels,
         printed_by_printer: snap.outcome.report.printed_by_printer.clone(),
         void_count: snap.outcome.void_count,
@@ -677,6 +1245,9 @@ fn persist_paused_rfid_job(
         paused_physical_sequence: snap.next_physical_sequence.saturating_sub(1),
         attempt: 0,
         reprint: ctx.job_meta.reprint.clone(),
+        attempts_by_sequence: snap.attempts_by_sequence.clone(),
+        unresolved_in_flight: Vec::new(),
+        tripped_streak: None,
     };
     let continuation_json = serde_json::to_string(&state).map_err(|err| {
         EdgeError::Internal(format!(
@@ -706,7 +1277,8 @@ fn persist_paused_rfid_job(
 }
 
 /// A run of dead chips that reached the printer's `max_consecutive_voids`.
-struct VoidStreak {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct VoidStreak {
     sequence: u64,
     sscc: Option<String>,
     printer_id: Option<String>,
@@ -829,85 +1401,22 @@ struct ContinuationSnapshot<'a> {
     consecutive_voids: u32,
     next_physical_sequence: u64,
     detached_mode: bool,
-}
-
-/// Final state of one physical label.
-enum Settled {
-    /// The serial is spent on this tag.
-    Confirmed(RfidTagRecord),
-    /// The label is voided and the serial goes on the next one.
-    Void(VoidCause),
-    /// The job parked on a persisted operator reconciliation decision.
-    AwaitingDecision,
-}
-
-/// Decides whether a printed label confirms its serial or is voided.
-///
-/// A lost read-back is reconciled from `~RV`, then from the operator.
-async fn settle_attempt(
-    ctx: &RfidDispatchContext<'_>,
-    printed: &PrintedAttempt<'_>,
-    read_back: Option<&zetik_spool::RfidReadBack>,
-    snapshot: &ContinuationSnapshot<'_>,
-) -> Result<Settled, EdgeError> {
-    let printer_id = printed.printer_id.as_deref();
-    match verify_tag(printed.plan, read_back, printed.attempt) {
-        RfidTagOutcome::Verified(record) => {
-            if let Some(printer_id) = printer_id {
-                ctx.reconciler.record_verified(printer_id)?;
-            }
-            Ok(Settled::Confirmed(record))
-        }
-        RfidTagOutcome::Unverified {
-            read_back_epc_hex: Some(epc),
-            ..
-        } => {
-            if let Some(printer_id) = printer_id {
-                ctx.reconciler.record_voided(printer_id)?;
-            }
-            Ok(Settled::Void(VoidCause::system(Some(epc))))
-        }
-        RfidTagOutcome::Unverified {
-            read_back_epc_hex: None,
-            ..
-        } => match ctx
-            .reconciler
-            .reconcile_missing(ctx.spooler, printer_id)
-            .await?
-        {
-            Reconciliation::Confirmed => Ok(Settled::Confirmed(
-                printed.plan.record_missing(printed.attempt),
-            )),
-            Reconciliation::Voided => Ok(Settled::Void(VoidCause::system(None))),
-            Reconciliation::Unexplained { expected, observed } => {
-                let Some(answer) =
-                    await_operator(ctx, printed, expected, observed, snapshot).await?
-                else {
-                    return Ok(Settled::AwaitingDecision);
-                };
-                Ok(match answer.decision {
-                    RfidDecision::Confirm => {
-                        Settled::Confirmed(printed.plan.record_missing(printed.attempt))
-                    }
-                    RfidDecision::Void => Settled::Void(VoidCause {
-                        reason: RfidVoidReason::OperatorVoid,
-                        actor_id: answer.actor_id,
-                        read_back_epc_hex: None,
-                    }),
-                })
-            }
-        },
-    }
+    attempts_by_sequence: &'a BTreeMap<u64, u32>,
+    unresolved_in_flight: &'a [UnresolvedRfidAttempt],
+    tripped_streak: Option<&'a VoidStreak>,
 }
 
 fn serialize_continuation(
     ctx: &RfidDispatchContext<'_>,
-    printed: &PrintedAttempt<'_>,
+    paused_physical_sequence: u64,
+    attempt: u32,
     snapshot: &ContinuationSnapshot<'_>,
 ) -> Result<Option<String>, EdgeError> {
     let Some(template_commit_id) = ctx.job_meta.template_commit_id.clone() else {
         return Ok(None);
     };
+    let mut confirmed_tags = snapshot.outcome.tags.clone();
+    sort_tags(&mut confirmed_tags);
     let state = RfidContinuationState {
         job_actor_id: ctx.job_meta.actor_id.clone(),
         idempotency_key: ctx.job_meta.idempotency_key.clone(),
@@ -918,15 +1427,18 @@ fn serialize_continuation(
         dpi: snapshot.job.dpi(),
         serials: snapshot.reservation.serials.clone(),
         lease: snapshot.reservation.lease(),
-        confirmed_tags: snapshot.outcome.tags.clone(),
+        confirmed_tags,
         total_physical_labels: snapshot.outcome.report.total_labels,
         printed_by_printer: snapshot.outcome.report.printed_by_printer.clone(),
         void_count: snapshot.outcome.void_count,
         consecutive_voids: snapshot.consecutive_voids,
         next_physical_sequence: snapshot.next_physical_sequence,
-        paused_physical_sequence: printed.label.sequence,
-        attempt: printed.attempt,
+        paused_physical_sequence,
+        attempt,
         reprint: ctx.job_meta.reprint.clone(),
+        attempts_by_sequence: snapshot.attempts_by_sequence.clone(),
+        unresolved_in_flight: snapshot.unresolved_in_flight.to_vec(),
+        tripped_streak: snapshot.tripped_streak.cloned(),
     };
     serde_json::to_string(&state)
         .map(Some)
@@ -956,8 +1468,9 @@ async fn await_operator(
         expected,
         observed,
     };
-    let continuation_json = serialize_continuation(ctx, printed, snapshot)?;
-    append_required_row(ctx, printed.label, &pending)?;
+    let continuation_json =
+        serialize_continuation(ctx, printed.label.sequence, printed.attempt, snapshot)?;
+    append_required_row_fields(ctx, printed.label.sequence, &pending)?;
     if snapshot.detached_mode {
         ctx.reconciler
             .open_detached(pending.clone(), continuation_json)?;
@@ -1063,15 +1576,15 @@ pub(crate) fn record_operator_void_without_continuation(
 }
 
 /// Appends the `RFID_RECONCILIATION_REQUIRED` row for a paused label.
-fn append_required_row(
+fn append_required_row_fields(
     ctx: &RfidDispatchContext<'_>,
-    label: &LabelUnit,
+    physical_sequence: u64,
     pending: &RfidPendingDecision,
 ) -> Result<(), EdgeError> {
     let mut payload = label_context_payload(LabelContext {
         pool_id: &pending.pool_id,
         sequence: pending.sequence,
-        physical_sequence: label.sequence,
+        physical_sequence,
         sscc: pending.sscc.as_deref(),
         intended_epc: &pending.intended_epc,
         printer_id: pending.printer_id.as_deref(),
@@ -1237,39 +1750,86 @@ fn empty_report(pool_id: &str) -> BurstReport {
     }
 }
 
-/// Folds one single-label burst into the job's aggregate report.
-fn merge_report(total: &mut BurstReport, burst: BurstReport) {
-    total.total_labels += burst.total_labels;
-    for (printer_id, count) in burst.printed_by_printer {
-        *total.printed_by_printer.entry(printer_id).or_default() += count;
+fn record_physical_label(
+    total: &mut BurstReport,
+    printer_id: &str,
+    physical_sequence: u64,
+    read_back: RfidReadBack,
+    wear_alerts: Vec<WearAlert>,
+) {
+    total.total_labels += 1;
+    *total
+        .printed_by_printer
+        .entry(printer_id.to_owned())
+        .or_default() += 1;
+    total.wear_alerts.extend(wear_alerts);
+    total.rfid_read_backs.insert(physical_sequence, read_back);
+}
+
+fn record_drained_report(total: &mut BurstReport, drained: RfidDrainReport) {
+    let count = drained.printed_sequences.len();
+    total.total_labels += count;
+    if count > 0 {
+        *total
+            .printed_by_printer
+            .entry(drained.printer_id)
+            .or_default() += count;
     }
-    total.failovers.extend(burst.failovers);
-    total.wear_alerts.extend(burst.wear_alerts);
-    total.rfid_read_backs.extend(burst.rfid_read_backs);
-    total.elapsed += burst.elapsed;
+    total.wear_alerts.extend(drained.wear_alerts);
+    total.rfid_read_backs.extend(drained.read_backs);
+    total.elapsed += drained.elapsed;
+}
+
+fn rollback_attempt(attempts: &mut BTreeMap<u64, u32>, sequence: u64, attempt: u32) {
+    let prev = attempt.saturating_sub(1);
+    if prev == 0 {
+        attempts.remove(&sequence);
+    } else {
+        attempts.insert(sequence, prev);
+    }
+}
+
+fn confirmed_sequence_set(tags: &[RfidTagRecord]) -> BTreeSet<u64> {
+    tags.iter().map(|tag| tag.sequence).collect()
+}
+
+fn reserved_prefix_len(tags: &[RfidTagRecord]) -> usize {
+    tags.iter()
+        .map(|tag| usize::try_from(tag.sequence).unwrap_or(0).saturating_add(1))
+        .max()
+        .unwrap_or(0)
+}
+
+fn first_unconfirmed_index(total_labels: usize, tags: &[RfidTagRecord]) -> usize {
+    let confirmed = confirmed_sequence_set(tags);
+    (0..total_labels)
+        .find(|idx| !confirmed.contains(&u64::try_from(*idx).unwrap_or(u64::MAX)))
+        .unwrap_or(total_labels)
+}
+
+fn sort_tags(tags: &mut [RfidTagRecord]) {
+    tags.sort_by_key(|tag| tag.sequence);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn burst(printer: &str, labels: usize) -> BurstReport {
-        let mut report = empty_report("pool-a");
-        report.total_labels = labels;
-        report.printed_by_printer.insert(printer.to_owned(), labels);
-        report.elapsed = Duration::from_millis(10);
-        report
+    fn tag(sequence: u64) -> RfidTagRecord {
+        RfidTagRecord {
+            sequence,
+            sscc: None,
+            epc_hex: format!("3154257BF4000000{sequence:02}000000"),
+            tid_hex: None,
+            attempts: 1,
+            read_back: None,
+        }
     }
 
     #[test]
-    fn merge_report_sums_labels_per_printer() {
-        let mut total = empty_report("pool-a");
-        merge_report(&mut total, burst("p1", 1));
-        merge_report(&mut total, burst("p1", 1));
-        merge_report(&mut total, burst("p2", 1));
-        assert_eq!(total.total_labels, 3);
-        assert_eq!(total.printed_by_printer.get("p1"), Some(&2));
-        assert_eq!(total.printed_by_printer.get("p2"), Some(&1));
-        assert_eq!(total.elapsed, Duration::from_millis(30));
+    fn reserved_prefix_and_first_unconfirmed_preserve_gaps() {
+        let tags = vec![tag(0), tag(2)];
+        assert_eq!(reserved_prefix_len(&tags), 3);
+        assert_eq!(first_unconfirmed_index(5, &tags), 1);
     }
 }

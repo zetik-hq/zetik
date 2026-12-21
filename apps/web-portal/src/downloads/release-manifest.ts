@@ -1,6 +1,10 @@
 import rawManifest from "./release-manifest.json";
 
-export type ReleaseArtifactCategory = "appliance" | "edge_binary" | "erp_addon";
+export type ReleaseArtifactCategory =
+  | "appliance"
+  | "edge_binary"
+  | "erp_addon"
+  | "documentation";
 export type ReleaseArtifactArch = "x86_64" | "ARM64" | "noarch";
 
 export interface ColdRootInfo {

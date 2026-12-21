@@ -168,7 +168,7 @@ describe("@zetik/studio Right Inspector (#40)", () => {
     });
 
     await user.click(screen.getByTestId("layer-overlay-inco_text"));
-    await user.click(screen.getByRole("tab", { name: "Formula" }));
+    await user.click(screen.getByTestId("inspector-toggle-formula"));
 
     // Configure DLC date: +14 days, end of month, previous business day (FR).
     const offsetInput = screen.getByLabelText("Offset");
@@ -251,7 +251,7 @@ describe("@zetik/studio Right Inspector (#40)", () => {
       />,
     );
 
-    await user.click(screen.getByRole("tab", { name: "Data / SKUs" }));
+    await user.click(screen.getByTestId("inspector-toggle-data"));
 
     const catalog = Array.from({ length: 220 }, (_, i) => ({
       sku: `SKU-${String(i + 1).padStart(4, "0")}`,

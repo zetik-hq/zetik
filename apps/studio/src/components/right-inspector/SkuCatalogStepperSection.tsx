@@ -250,7 +250,7 @@ export function SkuCatalogStepperSection({ client }: SkuCatalogStepperSectionPro
         </Button>
 
         {parseError && (
-          <p role="alert" className="text-[11px] text-[var(--color-safety-red)]">
+          <p role="alert" className="text-[11px] text-[var(--color-safety-red-text)]">
             {parseError}
           </p>
         )}
@@ -386,7 +386,7 @@ export function SkuCatalogStepperSection({ client }: SkuCatalogStepperSectionPro
                     onClick={() => applyRowAt(row.index)}
                     className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-control)] border px-2 py-1 text-left font-mono text-[11px] transition-colors ${
                       isError
-                        ? "border-[var(--color-safety-red)] bg-[var(--color-safety-red)]/10 text-[var(--color-safety-red)]"
+                        ? "border-[var(--color-safety-red)] bg-[var(--color-safety-red)]/10 text-[var(--color-safety-red-text)]"
                         : isActive
                           ? "border-[var(--color-thermal-orange)] bg-[var(--surface-1)] text-[var(--text-primary)]"
                           : "border-transparent bg-[var(--surface-1)]/60 text-[var(--text-secondary)] hover:border-[var(--border-subtle)]"
@@ -399,7 +399,7 @@ export function SkuCatalogStepperSection({ client }: SkuCatalogStepperSectionPro
                       {isError && <ShieldAlert className="h-3 w-3" strokeWidth={2} />}
                       {isWarning && (
                         <AlertTriangle
-                          className="h-3 w-3 text-[var(--color-industrial-amber)]"
+                          className="h-3 w-3 text-[var(--color-amber-text)]"
                           strokeWidth={2}
                         />
                       )}

@@ -1,0 +1,41 @@
+---
+title: Migrer vos anciennes étiquettes
+description: Exportez vos anciens fichiers d'étiquettes, convertissez-les en modèles Zetik IR et vérifiez-les dans Zetik Studio avant la bascule.
+sidebar:
+  order: 0
+  label: Présentation
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+  <EditionBadge edition="pro" locale="fr" />
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+Transférez vos modèles BarTender, NiceLabel ou vos flux d'impression bruts vers Zetik sans tout redessiner à la main.
+
+## Prérequis
+
+Vous pouvez commencer directement ici si vous avez :
+
+- [Installé `zetik-edge`](/fr/install/) pour convertir vos fichiers localement ou via HTTP.
+- Parcouru les bases de [Concevoir une étiquette](/fr/design-a-label/) dans Zetik Studio pour ajuster les modèles importés.
+- Des exemples de fichiers `.zpl`, `.tspl` ou `.prn` imprimés vers le disque depuis votre outil actuel.
+
+## Déroulement de la migration
+
+1. Exportez des fichiers d'impression d'exemple depuis votre ancien outil.
+2. Convertissez un fichier ou un dossier en modèles `Zetik IR`.
+3. Ouvrez chaque modèle converti dans Zetik Studio, vérifiez ses variables et contrôlez les codes-barres.
+
+## Pages de cette section
+
+1. [Importer d'anciennes étiquettes dans Zetik Studio](/fr/move-from-your-old-labels/zetik-migrate/) — convertissez vos fichiers, ouvrez-les dans Studio et lancez un test Shadow Mode facultatif.
+2. [Guide d'import par lot](/fr/migrate/batch-import/) — règles de regroupement, fichiers produits et API HTTP d'import par lot.
+3. [Matrice de support d'import legacy](/fr/migrate/support-matrix/) — tableau complet des commandes `ZPL II` et `TSPL`.
+
+## Étape suivante
+
+Une fois vos modèles validés, poursuivez vers [Cas d'usage](/fr/use-cases/) pour les guides sectoriels.

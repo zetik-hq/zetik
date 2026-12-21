@@ -121,7 +121,7 @@ export function DlcFormulaWizardSection({ selectedLayer }: DlcFormulaWizardSecti
   return (
     <section className="flex flex-col gap-3">
       <div className="flex items-center gap-1.5">
-        <Sparkles className="h-3.5 w-3.5 text-[var(--color-thermal-orange)]" strokeWidth={1.75} />
+        <Sparkles className="h-3.5 w-3.5 text-[var(--color-thermal-orange-text)]" strokeWidth={1.75} />
         <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
           {t("sectionFormulaWizard")}
         </h3>

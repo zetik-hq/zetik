@@ -1,3 +1,4 @@
+import { AlertTriangle, CheckCircle2, OctagonX } from "lucide-react";
 import { Badge } from "@zetik/ui";
 import { computeWearSummary, formatOdometerMm } from "../wear.js";
 
@@ -20,6 +21,12 @@ export function WearBar({
       : summary.level === "AMBER"
         ? "amber"
         : "optical";
+  const Icon =
+    summary.level === "RED"
+      ? OctagonX
+      : summary.level === "AMBER"
+        ? AlertTriangle
+        : CheckCircle2;
 
   return (
     <div className="space-y-1.5" data-testid="wear-bar" data-wear-level={summary.level}>
@@ -30,6 +37,7 @@ export function WearBar({
             {formatOdometerMm(headOdometerMm)} / {formatOdometerMm(headLimitMm)}
           </span>
           <Badge variant={badgeVariant} data-testid="wear-badge">
+            <Icon className="h-3 w-3" aria-hidden="true" />
             {summary.percent.toFixed(1)}% · {summary.label}
           </Badge>
         </div>
@@ -44,7 +52,7 @@ export function WearBar({
         className="h-2.5 w-full overflow-hidden rounded-[var(--radius-control)] bg-[var(--surface-0)] border border-[var(--border-subtle)]"
       >
         <div
-          className="h-full transition-all duration-300"
+          className="zetik-transition h-full"
           data-testid="wear-bar-fill"
           style={{
             width: `${summary.clampedPercent}%`,

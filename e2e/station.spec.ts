@@ -1,9 +1,9 @@
 import { execFileSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { runA11yAudit } from "./a11y-helper.js";
 import { installAirGapGuard } from "./airgap-guard.js";
 import {
   allocateFreeTcpPort,
@@ -12,6 +12,7 @@ import {
   waitForHttpReady,
   withHarnessRetry,
 } from "./harness.js";
+import { LoopbackSicsScale, scanHidBurst } from "./helpers/station-devices.ts";
 
 const REPO_ROOT = process.cwd();
 const TARGET_DEBUG_DIR = path.join(REPO_ROOT, "target", "debug");
@@ -21,97 +22,6 @@ const PRINTER_SIM_BIN = path.join(TARGET_DEBUG_DIR, "zetik-printer-sim");
 // Valid 1x1 PNG reference photo (68 bytes) stored locally in SQLite for air-gap kiosk rendering.
 const SAMPLE_PRODUCT_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-
-/**
- * Types a keyboard-wedge scan as one in-page burst.
- *
- * The Station HID hook frames a scan by an 80 ms inter-key gap. `page.keyboard.type`
- * pays a CDP round trip per key, which a loaded machine stretched past 80 ms, so
- * the burst split and Match & Verify never reached "Armed". Dispatching every key
- * inside one `evaluate` keeps the burst atomic, as a real scanner delivers it.
- */
-async function scanHidBurst(page: Page, payload: string): Promise<void> {
-  await page.evaluate((text) => {
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
-    for (const key of [...text, "Enter"]) {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
-    }
-  }, payload);
-}
-
-/**
- * Deterministic loopback TCP Mettler Toledo SICS industrial scale emulator.
- * Responds to `SI\r\n` polls with the currently configured SICS weight frame,
- * and acknowledges `T\r\n` (Tare) and `Z\r\n` (Zero) commands.
- */
-class LoopbackSicsScale {
-  private readonly server: net.Server;
-  private readonly sockets = new Set<net.Socket>();
-  private currentFrame = "S S        0.0 g\r\n";
-  public port = 0;
-
-  constructor() {
-    this.server = net.createServer((socket) => {
-      this.sockets.add(socket);
-      let buffer = "";
-      socket.on("data", (chunk) => {
-        buffer += chunk.toString("ascii");
-        let newlineIdx = buffer.indexOf("\n");
-        while (newlineIdx !== -1) {
-          const cmd = buffer.slice(0, newlineIdx).trim();
-          buffer = buffer.slice(newlineIdx + 1);
-          if (cmd === "SI" || cmd === "S") {
-            socket.write(this.currentFrame);
-          } else if (cmd === "T") {
-            this.currentFrame = "S S        0.0 g\r\n";
-            socket.write("T S        0.0 g\r\n");
-          } else if (cmd === "Z") {
-            this.currentFrame = "S S        0.0 g\r\n";
-            socket.write("Z A\r\n");
-          }
-          newlineIdx = buffer.indexOf("\n");
-        }
-      });
-      socket.on("close", () => {
-        this.sockets.delete(socket);
-      });
-      socket.on("error", () => {
-        this.sockets.delete(socket);
-      });
-    });
-  }
-
-  setFrame(frame: string): void {
-    this.currentFrame = frame.endsWith("\r\n") ? frame : `${frame}\r\n`;
-  }
-
-  async start(): Promise<number> {
-    return new Promise((resolve, reject) => {
-      this.server.once("error", reject);
-      this.server.listen(0, "127.0.0.1", () => {
-        const addr = this.server.address();
-        if (!addr || typeof addr === "string") {
-          reject(new Error("Failed to bind loopback SICS scale"));
-          return;
-        }
-        this.port = addr.port;
-        resolve(addr.port);
-      });
-    });
-  }
-
-  async close(): Promise<void> {
-    for (const socket of this.sockets) {
-      socket.destroy();
-    }
-    this.sockets.clear();
-    return new Promise((resolve) => {
-      this.server.close(() => resolve());
-    });
-  }
-}
 
 interface StationE2EHarness {
   tmpDir: string;
@@ -539,6 +449,9 @@ test.describe("Zetik Station Full-Stack Kiosk E2E DoD (live zetik-edge, SICS sca
       await lockOverlay.getByLabel("Supervisor badge scan").fill("BADGE-SUP-99");
       await lockOverlay.getByRole("button", { name: "Unlock Station" }).click();
       await expect(lockOverlay).toHaveCount(0);
+      await expect(page.getByTestId("match-verify-status")).toContainText(
+        "Pre-Print Scan Required",
+      );
 
       // 6. Scan matching raw-material tote barcode -> Pre-Print Match & Verify arms station.
       await scanHidBurst(page, "(01)03760123456789(10)LOT-26-441A");
@@ -644,7 +557,12 @@ test.describe("Zetik Station Full-Stack Kiosk E2E DoD (live zetik-edge, SICS sca
       // the REST read and the CLI read, so the later read may only grow.
       expect(cliReport.total_entries).toBeGreaterThanOrEqual(verifyBody.total_entries);
 
-      // 10. Assert strict air-gap invariant: zero external browser requests.
+      // 10. Verify default matte graphite dark mode + WCAG 2.2 AA kiosk audit, then air-gap invariant.
+      expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe("dark");
+      await runA11yAudit(page, {
+        viewports: [{ name: "kiosk", width: 1024, height: 768 }],
+      });
+
       airGap.assertZeroExternalRequests();
     } finally {
       await teardownHarness(harness);
@@ -809,6 +727,7 @@ test.describe("Zetik Station Full-Stack Kiosk E2E DoD (live zetik-edge, SICS sca
       await expect(banner).toBeVisible();
       await expect(banner).toHaveAttribute("role", "alert");
       await expect(banner).toHaveCSS("background-color", "rgb(239, 68, 68)");
+      await expect(banner).toHaveCSS("color", "rgb(11, 12, 13)");
       await expect(page.getByTestId("rfid-void-counter")).toHaveText("VOID 1");
       await expect(banner).toContainText("Dead chip");
       await expect.poll(() => fetchPrinterLabelCount(harness.printerHttpPort)).toBe(2);

@@ -1,0 +1,75 @@
+---
+title: Connecter ERPNext (v14/v15+)
+description: Appairez l'application Frappe open source erpnext_zetik_print avec Zetik Edge pour imprimer depuis vos livraisons, mouvements et ordres.
+kind: how-to
+sidebar:
+  order: 2
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+Connectez ERPNext (Frappe v14 ou v15+) à `zetik-edge` pour imprimer vos étiquettes depuis vos livraisons, entrées de stock et ordres de fabrication.
+
+## Ce dont vous avez besoin
+
+- Frappe et ERPNext `>= 14.0.0` avec Python `>= 3.10`.
+- Un nœud `zetik-edge` Community ou Pro avec `pool-line-1` et un compte administrateur.
+- Un modèle d'étiquette approuvé pour les produits **Fraîcheur & Co**.
+- Pour un ERPNext hébergé dans le cloud, une URL `zetik-relay` afin de n'ouvrir aucun port entrant.
+
+`erpnext_zetik_print` (`GPL-3.0-or-later`) ne demande aucune licence Enterprise ni aucune dépendance Python externe.
+
+## Étapes
+
+1. **Installez l'application Frappe.** Ajoutez `erpnext_zetik_print` à votre Bench (ou générez une archive avec `scripts/package-erpnext-addon.py`) puis redémarrez :
+
+   ```bash
+   bench get-app erpnext_zetik_print https://github.com/zetik-hq/zetik.git
+   bench --site <votre-site> install-app erpnext_zetik_print
+   bench --site <votre-site> migrate
+   bench build --app erpnext_zetik_print
+   bench restart
+   ```
+
+2. **Appairez ERPNext avec Zetik Edge.** Ouvrez le tableau de bord Edge, cliquez sur **API Keys**, puis sur **Generate Pairing Key**.
+
+   ![Carte 1-Click Odoo / ERP Pairing du tableau de bord Edge avec le bouton Generate Pairing Key encadré en orange](/screenshots/erp-pairing-key-en.png)
+
+   Copiez la clé unique `ztk_pair_...`. Dans ERPNext Desk, ouvrez **Zetik Print Settings**, collez la clé et cliquez sur **Pair with Zetik Edge**. L'application détecte `lan` ou `cloud_relay` et stocke la clé `connector` et le secret webhook dans des champs `Password` chiffrés. Cliquez sur **Test Connection** pour vérifier `/healthz`, les pools et les modèles.
+
+3. **Mappez DocTypes, champs et pool cible.** Modifiez `doctype_rules_json` dans **Zetik Print Settings**. Renseignez `pool_id` (ou `default_pool_id`), `template_commit_id`, `default_format` (`ZPL2` par défaut), `granularity` (`record`, `per_line` ou `per_unit`), `line_field` et `qty_field`.
+
+   L'application ajoute un déclencheur automatique et un bouton **Print Label** sur sept DocTypes :
+
+   - `Delivery Note`, `Stock Entry`, `Work Order` et `Purchase Receipt` (`on_submit`)
+   - `Batch` et `Serial No` (`after_insert`)
+   - `Item` (`on_update`)
+
+4. **Lancez une impression de test.** Soumettez un `Delivery Note` de test pour **Alderbrook Valley Foods** ou cliquez sur **Print Label**. ERPNext envoie la tâche vers `POST /api/v1/print` ou `POST /api/v1/print/batch`.
+
+5. **Vérifiez l'état et les relances.** Ouvrez **Fleet Pools** dans le tableau de bord Edge pour confirmer l'impression sur **Line 1 Printer A**.
+
+   ![Carte Fleet Pools du tableau de bord Edge montrant Line 1 Printer A encadré en orange avec 1 étiquette imprimée](/screenshots/printer-test-print-done-en.png)
+
+   Les relances réutilisent `Idempotency-Key` (`erpnext:{site}:{doctype}:{docname}:{trigger}:v{seq}`). Les réimpressions contrôlées exigent un motif et un opérateur authentifié avec `:reprint:{seq}`.
+
+## Vérifier que cela fonctionne
+
+- **Test Connection** dans **Zetik Print Settings** affiche un état sain et liste `pool-line-1`.
+- Le compteur **Line 1 Printer A** augmente de `1` dans **Fleet Pools**.
+- Les tests Python et JavaScript passent hors ligne sans Bench, MariaDB ni Redis :
+
+  ```bash
+  python3 -m unittest discover -s addons/erpnext_zetik_print/tests -p "test_unit_*.py" -v
+  node --test addons/erpnext_zetik_print/tests_js/*.mjs
+  ```
+
+## Étape suivante
+
+Passez à [Migrer vos anciennes étiquettes](/fr/move-from-your-old-labels/) pour importer vos anciens modèles dans Zetik.
+
+Pour les versions, DocTypes et motifs de clés, consultez la [référence des addons ERP externes](/fr/reference/protocols-and-hardware/#addons-erp-externes-open-source-sans-licence-enterprise).

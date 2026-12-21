@@ -1,0 +1,31 @@
+---
+title: Design a label
+description: Open a template in Zetik Studio, adjust its dimensions, check barcode quality, and export a printer file.
+sidebar:
+  order: 0
+  label: Overview
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+Use Zetik Studio to open a label template, adjust its size in millimeters, check barcode quality, and export a file for your printer. Studio runs locally in your browser and never uploads your designs.
+
+## Prerequisites
+
+Before you send a label to a shop-floor printer, make sure you have:
+
+- [Installed `zetik-edge`](/install/) (optional if you only want to design and export files in your browser).
+- [Connected a printer](/connect-a-printer/) and noted its printer language (`ZPL II`, `TSPL2`, `SBPL`, or `DPL`) and resolution (`203`, `300`, or `600 DPI`).
+
+## Pages in this section
+
+1. [Design a label in Zetik Studio](/design-a-label/studio-quickstart/) — open a template, resize it, save `.zetik.json`, and export a printer file.
+2. [Check barcode quality](/design-a-label/check-barcode-quality/) — match your printer resolution and confirm ISO Grade A in **GS1 Audit**.
+
+## Next step
+
+When your label passes **GS1 Audit**, continue to [Print](/print/).

@@ -490,7 +490,7 @@ export function ScalesCommissioningSection({
           {error && (
             <div
               role="alert"
-              className="rounded border border-[#ef4444]/40 bg-[#ef4444]/10 px-2.5 py-1.5 text-xs text-[#f87171]"
+              className="rounded border border-[#ef4444]/40 bg-[#ef4444]/10 px-2.5 py-1.5 text-xs text-[var(--color-safety-red-text)]"
             >
               {error}
             </div>
@@ -536,7 +536,7 @@ export function ScalesCommissioningSection({
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <Scale className="h-4 w-4 text-[var(--color-thermal-orange)]" />
+                      <Scale className="h-4 w-4 text-[var(--color-thermal-orange-text)]" />
                       <h4 className="text-sm font-semibold text-[var(--text-primary)]">
                         {scale.name}
                       </h4>
@@ -615,7 +615,7 @@ export function ScalesCommissioningSection({
                       data-testid={`scale-delete-${scale.id}`}
                       onClick={() => void onDelete(scale.id)}
                     >
-                      <Trash2 className="h-3.5 w-3.5 text-[#ef4444]" />
+                      <Trash2 className="h-3.5 w-3.5 text-[var(--color-safety-red-text)]" />
                     </Button>
                   </div>
                 </div>
@@ -682,7 +682,7 @@ export function ScalesCommissioningSection({
                 {showPermissionHint && (
                   <div
                     data-testid={`scale-permission-hint-${scale.id}`}
-                    className="flex items-start gap-2.5 rounded-[var(--radius-inner)] border border-[#f59e0b]/40 bg-[#f59e0b]/10 p-3 text-xs text-[#fbbf24]"
+                    className="flex items-start gap-2.5 rounded-[var(--radius-inner)] border border-[#f59e0b]/40 bg-[#f59e0b]/10 p-3 text-xs text-[var(--color-amber-text)]"
                   >
                     <Terminal className="mt-0.5 h-4 w-4 shrink-0" />
                     <div className="space-y-1">
@@ -693,7 +693,7 @@ export function ScalesCommissioningSection({
                         {permissionHintText}
                       </p>
                       {health.last_error && (
-                        <div className="font-mono text-[11px] text-[#f87171]">
+                        <div className="font-mono text-[11px] text-[var(--color-safety-red-text)]">
                           Last error: {health.last_error}
                         </div>
                       )}
@@ -702,7 +702,7 @@ export function ScalesCommissioningSection({
                 )}
 
                 {!showPermissionHint && health.last_error && (
-                  <div className="flex items-center gap-2 rounded border border-[#ef4444]/30 bg-[#ef4444]/10 px-2.5 py-1.5 font-mono text-[11px] text-[#f87171]">
+                  <div className="flex items-center gap-2 rounded border border-[#ef4444]/30 bg-[#ef4444]/10 px-2.5 py-1.5 font-mono text-[11px] text-[var(--color-safety-red-text)]">
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                     <span>{health.last_error}</span>
                   </div>

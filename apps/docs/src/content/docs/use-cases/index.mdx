@@ -1,0 +1,48 @@
+---
+title: Use cases
+description: End-to-end guides for EU INCO agrifood labels, GS1 Sunrise 2027, UHF RAIN RFID, and regulated compliance.
+sidebar:
+  order: 0
+  label: Overview
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+  <EditionBadge edition="pro" />
+  <EditionBadge edition="enterprise" />
+</div>
+
+Follow four end-to-end stories that connect label design, printing, ERP triggers, and site supervision for specific industries.
+
+## Prerequisites
+
+You can start in this section once your site covers these basics:
+
+- [Install](/install/) and [Connect a printer](/connect-a-printer/) with a working `zetik-edge` host and one online printer (or simulator).
+- [Design a label](/design-a-label/) so you can open a template, check printer resolution, and run **GS1 Audit**.
+- [Print](/print/) so you can send a test job from Edge or Zetik Station.
+- [Connect your ERP or machines](/connect-your-erp-or-machines/) if you plan to map live orders, lots, or ingredients.
+
+For UHF RFID failover across backup printers, you need a Pro or Enterprise license. For Four-Eyes approvals, 21 CFR Part 11 records, and GHS/CLP workflows, you need an Enterprise license.
+
+## Compare the use cases
+
+| Use case | Edition | Workflow covered |
+| --- | --- | --- |
+| [EU INCO 1169/2011 agrifood labeling](/use-cases/eu-inco-agrifood/) | Community | Allergen bolding, `1.2 mm` text floor, shelf-life dates, ERP ingredients, and Station printing |
+| [GS1-128, Sunrise 2027, and EU Battery Passport](/use-cases/gs1-sunrise-2027/) | Community | Case barcodes, Digital Link QR codes, dot alignment, and ERP shipping jobs |
+| [UHF Gen2 RAIN RFID encoding](/use-cases/uhf-rain-rfid/) | Community / Pro | Printer RFID calibration, serial slices, dead-chip `VOID` recovery, and paused jobs |
+| [Regulated compliance: 21 CFR Part 11 and GHS/CLP](/use-cases/regulated-compliance/) | Enterprise | Red hazard diamonds, Four-Eyes approval, ERP dispatch, and signed recall dossiers |
+
+## Pages in this section
+
+1. [EU INCO 1169/2011 agrifood labeling](/use-cases/eu-inco-agrifood/)
+2. [GS1-128, Sunrise 2027, and EU Battery Passport](/use-cases/gs1-sunrise-2027/)
+3. [UHF Gen2 RAIN RFID encoding](/use-cases/uhf-rain-rfid/)
+4. [Regulated compliance: 21 CFR Part 11 and GHS/CLP](/use-cases/regulated-compliance/)
+
+## Next step
+
+Start with [EU INCO 1169/2011 agrifood labeling](/use-cases/eu-inco-agrifood/), or jump straight to exact schemas and API contracts in [Reference](/reference/).

@@ -65,6 +65,14 @@ fn populate_synthetic_release_dir(dir: &Path, version: &str) {
             vec![0x12; 10_500],
         ),
         (
+            &format!("zetik-os-community-{version}-x86_64.vhdx"),
+            vec![0x15; 10_200],
+        ),
+        (
+            &format!("zetik-os-community-{version}-aarch64.vhdx"),
+            vec![0x16; 10_100],
+        ),
+        (
             &format!("zetik-os-community-{version}-x86_64.img.zst"),
             vec![0x13; 9_800],
         ),
@@ -93,6 +101,7 @@ fn populate_synthetic_release_dir(dir: &Path, version: &str) {
             &format!("dolibarr_zetik_print-{version}.zip"),
             vec![0x32; 2_900],
         ),
+        (&format!("zetik-docs-{version}.tar.gz"), vec![0x40; 5_500]),
         (
             "zetik.cdx.json",
             br#"{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[]}"#
@@ -141,7 +150,7 @@ fn seal_and_verify_release_round_trip_and_reject_every_one_bit_tamper() {
         vec!["zetik-os-community-1.0.0-rc.1-x86_64.zos"]
     );
     assert_eq!(report.signed_sboms, vec!["zetik.cdx.json"]);
-    assert_eq!(report.manifest_artifact_count, 11);
+    assert_eq!(report.manifest_artifact_count, 14);
 
     let expected_vk_bytes = cold_root_key().verifying_key().to_bytes();
     assert_eq!(
@@ -203,6 +212,9 @@ fn seal_and_verify_release_round_trip_and_reject_every_one_bit_tamper() {
         6
     );
 
+    assert_community_vhdx_entries(&manifest_json);
+    assert_community_docs_entry(&manifest_json);
+
     // Full offline verification succeeds cleanly.
     let verify_opts = ReleaseVerifyOptions {
         release_dir: release_dir.clone(),
@@ -213,7 +225,7 @@ fn seal_and_verify_release_round_trip_and_reject_every_one_bit_tamper() {
     assert_eq!(verified.cold_root_fingerprint, report.cold_root_fingerprint);
     assert_eq!(verified.verified_zos.len(), 1);
     assert_eq!(verified.verified_sboms, vec!["zetik.cdx.json"]);
-    assert_eq!(verified.verified_manifest_artifacts, Some(11));
+    assert_eq!(verified.verified_manifest_artifacts, Some(14));
 
     // Wrong trust root key fails closed.
     let wrong_pub = dir.path().join("wrong.pub");
@@ -228,6 +240,103 @@ fn seal_and_verify_release_round_trip_and_reject_every_one_bit_tamper() {
     );
 
     assert_one_bit_tampers_fail(&release_dir, &verify_opts, &manifest_json, dir.path());
+}
+
+fn assert_community_vhdx_entries(manifest_json: &Value) {
+    let artifacts = manifest_json["artifacts"]
+        .as_array()
+        .expect("artifacts array");
+    let vhdx_x86 = artifacts
+        .iter()
+        .find(|a| a["id"] == "zetik-os-vhdx-x86_64")
+        .expect("community x86_64 vhdx entry");
+    assert_eq!(vhdx_x86["category"], "appliance");
+    assert_eq!(vhdx_x86["format"], ".vhdx");
+    assert_eq!(vhdx_x86["arch"], "x86_64");
+    assert_eq!(vhdx_x86["license"], "AGPL-3.0-only");
+    assert_eq!(
+        vhdx_x86["fileName"],
+        "zetik-os-community-1.0.0-rc.1-x86_64.vhdx"
+    );
+    assert_eq!(
+        vhdx_x86["downloadPath"],
+        "/releases/v1.0.0-rc.1/zetik-os-community-1.0.0-rc.1-x86_64.vhdx"
+    );
+    assert_eq!(
+        vhdx_x86["name"],
+        "Zetik OS Appliance — Hyper-V Gen2 (x86_64)"
+    );
+    assert_eq!(
+        vhdx_x86["nameFr"],
+        "Appliance Zetik OS — Hyper-V Gen2 (x86_64)"
+    );
+    assert!(
+        vhdx_x86["targetSummary"]
+            .as_str()
+            .expect("targetSummary")
+            .contains("Hyper-V Gen2")
+    );
+    assert!(
+        vhdx_x86["targetSummaryFr"]
+            .as_str()
+            .expect("targetSummaryFr")
+            .contains("Hyper-V Gen2")
+    );
+    let vhdx_arm = artifacts
+        .iter()
+        .find(|a| a["id"] == "zetik-os-vhdx-arm64")
+        .expect("community arm64 vhdx entry");
+    assert_eq!(vhdx_arm["category"], "appliance");
+    assert_eq!(vhdx_arm["format"], ".vhdx");
+    assert_eq!(vhdx_arm["arch"], "ARM64");
+    assert_eq!(vhdx_arm["license"], "AGPL-3.0-only");
+    assert_eq!(
+        vhdx_arm["fileName"],
+        "zetik-os-community-1.0.0-rc.1-aarch64.vhdx"
+    );
+    assert_eq!(
+        vhdx_arm["name"],
+        "Zetik OS Appliance — Hyper-V Gen2 (ARM64)"
+    );
+    assert_eq!(
+        vhdx_arm["nameFr"],
+        "Appliance Zetik OS — Hyper-V Gen2 (ARM64)"
+    );
+}
+
+fn assert_community_docs_entry(manifest_json: &Value) {
+    let artifacts = manifest_json["artifacts"]
+        .as_array()
+        .expect("artifacts array");
+    let docs = artifacts
+        .iter()
+        .find(|a| a["id"] == "zetik-docs-offline")
+        .expect("community offline docs entry");
+    assert_eq!(docs["category"], "documentation");
+    assert_eq!(docs["format"], ".tar.gz");
+    assert_eq!(docs["arch"], "noarch");
+    assert_eq!(docs["license"], "AGPL-3.0-only");
+    assert_eq!(docs["fileName"], "zetik-docs-1.0.0-rc.1.tar.gz");
+    assert_eq!(
+        docs["downloadPath"],
+        "/releases/v1.0.0-rc.1/zetik-docs-1.0.0-rc.1.tar.gz"
+    );
+    assert_eq!(
+        docs["name"],
+        "Zetik Offline Documentation (EN / FR + Pagefind)"
+    );
+    assert_eq!(
+        docs["nameFr"],
+        "Documentation hors-ligne Zetik (EN / FR + Pagefind)"
+    );
+    assert_eq!(
+        docs["targetSummary"],
+        "Self-contained bilingual EN/FR documentation with offline Pagefind search and local fonts"
+    );
+    assert_eq!(
+        docs["targetSummaryFr"],
+        "Documentation bilingue EN/FR autonome avec recherche Pagefind hors-ligne et polices locales"
+    );
 }
 
 fn assert_one_bit_tampers_fail(
@@ -373,4 +482,210 @@ fn seal_and_verify_release_enforce_file_count_and_signature_size_caps() {
         }),
         Err(OsError::InputTooLarge { limit, .. }) if limit == MAX_RELEASE_SIGNATURE_BYTES
     ));
+}
+
+#[test]
+fn seal_release_classifies_enterprise_vhdx() {
+    let sbom = br#"{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[]}"#;
+    let ent_tmp = tempfile::tempdir().expect("enterprise tempdir");
+    let ent_dir = ent_tmp.path().join("release");
+    fs::create_dir(&ent_dir).expect("mkdir ent");
+    fs::write(ent_dir.join("zetik.cdx.json"), sbom).expect("sbom");
+    for (name, byte) in [
+        ("zetik-os-enterprise-1.2.0-x86_64.vhdx", 0x41),
+        ("zetik-os-enterprise-1.2.0-aarch64.vhdx", 0x42),
+        ("zetik-os-community-1.2.0-x86_64.vhdx", 0x43),
+    ] {
+        fs::write(ent_dir.join(name), vec![byte; 4096]).expect("write vhdx fixture");
+    }
+    let ent_manifest_out = ent_tmp.path().join("enterprise-manifest.json");
+    let ent_opts = ReleaseSealOptions {
+        release_dir: ent_dir,
+        version: "1.2.0".to_owned(),
+        release_date: "2026-12-20".to_owned(),
+        key_id: DEFAULT_COLD_ROOT_KEY_ID.to_owned(),
+        channel: OsEdition::Enterprise,
+        url_prefix: "/releases/v1.2.0".to_owned(),
+        manifest_out: Some(ent_manifest_out.clone()),
+        manifest_template: None,
+    };
+    let ent_report = seal_release(&ent_opts, cold_root_key()).expect("seal enterprise");
+    assert_eq!(ent_report.manifest_artifact_count, 2);
+    let ent_json: Value =
+        serde_json::from_slice(&fs::read(&ent_manifest_out).expect("read ent manifest"))
+            .expect("parse ent manifest");
+    let ent_artifacts = ent_json["artifacts"].as_array().expect("ent artifacts");
+    assert_eq!(ent_artifacts.len(), 2);
+    assert_eq!(ent_artifacts[0]["id"], "zetik-os-vhdx-x86_64");
+    assert_eq!(ent_artifacts[0]["category"], "appliance");
+    assert_eq!(ent_artifacts[0]["format"], ".vhdx");
+    assert_eq!(ent_artifacts[0]["arch"], "x86_64");
+    assert_eq!(ent_artifacts[0]["license"], "Commercial");
+    assert_eq!(
+        ent_artifacts[0]["fileName"],
+        "zetik-os-enterprise-1.2.0-x86_64.vhdx"
+    );
+    assert!(
+        ent_artifacts[0]["targetSummary"]
+            .as_str()
+            .expect("targetSummary")
+            .contains("Hyper-V Gen2")
+    );
+    assert!(
+        ent_artifacts[0]["targetSummaryFr"]
+            .as_str()
+            .expect("targetSummaryFr")
+            .contains("Hyper-V Gen2")
+    );
+    assert_eq!(ent_artifacts[1]["id"], "zetik-os-vhdx-arm64");
+    assert_eq!(ent_artifacts[1]["arch"], "ARM64");
+    assert_eq!(ent_artifacts[1]["license"], "Commercial");
+    assert_eq!(
+        ent_artifacts[1]["fileName"],
+        "zetik-os-enterprise-1.2.0-aarch64.vhdx"
+    );
+    assert!(
+        ent_artifacts[1]["targetSummary"]
+            .as_str()
+            .expect("targetSummary")
+            .contains("Hyper-V Gen2")
+    );
+    assert!(
+        ent_artifacts[1]["targetSummaryFr"]
+            .as_str()
+            .expect("targetSummaryFr")
+            .contains("Hyper-V Gen2")
+    );
+}
+
+#[test]
+fn seal_release_excludes_enterprise_appliances_from_community_manifest() {
+    let sbom = br#"{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[]}"#;
+    let comm_tmp = tempfile::tempdir().expect("community tempdir");
+    let comm_dir = comm_tmp.path().join("release");
+    fs::create_dir(&comm_dir).expect("mkdir comm");
+    fs::write(comm_dir.join("zetik.cdx.json"), sbom).expect("sbom");
+    fs::write(
+        comm_dir.join("zetik-os-community-1.2.0-x86_64.vhdx"),
+        vec![0x51; 4096],
+    )
+    .expect("comm x86 vhdx");
+    for leaked in [
+        "zetik-os-enterprise-1.2.0-x86_64.ova",
+        "zetik-os-enterprise-1.2.0-x86_64.qcow2",
+        "zetik-os-enterprise-1.2.0-x86_64.vhdx",
+        "zetik-os-enterprise-1.2.0-aarch64.vhdx",
+        "zetik-os-enterprise-1.2.0-x86_64.img.zst",
+        "zetik-os-1.2.0-x86_64.vhdx",
+    ] {
+        fs::write(comm_dir.join(leaked), vec![0x52; 1024]).expect("write leaked fixture");
+    }
+    fs::write(
+        comm_dir.join("zetik-os-enterprise-1.2.0-x86_64.zos"),
+        synthetic_zos("1.2.0", OsArch::X86_64, OsEdition::Enterprise),
+    )
+    .expect("write leaked zos fixture");
+    let comm_manifest_out = comm_tmp.path().join("community-manifest.json");
+    let comm_opts = ReleaseSealOptions {
+        release_dir: comm_dir,
+        version: "1.2.0".to_owned(),
+        release_date: "2026-12-20".to_owned(),
+        key_id: DEFAULT_COLD_ROOT_KEY_ID.to_owned(),
+        channel: OsEdition::Community,
+        url_prefix: "/releases/v1.2.0".to_owned(),
+        manifest_out: Some(comm_manifest_out.clone()),
+        manifest_template: None,
+    };
+    let comm_report = seal_release(&comm_opts, cold_root_key()).expect("seal community");
+    assert_eq!(comm_report.manifest_artifact_count, 1);
+    let comm_json: Value =
+        serde_json::from_slice(&fs::read(&comm_manifest_out).expect("read comm manifest"))
+            .expect("parse comm manifest");
+    let comm_artifacts = comm_json["artifacts"].as_array().expect("comm artifacts");
+    assert_eq!(comm_artifacts.len(), 1);
+    assert_eq!(
+        comm_artifacts[0]["fileName"],
+        "zetik-os-community-1.2.0-x86_64.vhdx"
+    );
+    assert_eq!(comm_artifacts[0]["license"], "AGPL-3.0-only");
+}
+
+#[test]
+fn seal_release_scopes_docs_archive_to_community_and_validates_semver() {
+    let sbom = br#"{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[]}"#;
+
+    // 1. Community classifies only valid SemVer zetik-docs-<ver>.tar.gz.
+    let comm_tmp = tempfile::tempdir().expect("comm docs tempdir");
+    let comm_dir = comm_tmp.path().join("release");
+    fs::create_dir(&comm_dir).expect("mkdir comm docs");
+    fs::write(comm_dir.join("zetik.cdx.json"), sbom).expect("sbom");
+    for name in [
+        "zetik-docs-1.2.0.tar.gz",
+        "zetik-docs-.tar.gz",
+        "zetik-docs-latest.tar.gz",
+        "zetik-docs-01.2.0.tar.gz",
+        "zetik-docs-1.2.0-.tar.gz",
+        "zetik-docs-1.2.0.zip",
+    ] {
+        fs::write(comm_dir.join(name), vec![0x61; 512]).expect("write docs fixture");
+    }
+    let comm_manifest_out = comm_tmp.path().join("comm-manifest.json");
+    let comm_report = seal_release(
+        &ReleaseSealOptions {
+            release_dir: comm_dir,
+            version: "1.2.0".to_owned(),
+            release_date: "2026-12-20".to_owned(),
+            key_id: DEFAULT_COLD_ROOT_KEY_ID.to_owned(),
+            channel: OsEdition::Community,
+            url_prefix: "/releases/v1.2.0".to_owned(),
+            manifest_out: Some(comm_manifest_out.clone()),
+            manifest_template: None,
+        },
+        cold_root_key(),
+    )
+    .expect("seal comm docs");
+    assert_eq!(comm_report.manifest_artifact_count, 1);
+    let comm_json: Value =
+        serde_json::from_slice(&fs::read(&comm_manifest_out).expect("read comm manifest"))
+            .expect("parse comm manifest");
+    assert_eq!(comm_json["artifacts"][0]["category"], "documentation");
+    assert_eq!(
+        comm_json["artifacts"][0]["fileName"],
+        "zetik-docs-1.2.0.tar.gz"
+    );
+
+    // 2. Enterprise channel excludes Community offline docs archive.
+    let ent_tmp = tempfile::tempdir().expect("ent docs tempdir");
+    let ent_dir = ent_tmp.path().join("release");
+    fs::create_dir(&ent_dir).expect("mkdir ent docs");
+    fs::write(ent_dir.join("zetik.cdx.json"), sbom).expect("sbom");
+    fs::write(ent_dir.join("zetik-docs-1.2.0.tar.gz"), vec![0x62; 512]).expect("docs fixture");
+    fs::write(
+        ent_dir.join("zetik-os-enterprise-1.2.0-x86_64.vhdx"),
+        vec![0x63; 512],
+    )
+    .expect("ent vhdx fixture");
+    let ent_manifest_out = ent_tmp.path().join("ent-manifest.json");
+    let ent_report = seal_release(
+        &ReleaseSealOptions {
+            release_dir: ent_dir,
+            version: "1.2.0".to_owned(),
+            release_date: "2026-12-20".to_owned(),
+            key_id: DEFAULT_COLD_ROOT_KEY_ID.to_owned(),
+            channel: OsEdition::Enterprise,
+            url_prefix: "/releases/v1.2.0".to_owned(),
+            manifest_out: Some(ent_manifest_out.clone()),
+            manifest_template: None,
+        },
+        cold_root_key(),
+    )
+    .expect("seal ent docs");
+    assert_eq!(ent_report.manifest_artifact_count, 1);
+    let ent_json: Value =
+        serde_json::from_slice(&fs::read(&ent_manifest_out).expect("read ent manifest"))
+            .expect("parse ent manifest");
+    assert_eq!(
+        ent_json["artifacts"][0]["fileName"],
+        "zetik-os-enterprise-1.2.0-x86_64.vhdx"
+    );
 }

@@ -1,0 +1,35 @@
+---
+title: Connecter une imprimante
+description: Enregistrez une imprimante thermique ou un simulateur de test dans zetik-edge et lancez une impression de test avant de concevoir des étiquettes.
+sidebar:
+  order: 0
+  label: Présentation
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+Connectez une imprimante thermique ou un simulateur virtuel à `zetik-edge` et vérifiez le lien avec une impression de test avant de concevoir vos étiquettes.
+
+## Prérequis
+
+Avant de commencer cette section, vérifiez que vous disposez de :
+
+- Un serveur `zetik-edge` [installé et démarré](/fr/install/) sous Linux, Docker ou Zetik OS.
+- Un compte administrateur sur le tableau de bord Edge à l'adresse `http://127.0.0.1:4175`.
+- Une imprimante thermique joignable sur le port TCP `9100` (même réseau ou VLAN imprimantes), ou le simulateur `zetik-printer-sim`.
+- Les outils `curl` et `jq` sur votre poste.
+
+Les langages d'imprimante pris en charge sont `ZPL`, `TSPL`, `SBPL` et `DPL`.
+
+## Pages de cette section
+
+1. [Ajouter une imprimante ou un simulateur](/fr/connect-a-printer/add-a-printer/) — démarrez un simulateur si besoin, créez un groupe et enregistrez votre imprimante.
+2. [Lancer une impression de test](/fr/connect-a-printer/run-a-test-print/) — envoyez une étiquette de test et vérifiez que l'imprimante la reçoit.
+
+## Étape suivante
+
+Une fois l'étiquette de test imprimée, passez à [Concevoir une étiquette](/fr/design-a-label/).

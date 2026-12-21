@@ -1,0 +1,74 @@
+---
+title: Connect Dolibarr (18–20)
+description: Pair the open-source dolibarr_zetik_print module with Zetik Edge so shipments, orders, and stock moves print labels automatically.
+kind: how-to
+sidebar:
+  order: 3
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+Connect Dolibarr 18 to 20 to `zetik-edge` so shipments, orders, products, stock moves, and manufacturing orders print labels automatically.
+
+## What you need
+
+- Dolibarr `18.x`, `19.x`, or `20.x` on PHP `8.1+` (tested on PHP `8.3`).
+- A running Community or Pro `zetik-edge` node with `pool-line-1` and an administrator login.
+- An approved label template for **Fraîcheur & Co** products.
+- For hosted Dolibarr, a `zetik-relay` URL so no inbound factory port opens.
+
+`dolibarr_zetik_print` (`modZetikPrint` `500420`, `GPL-3.0-or-later`) needs no Enterprise license and no Composer packages.
+
+## Steps
+
+1. **Install and enable the module.** Build or download the release ZIP:
+
+   ```bash
+   python3 scripts/package-dolibarr-addon.py --out dist/dolibarr
+   ```
+
+   Extract the folder to `htdocs/custom/dolibarr_zetik_print/`. In Dolibarr, open **Home -> Setup -> Modules/Applications**, find **Zetik Print Connector** under *Interface*, and enable it.
+
+2. **Pair Dolibarr with Zetik Edge.** Open the Edge dashboard, click **API Keys**, and click **Generate Pairing Key**.
+
+   ![Edge dashboard 1-Click Odoo / ERP Pairing card with the Generate Pairing Key button outlined in orange](/screenshots/erp-pairing-key-en.png)
+
+   Copy the single-use `ztk_pair_...` key. In Dolibarr, open **Setup -> Modules -> Zetik Print Connector** (`admin/setup.php`), paste the key, and click **Pair with Zetik Edge**. Dolibarr detects `lan` or `cloud_relay` and saves `ZETIK_EDGE_URL`, `ZETIK_API_KEY`, and `ZETIK_NODE_ID`. Keep `ZETIK_VERIFY_TLS` set to `1` in production.
+
+3. **Map triggers, fields, and target pool.** Set `ZETIK_DEFAULT_POOL_ID` (such as `pool-line-1`) and `ZETIK_DEFAULT_FORMAT` (`ZPL2`). Add event-to-pool and `template_var => dot.path` overrides inside `ZETIK_EVENT_MAPPINGS_JSON`.
+
+   The module wires five triggers and native **Print Zetik Label** buttons:
+
+   - `SHIPPING_VALIDATE` (`expeditioncard`)
+   - `ORDER_VALIDATE` (`ordercard`)
+   - `PRODUCT_MODIFY` (`productcard`)
+   - `STOCK_MOVEMENT` (no card hook)
+   - `MO_MODIFY` (`mocard`)
+
+4. **Send a test print.** Validate a test shipment for **Alderbrook Valley Foods** in Dolibarr, or click **Print Zetik Label** on the shipment card. Each variable value stops at `1,024` characters so payloads stay small.
+
+5. **Verify status and retry safety.** Check **Fleet Pools** in the Edge dashboard to confirm **Line 1 Printer A** printed one label.
+
+   ![Edge dashboard Fleet Pools card showing Line 1 Printer A outlined in orange with 1 labels printed](/screenshots/printer-test-print-done-en.png)
+
+   Every dispatch sends `Idempotency-Key` (`dolibarr:{entity}:{event}:{object_type}:{id}:v{seq}`). Controlled reprints use `dolibarr:{entity}:{object_type}:{id}:reprint:{seq}`.
+
+## Check that it worked
+
+- The module setup page shows your paired `ZETIK_NODE_ID` and `ZETIK_EDGE_URL`.
+- **Line 1 Printer A** counter increments by `1` in **Fleet Pools**.
+- All PHP syntax and offline unit tests pass without a Dolibarr database:
+
+  ```bash
+  bash scripts/test-dolibarr-addon.sh
+  ```
+
+## Next step
+
+Continue to [Move from your old labels](/move-from-your-old-labels/) to bring existing label files into Zetik.
+
+For configuration constants, size caps, and key patterns, see the [External ERP Addons reference](/reference/protocols-and-hardware/#external-erp-addons-open-source-no-enterprise-license).

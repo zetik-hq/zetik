@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Badge, Button } from "@zetik/ui";
-import { Activity, Camera, Cable, Printer, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import { Activity, AlertTriangle, Camera, Cable, CheckCircle2, OctagonX, Printer, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
 
 import type { OtPanelClient } from "../api.js";
 import type {
@@ -246,7 +246,7 @@ function Field({
       </label>
       {children}
       {error ? (
-        <p id={`${id}-error`} role="alert" className="text-xs text-[#b91c1c] dark:text-[#f87171]">
+        <p id={`${id}-error`} role="alert" className="text-xs text-[var(--color-safety-red-text)]">
           {error}
         </p>
       ) : null}
@@ -264,6 +264,7 @@ export function GradeBadge({ grade, testId }: { grade: IsoGrade | null; testId?:
     );
   }
   const tone = gradeTone(grade);
+  const Icon = tone === "safety" ? OctagonX : tone === "amber" ? AlertTriangle : CheckCircle2;
   const title =
     tone === "safety"
       ? "Blocking alert: grade below release threshold"
@@ -277,8 +278,17 @@ export function GradeBadge({ grade, testId }: { grade: IsoGrade | null; testId?:
       data-tone={tone}
       title={title}
       aria-label={`ISO Grade ${grade}`}
-      style={tone === "safety" ? { backgroundColor: SAFETY_RED_HEX, borderColor: SAFETY_RED_HEX, color: "#ffffff" } : undefined}
+      style={
+        tone === "safety"
+          ? {
+              backgroundColor: SAFETY_RED_HEX,
+              borderColor: SAFETY_RED_HEX,
+              color: "var(--color-thermal-orange-ink)",
+            }
+          : undefined
+      }
     >
+      <Icon className="h-3 w-3" aria-hidden="true" />
       ISO {grade}
     </Badge>
   );
@@ -327,7 +337,16 @@ function CoderCard({ lineId, coder }: { lineId: string; coder: OtCoderStatus }) 
           <Printer className="h-3.5 w-3.5" />
           {CODER_LABELS[coder.protocol] ?? coder.protocol}
         </span>
-        <Badge variant={coderVariant(coder.state)}>{coder.state}</Badge>
+        <Badge variant={coderVariant(coder.state)}>
+          {coder.state === "FAULT" ? (
+            <OctagonX className="h-3 w-3" aria-hidden="true" />
+          ) : coder.state === "PRINTING" ? (
+            <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+          ) : (
+            <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+          )}
+          {coder.state}
+        </Badge>
       </div>
       <p className="font-mono text-[11px] text-[var(--text-muted)]">{coder.endpoint_id}</p>
       {coder.ink_percent != null ? <ConsumableBar label="Ink" percent={coder.ink_percent} /> : null}
@@ -335,7 +354,7 @@ function CoderCard({ lineId, coder }: { lineId: string; coder: OtCoderStatus }) 
       {coder.ribbon_percent != null ? <ConsumableBar label="Ribbon" percent={coder.ribbon_percent} /> : null}
       {coder.fault_code ? (
         <p className="text-xs">
-          Fault code <span className="font-mono font-semibold text-[#b91c1c] dark:text-[#f87171]">{coder.fault_code}</span>
+          Fault code <span className="font-mono font-semibold text-[var(--color-safety-red-text)]">{coder.fault_code}</span>
         </p>
       ) : null}
     </div>
@@ -590,12 +609,12 @@ export function OtPanel({ api, pollMs = 3_000 }: OtPanelProps) {
   return (
     <div className="space-y-4" data-testid="ot-panel">
       {message ? (
-        <p data-testid="ot-message" role="status" className="text-xs text-[#047857] dark:text-[#34d399]">
+        <p data-testid="ot-message" role="status" className="text-xs text-[var(--color-optical-text)]">
           {message}
         </p>
       ) : null}
       {error ? (
-        <p data-testid="ot-error" role="alert" className="text-xs text-[#b91c1c] dark:text-[#f87171]">
+        <p data-testid="ot-error" role="alert" className="text-xs text-[var(--color-safety-red-text)]">
           {error}
         </p>
       ) : null}
@@ -607,7 +626,7 @@ export function OtPanel({ api, pollMs = 3_000 }: OtPanelProps) {
           </Badge>
           <span>Grades: A/B in spec, C optical drift warning, D/F blocking alert.</span>
         </div>
-        {statusError ? <p className="text-xs text-[#b91c1c] dark:text-[#f87171]">{statusError}</p> : null}
+        {statusError ? <p className="text-xs text-[var(--color-safety-red-text)]">{statusError}</p> : null}
         {status && !status.enabled ? (
           <p className="text-xs text-[var(--text-secondary)]">
             OT Bridge is disabled: this edge has no Enterprise OT capability.
@@ -699,7 +718,7 @@ export function OtPanel({ api, pollMs = 3_000 }: OtPanelProps) {
             </div>
           ) : null}
           {policyError ? (
-            <p role="alert" className="text-xs text-[#b91c1c] dark:text-[#f87171]">
+            <p role="alert" className="text-xs text-[var(--color-safety-red-text)]">
               {policyError}
             </p>
           ) : null}
@@ -799,7 +818,7 @@ export function OtPanel({ api, pollMs = 3_000 }: OtPanelProps) {
             ))}
           </div>
           {profileErrors.variables ? (
-            <p role="alert" className="text-xs text-[#b91c1c] dark:text-[#f87171]">
+            <p role="alert" className="text-xs text-[var(--color-safety-red-text)]">
               Variables: {profileErrors.variables}
             </p>
           ) : null}

@@ -1,0 +1,24 @@
+---
+import pkgJson from "../../package.json";
+import { buildDocsArchiveUrl } from "../../scripts/docs-archive.mjs";
+
+interface Props {
+  label: string;
+  testId?: string;
+  class?: string;
+}
+
+const { label, testId = "offline-docs-link", class: className } = Astro.props;
+const version = pkgJson.version;
+const archiveUrl = buildDocsArchiveUrl(version);
+---
+
+<a
+  href={archiveUrl}
+  target="_blank"
+  rel="noopener noreferrer"
+  class={className}
+  data-testid={testId}
+>
+  {label} (v{version})
+</a>

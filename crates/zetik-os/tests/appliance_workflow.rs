@@ -157,8 +157,11 @@ fn the_artifact_check_caps_the_disk_under_two_gib_and_covers_every_format() {
         "sha256sum --check --strict SHA256SUMS",
         "zstd -q -t",
         "\"format\": \"qcow2\"",
+        "\"format\": \"vhdx\"",
+        "\"dirty-flag\": true",
+        "qemu-img check -f vhdx",
         "verify-ova",
-        "for ext in ova qcow2 img.zst zos",
+        "for ext in ova qcow2 vhdx img.zst zos",
     ] {
         assert!(text.contains(needle), "check-artifacts.sh lacks `{needle}`");
     }
@@ -282,4 +285,18 @@ fn rootless_mkosi_gets_user_namespaces_before_the_build() {
         lift < build,
         "the restriction must be lifted before the build"
     );
+}
+
+#[test]
+fn the_workflow_uploads_vhdx_alongside_other_appliance_images() {
+    let text = workflow();
+    for needle in [
+        "${{ env.DIST_DIR }}/*.ova",
+        "${{ env.DIST_DIR }}/*.qcow2",
+        "${{ env.DIST_DIR }}/*.vhdx",
+        "${{ env.DIST_DIR }}/*.img.zst",
+        "${{ env.DIST_DIR }}/*.zos",
+    ] {
+        assert!(text.contains(needle), "workflow lacks `{needle}`");
+    }
 }

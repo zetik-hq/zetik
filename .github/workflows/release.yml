@@ -333,6 +333,7 @@ jobs:
           path: |
             ${{ env.DIST_DIR }}/*.ova
             ${{ env.DIST_DIR }}/*.qcow2
+            ${{ env.DIST_DIR }}/*.vhdx
             ${{ env.DIST_DIR }}/*.img.zst
             ${{ env.DIST_DIR }}/*.zos
             ${{ env.DIST_DIR }}/*.trust-root.pub
@@ -370,6 +371,49 @@ jobs:
           path: |
             dist/erp-addons/*.zip
             dist/erp-addons/*.tar.gz
+          retention-days: 14
+
+  docs-archive:
+    name: docs-archive (offline EN/FR + Pagefind)
+    needs: verify-boundary
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_VERSION: ${{ needs.verify-boundary.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: pnpm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build static EN/FR docs with offline Pagefind index
+        run: pnpm --filter @zetik/docs build
+
+      - name: Verify docs air-gap bundle hygiene
+        run: bash scripts/check-airgap-bundles.sh apps/docs/dist
+
+      - name: Package deterministic offline docs archive
+        run: |
+          set -euo pipefail
+          python3 scripts/package-docs-archive.py \
+            --dist apps/docs/dist \
+            --version "${RELEASE_VERSION}" \
+            --output dist/docs-archive
+
+      - name: Upload offline docs archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: community-docs-archive
+          path: dist/docs-archive/zetik-docs-*.tar.gz
           retention-days: 14
 
   oci-relay:
@@ -465,6 +509,7 @@ jobs:
       - pkg-repos
       - appliance-images
       - erp-addons
+      - docs-archive
       - oci-relay
       - sbom
     if: needs.verify-boundary.outputs.is_tag == 'true'

@@ -46,10 +46,10 @@ export function AuthGate({
   const displayError = localError ?? error;
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-[var(--surface-0)] p-6">
+    <main className="flex min-h-screen flex-col items-center justify-center bg-[var(--surface-0)] p-6">
       <div className="mb-4 flex w-full max-w-md items-center justify-between">
         <div className="flex items-center gap-2">
-          <span className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-inner)] bg-[var(--color-thermal-orange)] font-mono text-sm font-bold text-white">
+          <span className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-inner)] bg-[var(--color-thermal-orange)] font-mono text-sm font-bold text-[var(--color-thermal-orange-ink)]">
             ZE
           </span>
           <div>
@@ -69,12 +69,12 @@ export function AuthGate({
           <h1 className="flex items-center gap-2 text-lg font-semibold text-[var(--text-primary)]">
             {bootstrapped ? (
               <>
-                <Lock className="h-5 w-5 text-[var(--color-thermal-orange)]" />
+                <Lock className="h-5 w-5 text-[var(--color-thermal-orange-text)]" />
                 Local Administrator Sign In
               </>
             ) : (
               <>
-                <ShieldPlus className="h-5 w-5 text-[var(--color-thermal-orange)]" />
+                <ShieldPlus className="h-5 w-5 text-[var(--color-thermal-orange-text)]" />
                 Initialize Edge Administrator
               </>
             )}
@@ -146,7 +146,7 @@ export function AuthGate({
           {displayError && (
             <div
               role="alert"
-              className="rounded-[var(--radius-control)] border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-2 text-xs text-[#b91c1c] dark:text-[#f87171]"
+              className="rounded-[var(--radius-control)] border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-2 text-xs text-[var(--color-safety-red-text)]"
             >
               {displayError}
             </div>
@@ -168,6 +168,6 @@ export function AuthGate({
           </Button>
         </form>
       </SurfaceCard>
-    </div>
+    </main>
   );
 }

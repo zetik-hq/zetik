@@ -834,7 +834,7 @@ impl EdgePrintPipeline {
         ) {
             Ok(plan) => plan,
             Err(err) => {
-                self.rollback_failed_rfid_resume(job_id, &paused_summary, false, None);
+                self.rollback_failed_rfid_resume(job_id, &paused_summary, false, None, None);
                 return Err(err);
             }
         };
@@ -854,6 +854,7 @@ impl EdgePrintPipeline {
                 &paused_summary,
                 serials_released,
                 Some(&plan.reservation),
+                Some(plan.reserved_prefix_len),
             );
             return Err(err);
         }
@@ -903,6 +904,7 @@ impl EdgePrintPipeline {
                             &paused_summary,
                             serials_released,
                             Some(&plan.reservation),
+                            Some(plan.reserved_prefix_len),
                         );
                     }
                     return Err(failed.error);
@@ -1767,16 +1769,31 @@ impl EdgePrintPipeline {
         paused_summary: &PausedRfidJobSummary,
         serials_released: bool,
         reservation: Option<&crate::rfid::SerialReservation>,
+        reserved_prefix_len: Option<usize>,
     ) {
         if serials_released && let Some(res) = reservation {
-            let confirmed = usize::try_from(paused_summary.confirmed_count).unwrap_or(0);
-            let _ = res.release_unused(&self.inner.store, confirmed);
+            let keep = reserved_prefix_len
+                .unwrap_or_else(|| usize::try_from(paused_summary.confirmed_count).unwrap_or(0));
+            if let Err(err) = res.release_unused(&self.inner.store, keep) {
+                tracing::warn!(
+                    job_id,
+                    error = %err,
+                    "failed to release unused SSCC tail during resume rollback"
+                );
+            }
         }
         let printed_u32 = u32::try_from(paused_summary.confirmed_count).unwrap_or(u32::MAX);
-        let _ = self
-            .inner
-            .store
-            .pause_print_job(job_id, &paused_summary.pause_reason, printed_u32);
+        if let Err(err) =
+            self.inner
+                .store
+                .pause_print_job(job_id, &paused_summary.pause_reason, printed_u32)
+        {
+            tracing::warn!(
+                job_id,
+                error = %err,
+                "failed to restore PAUSED status during resume rollback"
+            );
+        }
     }
 
     async fn finalize_resumed_rfid_outcome(

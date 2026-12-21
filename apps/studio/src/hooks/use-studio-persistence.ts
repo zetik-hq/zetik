@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { Locale } from "@zetik/ui";
 import {
   triggerBrowserDownload,
   type BinaryDownloader,
@@ -12,6 +13,11 @@ import {
 } from "../lib/indexeddb.js";
 import { decodeIrHandoffHash, extractIrHashParam } from "../lib/ir-handoff.js";
 import {
+  resolveTemplateDeepLink,
+  stripTemplateQueryParam,
+  type TemplateDeepLinkInvalidReason,
+} from "../lib/template-deeplink.js";
+import {
   DEFAULT_MASTER_FRAGMENTS,
   buildCanonicalFragmentPayload,
   computeFragmentCommitId,
@@ -24,6 +30,7 @@ import {
   parseZetikJsonPayload,
   serializeCanonicalZetikJson,
 } from "../lib/zetik-file.js";
+import { PERSISTENCE_DICTIONARY } from "../i18n/persistence-dictionary.js";
 import { useStudioStoreApi } from "../store/StudioStoreProvider.js";
 
 const AUTOSAVE_DEBOUNCE_MS = 350;
@@ -35,8 +42,10 @@ export interface StudioPersistenceController {
   activeDraftId: string | null;
   notice: string | null;
   error: string | null;
+  templateWarning: TemplateDeepLinkInvalidReason | null;
   dismissNotice: () => void;
   dismissError: () => void;
+  dismissTemplateWarning: () => void;
   saveCurrentDraft: (customName?: string) => Promise<LabelDraftRecord>;
   openDraft: (draftId: string) => Promise<void>;
   deleteDraft: (draftId: string) => Promise<void>;
@@ -115,12 +124,17 @@ async function mergeWithDefaultFragments(
   return [...custom, ...defaults];
 }
 
-/** Coordinates IndexedDB offline persistence, `.zetik.json` I/O, and `#ir=` startup handoff. */
+/** Coordinates IndexedDB offline persistence, `.zetik.json` I/O, `#ir=` handoff, and `?template=` deep links. */
 export function useStudioPersistence(
   injectedAdapter?: StudioPersistenceAdapter,
   binaryDownloader: BinaryDownloader = triggerBrowserDownload,
+  locale: Locale = "en",
 ): StudioPersistenceController {
   const storeApi = useStudioStoreApi();
+  const localeRef = useRef<Locale>(locale);
+  useEffect(() => {
+    localeRef.current = locale;
+  }, [locale]);
   const adapterRef = useRef<StudioPersistenceAdapter | null>(null);
   if (!injectedAdapter && !adapterRef.current) {
     adapterRef.current = createStudioPersistence();
@@ -133,6 +147,8 @@ export function useStudioPersistence(
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [templateWarning, setTemplateWarning] =
+    useState<TemplateDeepLinkInvalidReason | null>(null);
 
   const hydratedRef = useRef(false);
   const activeDraftIdRef = useRef<string | null>(null);
@@ -185,6 +201,7 @@ export function useStudioPersistence(
 
     const decoded = await decodeIrHandoffHash(window.location.hash);
     if (!decoded.ok) {
+      setTemplateWarning(null);
       setError(decoded.error);
       return true;
     }
@@ -195,10 +212,12 @@ export function useStudioPersistence(
     const draftId = generateLocalId("draft");
     await persistSnapshot(draftId, nextName);
 
-    const cleanUrl = `${window.location.pathname}${window.location.search}`;
+    const cleanedSearch = stripTemplateQueryParam(window.location.search);
+    const cleanUrl = `${window.location.pathname}${cleanedSearch}`;
     window.history.replaceState(null, "", cleanUrl);
+    setTemplateWarning(null);
     setError(null);
-    setNotice("Loaded label from #ir= handoff and saved locally.");
+    setNotice(PERSISTENCE_DICTIONARY[localeRef.current].noticeHandoffLoaded);
     return true;
   }, [persistSnapshot, storeApi]);
 
@@ -229,27 +248,49 @@ export function useStudioPersistence(
           return;
         }
 
+        let handledTemplate = false;
         let restoredDatasetId: string | null = null;
         if (!handledHash) {
-          const savedActiveId = await adapter.getActiveDraftId();
-          if (cancelled) {
-            return;
-          }
-          if (savedActiveId) {
-            const existing = await adapter.getDraft(savedActiveId);
-            if (!cancelled && existing) {
-              const store = storeApi.getState();
-              store.loadDocument(existing.document, existing.sampleData, existing.name);
-              store.setDpi(existing.dpi);
-              if (existing.variableRequiredFlags) {
-                store.setVariableRequiredFlags(existing.variableRequiredFlags);
+          const deepLink = resolveTemplateDeepLink(window.location.search);
+          if (deepLink.status === "found") {
+            const store = storeApi.getState();
+            const localizedTitle =
+              localeRef.current === "fr"
+                ? deepLink.template.title.fr
+                : deepLink.template.title.en;
+            store.setDpi(deepLink.template.target_dpi);
+            store.loadDocument(
+              deepLink.template.document,
+              deepLink.template.sample_data,
+              localizedTitle,
+            );
+            setTemplateWarning(null);
+            handledTemplate = true;
+          } else if (deepLink.status === "invalid") {
+            setTemplateWarning(deepLink.reason);
+            handledTemplate = true;
+          } else {
+            setTemplateWarning(null);
+            const savedActiveId = await adapter.getActiveDraftId();
+            if (cancelled) {
+              return;
+            }
+            if (savedActiveId) {
+              const existing = await adapter.getDraft(savedActiveId);
+              if (!cancelled && existing) {
+                const store = storeApi.getState();
+                store.loadDocument(existing.document, existing.sampleData, existing.name);
+                store.setDpi(existing.dpi);
+                if (existing.variableRequiredFlags) {
+                  store.setVariableRequiredFlags(existing.variableRequiredFlags);
+                }
+                if (existing.lockedFragmentAliases) {
+                  store.setLockedFragmentAliases(existing.lockedFragmentAliases);
+                }
+                restoredDatasetId = existing.activeDatasetId ?? null;
+                activeDraftIdRef.current = existing.id;
+                setActiveDraftId(existing.id);
               }
-              if (existing.lockedFragmentAliases) {
-                store.setLockedFragmentAliases(existing.lockedFragmentAliases);
-              }
-              restoredDatasetId = existing.activeDatasetId ?? null;
-              activeDraftIdRef.current = existing.id;
-              setActiveDraftId(existing.id);
             }
           }
         }
@@ -259,7 +300,11 @@ export function useStudioPersistence(
           if (matchedDataset) {
             storeApi.getState().loadDatasetIntoStepper(matchedDataset);
           }
-        } else if (storedDatasets.length > 0 && storeApi.getState().skuRows.length === 0) {
+        } else if (
+          !handledTemplate &&
+          storedDatasets.length > 0 &&
+          storeApi.getState().skuRows.length === 0
+        ) {
           const mostRecent = storedDatasets[0];
           if (mostRecent) {
             storeApi.getState().loadDatasetIntoStepper(mostRecent);
@@ -384,6 +429,7 @@ export function useStudioPersistence(
       await adapter.setActiveDraftId(draft.id);
       activeDraftIdRef.current = draft.id;
       setActiveDraftId(draft.id);
+      setTemplateWarning(null);
       await refreshLists();
     },
     [adapter, refreshLists, storeApi],
@@ -470,6 +516,7 @@ export function useStudioPersistence(
       storeApi.getState().loadDocument(parsed.document, parsed.sampleData, nextName);
       const draftId = generateLocalId("draft");
       await persistSnapshot(draftId, nextName);
+      setTemplateWarning(null);
       setError(null);
       setNotice(`Imported ${nextName} into Studio.`);
       return true;
@@ -492,8 +539,10 @@ export function useStudioPersistence(
     activeDraftId,
     notice,
     error,
+    templateWarning,
     dismissNotice: () => setNotice(null),
     dismissError: () => setError(null),
+    dismissTemplateWarning: () => setTemplateWarning(null),
     saveCurrentDraft,
     openDraft,
     deleteDraft,

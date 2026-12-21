@@ -28,6 +28,8 @@ describe("RfidVoidBanner (Issue #80)", () => {
     expect(alert).toHaveTextContent("006141410000000029");
     expect(alert).toHaveTextContent(/no read-back/i);
     expect(alert.className).toContain("bg-[#EF4444]");
+    expect(alert.className).toContain("text-[var(--color-thermal-orange-ink)]");
+    expect(alert.className).not.toContain("text-[#FFFFFF]");
     expect(screen.getByTestId("rfid-void-counter")).toHaveTextContent("VOID 2");
   });
 

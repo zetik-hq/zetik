@@ -1,0 +1,116 @@
+---
+title: Installer avec les paquets Linux (apt / dnf)
+description: Installez les paquets Zetik Community v1.2.0 signés (zetik-edge, zetik-relay) sur Debian, Ubuntu, RHEL, Rocky Linux et AlmaLinux.
+kind: how-to
+sidebar:
+  order: 1
+---
+
+import { Aside, Tabs, TabItem } from "@astrojs/starlight/components";
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+Ce guide vous montre comment installer les paquets Zetik `v1.2.0` signés sur Debian, Ubuntu, RHEL, Rocky Linux ou AlmaLinux.
+
+## Ce dont vous avez besoin
+
+- Un serveur Linux Debian 12+, Ubuntu 22.04+, RHEL 9+, Rocky Linux 9+ ou AlmaLinux 9+ (`x86_64` ou `arm64`).
+- Un accès `sudo` sur le serveur.
+- Un accès réseau vers `https://packages.zetik.io/community`.
+- `curl` et un navigateur web pour vérifier le tableau de bord.
+
+## Étapes
+
+1. Ajoutez le dépôt de paquets Zetik et installez `zetik-edge`. Choisissez l'onglet adapté à votre distribution.
+
+   <Tabs>
+     <TabItem label="Debian / Ubuntu (apt)">
+     ```bash
+     sudo install -d -m 0755 /etc/apt/keyrings
+     curl -fsSL https://packages.zetik.io/community/gpg.asc | sudo tee /etc/apt/keyrings/zetik-community.asc > /dev/null
+     printf 'deb [signed-by=/etc/apt/keyrings/zetik-community.asc] https://packages.zetik.io/community/apt stable main\n' | sudo tee /etc/apt/sources.list.d/zetik-community.list > /dev/null
+     sudo apt-get update
+     sudo apt-get install -y zetik-edge
+     ```
+
+     Pour installer aussi le relais de support à distance `zetik-relay` sur un bastion :
+
+     ```bash
+     sudo apt-get install -y zetik-relay
+     ```
+     </TabItem>
+     <TabItem label="RHEL / Rocky / AlmaLinux (dnf)">
+     ```bash
+     sudo tee /etc/yum.repos.d/zetik-community.repo > /dev/null <<'EOF'
+     [zetik-community]
+     name=Zetik Community Repository
+     baseurl=https://packages.zetik.io/community/rpm/$basearch
+     enabled=1
+     gpgcheck=0
+     repo_gpgcheck=1
+     gpgkey=https://packages.zetik.io/community/gpg.asc
+     EOF
+     sudo dnf makecache
+     sudo dnf install -y zetik-edge
+     ```
+
+     Pour installer aussi `zetik-relay` :
+
+     ```bash
+     sudo dnf install -y zetik-relay
+     ```
+     </TabItem>
+   </Tabs>
+
+   <Aside type="note">
+   Sur les systèmes RPM, `repo_gpgcheck=1` vérifie la signature des métadonnées du dépôt. Pour un site hors ligne, suivez [Installer sur un site Air-Gap](/fr/install/air-gapped-deployment/).
+   </Aside>
+
+2. Activez et démarrez `zetik-edge`.
+
+   ```bash
+   sudo systemctl enable --now zetik-edge
+   sudo systemctl status zetik-edge
+   ```
+
+3. Ouvrez `/etc/zetik/zetik-edge.env` si vous devez changer l'adresse d'écoute ou la base. Par défaut, `zetik-edge` écoute uniquement sur `127.0.0.1:4175`.
+
+   ```ini
+   ZETIK_EDGE_BIND=127.0.0.1:4175
+   ZETIK_EDGE_DB=/var/lib/zetik/zetik-edge.db
+   ZETIK_EDGE_EXTRA_ARGS=
+   ```
+
+   <Aside type="caution">
+   Si vous exposez `zetik-edge` sur le réseau local, placez un proxy inverse TLS devant. Consultez le lien de Référence ci-dessous pour `ZETIK_TRUSTED_PROXY`.
+   </Aside>
+
+4. Ouvrez `http://127.0.0.1:4175` dans votre navigateur. Au premier lancement, créez le compte administrateur. Ensuite, connectez-vous au tableau de bord Edge (en anglais).
+
+   ![Carte Local Administrator Sign In du tableau de bord Edge avec le bouton Sign In entouré en orange](/screenshots/install-edge-login-en.png)
+
+   Pour créer le compte administrateur en ligne de commande :
+
+   ```bash
+   curl -fsS -X POST http://127.0.0.1:4175/api/v1/auth/bootstrap \
+     -H "Content-Type: application/json" \
+     -d '{"username":"admin","password":"replace-with-strong-password"}'
+   ```
+
+5. Mettez à jour plus tard avec `sudo apt-get upgrade` ou `sudo dnf upgrade zetik-edge`. Les mises à jour conservent `/etc/zetik/zetik-edge.env`, `/var/lib/zetik/zetik-edge.db` et votre fichier `<db>.key`.
+
+## Vérifier que cela fonctionne
+
+- `curl -fsS http://127.0.0.1:4175/healthz` renvoie une réponse saine.
+- Après connexion, l'en-tête du tableau de bord Edge affiche `SSE Live`.
+
+![En-tête du tableau de bord Edge affichant Zetik Edge Cockpit avec le badge SSE Live entouré en orange](/screenshots/install-edge-status-en.png)
+
+## Étape suivante
+
+Poursuivez vers [Connecter une imprimante](/fr/connect-a-printer/) pour ajouter votre première imprimante thermique.
+
+Pour les URL de dépôts, l'isolation utilisateur et les réglages proxy, consultez la [référence Architecture et stockage](/fr/reference/architecture-and-storage/#démon-edge-et-stockage-sqlite-wal).

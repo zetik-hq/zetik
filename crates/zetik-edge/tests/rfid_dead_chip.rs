@@ -154,7 +154,7 @@ async fn rig_with(verify_after_write: bool) -> Rig {
             name: "RFID Pool".to_owned(),
             site_id: "site-local".to_owned(),
             failover_policy: "ACTIVE_STANDBY".to_owned(),
-            max_in_flight: 4,
+            max_in_flight: 1,
         })
         .expect("create pool");
     store

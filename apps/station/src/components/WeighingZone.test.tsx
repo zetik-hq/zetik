@@ -198,7 +198,7 @@ describe("WeighingZone & Local Audio Feedback (Issue #70)", () => {
 
     const toggleBtn = screen.getByRole("button", { name: /Auto: ON/i });
     expect(toggleBtn.className).toContain("min-h-[64px]");
-    expect(toggleBtn.className).toContain("#F97316");
+    expect(toggleBtn.className).toContain("border-[var(--color-thermal-orange)]");
     expect(toggleBtn.className).not.toContain("#10B981");
 
     await user.click(toggleBtn);

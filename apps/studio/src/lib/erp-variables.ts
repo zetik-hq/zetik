@@ -2,6 +2,9 @@ import type { LabelDocument, LabelLayer, VariableSpec } from "@zetik/wasm-client
 
 export type ErpVariableType = VariableSpec["type"];
 
+/** Shared frozen fallback so Zustand selectors never allocate a fresh object per snapshot. */
+export const EMPTY_VARIABLES: Readonly<Record<string, VariableSpec>> = Object.freeze({});
+
 export interface UpsertErpVariableInput {
   name: string;
   spec: VariableSpec;

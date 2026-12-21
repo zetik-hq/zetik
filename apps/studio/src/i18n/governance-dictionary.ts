@@ -1,9 +1,9 @@
 /** Strings for the Studio screen switcher and Screen 2 (quality governance and Four-Eyes diff). */
 export const GOVERNANCE_DICTIONARY = {
   en: {
-    screenNav: "Studio screens",
     screenDesign: "1 · Design",
-    screenGovernance: "2 · Quality Governance & Four-Eyes Diff",
+    openGovernanceButton: "Four-Eyes Validation",
+    backToDesignButton: "Back to Design",
     title: "Quality Governance & Four-Eyes Diff",
     subtitle: "Compare the approved baseline with the current label and pre-check the ERP batch before release.",
     baselineTitle: "Approved baseline",
@@ -29,9 +29,9 @@ export const GOVERNANCE_DICTIONARY = {
     cleanPassRecorded: "Clean pass recorded",
   },
   fr: {
-    screenNav: "Écrans du Studio",
     screenDesign: "1 · Conception",
-    screenGovernance: "2 · Gouvernance Qualité & Diff 4 Yeux",
+    openGovernanceButton: "Validation 4 Yeux",
+    backToDesignButton: "Retour à la conception",
     title: "Gouvernance Qualité & Diff 4 Yeux",
     subtitle: "Comparez la référence approuvée avec l'étiquette courante et pré-contrôlez le lot ERP avant diffusion.",
     baselineTitle: "Référence approuvée",

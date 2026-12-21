@@ -1,56 +1,87 @@
 @import "./fonts.css";
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* Antigravity semantic palette */
+  /* Industrial graphite & thermal semantic palette */
   --color-canvas-paper: #ffffff;
+  --color-canvas-ink: #000000;
   --color-thermal-orange: #f97316;
-  --color-thermal-orange-hover: #ea580c;
+  --color-thermal-orange-hover: #fb923c;
+  --color-thermal-orange-ink: #0b0c0d;
   --color-optical-green: #10b981;
   --color-industrial-amber: #f59e0b;
   --color-safety-red: #ef4444;
+  --color-danger: #dc2626;
+  --color-danger-hover: #b91c1c;
 
   /* Concentric chamfered radii */
   --radius-outer: 10px;
   --radius-inner: 6px;
   --radius-control: 4px;
+
+  /* Restrained mechanical motion presets (no bounce, zero idle loops) */
+  --motion-duration-fast: 120ms;
+  --motion-duration-base: 150ms;
+  --motion-duration-slow: 180ms;
+  --motion-duration-scan: 1200ms;
+  --motion-ease-mechanical: cubic-bezier(0.2, 0, 0, 1);
 }
 
 :root,
-[data-theme="light"] {
-  color-scheme: light;
-  --surface-0: #f4f5f7;
-  --surface-1: #ffffff;
-  --surface-2: #f8fafc;
-  --surface-canvas: #ffffff;
-  --border-subtle: #e2e8f0;
-  --border-strong: #cbd5e1;
-  --text-primary: #0f172a;
-  --text-secondary: #334155;
-  --text-muted: #64748b;
-  --focus-ring: #0f172a;
-  --elevation-1-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
-  --elevation-2-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
-}
-
 :root.dark,
 [data-theme="dark"] {
   color-scheme: dark;
-  --surface-0: #0b0f14;
-  --surface-1: #111822;
-  --surface-2: #182230;
+  --surface-0: #0c0d0e;
+  --surface-1: #141517;
+  --surface-2: #1b1d20;
   --surface-canvas: #ffffff;
-  --border-subtle: #243042;
-  --border-strong: #334155;
-  --text-primary: #f1f5f9;
-  --text-secondary: #cbd5e1;
-  --text-muted: #94a3b8;
+  --surface-canvas-ink: #000000;
+  --border-subtle: #25282d;
+  --border-strong: #363b42;
+  --text-primary: #f4f5f6;
+  --text-secondary: #c8ccd2;
+  --text-muted: #8e949e;
+  --color-thermal-orange-text: #f97316;
+  --color-optical-text: #34d399;
+  --color-amber-text: #fbbf24;
+  --color-safety-red-text: #f87171;
   --focus-ring: #f97316;
-  --elevation-1-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --elevation-2-shadow: 0 6px 16px rgba(0, 0, 0, 0.5);
+  --elevation-1-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --elevation-2-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+  --grid-line: rgba(255, 255, 255, 0.045);
+  --ruler-tick: rgba(255, 255, 255, 0.14);
+  --ruler-tick-major: rgba(255, 255, 255, 0.24);
+  --scan-line-glow: rgba(249, 115, 22, 0.3);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --surface-0: #f6f6f4;
+  --surface-1: #ffffff;
+  --surface-2: #efefec;
+  --surface-canvas: #ffffff;
+  --surface-canvas-ink: #000000;
+  --border-subtle: #e2e2de;
+  --border-strong: #c8c8c2;
+  --text-primary: #111214;
+  --text-secondary: #383b40;
+  --text-muted: #5c6066;
+  --color-thermal-orange-text: #c2410c;
+  --color-optical-text: #065f46;
+  --color-amber-text: #92400e;
+  --color-safety-red-text: #b91c1c;
+  --focus-ring: #0b0c0d;
+  --elevation-1-shadow: 0 1px 2px rgba(17, 18, 20, 0.05);
+  --elevation-2-shadow: 0 4px 12px rgba(17, 18, 20, 0.08);
+  --grid-line: rgba(17, 18, 20, 0.055);
+  --ruler-tick: rgba(17, 18, 20, 0.14);
+  --ruler-tick-major: rgba(17, 18, 20, 0.26);
+  --scan-line-glow: rgba(249, 115, 22, 0.24);
 }
 
 @layer base {
@@ -61,6 +92,26 @@
     color: var(--text-primary);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Keep focus outline color anchored to the active theme ring token so Tailwind
+   * transition-colors (which includes outline-color) never animates from an
+   * invisible button text color on the first frame of keyboard Tab focus. */
+  a,
+  button,
+  input,
+  select,
+  textarea,
+  summary,
+  [tabindex] {
+    outline-color: var(--focus-ring);
+  }
+
+  /* Guarantee >= 4.5:1 placeholder contrast instead of Tailwind's 50% opacity default. */
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--text-muted);
+    opacity: 1;
   }
 
   /* Crisp industrial focus indicator without neon blur/glow rings. */
@@ -102,7 +153,246 @@
   box-shadow: var(--elevation-2-shadow);
 }
 
+/* Simulated thermal label paper always stays true white with true black ink. */
 .antigravity-canvas-paper {
   background-color: var(--surface-canvas);
-  color: #000000;
+  color: var(--surface-canvas-ink);
+}
+
+/* Mechanical motion utilities (120-180 ms, crisp deceleration, zero bounce). */
+.zetik-transition-fast {
+  transition-property: color, background-color, border-color, opacity, transform;
+  transition-duration: var(--motion-duration-fast);
+  transition-timing-function: var(--motion-ease-mechanical);
+}
+
+.zetik-transition {
+  transition-property: color, background-color, border-color, opacity, transform;
+  transition-duration: var(--motion-duration-base);
+  transition-timing-function: var(--motion-ease-mechanical);
+}
+
+.zetik-transition-slow {
+  transition-property: color, background-color, border-color, opacity, transform;
+  transition-duration: var(--motion-duration-slow);
+  transition-timing-function: var(--motion-ease-mechanical);
+}
+
+.zetik-press:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+@keyframes zetik-crossfade {
+  from {
+    opacity: 0.45;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.zetik-crossfade {
+  animation: zetik-crossfade var(--motion-duration-base) var(--motion-ease-mechanical) 1;
+}
+
+@keyframes zetik-icon-swap {
+  from {
+    opacity: 0;
+    transform: scale(0.84) rotate(-8deg);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+.zetik-icon-swap {
+  animation: zetik-icon-swap var(--motion-duration-base) var(--motion-ease-mechanical) 1;
+}
+
+/* One-shot thermal printhead scan line; replays on parent hover or replay class toggle. */
+@keyframes zetik-scan-sweep {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  90% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(0%);
+    opacity: 0;
+  }
+}
+
+/* Identical to zetik-scan-sweep so CSS can restart the one-shot sweep on hover or
+ * replay-class toggle by swapping animation-name without JS timers. */
+@keyframes zetik-scan-sweep-replay {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  90% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(0%);
+    opacity: 0;
+  }
+}
+
+.zetik-scan-line {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.zetik-scan-line::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    to bottom,
+    transparent 88%,
+    var(--scan-line-glow) 98.5%,
+    var(--color-thermal-orange) 98.5%,
+    var(--color-thermal-orange) 100%
+  );
+  opacity: 0;
+  transform: translateY(-100%);
+  animation: zetik-scan-sweep var(--motion-duration-scan) var(--motion-ease-mechanical) 1 forwards;
+}
+
+.zetik-scan-line--idle::after {
+  animation: none;
+}
+
+.zetik-scan-line--replay::after,
+.zetik-scan-trigger:hover .zetik-scan-line::after {
+  animation: zetik-scan-sweep-replay var(--motion-duration-scan) var(--motion-ease-mechanical) 1 forwards;
+}
+
+/* Low-contrast drafting grid and micrometer ruler framing (reserved for hero surfaces). */
+.zetik-hero-grid {
+  background-image:
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size: 48px 48px;
+  background-position: top center;
+}
+
+.zetik-hero-rulers {
+  position: relative;
+}
+
+.zetik-hero-rulers::before,
+.zetik-hero-rulers::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 14px;
+  pointer-events: none;
+  background-repeat: repeat-y;
+  mask-image: linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%);
+}
+
+.zetik-hero-rulers::before {
+  left: 0;
+  background-image:
+    repeating-linear-gradient(
+      to bottom,
+      var(--ruler-tick-major) 0px,
+      var(--ruler-tick-major) 1px,
+      transparent 1px,
+      transparent 40px
+    ),
+    repeating-linear-gradient(
+      to bottom,
+      var(--ruler-tick) 0px,
+      var(--ruler-tick) 1px,
+      transparent 1px,
+      transparent 8px
+    );
+  background-size:
+    14px 40px,
+    7px 8px;
+  background-position: left top;
+}
+
+.zetik-hero-rulers::after {
+  right: 0;
+  background-image:
+    repeating-linear-gradient(
+      to bottom,
+      var(--ruler-tick-major) 0px,
+      var(--ruler-tick-major) 1px,
+      transparent 1px,
+      transparent 40px
+    ),
+    repeating-linear-gradient(
+      to bottom,
+      var(--ruler-tick) 0px,
+      var(--ruler-tick) 1px,
+      transparent 1px,
+      transparent 8px
+    );
+  background-size:
+    14px 40px,
+    7px 8px;
+  background-position: right top;
+}
+
+.zetik-ruler-h {
+  height: 10px;
+  pointer-events: none;
+  background-image:
+    repeating-linear-gradient(
+      to right,
+      var(--ruler-tick-major) 0px,
+      var(--ruler-tick-major) 1px,
+      transparent 1px,
+      transparent 40px
+    ),
+    repeating-linear-gradient(
+      to right,
+      var(--ruler-tick) 0px,
+      var(--ruler-tick) 1px,
+      transparent 1px,
+      transparent 8px
+    );
+  background-repeat: repeat-x;
+  background-size:
+    40px 10px,
+    8px 5px;
+  background-position: left bottom;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .zetik-scan-line::after,
+  .zetik-scan-line--replay::after,
+  .zetik-scan-trigger:hover .zetik-scan-line::after {
+    animation: none !important;
+    opacity: 0 !important;
+  }
+
+  .zetik-press:active:not(:disabled) {
+    transform: none !important;
+  }
 }

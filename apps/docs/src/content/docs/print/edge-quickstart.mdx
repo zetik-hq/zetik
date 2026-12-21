@@ -1,0 +1,97 @@
+---
+title: Send print jobs with Zetik Edge
+description: Send repeat-safe print jobs through Zetik Edge, print from a saved template, and check the print log.
+kind: how-to
+sidebar:
+  order: 2
+---
+
+import { Aside, Tabs, TabItem } from "@astrojs/starlight/components";
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+This guide shows you how to send print jobs through `zetik-edge`, retry safely without duplicates, and check the print log.
+
+## What you need
+
+- A running `zetik-edge` server at `http://127.0.0.1:4175` (see [Install](/install/)).
+- A printer or `zetik-printer-sim` in `pool-line-1` (see [Add a printer or simulator](/connect-a-printer/add-a-printer/)).
+- An administrator login for the Edge dashboard.
+- `curl` and `jq` on your workstation.
+
+## Steps
+
+1. Sign in to the Edge dashboard and open **Fleet Pools**. Check that **Line 1 Printer A** is online.
+
+   ![Edge dashboard Fleet Pools card for Line 1 Fresh Deli with Line 1 Printer A outlined in orange](/screenshots/edge-ui-fleet-pools-en.png)
+
+   If you need to add a pool or another printer, follow [Add a printer or simulator](/connect-a-printer/add-a-printer/). Pools use `ACTIVE_STANDBY` or `LOAD_BALANCED` failover.
+
+2. Open **API Keys** and enter `line-1-print` as the key name. Keep **Scope** on `print` and click **Create API Key**.
+
+   ![Edge dashboard Scoped API Keys card with the Create API Key button outlined in orange](/screenshots/edge-ui-create-api-key-en.png)
+
+   Copy the key shown on screen. You only need a `print` key to send jobs.
+
+3. Export the key and send one print job to `POST /api/v1/print`.
+
+   ```bash
+   export ZETIK_API_KEY="ztk_paste_your_key_here"
+   curl -fsS -X POST http://127.0.0.1:4175/api/v1/print \
+     -H "Authorization: Bearer $ZETIK_API_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "pool_id": "pool-line-1",
+       "idempotency_key": "print-order-0001",
+       "format": "ZPL2",
+       "raw_payload": "^XA^FO40,40^A0N,40,40^FDALDERBROOK TEST OK^FS^XZ",
+       "quantity": 1,
+       "height_um": 100000,
+       "gap_um": 3000
+     }' | jq .
+   ```
+
+   Send the exact same request again with `print-order-0001`. Zetik returns the saved result instead of printing a second label.
+
+   ![Edge dashboard Fleet Pools card showing Line 1 Printer A outlined in orange with 1 labels printed](/screenshots/printer-test-print-done-en.png)
+
+   <Aside type="note">
+   To print from a `.zetik.json` template instead of `raw_payload`, upload it with `POST /api/v1/templates` and `POST /api/v1/templates/{id}/commits`. Then pass `template_commit_id` and `variables` to `POST /api/v1/print`.
+   </Aside>
+
+4. Check the print log to confirm every job was recorded without changes. Use a `supervise` or `admin` key for the HTTP check.
+
+   <Tabs>
+     <TabItem label="HTTP API">
+     ```bash
+     export ZETIK_SUPERVISE_KEY="ztk_paste_your_supervise_or_admin_key"
+     curl -fsS -H "Authorization: Bearer $ZETIK_SUPERVISE_KEY" \
+       http://127.0.0.1:4175/api/v1/ledger/verify | jq .
+     ```
+     </TabItem>
+     <TabItem label="Offline CLI">
+     ```bash
+     zetik-edge verify-ledger \
+       --db /var/lib/zetik/zetik-edge.db \
+       --signing-key /var/lib/zetik/zetik-edge.db.key
+     ```
+     </TabItem>
+   </Tabs>
+
+   ![Edge dashboard header with the Ledger sequence badge outlined in orange](/screenshots/print-edge-ledger-status-en.png)
+
+## Check that it worked
+
+- The first `POST /api/v1/print` call returns HTTP `201` with a `job_id`.
+- Repeating the exact same call returns HTTP `200` with `deduplicated: true` and no extra label.
+- **Line 1 Printer A** shows `1 labels` in **Fleet Pools**.
+- `GET /api/v1/ledger/verify` or `zetik-edge verify-ledger` reports `"valid": true`.
+
+## Next step
+
+Continue to [Print on the shop floor with Zetik Station](/print/station-quickstart/) or open [Supervise](/supervise/) to monitor your site.
+
+For print log chaining and signature details, see the [print log and signatures reference](/reference/security-and-cryptography/#print_ledger--periodic-pqc-seals).

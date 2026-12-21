@@ -45,10 +45,10 @@ export function WorkOrderPickerModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6"
     >
       <div className="station-card flex max-h-[90vh] w-full max-w-5xl flex-col gap-5 overflow-hidden p-6">
-        <div className="flex items-center justify-between gap-4 border-b border-[#262C38] pb-4">
+        <div className="flex items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
           <div>
-            <h2 className="text-xl font-bold text-[#F1F5F9]">Select Work Order (OF) or Product</h2>
-            <p className="text-sm text-[#94A3B8]">
+            <h2 className="text-xl font-bold text-[var(--text-primary)]">Select Work Order (OF) or Product</h2>
+            <p className="text-sm text-[var(--text-muted)]">
               Scan an OF barcode or tap a product card with its reference photograph.
             </p>
           </div>
@@ -56,7 +56,7 @@ export function WorkOrderPickerModal({
             type="button"
             onClick={onClose}
             aria-label="Close selector"
-            className="station-btn-touch flex items-center justify-center border border-[#374151] bg-[#0D0F13] px-5 text-[#F1F5F9]"
+            className="station-btn-touch flex items-center justify-center border border-[var(--border-strong)] bg-[var(--surface-0)] px-5 text-[var(--text-primary)]"
           >
             <X className="h-6 w-6" aria-hidden="true" />
           </button>
@@ -65,7 +65,7 @@ export function WorkOrderPickerModal({
         <form onSubmit={handleScanSubmit} className="flex gap-3">
           <div className="relative flex-1">
             <ScanBarcode
-              className="pointer-events-none absolute top-1/2 left-4 h-6 w-6 -translate-y-1/2 text-[#F97316]"
+              className="pointer-events-none absolute top-1/2 left-4 h-6 w-6 -translate-y-1/2 text-[var(--color-thermal-orange)]"
               aria-hidden="true"
             />
             <input
@@ -75,7 +75,7 @@ export function WorkOrderPickerModal({
               onChange={(e) => setOfScan(e.target.value)}
               placeholder="Scan OF barcode (e.g. OF-2026-1001)..."
               aria-label="Scan OF barcode"
-              className="station-well min-h-[64px] w-full pr-4 pl-14 font-mono text-lg text-[#F1F5F9] placeholder-[#64748B]"
+              className="station-well min-h-[64px] w-full pr-4 pl-14 font-mono text-lg text-[var(--text-primary)] placeholder-[var(--text-muted)]"
             />
           </div>
           <button
@@ -90,7 +90,7 @@ export function WorkOrderPickerModal({
         <div className="flex-1 space-y-6 overflow-y-auto pr-1">
           {workOrders.length > 0 && (
             <div className="space-y-2">
-              <h3 className="text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
+              <h3 className="text-xs font-bold tracking-wider text-[var(--text-muted)] uppercase">
                 Active Work Orders
               </h3>
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -104,26 +104,26 @@ export function WorkOrderPickerModal({
                     }}
                     className={`station-btn-touch flex items-center gap-4 border p-4 text-left ${
                       wo.id === activeWorkOrderId
-                        ? "border-2 border-[#F97316] bg-[#F97316]/10"
-                        : "border-[#262C38] bg-[#0D0F13] hover:border-[#F97316]"
+                        ? "border-2 border-[var(--color-thermal-orange)] bg-[var(--color-thermal-orange)]/10"
+                        : "border-[var(--border-subtle)] bg-[var(--surface-0)] hover:border-[var(--color-thermal-orange)]"
                     }`}
                   >
                     {wo.product.photo_url ? (
                       <img
                         src={wo.product.photo_url}
                         alt={wo.product.name}
-                        className="h-16 w-16 shrink-0 rounded-[6px] border border-[#262C38] object-cover"
+                        className="h-16 w-16 shrink-0 rounded-[6px] border border-[var(--border-subtle)] object-cover"
                       />
                     ) : (
-                      <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-[6px] border border-[#262C38] bg-[#181C24] text-[#64748B]">
+                      <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-[6px] border border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)]">
                         <ImageOff className="h-6 w-6" aria-hidden="true" />
                       </div>
                     )}
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-base font-bold text-[#F1F5F9]">
+                      <div className="truncate text-base font-bold text-[var(--text-primary)]">
                         {wo.product.name}
                       </div>
-                      <div className="mt-1 flex flex-wrap gap-3 font-mono text-xs text-[#CBD5E1]">
+                      <div className="mt-1 flex flex-wrap gap-3 font-mono text-xs text-[var(--text-secondary)]">
                         <span>{wo.of_number}</span>
                         <span>LOT {wo.locked_lot}</span>
                         <span>
@@ -139,7 +139,7 @@ export function WorkOrderPickerModal({
 
           {products.length > 0 && (
             <div className="space-y-2">
-              <h3 className="text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
+              <h3 className="text-xs font-bold tracking-wider text-[var(--text-muted)] uppercase">
                 Visual Product Grid
               </h3>
               <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
@@ -151,22 +151,22 @@ export function WorkOrderPickerModal({
                     onClick={() => {
                       void onSelectByProduct(product.id).then(onClose);
                     }}
-                    className="station-btn-touch flex flex-col gap-3 border border-[#262C38] bg-[#0D0F13] p-4 text-left hover:border-[#F97316]"
+                    className="station-btn-touch flex flex-col gap-3 border border-[var(--border-subtle)] bg-[var(--surface-0)] p-4 text-left hover:border-[var(--color-thermal-orange)]"
                   >
                     {product.photo_url ? (
                       <img
                         src={product.photo_url}
                         alt={product.name}
-                        className="h-28 w-full rounded-[6px] border border-[#262C38] object-cover"
+                        className="h-28 w-full rounded-[6px] border border-[var(--border-subtle)] object-cover"
                       />
                     ) : (
-                      <div className="flex h-28 w-full items-center justify-center rounded-[6px] border border-[#262C38] bg-[#181C24] text-[#64748B]">
+                      <div className="flex h-28 w-full items-center justify-center rounded-[6px] border border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)]">
                         <ImageOff className="h-8 w-8" aria-hidden="true" />
                       </div>
                     )}
                     <div>
-                      <div className="text-sm font-bold text-[#F1F5F9]">{product.name}</div>
-                      <div className="font-mono text-xs text-[#94A3B8]">{product.sku}</div>
+                      <div className="text-sm font-bold text-[var(--text-primary)]">{product.name}</div>
+                      <div className="font-mono text-xs text-[var(--text-muted)]">{product.sku}</div>
                     </div>
                   </button>
                 ))}

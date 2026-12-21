@@ -1,0 +1,75 @@
+---
+title: EU INCO 1169/2011 agrifood labeling
+description: Bold the 14 Annex II allergens, lock the 1.2 mm legal font floor, compute shelf-life dates, and print fresh trays from ERP data.
+kind: how-to
+templateId: agrifood-fresh-weight-price-60x80
+sidebar:
+  order: 1
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+This guide walks **Alderbrook Valley Foods** through one **Fraîcheur & Co** chilled quiche label (`60 × 80 mm`), from Studio design to ERP mapping and Station printing.
+
+## What you need
+
+- Zetik Studio open with the `agrifood-fresh-weight-price-60x80` template or the **Fraîcheur & Co** quiche label.
+- A running `zetik-edge` host with a printer in `pool-line-1` (see [Install](/install/) and [Connect a printer](/connect-a-printer/)).
+- A Zetik Station setup on Line 1 with a scale or virtual scale (see [Print on the shop floor with Zetik Station](/print/station-quickstart/)).
+- An ERP ingredient list, lot code, and shelf-life count from [Connect your ERP or machines](/connect-your-erp-or-machines/).
+
+## Steps
+
+1. Open the **Fraîcheur & Co** quiche label in Studio and select the `inco_ingredients` layer. In the right **Inspector**, check the EU INCO profile, enable auto-shrink with a `1.2 mm` minimum floor, pick `FR`, and choose `bold`.
+
+   ![Zetik Studio right Inspector showing EU INCO 1169/2011 profile, auto-shrink 1.2 mm floor outlined in orange, and French bold allergen settings](/screenshots/usecase-studio-inco-inspector-en.png)
+
+   Use the `0.9 mm` small-package profile only when the largest face of the pack is under `80 cm²`. Zetik bolds all 14 Annex II allergen families across `FR`, `EN`, `DE`, `ES`, `IT`, and `NL` without changing your source text.
+
+   <Aside type="caution">
+   If a long ingredient list still overflows at `1.2 mm`, Studio stops with an overflow error. It won't silently shrink legal text below the legal height.
+   </Aside>
+
+2. Set a deterministic shelf-life expression for your best-before (DDM) or use-by (DLC) layer. Pair the same date with GS1 AI `15` (best-before) or AI `17` (use-by) in your barcode.
+
+   ```text
+   roll_business_day(date_add(production_date, shelf_life_days, "days"), "previous_business_day")
+   ```
+
+   This rolls chilled food dates back off weekends and public holidays so labels stay consistent across shifts.
+
+3. Check your printer resolution (`203 DPI`, `300 DPI`, or `600 DPI`) and open **GS1 Audit** in Studio. Confirm every barcode passes spacing checks and `1.2 mm` text stays crisp.
+
+   ![Zetik Studio GS1 Audit panel showing PASS status, 300 DPI Grade A, and the GS1 Audit tab outlined in orange](/screenshots/design-gs1-audit-en.png)
+
+   For the full resolution and quiet-zone walkthrough, follow [Check barcode quality](/design-a-label/check-barcode-quality/).
+
+4. Connect your ERP mapping so incoming orders populate `ingredients`, `lot`, `gtin`, and shelf-life fields automatically. Point the mapping at `pool-line-1`.
+
+   ![Edge dashboard ERP field mapping form linking a document field to the sscc variable with Save Mapping outlined in orange](/screenshots/erp-field-mapping-en.png)
+
+   See [Connect your ERP or machines](/connect-your-erp-or-machines/) for Odoo, ERPNext, Dolibarr, and Enterprise ERP setup steps.
+
+5. Open Zetik Station on Line 1, select work order `OF-2026-0412` (**QUICHE LORRAINE FRAICHE**, lot `AVF2649`), and place a tray on the scale. Check that the allergen words stay bold and the weight updates live.
+
+   ![Zetik Station workspace showing the Fraîcheur & Co quiche label preview, live 0.420 kg weight, and Auto: ON button outlined in orange](/screenshots/print-station-workspace-en.png)
+
+   Follow [Print on the shop floor with Zetik Station](/print/station-quickstart/) if you haven't set up badge login or barcode checks yet.
+
+## Check that it worked
+
+- Wheat, milk, and eggs appear bold inside the French ingredient list, and no character was rewritten.
+- **Inspector** rejects any minimum font size under `1.2 mm` on the standard profile (`0.9 mm` for small packs).
+- **GS1 Audit** shows **PASS** and grade **A** at your printer's resolution.
+- Zetik Station prints a `0.420 kg` tray with matching human-readable and barcode dates.
+
+## Next step
+
+Continue to [GS1-128, Sunrise 2027, and EU Battery Passport](/use-cases/gs1-sunrise-2027/) to build case and retail shipping barcodes.
+
+For all 14 allergen families, `auto_shrink_min_um` rules, and date functions, see [EU INCO 1169/2011 Agrifood Rules](/reference/standards-and-optical-quality/#eu-inco-11692011-agrifood-rules).

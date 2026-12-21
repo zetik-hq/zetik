@@ -1,0 +1,93 @@
+---
+title: "Regulated compliance: 21 CFR Part 11 and GHS/CLP"
+description: Design red hazard-diamond drum labels, approve revisions with Four-Eyes sign-off, dispatch from Enterprise ERP, and export signed recall dossiers.
+kind: how-to
+templateId: chemicals-ghs-clp-drum-200l
+sidebar:
+  order: 4
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="enterprise" />
+</div>
+
+This guide walks **Alderbrook Valley Foods** through one 200 L chemical drum label, from bicolor design to Four-Eyes approval and recall dossiers.
+
+## What you need
+
+- A Zetik Enterprise license with Zetik Hub deployed (see [Supervise multiple sites with Zetik Hub](/supervise/hub-quickstart/)).
+- Two distinct user accounts in Hub: one template author and one QA approver.
+- A running `zetik-edge` host connected to a bicolor printer or pre-printed red-diamond stock (see [Install](/install/) and [Connect a printer](/connect-a-printer/)).
+- Access to Zetik Studio (see [Design a label](/design-a-label/studio-quickstart/)) and `curl` with your Hub session header `HUB_AUTH` and `TENANT_ID`.
+
+## Steps
+
+1. Open the **Templates** tab in Studio, filter by **Chemicals**, and click **Open** on `chemicals-ghs-clp-drum-200l`.
+
+   ![Zetik Studio Templates tab filtered to Chemicals with the Open button on the 200 L GHS drum template outlined in orange](/screenshots/usecase-studio-ghs-template-en.png)
+
+   To learn layer editing and `.zetik.json` export, see [Design a label](/design-a-label/studio-quickstart/).
+
+2. Review the rendered `148 × 210 mm` drum label on the canvas. Confirm every active hazard pictogram appears inside a crisp red diamond, with zero empty red diamonds.
+
+   ![Zetik Studio canvas showing the rendered 148 by 210 mm GHS/CLP drum label for UN 1219 with two red hazard diamonds outlined in orange](/screenshots/usecase-studio-ghs-canvas-en.png)
+
+   Choose the printer mode that matches your stock:
+
+   - `dual_head`: prints black first, then red, for active hazard diamonds only.
+   - `preprinted_stock`: checks alignment against declared red-diamond slots and prints black only.
+   - `monochrome`: refuses labels carrying `spot_red` layers so red frames never degrade to black.
+
+3. Submit the template revision in Zetik Hub and complete Four-Eyes approval. The revision moves from `DRAFT` to `QA_REVIEW`, then `APPROVED_PROD`, and later `RETIRED` when obsolete.
+
+   The QA approver must differ from the author and confirm a fresh sign-in (or an 8+ character local PIN). They also pick a signature meaning and enter a reason (10+ characters). Hub seals the approval with a digital signature and writes an immutable audit record.
+
+4. Connect your Enterprise ERP profile to send approved production orders to the right plant and printer pool.
+
+   ![Edge dashboard ERP connector profile form filled for SAP Plant 01 with Save Profile outlined in orange](/screenshots/erp-connector-profile-en.png)
+
+   See [Connect Enterprise ERP](/connect-your-erp-or-machines/enterprise-erp/) for SAP, Dynamics 365, and Sage X3 setup, and [Send print jobs with Zetik Edge](/print/edge-quickstart/) for print-log checks.
+
+5. Verify the replicated print log in Zetik Hub under **Print Ledger & WORM**. Click **Verify SHA-512 Chain & PQC Seals** to confirm no record changed.
+
+   ![Zetik Hub Consolidated Print Ledger and WORM Explorer with the Cryptographic Verification PASSED banner outlined in orange](/screenshots/supervise-hub-ledger-en.png)
+
+6. Export qualification records, lot recall dossiers, or the software bill of materials (SBOM) from Hub when an auditor asks.
+
+   ```bash
+   # Installation Qualification (IQ) and Operational Qualification (OQ) JSON run records
+   curl -fsS -X POST -H "Authorization: $HUB_AUTH" -H "Content-Type: application/json" \
+     -d "{\"tenant_id\":\"$TENANT_ID\"}" "$HUB/api/v1/compliance/qualification/iq" -o iq.json
+   curl -fsS -X POST -H "Authorization: $HUB_AUTH" -H "Content-Type: application/json" \
+     -d "{\"tenant_id\":\"$TENANT_ID\"}" "$HUB/api/v1/compliance/qualification/oq" -o oq.json
+
+   # Lot recall lookup and sealed PDF/A-2b inspection dossier
+   curl -fsS -H "Authorization: $HUB_AUTH" \
+     "$HUB/api/v1/compliance/inspection/search?tenant_id=$TENANT_ID&lot=AVF2649"
+   curl -fsS -H "Authorization: $HUB_AUTH" \
+     "$HUB/api/v1/compliance/inspection/$ENTRY_ID/dossier.pdf" -o recall.pdf
+
+   # CycloneDX 1.6 SBOM export
+   curl -fsS -H "Authorization: $HUB_AUTH" "$HUB/api/v1/compliance/sbom" -o sbom.json
+   ```
+
+<Aside type="note">
+For incident response, key rotation, and offline Cold Root custody procedures, follow the [Incident Response & 21 CFR Part 11 / NIS2 Runbook](https://github.com/zetik-hq/zetik/blob/main/docs/ops/incident-response-compliance.md).
+</Aside>
+
+## Check that it worked
+
+- A standard black-only printer refuses a label that contains a `spot_red` hazard layer.
+- Zetik Hub blocks self-approval and records the second signer, reason, and signature in `APPROVED_PROD`.
+- **Print Ledger & WORM** shows **Cryptographic Verification PASSED**.
+- The IQ and OQ routes save JSON run records with `pdf_base64` and `signature_base64` fields.
+- The recall dossier route downloads a raw signed PDF with `x-zetik-compliance-signature` and `x-zetik-compliance-key-id` headers.
+
+## Next step
+
+You finished the industry use cases. Look up exact API contracts, CLI commands, and schema fields in [Reference](/reference/).
+
+For Four-Eyes rules, `SuiteId` algorithms, `PDF/A-2b` limits, and GHS/CLP bicolor modes, see [FDA 21 CFR Part 11 Lifecycle & PDF/A-2b Dossiers](/reference/security-and-cryptography/#fda-21-cfr-part-11-lifecycle--pdfa-2b-dossiers).

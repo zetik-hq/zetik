@@ -1,0 +1,94 @@
+---
+title: Ajouter une imprimante ou un simulateur
+description: Démarrez l'imprimante de test intégrée si besoin, créez un groupe et enregistrez votre imprimante thermique dans zetik-edge.
+kind: how-to
+sidebar:
+  order: 1
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+Ce guide vous montre comment créer un groupe d'imprimantes et enregistrer une imprimante thermique ou un simulateur dans `zetik-edge`.
+
+## Ce dont vous avez besoin
+
+- Un serveur `zetik-edge` actif sur `http://127.0.0.1:4175` (voir [Installer](/fr/install/)).
+- Un compte administrateur sur le tableau de bord Edge.
+- Une imprimante Zebra, TSC, SATO ou Honeywell sur le port TCP `9100`, ou l'outil `zetik-printer-sim`.
+- Les outils `curl` et `jq` sur votre poste.
+
+## Étapes
+
+1. Sans imprimante physique, démarrez `zetik-printer-sim` dans un terminal. Laissez ce terminal ouvert.
+
+   ```bash
+   zetik-printer-sim \
+     --name "Line 1 Printer A" \
+     --tcp-addr 127.0.0.1:9100 \
+     --snmp-addr 127.0.0.1:1161 \
+     --http-addr 127.0.0.1:9180
+   ```
+
+2. Connectez-vous au tableau de bord Edge (en anglais) et ouvrez **API Keys**. Saisissez `printer-setup`, réglez **Scope** sur `admin`, puis cliquez sur **Create API Key**.
+
+   ![Carte Scoped API Keys du tableau de bord Edge avec le menu Scope réglé sur admin et entouré en orange](/screenshots/printer-api-key-admin-en.png)
+
+   Copiez la clé affichée. La portée `admin` est nécessaire pour créer des groupes et des imprimantes.
+
+3. Exportez la clé et créez un groupe d'imprimantes pour votre ligne.
+
+   ```bash
+   export ZETIK_ADMIN_KEY="ztk_collez_votre_cle_admin_ici"
+   curl -fsS -X POST http://127.0.0.1:4175/api/v1/pools \
+     -H "Authorization: Bearer $ZETIK_ADMIN_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "id": "pool-line-1",
+       "site_id": "site-avf-lyon",
+       "name": "Line 1 — Fresh Deli",
+       "failover_policy": "ACTIVE_STANDBY"
+     }' | jq .
+   ```
+
+   Utilisez `LOAD_BALANCED` au lieu de `ACTIVE_STANDBY` pour répartir les travaux entre plusieurs imprimantes.
+
+4. Enregistrez votre imprimante ou simulateur dans `pool-line-1`. Remplacez `127.0.0.1` par l'adresse IP de votre imprimante physique.
+
+   ```bash
+   curl -fsS -X POST http://127.0.0.1:4175/api/v1/pools/pool-line-1/printers \
+     -H "Authorization: Bearer $ZETIK_ADMIN_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "id": "avf-prt-01",
+       "name": "Line 1 Printer A",
+       "host": "127.0.0.1",
+       "port": 9100,
+       "protocol": "ZPL",
+       "role": "PRIMARY",
+       "dpi": 300
+     }' | jq .
+   ```
+
+   Remplacez `protocol` par `TSPL`, `SBPL` ou `DPL` selon votre imprimante. Réglez `dpi` sur `203`, `300` ou `600` selon votre tête thermique.
+
+5. Ouvrez **Fleet Pools** dans le tableau de bord Edge pour voir votre nouveau groupe.
+
+   ![Carte Fleet Pools du tableau de bord Edge pour Line 1 Fresh Deli avec Line 1 Printer A entourée en orange](/screenshots/edge-ui-fleet-pools-en.png)
+
+   La capture d'exemple ci-dessus présente un groupe Alderbrook Valley Foods avec une imprimante principale et une imprimante de secours.
+
+## Vérifier que cela fonctionne
+
+- Les deux appels API renvoient le code HTTP `201`.
+- **Line 1 — Fresh Deli** affiche `Nominal` dans **Fleet Pools**.
+- **Line 1 Printer A** affiche `PRIMARY`, `127.0.0.1:9100` (ou votre IP) et `0 labels`.
+
+## Étape suivante
+
+Poursuivez avec [Lancer une impression de test](/fr/connect-a-printer/run-a-test-print/) pour envoyer une étiquette et valider la connexion.
+
+Pour toutes les options du simulateur et d'injection de pannes, consultez la [référence CLI `zetik-printer-sim`](/fr/reference/cli/#zetik-printer-sim).

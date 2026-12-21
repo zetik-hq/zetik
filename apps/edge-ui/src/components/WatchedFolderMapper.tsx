@@ -184,7 +184,7 @@ export function WatchedFolderMapper({
         <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
           <div>
             <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
-              <FileSpreadsheet className="h-4 w-4 text-[var(--color-thermal-orange)]" />
+              <FileSpreadsheet className="h-4 w-4 text-[var(--color-thermal-orange-text)]" />
               No-Code Watched Folder Visual Mapper
             </h2>
             <p className="mt-0.5 text-xs text-[var(--text-muted)]">
@@ -545,7 +545,7 @@ export function WatchedFolderMapper({
           {error && (
             <div
               role="alert"
-              className="rounded-[var(--radius-control)] border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-2 text-xs text-[#b91c1c] dark:text-[#f87171]"
+              className="rounded-[var(--radius-control)] border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-2 text-xs text-[var(--color-safety-red-text)]"
             >
               {error}
             </div>
@@ -554,7 +554,7 @@ export function WatchedFolderMapper({
           {successMsg && (
             <div
               role="status"
-              className="rounded-[var(--radius-control)] border border-[#10B981]/40 bg-[#10B981]/10 px-3 py-2 text-xs text-[#047857] dark:text-[#34d399]"
+              className="rounded-[var(--radius-control)] border border-[#10B981]/40 bg-[#10B981]/10 px-3 py-2 text-xs text-[var(--color-optical-text)]"
             >
               {successMsg}
             </div>
@@ -571,7 +571,7 @@ export function WatchedFolderMapper({
       <SurfaceCard elevation={1} className="space-y-3 lg:col-span-5">
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
           <h3 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-            <FolderSync className="h-4 w-4 text-[var(--color-thermal-orange)]" />
+            <FolderSync className="h-4 w-4 text-[var(--color-thermal-orange-text)]" />
             Active Watched Folder Rules ({rules.length})
           </h3>
         </div>
@@ -621,7 +621,7 @@ export function WatchedFolderMapper({
                       aria-label={`Delete rule ${rule.name}`}
                       onClick={() => void onDeleteRule(rule.id)}
                     >
-                      <Trash2 className="h-3.5 w-3.5 text-[#EF4444]" />
+                      <Trash2 className="h-3.5 w-3.5 text-[var(--color-safety-red-text)]" />
                     </Button>
                   </div>
                 </div>

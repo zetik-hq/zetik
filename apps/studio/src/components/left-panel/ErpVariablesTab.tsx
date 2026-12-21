@@ -4,6 +4,7 @@ import { Badge, Button, useI18n } from "@zetik/ui";
 import type { VariableSpec } from "@zetik/wasm-client";
 import { STUDIO_DICTIONARY } from "../../i18n/studio-dictionary.js";
 import {
+  EMPTY_VARIABLES,
   bindVariableToLayer,
   removeErpVariable,
   upsertErpVariable,
@@ -53,7 +54,7 @@ function buildVariableSpec(input: {
 export function ErpVariablesTab() {
   const { t } = useI18n(STUDIO_DICTIONARY);
   const storeApi = useStudioStoreApi();
-  const variables = useStudioStore((s) => s.document.variables ?? {});
+  const variables = useStudioStore((s) => s.document.variables ?? EMPTY_VARIABLES);
   const sampleData = useStudioStore((s) => s.sampleData);
   const selectedLayerIds = useStudioStore((s) => s.selectedLayerIds);
   const layers = useStudioStore((s) => s.document.layers);
@@ -309,7 +310,7 @@ export function ErpVariablesTab() {
           </label>
 
           {formError && (
-            <p role="alert" className="text-[11px] text-[var(--color-safety-red)]">
+            <p role="alert" className="text-[11px] text-[var(--color-safety-red-text)]">
               {formError}
             </p>
           )}
@@ -351,7 +352,7 @@ export function ErpVariablesTab() {
                   </span>
                   <div className="flex items-center gap-1">
                     <Badge variant="neutral">{spec.type}</Badge>
-                    {isRequired && <span className="font-mono text-[9px] text-[var(--color-thermal-orange)]">*</span>}
+                    {isRequired && <span className="font-mono text-[9px] text-[var(--color-thermal-orange-text)]">*</span>}
                   </div>
                 </div>
 

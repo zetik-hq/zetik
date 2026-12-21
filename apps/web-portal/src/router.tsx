@@ -60,13 +60,12 @@ export function buildPortalPath(
   route: PortalRouteId,
   locale: Locale,
   search: string = "",
+  hash: string = "",
 ): string {
   const base = locale === "fr" ? PORTAL_SEO_ROUTES[route].frPath : PORTAL_SEO_ROUTES[route].enPath;
-  if (!search) {
-    return base;
-  }
-  const query = search.startsWith("?") ? search : `?${search}`;
-  return `${base}${query}`;
+  const query = search ? (search.startsWith("?") ? search : `?${search}`) : "";
+  const fragment = hash ? (hash.startsWith("#") ? hash : `#${hash}`) : "";
+  return `${base}${query}${fragment}`;
 }
 
 /** Parses `?scenario=1..4` from a query string (defaults to 1). */
@@ -93,8 +92,11 @@ export function splitPathAndSearch(rawPath: string): { pathname: string; search:
 
 export interface NavigateOptions {
   search?: string;
+  hash?: string;
   locale?: Locale;
   replace?: boolean;
+  /** Skip calling `scrollIntoView` for preserved hash fragments during silent URL replacement. */
+  skipHashScroll?: boolean;
 }
 
 export interface PortalRouterContextValue {
@@ -180,7 +182,9 @@ export function PortalRouterProvider({ initialPath, children }: PortalRouterProv
       const targetLocale = options?.locale ?? prevLocaleRef.current;
       const rawSearch = options?.search ?? "";
       const targetSearch = rawSearch && !rawSearch.startsWith("?") ? `?${rawSearch}` : rawSearch;
-      const nextPath = buildPortalPath(route, targetLocale, targetSearch);
+      const rawHash = options?.hash ?? "";
+      const targetHash = rawHash && !rawHash.startsWith("#") ? `#${rawHash}` : rawHash;
+      const nextPath = buildPortalPath(route, targetLocale, targetSearch, targetHash);
 
       if (typeof window !== "undefined") {
         if (options?.replace) {
@@ -191,6 +195,13 @@ export function PortalRouterProvider({ initialPath, children }: PortalRouterProv
       }
 
       setLocation({ route, locale: targetLocale, search: targetSearch });
+
+      if (targetHash && !options?.skipHashScroll && typeof document !== "undefined") {
+        const targetId = targetHash.slice(1);
+        requestAnimationFrame(() => {
+          document.getElementById(targetId)?.scrollIntoView?.();
+        });
+      }
 
       if (targetLocale !== prevLocaleRef.current) {
         prevLocaleRef.current = targetLocale;
@@ -221,6 +232,7 @@ export interface PortalLinkProps
   extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href" | "onClick"> {
   to: PortalRouteId;
   search?: string;
+  hash?: string;
   targetLocale?: Locale;
   onClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
 }
@@ -229,6 +241,7 @@ export interface PortalLinkProps
 export function PortalLink({
   to,
   search = "",
+  hash = "",
   targetLocale,
   onClick,
   children,
@@ -236,7 +249,7 @@ export function PortalLink({
 }: PortalLinkProps) {
   const { location, navigate } = usePortalRouter();
   const effectiveLocale = targetLocale ?? location.locale;
-  const href = buildPortalPath(to, effectiveLocale, search);
+  const href = buildPortalPath(to, effectiveLocale, search, hash);
 
   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
     onClick?.(event);
@@ -251,7 +264,7 @@ export function PortalLink({
       return;
     }
     event.preventDefault();
-    navigate(to, { search, locale: effectiveLocale });
+    navigate(to, { search, hash, locale: effectiveLocale });
   };
 
   return (

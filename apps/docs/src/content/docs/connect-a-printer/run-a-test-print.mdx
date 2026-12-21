@@ -1,0 +1,68 @@
+---
+title: Run a test print
+description: Create a print API key and send one test label to confirm your printer works before designing labels.
+kind: how-to
+sidebar:
+  order: 2
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+This guide shows you how to send one test label to confirm your printer receives jobs from `zetik-edge`.
+
+## What you need
+
+- A printer or `zetik-printer-sim` registered in `pool-line-1` (see [Add a printer or simulator](/connect-a-printer/add-a-printer/)).
+- An administrator login for the Edge dashboard.
+- `curl` and `jq` on your workstation.
+
+## Steps
+
+1. Open the Edge dashboard and go to **API Keys**. Enter `line-1-first-print` as the key name, leave **Scope** on `print`, and click **Create API Key**.
+
+   ![Edge dashboard Scoped API Keys card with the Create API Key button outlined in orange](/screenshots/edge-ui-create-api-key-en.png)
+
+   Copy the key shown on screen. You can use this `print` key for test jobs instead of your `admin` key.
+
+2. Export the key and send one test label to `POST /api/v1/print`.
+
+   ```bash
+   export ZETIK_API_KEY="ztk_paste_your_key_here"
+   curl -fsS -X POST http://127.0.0.1:4175/api/v1/print \
+     -H "Authorization: Bearer $ZETIK_API_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "pool_id": "pool-line-1",
+       "idempotency_key": "connect-test-0001",
+       "format": "ZPL2",
+       "raw_payload": "^XA^FO40,40^A0N,40,40^FDALDERBROOK TEST OK^FS^XZ",
+       "quantity": 1,
+       "height_um": 100000,
+       "gap_um": 3000
+     }' | jq .
+   ```
+
+   For a `TSPL`, `SBPL`, or `DPL` printer, set `format` to `TSPL2`, `SBPL`, or `DPL` and send a short test command for that language.
+
+3. Open **Fleet Pools** in the Edge dashboard to confirm the counter increased on **Line 1 Printer A**.
+
+   ![Edge dashboard Fleet Pools card showing Line 1 Printer A outlined in orange with 1 labels printed](/screenshots/printer-test-print-done-en.png)
+
+   Keep the same `idempotency_key` if you retry a request after a network drop. `zetik-edge` returns the saved result instead of printing twice.
+
+## Check that it worked
+
+- The API returns HTTP `201` with `status: "COMPLETED"` and a `job_id`.
+- **Line 1 Printer A** shows `1 labels` in **Fleet Pools**.
+- On a physical printer, one label prints with `ALDERBROOK TEST OK`.
+- If you use `zetik-printer-sim`, `http://127.0.0.1:9180/labels` returns `{"count":1}`.
+
+## Next step
+
+Continue to [Design a label](/design-a-label/) to create your first label layout in Zetik Studio.
+
+For request fields, retry rules, and pool endpoints, see the [Edge REST API reference](/reference/edge-rest-api/).

@@ -222,7 +222,7 @@ async fn rig() -> Rig {
             name: "RFID Pool".to_owned(),
             site_id: "site-local".to_owned(),
             failover_policy: "ACTIVE_STANDBY".to_owned(),
-            max_in_flight: 4,
+            max_in_flight: 1,
         })
         .expect("create pool");
     let primary = spawn_printer("RFID-PRIMARY", 0x1000_0000).await;

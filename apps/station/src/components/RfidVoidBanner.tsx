@@ -30,7 +30,7 @@ export function RfidVoidBanner({ voids }: RfidVoidBannerProps) {
     <div
       role="alert"
       data-testid="rfid-void-banner"
-      className="col-span-full flex flex-wrap items-center gap-4 rounded-[8px] border border-[#EF4444] bg-[#EF4444] px-5 py-3 text-[#FFFFFF]"
+      className="col-span-full flex flex-wrap items-center gap-4 rounded-[8px] border border-[#EF4444] bg-[#EF4444] px-5 py-3 text-[var(--color-thermal-orange-ink)]"
     >
       <RadioTower className="h-6 w-6 shrink-0" aria-hidden="true" />
       <div className="min-w-0 flex-1 space-y-0.5">
@@ -51,7 +51,7 @@ export function RfidVoidBanner({ voids }: RfidVoidBannerProps) {
       </div>
       <span
         data-testid="rfid-void-counter"
-        className="rounded-[8px] border-2 border-[#FFFFFF] px-4 py-2 font-mono text-2xl font-black"
+        className="rounded-[8px] border-2 border-[var(--color-thermal-orange-ink)] px-4 py-2 font-mono text-2xl font-black"
       >
         VOID {voids.void_count}
       </span>

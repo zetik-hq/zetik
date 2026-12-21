@@ -1,0 +1,135 @@
+---
+title: Importer d'anciennes étiquettes dans Zetik Studio
+description: Convertissez des flux .zpl, .tspl ou .prn en modèles Zetik IR, ouvrez-les dans Studio et vérifiez la parité avant la bascule.
+kind: how-to
+sidebar:
+  order: 1
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+  <EditionBadge edition="pro" locale="fr" />
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+Ce guide vous montre comment convertir une ancienne étiquette **Alderbrook Valley Foods** puis la vérifier dans Zetik Studio.
+
+## Ce dont vous avez besoin
+
+- Des exemples de fichiers `.zpl`, `.tspl` ou `.prn` imprimés vers le disque depuis BarTender, NiceLabel ou votre ERP.
+- La résolution de votre ancienne imprimante (`203`, `300` ou `600` DPI).
+- Le binaire local `zetik-edge`, ou un serveur `zetik-edge` actif avec une clé API `admin`.
+- Un navigateur de bureau avec [Zetik Studio](https://studio.zetik.io) ouvert.
+
+## Étapes
+
+1. Imprimez une étiquette d'exemple vers le disque depuis votre ancien outil. Enregistrez un flux carton **Fraîcheur & Co** sous `alderbrook-carton.zpl`.
+
+   Notez la résolution de l'ancienne imprimante (`203`, `300` ou `600` DPI). Ce réglage pilote la taille des points lors de la conversion.
+
+2. Convertissez un fichier en ligne de commande. Toutes les éditions incluent l'import mono-fichier.
+
+   ```bash
+   zetik-edge import ./alderbrook-carton.zpl \
+     --dpi 203 \
+     --out-ir structure-1.ir.json \
+     --out-report structure-1.report.json
+   ```
+
+   Zetik crée `structure-1.ir.json` et `structure-1.report.json`. Il enregistre aussi chaque image bitmap embarquée en fichier `.pbm` à côté du modèle.
+
+   Vous préférez HTTP ? Appelez `POST /api/v1/migrate/import` avec une clé `admin` en plaçant le flux dans `stream` :
+
+   ```bash
+   export EDGE="http://127.0.0.1:4175"
+   export ZETIK_API_KEY="ztk_collez_votre_cle_admin"
+   curl -fsS -X POST "$EDGE/api/v1/migrate/import" \
+     -H "Authorization: Bearer $ZETIK_API_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "stream": {
+         "name": "alderbrook-carton.zpl",
+         "language": "zpl",
+         "text": "^XA^PW800^LL480^FO40,40^A0N,40,40^FDALDERBROOK VALLEY FOODS^FS^XZ"
+       },
+       "dpi": 203,
+       "strict": false
+     }'
+   ```
+
+   Omettez `language` pour laisser Zetik détecter `zpl` ou `tspl`. Utilisez `base64url` à la place de `text` si le flux contient des octets binaires.
+
+   Ouvrez `structure-1.report.json` pour repérer les commandes non prises en charge ou converties en image. Consultez la [Matrice de support d'import legacy](/fr/migrate/support-matrix/) pour chaque commande.
+
+3. (Facultatif, **Pro** ou **Enterprise**) Convertissez un dossier entier pour regrouper les mises en page identiques et isoler les champs variables.
+
+   ```bash
+   zetik-edge import-batch ./flux-captures --dpi 203 --out ./zetik-import
+   ```
+
+   Zetik génère `structure-<n>.ir.json`, `structure-<n>.report.json`, les images `.pbm` et `batch.report.json`. Les champs qui varient deviennent des variables texte `field_<n>`.
+
+   Zetik ne devine jamais les types : vérifiez les champs statiques et chaque variable. Consultez le [Guide d'import par lot](/fr/migrate/batch-import/) pour les limites et le détail des rapports.
+
+4. Ouvrez Zetik Studio et cliquez sur **Importer** dans la barre secondaire. Vous pouvez aussi déposer `structure-1.ir.json` directement sur le canevas.
+
+   ![Barre secondaire de Zetik Studio avec le bouton Importer entouré en orange](/screenshots/migrate-studio-import-fr.png)
+
+   Studio lit le fichier localement dans votre navigateur. Il n'envoie aucune donnée vers un serveur cloud.
+
+5. Vérifiez que l'étiquette convertie s'affiche sur le canevas. Studio affiche `structure-1` dans la barre et un bandeau vert de confirmation (en anglais).
+
+   ![Zetik Studio affichant l'étiquette carton structure-1 importée pour Alderbrook Valley Foods avec le nom du document entouré en orange](/screenshots/migrate-studio-imported-fr.png)
+
+6. Ouvrez l'onglet **Variables** dans le panneau gauche. Examinez chaque variable `field_<n>` et saisissez des valeurs de test pour vérifier l'aperçu.
+
+   ![Onglet Variables de Zetik Studio montrant field_1 entourée en orange avec son badge string et sa valeur d'exemple](/screenshots/migrate-studio-variables-fr.png)
+
+   Ajustez les variables qui exigent un type précis, une longueur maximale ou un compteur. Cliquez sur le badge de grade en haut pour contrôler les codes-barres.
+
+   Quand tout est prêt, cliquez sur `.zetik.json` dans la barre pour enregistrer votre modèle vérifié.
+
+7. (Facultatif, **Enterprise**) Lancez une campagne Shadow Mode passive avant de basculer une ligne réelle. Elle compare le trafic réel sans jamais imprimer.
+
+   ```bash
+   CAMPAIGN_ID=$(curl -fsS -X POST "$EDGE/api/v1/shadow/campaigns" \
+     -H "Authorization: Bearer $ZETIK_API_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{"name": "Homologation ligne 1", "site_id": "site-avf-lyon"}' | jq -r '.id')
+
+   curl -fsS -X POST "$EDGE/api/v1/shadow/campaigns/$CAMPAIGN_ID/sinks" \
+     -H "Authorization: Bearer $ZETIK_API_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "name": "legacy-ligne-1",
+       "tcp_port": 9101,
+       "language": "ZPL",
+       "dpi": 203,
+       "reply_mode": "READY_STATUS"
+     }'
+
+   # Une fois le trafic collecté, clôturez la campagne et téléchargez le certificat PDF
+   curl -fsS -X POST "$EDGE/api/v1/shadow/campaigns/$CAMPAIGN_ID/close" \
+     -H "Authorization: Bearer $ZETIK_API_KEY" > /dev/null
+   curl -fsS "$EDGE/api/v1/shadow/campaigns/$CAMPAIGN_ID/certificate.pdf" \
+     -H "Authorization: Bearer $ZETIK_API_KEY" -o shadow-certificate.pdf
+   ```
+
+   Dirigez une file miroir de votre ancien système vers le port `9101` du serveur Edge. Le collecteur ne contacte jamais d'imprimante physique.
+
+   Archivez `shadow-certificate.pdf` pour la validation QA. Pour la rétention, les dossiers surveillés et les réponses réseau, lisez le [Runbook d'homologation Shadow Mode](https://github.com/zetik-hq/zetik/blob/main/docs/ops/shadow-mode-homologation.md).
+
+## Vérifier que cela fonctionne
+
+- `structure-1.report.json` ne signale aucune commande non prise en charge inattendue.
+- Studio affiche `structure-1` avec des calques natifs de texte, cadre et code-barres.
+- Chaque variable `field_<n>` figure dans **Variables** et met à jour l'aperçu lorsque vous la modifiez.
+- Si vous avez lancé le Mode Shadow, `shadow-certificate.pdf` se télécharge et récapitule chaque mise en page comparée.
+
+## Étape suivante
+
+Exécutez [Vérifier la qualité d'un code-barres](/fr/design-a-label/check-barcode-quality/) avant la mise en production, ou poursuivez vers [Cas d'usage](/fr/use-cases/).
+
+Pour la classification des commandes, les limites de lot et les routes Shadow Mode, consultez [Migration legacy et Mode Shadow](/fr/reference/protocols-and-hardware/#migration-legacy-et-mode-shadow).

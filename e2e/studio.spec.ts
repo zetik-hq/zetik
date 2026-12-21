@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
+import { encodeIrHandoffFragment } from "../packages/wasm-client/src/ir-handoff.ts";
 import {
   STUDIO_ORIGIN,
   installAirGapGuard,
   readThermalCanvasStats,
 } from "./airgap-guard.js";
+import { runA11yAudit, toggleThemeAndSettle } from "./a11y-helper.js";
 
 test.describe("Zetik Studio E2E (real zetik-wasm Web Worker, 100% air-gap)", () => {
   test("opens a pre-certified template from the 25-template gallery, renders thermal RGBA pixels across 203/300/600 DPI, and shows Grade A + hatched Quiet Zones", async ({
@@ -154,8 +156,8 @@ test.describe("Zetik Studio E2E (real zetik-wasm Web Worker, 100% air-gap)", () 
       "ok",
     );
 
-    // Switch to the Data / SKUs tab in the Right Inspector and import a 3-SKU CSV.
-    await page.getByRole("tab", { name: /Data|SKUs/i }).click();
+    // Expand the Data / SKUs collapsible section inside Inspector and import a 3-SKU CSV.
+    await page.getByTestId("inspector-toggle-data").click();
     const multiSkuCsv = [
       "sku,product_title,ingredients,gtin,net_weight_grams_gs1,net_weight_display,price_display,lot,dlc_gs1,health_mark",
       'SKU-A,BRIE DE MEAUX AOP,"Lait cru de vache, sel, presure.",03456789012340,000250,250 g,4.90 EUR,LOT2026A,270630,FR 77.284.001 CE',
@@ -257,8 +259,7 @@ test.describe("Zetik Studio E2E (real zetik-wasm Web Worker, 100% air-gap)", () 
     await page.goto(STUDIO_ORIGIN);
     await expect(page.getByTestId("studio-preview-canvas")).toBeVisible();
 
-    // Insert the RFID zone; it enables an SGTIN-96 block bound to the document GTIN.
-    await page.getByTestId("left-panel-tab-components").click();
+    // Insert the RFID zone from the centered secondary toolbar; it enables an SGTIN-96 block bound to the document GTIN.
     await page.getByTestId("domain-component-rfid_zone").click();
 
     // The real zetik-wasm worker encodes the EPC live.
@@ -306,7 +307,7 @@ test.describe("Zetik Studio E2E (real zetik-wasm Web Worker, 100% air-gap)", () 
     await expect(page.getByTestId("studio-frame-meta")).toContainText("@ 203 DPI");
 
     // Capture the approved baseline on Screen 2.
-    await page.getByRole("tab", { name: /Quality Governance & Four-Eyes Diff/ }).click();
+    await page.getByRole("button", { name: "Four-Eyes Validation" }).click();
     await expect(page.getByRole("heading", { level: 2 })).toHaveText(
       "Quality Governance & Four-Eyes Diff",
     );
@@ -315,7 +316,7 @@ test.describe("Zetik Studio E2E (real zetik-wasm Web Worker, 100% air-gap)", () 
     await expect(page.getByTestId("comparator-identical")).toBeVisible();
 
     // Back on Screen 1, nudge the DLC line by one grid step.
-    await page.getByRole("tab", { name: /Design/ }).click();
+    await page.getByRole("button", { name: "Back to Design" }).click();
     const dlcLayer = page.getByTestId("layer-overlay-val_dlc");
     await dlcLayer.click();
     await expect(dlcLayer).toHaveAttribute("data-selected", "true");
@@ -323,7 +324,7 @@ test.describe("Zetik Studio E2E (real zetik-wasm Web Worker, 100% air-gap)", () 
     await expect(dlcLayer).not.toHaveAttribute("data-x-um", "4000");
 
     // Screen 2 now outlines the shift in red and lists it in the delta panel.
-    await page.getByRole("tab", { name: /Quality Governance & Four-Eyes Diff/ }).click();
+    await page.getByRole("button", { name: "Four-Eyes Validation" }).click();
     await expect(page.getByTestId("comparator-status")).toHaveAttribute("data-state", "ready");
     const rows = page.getByTestId("delta-row");
     await expect(rows.first()).toHaveAttribute("data-category", "geometry");
@@ -355,6 +356,234 @@ test.describe("Zetik Studio E2E (real zetik-wasm Web Worker, 100% air-gap)", () 
     await expect(approve).toBeEnabled();
     await approve.click();
     await expect(page.getByTestId("governance-clean-pass-recorded")).toBeVisible();
+
+    airGap.assertZeroExternalRequests();
+  });
+
+  test("renders industrial chrome, micrometer status bar, zero canvas motion, and passes WCAG 2.2 AA in dark and light modes", async ({
+    context,
+    page,
+  }) => {
+    const airGap = await installAirGapGuard(context);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(STUDIO_ORIGIN);
+
+    await expect(page.getByTestId("studio-grade-badge")).toHaveAttribute("data-severity", "ok");
+    await expect(page.getByTestId("studio-app-badge")).toHaveText("STUDIO");
+    await expect(page.getByTestId("studio-engine-status")).toHaveAttribute("data-state", "ready");
+
+    // Moving the pointer across the white thermal paper updates live micrometer coordinates.
+    const surface = page.getByTestId("studio-label-surface");
+    const box = await surface.boundingBox();
+    expect(box).not.toBeNull();
+    if (box) {
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await expect(page.getByTestId("studio-cursor-coords")).toContainText("µm");
+      await expect(page.getByTestId("studio-cursor-coords")).not.toContainText("—");
+    }
+
+    // Confirm zero motion/transition and true white paper / black ink on the editing surface.
+    const surfaceStyles = await surface.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const overlay = el.querySelector('[data-testid^="layer-overlay-"]');
+      const overlayStyle = overlay ? getComputedStyle(overlay) : null;
+      return {
+        bg: style.backgroundColor,
+        color: style.color,
+        surfaceTransition: style.transitionDuration,
+        overlayTransition: overlayStyle?.transitionDuration ?? "0s",
+        overlayAnimation: overlayStyle?.animationName ?? "none",
+      };
+    });
+    expect(surfaceStyles.bg).toBe("rgb(255, 255, 255)");
+    expect(surfaceStyles.color).toBe("rgb(0, 0, 0)");
+    expect(surfaceStyles.surfaceTransition).toBe("0s");
+    expect(surfaceStyles.overlayTransition).toBe("0s");
+    expect(surfaceStyles.overlayAnimation).toBe("none");
+
+    // Run WCAG 2.2 AA audit in default dark mode (desktop IDE viewport).
+    const desktopOnly = [{ name: "desktop", width: 1280, height: 800 }];
+    await runA11yAudit(page, { viewports: desktopOnly });
+
+    // Switch to light mode and confirm paper remains white + WCAG 2.2 AA passes.
+    await toggleThemeAndSettle(page, "Switch to light theme", "light");
+    const lightPaperBg = await surface.evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(lightPaperBg).toBe("rgb(255, 255, 255)");
+    await runA11yAudit(page, { viewports: desktopOnly });
+
+    airGap.assertZeroExternalRequests();
+  });
+
+  test("exposes non-truncated IDE tabs, live-updates thermal pixels from pinned Live Variables, audits GS1 inline, and compiles real ZPL II locally", async ({
+    context,
+    page,
+  }) => {
+    const airGap = await installAirGapGuard(context);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(STUDIO_ORIGIN);
+
+    await expect(page.getByTestId("studio-grade-badge")).toHaveAttribute("data-severity", "ok");
+
+    // Verify all 4 left panel tabs and 3 right panel tabs render without label truncation at 1280 px.
+    const leftTabs = page.getByTestId("studio-left-panel").getByRole("tab");
+    await expect(leftTabs).toHaveText(["Layers", "Fragments", "Variables", "Templates (25)"]);
+    const rightTabs = page.getByTestId("studio-right-panel").getByRole("tab");
+    await expect(rightTabs).toHaveText(["Inspector", "GS1 Audit", "ZPL Code"]);
+
+    for (const locator of [leftTabs, rightTabs]) {
+      const overflows = await locator.evaluateAll((els) =>
+        els
+          .filter((el) => el.scrollWidth > el.clientWidth + 1)
+          .map((el) => el.textContent?.trim() ?? ""),
+      );
+      expect(overflows).toEqual([]);
+    }
+
+    // Editing a pinned Live Variable immediately updates rendered thermal canvas pixels.
+    const beforeStats = await readThermalCanvasStats(
+      page,
+      '[data-testid="studio-preview-canvas"]',
+    );
+    const lotInput = page.getByTestId("live-variable-input-lot");
+    await lotInput.fill("LOT2027Z");
+    await expect
+      .poll(async () => {
+        const nextStats = await readThermalCanvasStats(
+          page,
+          '[data-testid="studio-preview-canvas"]',
+        );
+        return nextStats.sampleSignature;
+      })
+      .not.toBe(beforeStats.sampleSignature);
+
+    // Collapsible DLC Formula Wizard and SKU Data Stepping work via keyboard inside Inspector.
+    const formulaToggle = page.getByTestId("inspector-toggle-formula");
+    await formulaToggle.focus();
+    await page.keyboard.press("Enter");
+    await expect(formulaToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("dlc-wizard-expression")).toBeVisible();
+    await page.keyboard.press(" ");
+    await expect(formulaToggle).toHaveAttribute("aria-expanded", "false");
+
+    // Clicking the grade badge switches directly to the inline GS1 Audit tab (no floating drawer).
+    await page.getByTestId("studio-grade-badge").click();
+    await expect(page.getByTestId("studio-diagnostics-drawer")).toHaveCount(0);
+    await expect(page.getByTestId("studio-gs1-audit-panel")).toBeVisible();
+    await expect(page.getByTestId("gs1-audit-status-badge")).toContainText("PASS");
+
+    const desktopOnly = [{ name: "desktop", width: 1280, height: 800 }];
+    await runA11yAudit(page, { viewports: desktopOnly });
+
+    // Open ZPL Code tab and verify real local zetik-wasm ZPL II compilation + byte count + timing.
+    await page.getByTestId("right-panel-tab-zpl").click();
+    const zplOutput = page.getByTestId("zpl-code-output");
+    await expect(zplOutput).toContainText("^XA");
+    await expect(zplOutput).toContainText("^XZ");
+    await expect(page.getByTestId("zpl-code-meta")).toContainText("bytes");
+    await expect(page.getByTestId("zpl-code-meta")).toContainText("ms");
+
+    // Verify reduced-motion + WCAG 2.2 AA in light mode on the ZPL Code view as well.
+    await toggleThemeAndSettle(page, "Switch to light theme", "light");
+    await runA11yAudit(page, { viewports: desktopOnly });
+
+    // Verify Copy button confirmation flip under prefers-reduced-motion: reduce.
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+      origin: STUDIO_ORIGIN,
+    });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const copyBtn = page.getByTestId("zpl-copy-button");
+    await copyBtn.click();
+    await expect(copyBtn).toContainText("Copied");
+    await expect(copyBtn.locator(".zetik-icon-swap")).toHaveCount(1);
+    await page.emulateMedia({ reducedMotion: null });
+
+    airGap.assertZeroExternalRequests();
+  });
+
+  test("resolves ?template=<id> deep links client-side, prioritizes #ir=, and shows a WCAG-compliant EN/FR fallback notice for unknown/malformed IDs", async ({
+    context,
+    page,
+  }) => {
+    const airGap = await installAirGapGuard(context);
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // 1. Valid ?template=<id> loads the bundled 60x80 mm Agri-Food template directly at 300 DPI.
+    await page.goto(`${STUDIO_ORIGIN}/?template=agrifood-fresh-weight-price-60x80`);
+    await expect(page.getByTestId("studio-ruler-x")).toHaveAttribute("data-length-mm", "60");
+    await expect(page.getByTestId("studio-ruler-y")).toHaveAttribute("data-length-mm", "80");
+    await expect(page.getByTestId("studio-frame-meta")).toContainText("@ 300 DPI");
+    await expect(page.getByTestId("studio-grade-badge")).toHaveAttribute("data-severity", "ok");
+    await expect(page.getByTestId("studio-template-warning")).toHaveCount(0);
+    expect(page.url()).toContain("?template=agrifood-fresh-weight-price-60x80");
+    const stats = await readThermalCanvasStats(page, '[data-testid="studio-preview-canvas"]');
+    expect(stats.darkPixels).toBeGreaterThan(500);
+    expect(stats.lightPixels).toBeGreaterThan(500);
+
+    // 2. #ir= takes strict precedence when both #ir= and ?template= are present.
+    const retailDoc = JSON.parse(
+      fs.readFileSync("templates-catalog/logistics/retail-ean13-shelf.zetik.json", "utf8"),
+    ) as Record<string, unknown>;
+    const envelope = {
+      document: retailDoc,
+      sampleData: {
+        item_name: "ESPRESSO BEANS 500G",
+        price_eur: "12.90",
+        ean13_code: "3760123450607",
+        gtin14_code: "03760123450607",
+      },
+      name: "IR Precedence Retail Label",
+    };
+    const encoded = await encodeIrHandoffFragment(JSON.stringify(envelope));
+
+    await page.goto(
+      `${STUDIO_ORIGIN}/?template=agrifood-fresh-weight-price-60x80${encoded.fragment}`,
+    );
+    await expect(page.getByTestId("studio-ruler-x")).toHaveAttribute("data-length-mm", "80");
+    await expect(page.getByTestId("studio-ruler-y")).toHaveAttribute("data-length-mm", "50");
+    await expect(page.getByTestId("studio-document-name")).toHaveText(
+      "IR Precedence Retail Label",
+    );
+    await expect(page.getByTestId("studio-template-warning")).toHaveCount(0);
+    await expect.poll(() => new URL(page.url()).hash).toBe("");
+    await expect.poll(() => new URL(page.url()).search).toBe("");
+
+    // 3. Unknown/stale ?template= loads the default 100x60 mm template with an accessible EN/FR notice.
+    await page.goto(`${STUDIO_ORIGIN}/?template=stale-unknown-id`);
+    await expect(page.getByTestId("studio-grade-badge")).toHaveAttribute("data-severity", "ok");
+    await expect(page.getByTestId("studio-ruler-x")).toHaveAttribute("data-length-mm", "100");
+    await expect(page.getByTestId("studio-ruler-y")).toHaveAttribute("data-length-mm", "60");
+    const warning = page.getByTestId("studio-template-warning");
+    await expect(warning).toBeVisible();
+    await expect(warning).toHaveAttribute("role", "status");
+    await expect(warning).toHaveAttribute("aria-live", "polite");
+    await expect(warning).toContainText("Unknown template requested in URL.");
+    await expect(warning).not.toContainText("stale-unknown-id");
+
+    const desktopOnly = [{ name: "desktop", width: 1280, height: 800 }];
+    await runA11yAudit(page, { viewports: desktopOnly });
+
+    await toggleThemeAndSettle(page, "Switch to light theme", "light");
+    await runA11yAudit(page, { viewports: desktopOnly });
+
+    // Switch locale to French and verify proper accented copy + keyboard dismissal.
+    await page.getByRole("button", { name: "FR" }).click();
+    await expect(warning).toContainText(
+      "Modèle inconnu demandé dans l'URL. Le modèle d'étiquette par défaut a été chargé.",
+    );
+    const dismissBtn = page.getByTestId("studio-template-warning-dismiss");
+    await dismissBtn.focus();
+    await page.keyboard.press("Enter");
+    await expect(warning).toHaveCount(0);
+
+    // 4. Malformed markup payload never injects HTML or triggers any external request.
+    await page.goto(
+      `${STUDIO_ORIGIN}/?template=${encodeURIComponent("<img src=https://evil.example/x.png>")}`,
+    );
+    const malformedWarning = page.getByTestId("studio-template-warning");
+    await expect(malformedWarning).toBeVisible();
+    await expect(malformedWarning).toHaveAttribute("data-reason", "malformed");
+    await expect(malformedWarning.locator("img")).toHaveCount(0);
+    await expect(page.getByTestId("studio-ruler-x")).toHaveAttribute("data-length-mm", "100");
 
     airGap.assertZeroExternalRequests();
   });

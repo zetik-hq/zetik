@@ -1,5 +1,11 @@
 export { WebPortalApp, type WebPortalAppProps } from "./App.js";
-export { PortalLayout, ZeroCloudBanner, type PortalLayoutProps } from "./components/PortalLayout.js";
+export {
+  PortalFooter,
+  PortalLayout,
+  ZeroCloudBanner,
+  type PortalFooterProps,
+  type PortalLayoutProps,
+} from "./components/PortalLayout.js";
 export {
   DEFAULT_PALLET_DATA,
   PALLET_LABEL_DOCUMENT,
@@ -109,7 +115,19 @@ export {
   SCENARIO_A_PRESET,
   SCENARIO_B_PRESET,
   TCO_HORIZON_MONTHS,
+  TCO_MAX_ESCALATION_PERCENT,
+  TCO_MAX_IT_MAINT_ANNUAL_EUR,
+  TCO_MAX_PART11_ANNUAL_EUR,
+  TCO_MAX_PER_PRINTER_ANNUAL_EUR,
+  TCO_MAX_PRINTERS,
+  TCO_MAX_SITES,
+  TCO_MAX_WIN_SQL_PER_SITE_36M_EUR,
+  TCO_MIN_ESCALATION_PERCENT,
+  TCO_MIN_EUR_ASSUMPTION,
+  TCO_MIN_PRINTERS,
+  TCO_MIN_SITES,
   ZETIK_ANNUAL_DISCOUNT_PERCENT,
+  ZETIK_TCO_TIER_SELECTIONS,
   ZETIK_TIER_MONTHLY_RATE_CENTS,
   calculateTco36Months,
   formatEuroCents,
@@ -122,6 +140,17 @@ export {
   type ZetikTcoTierSelection,
 } from "./tco/tco-model.js";
 export { generateTcoBudgetPdf } from "./tco/tco-pdf.js";
+export {
+  DEFAULT_TCO_SHARE_STATE,
+  TCO_SHARE_QUERY_KEYS,
+  buildTcoShareUrl,
+  clampTcoShareState,
+  hasCustomTcoAssumptions,
+  mergeTcoShareSearch,
+  parseTcoShareSearch,
+  serializeTcoShareSearch,
+  type TcoShareState,
+} from "./tco/tco-share-url.js";
 export {
   PRICING_DICTIONARY,
   PRICING_MATRIX_ROWS,
@@ -165,6 +194,7 @@ export {
 export {
   PORTAL_SEO_ROUTES,
   renderPrerenderedRouteHtml,
+  resolvePrerenderedHtmlFile,
   type LocalizedRouteSeo,
   type PortalLocale,
   type PortalRouteSeoSpec,

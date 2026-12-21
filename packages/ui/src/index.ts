@@ -27,6 +27,13 @@ export {
 } from "./components/primitives.js";
 export { SurfaceCard, type SurfaceCardProps } from "./components/surface-card.js";
 export {
+  ZETIK_LOGO_PATHS,
+  ZetikLogo,
+  type ZetikLogoProps,
+  type ZetikLogoSize,
+  type ZetikLogoVariant,
+} from "./components/zetik-logo.js";
+export {
   I18nProvider,
   LanguageSwitcher,
   createTranslator,
@@ -41,6 +48,7 @@ export {
   type TranslationParams,
 } from "./i18n/index.js";
 export { cn } from "./lib/cn.js";
+export { buildLocalizedDocsUrl } from "./lib/docs-url.js";
 export {
   normalizeHidScanPayload,
   normalizeKeyboardWedgePayload,
@@ -48,6 +56,7 @@ export {
   type NormalizeHidScanOptions,
 } from "./hidScanner.js";
 export {
+  THEME_STORAGE_KEY,
   ThemeProvider,
   ThemeToggle,
   useTheme,

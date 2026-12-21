@@ -1,0 +1,51 @@
+---
+title: Connect your ERP or machines
+description: Set up Odoo, ERPNext, Dolibarr, enterprise ERPs, PLCs, vision cameras, or inline coders to trigger Zetik Edge prints.
+sidebar:
+  order: 0
+  label: Overview
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+  <EditionBadge edition="enterprise" />
+</div>
+
+Trigger labels automatically from your ERP, PLC, vision camera, or inline coder. You can start right here once a site can print a test label.
+
+## Prerequisites
+
+Make sure these four basics are ready before you connect a system:
+
+- [Install](/install/) a `zetik-edge` server reachable from your ERP or factory network.
+- [Connect a printer](/connect-a-printer/) inside a pool such as `pool-line-1`.
+- [Design a label](/design-a-label/) with approved fields matching what your ERP or line sends.
+- [Print](/print/) one test label so you know the printer responds.
+
+Enterprise ERP connectors and the OT Bridge also require an Enterprise license. For cloud-hosted ERPs, deploy `zetik-relay` from [Install](/install/docker-and-binaries/) so you don't open inbound plant ports.
+
+## Compare the connectors
+
+All five guides below follow the same five steps: install or enable, pair or set credentials, map fields and pool, send a test, and check status.
+
+| Connector | Edition | Where it runs | Auth setup | Trigger or protocol | Retry key |
+| --- | --- | --- | --- | --- | --- |
+| [Odoo (16–19)](/connect-your-erp-or-machines/odoo/) | Community | Addon inside Odoo | One-time `ztk_pair_...` key | Pickings, barcode, MRP, SSCC | `odoo:{db}:{model}:{id}:rule:{rule_id}:v{seq}` |
+| [ERPNext (v14/v15+)](/connect-your-erp-or-machines/erpnext/) | Community | Frappe Bench app | One-time `ztk_pair_...` key | 7 DocTypes + manual button | `erpnext:{site}:{doctype}:{docname}:{trigger}:v{seq}` |
+| [Dolibarr (18–20)](/connect-your-erp-or-machines/dolibarr/) | Community | Module inside Dolibarr | One-time `ztk_pair_...` key | 5 triggers + card buttons | `dolibarr:{entity}:{event}:{object_type}:{id}:v{seq}` |
+| [Enterprise ERP](/connect-your-erp-or-machines/enterprise-erp/) | Enterprise | Inside `zetik-edge` | `ZETIK_ERP_SECRET_*` env/file | SAP, Dynamics 365, Sage X3 | ERP document key (`sap:...`, `sagex3:...`) |
+| [OT Bridge](/connect-your-erp-or-machines/ot-bridge/) | Enterprise | Inside `zetik-edge` | `admin` key + Enterprise license | OPC-UA, Modbus, Sparkplug B, vision, coders | `(session_epoch, trigger_seq)` |
+
+## Pages in this section
+
+1. [Connect Odoo (16–19)](/connect-your-erp-or-machines/odoo/)
+2. [Connect ERPNext (v14/v15+)](/connect-your-erp-or-machines/erpnext/)
+3. [Connect Dolibarr (18–20)](/connect-your-erp-or-machines/dolibarr/)
+4. [Connect Enterprise ERP (SAP, Dynamics 365, Sage X3)](/connect-your-erp-or-machines/enterprise-erp/)
+5. [Connect machines with the OT Bridge](/connect-your-erp-or-machines/ot-bridge/)
+
+## Next step
+
+When your connectors are printing, continue to [Move from your old labels](/move-from-your-old-labels/) to bring legacy label files into Zetik.

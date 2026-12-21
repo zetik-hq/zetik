@@ -6,6 +6,7 @@ import { StationApp } from "./App.js";
 import type {
   MatchVerifyLockInfo,
   MatchVerifyLockedEvent,
+  MatchVerifyUnlockResponse,
   StationApiClient,
   StationProductRecord,
   StationSseHandlers,
@@ -221,6 +222,15 @@ function createMatchVerifyMockClient() {
     client,
     emitMatchVerifyLocked: (event: MatchVerifyLockedEvent) =>
       sseHandlers?.onMatchVerifyLocked?.(event),
+    emitMatchVerifyCleared: () =>
+      sseHandlers?.onMatchVerifyCleared?.({
+        station_id: "station-mv-1",
+        supervisor_id: "op-sup",
+        supervisor_name: "Claire Supervisor",
+        ledger_ref: "seq:102",
+        cleared_at: "2026-12-08T10:06:00Z",
+      }),
+    getStateSnapshot: () => currentState,
   };
 }
 
@@ -368,5 +378,100 @@ describe("Match & Verify UI & Global HID Capture (Issue #72)", () => {
     expect(screen.getByTestId("lock-scanned-payload")).toHaveTextContent(
       "(01)03760000000000(10)BAD",
     );
+  });
+
+  it("accepts a HID scan immediately after SSE match_verify_cleared while unlock HTTP is still in flight", async () => {
+    const user = userEvent.setup();
+    const { client, emitMatchVerifyLocked, emitMatchVerifyCleared, getStateSnapshot } =
+      createMatchVerifyMockClient();
+
+    let resolveUnlock!: (value: MatchVerifyUnlockResponse) => void;
+    const stalePreScanSnapshot = {
+      ...getStateSnapshot(),
+      match_verify_locked: false,
+      match_verify: {
+        pre_print_enabled: true,
+        post_print_enabled: true,
+        pre_print_verified: false,
+        post_print_pending: false,
+        post_print_job_id: null,
+        locked: false,
+        lock_info: null,
+      },
+    };
+    client.unlockMatchVerify = vi.fn(
+      () =>
+        new Promise<MatchVerifyUnlockResponse>((resolve) => {
+          resolveUnlock = resolve;
+        }),
+    );
+
+    render(<StationApp apiClient={client} />);
+    expect(await screen.findByText("Alice Martin")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(client.subscribeEvents).toHaveBeenCalled();
+    });
+
+    act(() => {
+      emitMatchVerifyLocked({
+        station_id: "station-mv-1",
+        phase: "PRE_PRINT",
+        expected: "(01)03760123456789(10)LOT-26-441A",
+        scanned: "(01)03769999999999(10)WRONG",
+        reason: "GTIN mismatch",
+        operator_id: "op-alice",
+        work_order_id: SAMPLE_WORK_ORDER.id,
+        locked_at: "2026-12-08T10:05:00Z",
+        ledger_ref: "seq:101",
+      });
+    });
+
+    const overlay = await screen.findByTestId("match-verify-lock-overlay");
+    expect(overlay).toBeInTheDocument();
+
+    const supBadgeInput = screen.getByLabelText(/Supervisor badge scan/i);
+    await user.type(supBadgeInput, "BADGE-SUP-01{Enter}");
+    expect(client.unlockMatchVerify).toHaveBeenCalledTimes(1);
+
+    // Simulate backend broadcasting SSE match_verify_cleared before the HTTP response resolves.
+    act(() => {
+      emitMatchVerifyCleared();
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("match-verify-lock-overlay")).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("match-verify-status")).toHaveTextContent(/Pre-Print Scan Required/i);
+
+    // Immediately scan matching barcode while unlockMatchVerify HTTP promise is still pending.
+    act(() => {
+      dispatchHidBurst("(01)03760123456789(10)LOT-26-441A");
+    });
+
+    await waitFor(() => {
+      expect(client.verifyMatchScan).toHaveBeenCalledWith("station-mv-1", {
+        payload: "(01)03760123456789(10)LOT-26-441A",
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("match-verify-status")).toHaveTextContent(/Match & Verify Armed/i);
+    });
+
+    // Late unlock HTTP response carries stale pre_print_verified: false and must not roll back UI.
+    await act(async () => {
+      resolveUnlock({
+        unlocked: true,
+        supervisor: {
+          id: "op-sup",
+          display_name: "Claire Supervisor",
+          role: "SUPERVISOR",
+        },
+        ledger_ref: "seq:102",
+        station_state: stalePreScanSnapshot,
+      });
+    });
+
+    expect(screen.getByTestId("match-verify-status")).toHaveTextContent(/Match & Verify Armed/i);
+    expect(screen.getByRole("button", { name: /IMPRIMER/i })).toBeEnabled();
   });
 });

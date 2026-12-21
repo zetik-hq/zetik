@@ -1,0 +1,110 @@
+---
+import Default from "@astrojs/starlight/components/TableOfContents.astro";
+import { buildStudioTemplateHref } from "../../../scripts/template-catalog.mjs";
+
+const pathname = Astro.url.pathname;
+const isFr = Astro.currentLocale === "fr";
+const isStudioCardPage =
+  /^\/(?:fr\/)?(?:design-a-label|print|supervise|move-from-your-old-labels|use-cases)\/[^/]+/.test(
+    pathname,
+  );
+const templateId = Astro.locals.starlightRoute.entry.data.templateId;
+const studioHref = buildStudioTemplateHref(templateId);
+
+const labels = isFr
+  ? {
+      eyebrow: "Tester ce gabarit",
+      description:
+        "Concevez et inspectez vos étiquettes GS1 localement dans le navigateur via zetik-wasm.",
+      cta: "Ouvrir dans Studio",
+    }
+  : {
+      eyebrow: "Try it in Studio",
+      description:
+        "Design and inspect GS1 labels locally in your browser via zetik-wasm.",
+      cta: "Open in Studio",
+    };
+---
+
+<Default><slot /></Default>
+
+{isStudioCardPage && (
+  <aside
+    class="zetik-toc-studio-card"
+    aria-label={labels.cta}
+    data-testid="toc-open-in-studio"
+  >
+    <p class="zetik-toc-studio-title">{labels.eyebrow}</p>
+    <p class="zetik-toc-studio-desc">{labels.description}</p>
+    <a
+      href={studioHref}
+      target="_blank"
+      rel="noopener noreferrer"
+      class="zetik-toc-studio-btn"
+    >
+      {labels.cta}
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 16 16"
+        width="12"
+        height="12"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <path d="M5 11L11 5M6 5h5v5"></path>
+      </svg>
+    </a>
+  </aside>
+)}
+
+<style>
+  .zetik-toc-studio-card {
+    margin-top: 1.5rem;
+    padding: 0.95rem;
+    border: 1px solid var(--zetik-border-subtle);
+    border-radius: 8px;
+    background-color: var(--zetik-surface-1);
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .zetik-toc-studio-title {
+    margin: 0;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--zetik-text-primary);
+  }
+
+  .zetik-toc-studio-desc {
+    margin: 0;
+    font-size: 0.75rem;
+    line-height: 1.45;
+    color: var(--zetik-text-secondary);
+  }
+
+  .zetik-toc-studio-btn {
+    margin-top: 0.2rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    min-height: 2.25rem;
+    padding: 0.45rem 0.75rem;
+    border-radius: 6px;
+    background-color: var(--zetik-thermal-orange);
+    color: var(--zetik-thermal-orange-ink) !important;
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-decoration: none;
+    transition: background-color var(--zetik-duration-fast) var(--zetik-ease-mechanical);
+  }
+
+  .zetik-toc-studio-btn:hover {
+    background-color: var(--zetik-thermal-orange-hover);
+    color: var(--zetik-thermal-orange-ink) !important;
+  }
+</style>

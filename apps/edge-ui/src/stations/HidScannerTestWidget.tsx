@@ -111,7 +111,7 @@ export function HidScannerTestWidget({
         <div className="flex items-start justify-between gap-2">
           <div>
             <h3 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-              <ScanBarcode className="h-4 w-4 text-[var(--color-thermal-orange)]" />
+              <ScanBarcode className="h-4 w-4 text-[var(--color-thermal-orange-text)]" />
               USB HID Keyboard-Wedge Scanner Test
             </h3>
             <p className="mt-0.5 text-xs text-[var(--text-muted)]">
@@ -211,7 +211,7 @@ export function HidScannerTestWidget({
                 </div>
                 <div
                   data-testid="hid-normalized-payload"
-                  className="mt-1 break-all font-mono text-sm font-semibold text-[#10b981]"
+                  className="mt-1 break-all font-mono text-sm font-semibold text-[var(--color-optical-text)]"
                 >
                   {latest.result.normalized}
                 </div>
@@ -224,7 +224,7 @@ export function HidScannerTestWidget({
             {latest.result.driftDetected ? (
               <div
                 data-testid="hid-drift-warning"
-                className="flex items-start gap-2.5 rounded-[var(--radius-inner)] border border-[#f59e0b]/40 bg-[#f59e0b]/10 p-3 text-xs text-[#fbbf24]"
+                className="flex items-start gap-2.5 rounded-[var(--radius-inner)] border border-[#f59e0b]/40 bg-[#f59e0b]/10 p-3 text-xs text-[var(--color-amber-text)]"
               >
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                 <div className="space-y-1">
@@ -239,7 +239,7 @@ export function HidScannerTestWidget({
                 </div>
               </div>
             ) : (
-              <div className="flex items-center gap-2 rounded-[var(--radius-inner)] border border-[#10b981]/30 bg-[#10b981]/10 px-3 py-2 text-xs text-[#34d399]">
+              <div className="flex items-center gap-2 rounded-[var(--radius-inner)] border border-[#10b981]/30 bg-[#10b981]/10 px-3 py-2 text-xs text-[var(--color-optical-text)]">
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
                 <span>
                   Scanner framing matches ASCII expectations with zero keyboard-layout drift.

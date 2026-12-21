@@ -736,14 +736,81 @@ fn classify_artifact(file_name: &str, channel: OsEdition) -> Option<ArtifactMeta
     if file_name.ends_with("-unknown-linux-musl.tar.zst") {
         return classify_musl_binary(file_name);
     }
+    if let Some(meta) = classify_documentation(file_name, channel) {
+        return Some(meta);
+    }
     classify_erp_addon(file_name)
 }
 
-fn classify_appliance(file_name: &str, channel: OsEdition) -> Option<ArtifactMeta> {
-    let core_license = match channel {
-        OsEdition::Community => "AGPL-3.0-only",
-        OsEdition::Enterprise => "Commercial",
+fn classify_documentation(file_name: &str, channel: OsEdition) -> Option<ArtifactMeta> {
+    if channel != OsEdition::Community {
+        return None;
+    }
+    let version = file_name
+        .strip_prefix("zetik-docs-")?
+        .strip_suffix(".tar.gz")?;
+    if !is_strict_semver(version) {
+        return None;
+    }
+    Some(ArtifactMeta {
+        // Place offline documentation last, after appliances (10..=41),
+        // edge binaries (100..=181), and ERP addons (200..=220).
+        sort_rank: 300,
+        id: "zetik-docs-offline".to_owned(),
+        category: "documentation",
+        name: "Zetik Offline Documentation (EN / FR + Pagefind)".to_owned(),
+        name_fr: "Documentation hors-ligne Zetik (EN / FR + Pagefind)".to_owned(),
+        format: ".tar.gz",
+        arch: "noarch",
+        license: "AGPL-3.0-only",
+        target_summary: "Self-contained bilingual EN/FR documentation with offline Pagefind search and local fonts",
+        target_summary_fr: "Documentation bilingue EN/FR autonome avec recherche Pagefind hors-ligne et polices locales",
+    })
+}
+
+fn is_strict_semver(version: &str) -> bool {
+    let (core, prerelease) = match version.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (version, None),
     };
+    let mut parts = core.split('.');
+    let (Some(major), Some(minor), Some(patch), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if ![major, minor, patch].into_iter().all(is_semver_numeric_id) {
+        return false;
+    }
+    if let Some(pre) = prerelease {
+        if pre.is_empty() {
+            return false;
+        }
+        return pre.split('.').all(|ident| {
+            !ident.is_empty()
+                && ident
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+    }
+    true
+}
+
+fn is_semver_numeric_id(ident: &str) -> bool {
+    if ident.is_empty() || !ident.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    ident.len() == 1 || !ident.starts_with('0')
+}
+
+fn classify_appliance(file_name: &str, channel: OsEdition) -> Option<ArtifactMeta> {
+    let (expected_prefix, core_license) = match channel {
+        OsEdition::Community => ("zetik-os-community-", "AGPL-3.0-only"),
+        OsEdition::Enterprise => ("zetik-os-enterprise-", "Commercial"),
+    };
+    if !file_name.starts_with(expected_prefix) {
+        return None;
+    }
     let arch = detect_arch(file_name)?;
     let arch_slug = if arch == "ARM64" { "arm64" } else { "x86_64" };
     if has_ext(file_name, "ova") {
@@ -772,6 +839,20 @@ fn classify_appliance(file_name: &str, channel: OsEdition) -> Option<ArtifactMet
             license: core_license,
             target_summary: "QEMU/KVM & Proxmox VE sparse disk image with A/B atomic root",
             target_summary_fr: "Image disque QEMU/KVM & Proxmox VE avec partition racine A/B atomique",
+        });
+    }
+    if has_ext(file_name, "vhdx") {
+        return Some(ArtifactMeta {
+            sort_rank: if arch == "x86_64" { 25 } else { 26 },
+            id: format!("zetik-os-vhdx-{arch_slug}"),
+            category: "appliance",
+            name: format!("Zetik OS Appliance — Hyper-V Gen2 ({arch})"),
+            name_fr: format!("Appliance Zetik OS — Hyper-V Gen2 ({arch})"),
+            format: ".vhdx",
+            arch,
+            license: core_license,
+            target_summary: "Dynamic VHDX disk image for Hyper-V Gen2 UEFI with A/B atomic root",
+            target_summary_fr: "Image disque VHDX dynamique pour Hyper-V Gen2 UEFI avec partition racine A/B atomique",
         });
     }
     if file_name.ends_with(".img.zst") {
@@ -867,7 +948,7 @@ fn classify_erp_addon(file_name: &str) -> Option<ArtifactMeta> {
             arch: "noarch",
             license: "GPL-3.0-or-later",
             target_summary: "Contextual delivery, MRP, and barcode printing with Chatter audit trail",
-            target_summary_fr: "Impression contextuelle expeditions, MRP et codes-barres avec journal Chatter",
+            target_summary_fr: "Impression contextuelle expéditions, MRP et codes-barres avec journal Chatter",
         });
     }
     if file_name.starts_with("erpnext_zetik_print-") && file_name.ends_with(".tar.gz") {
@@ -895,7 +976,7 @@ fn classify_erp_addon(file_name: &str) -> Option<ArtifactMeta> {
             arch: "noarch",
             license: "GPL-3.0-or-later",
             target_summary: "Idempotent shipment, product, and batch printing triggers for Dolibarr ERP/CRM",
-            target_summary_fr: "Declencheurs idempotents expeditions, produits et lots pour Dolibarr ERP/CRM",
+            target_summary_fr: "Déclencheurs idempotents expéditions, produits et lots pour Dolibarr ERP/CRM",
         });
     }
     None
@@ -1219,7 +1300,7 @@ fn default_nis2_matrix() -> Value {
         (
             "log-integrity",
             "Log traceability & cryptographic integrity",
-            "Tracabilite et integrite cryptographique des journaux",
+            "Traçabilité et intégrité cryptographique des journaux",
             "Strict append-only SHA-512 chained print_ledger with real-time SIEM export (Syslog TLS / OpenTelemetry).",
             "Registre print_ledger append-only chaine en SHA-512, exportable en temps reel vers le SIEM (Syslog TLS / OpenTelemetry).",
             "Built-in mathematical verifier proving zero deleted or altered rows.",

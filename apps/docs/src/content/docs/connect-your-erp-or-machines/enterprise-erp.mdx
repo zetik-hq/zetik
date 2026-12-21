@@ -1,0 +1,77 @@
+---
+title: Connect Enterprise ERP (SAP, Dynamics 365, Sage X3)
+description: Configure Enterprise ERP connector profiles, secret references, and field mappings in Zetik Edge for SAP, Dynamics 365, and Sage X3.
+kind: how-to
+sidebar:
+  order: 4
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="enterprise" />
+</div>
+
+Connect SAP, Microsoft Dynamics 365, or Sage X3 directly to an Enterprise `zetik-edge` node without storing ERP passwords in the local database.
+
+## What you need
+
+- An Enterprise `zetik-edge` license with `EnterpriseErp` active (non-blocking during grace or expiry).
+- An administrator login for the Edge dashboard and `pool-line-1` ready to print.
+- An approved label template for **Fraîcheur & Co** shipments.
+- ERP credentials provided at runtime through `ZETIK_ERP_SECRET_<NAME>` or `ZETIK_ERP_SECRET_<NAME>_FILE` environment variables.
+
+In high-availability clusters, only the active leader polls ERPs and renews webhook subscriptions.
+
+## Steps
+
+1. **Enable the ERP Bridge and load secrets.** Set the secret environment variable or file (max `64 KiB`) before starting `zetik-edge`. For example, set `ZETIK_ERP_SECRET_SAP_PLANT_01_FILE` to your secret file path. Open the Edge dashboard and click the **ERP Connectors** tab.
+
+2. **Create credentials and connector profile.** Fill **Connector Profiles** with your ERP name, kind, transport mode, endpoint URL, optional callback URL, and logical secret reference. Never paste a password into this form. Click **Save Profile**.
+
+   ![Edge dashboard Connector Profiles form filled for SAP Plant 01 with the Save Profile button outlined in orange](/screenshots/erp-connector-profile-en.png)
+
+   Pick the transport for your ERP:
+
+   - **SAP S/4HANA & ECC:** `IDoc XML-HTTP` (`SM59` type `G` / `WE21`) or the standalone `zetik-bc-xom` CLI (`SPAD` method `E`, needs `ZETIK_EDGE_URL` and `ZETIK_ERP_SECRET_BC_XOM_API_KEY`).
+   - **Dynamics 365:** Business Central webhook + OData v4, or F&SCM Business Events + OData v4.
+   - **Sage X3 (Syracuse):** SOAP pool (`CAdxWebServiceXmlCC`, optional `adxwss.optreturn=JSON`), Syracuse REST, or Xtrem GraphQL.
+
+   Click **Copy URL** on the saved profile to copy its inbound receiver URL for SAP or Dynamics 365, then click **Test Connection**.
+
+3. **Map documents, fields, and target pool.** In **Field Mappings**, pick your profile, enter the document or event type (for example `DELVRY07`), and enter `pool-line-1`. Add extraction rules such as `E1EDL37/EXIDV` -> `sscc`. Click **Save Mapping**.
+
+   ![Edge dashboard Field Mappings form mapping DELVRY07 E1EDL37/EXIDV to sscc with the Save Mapping button outlined in orange](/screenshots/erp-field-mapping-en.png)
+
+4. **Send a test print.** Trigger one test document from your ERP sandbox for **Alderbrook Valley Foods**:
+
+   - For **SAP IDoc**, post a `DELVRY07` XML payload to `/api/v1/erp/inbound/sap/idoc/{profile_id}`.
+   - For **SAP `SPAD`**, configure these `zetik-bc-xom` commands:
+
+     ```bash
+     zetik-bc-xom submit -F "&F" -P "&P" -S "&S" -I "&I" -J "&J" -R "&R" -C "&C" -T "&T"
+     zetik-bc-xom query --job-id "&J"
+     zetik-bc-xom cancel --job-id "&J"
+     ```
+
+   - For **Dynamics 365 BC**, send the subscription handshake; Edge echoes `validationToken` and renews 3-day subscriptions 12 hours early.
+   - For **Sage X3**, submit a test delivery or work order matching your mapping rule.
+
+5. **Verify status and retry safety.** Check **Live ERP Connectors** (or `GET /api/v1/erp/status`) and **Fleet Pools** to confirm **Line 1 Printer A** printed the label.
+
+   ![Edge dashboard Fleet Pools card showing Line 1 Printer A outlined in orange with 1 labels printed](/screenshots/printer-test-print-done-en.png)
+
+   Duplicate deliveries are safely dropped using `sap:{SNDPRN}:{DOCNUM}` (with `ALEAUD01` callbacks) or `sagex3:{scope}:{object_type}:{document_key}`. Check `GET /api/v1/erp/subscriptions` for Business Central renewal dates.
+
+## Check that it worked
+
+- **Test Connection** reports `OK` with latency in milliseconds.
+- `GET /api/v1/erp/events` records `ERP_JOB_RECEIVED` for the test job.
+- **Line 1 Printer A** counter increments by `1` in **Fleet Pools**.
+- In multi-site setups, Zetik Hub reports health at `GET /api/v1/sites/{site_id}/erp-connector-rollups`.
+
+## Next step
+
+Continue to [Move from your old labels](/move-from-your-old-labels/) to bring existing label files into Zetik.
+
+For body limits, auth modes, exit codes, and API endpoints, see the [Enterprise ERP Connectors reference](/reference/protocols-and-hardware/#enterprise-erp-connectors).

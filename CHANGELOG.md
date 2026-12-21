@@ -5,6 +5,32 @@ All notable changes to Zetik are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-20
+
+Phase 0 feature and hygiene release adding public Cloudflare Workers deployments (`zetik.io`, `studio.zetik.io`, `docs.zetik.io`), the industrial graphite WCAG 2.2 AA redesign, Studio `?template=<id>` deep links, a deterministic offline documentation archive (`zetik-docs-1.2.0.tar.gz`), Hyper-V Gen2 dynamic `.vhdx` appliance images, and neutral shareable TCO simulator URLs.
+
+### Added
+
+- **Public Cloudflare Workers Static Deployments (`apps/web-portal`, `apps/studio`, `scripts/smoke-test-cloudflare.py`, `scripts/check-cloudflare-bundles.py`, `scripts/check-python-bounded-input.py`)**: Published `zetik.io` and `studio.zetik.io` on Cloudflare Workers Static Assets with SEO prerendering, strict CSP/COOP/HSTS headers, `/releases/*` edge redirects, bundle hygiene verification, and bounded-input Python AST guards (Spec `#257`, PR `#271`, PR `#273`, PR `#274`).
+- **Bilingual EN/FR Diátaxis Documentation Portal (`apps/docs`, `e2e/docs.spec.ts`)**: Launched `docs.zetik.io` on Astro Starlight with English and French locales, local Inter and JetBrains Mono fonts, offline Pagefind search, deterministic `docs/` ADR/ops/migrate sync, and strict air-gapped Playwright verification (Spec `#262`, PR `#275`, PR `#276`, PR `#277`).
+- **Industrial Graphite Redesign & WCAG 2.2 AA Overhaul (`packages/ui`, `packages/compliance-ui`, `apps/web-portal`, `apps/studio`, `apps/docs`, `apps/station`, `apps/edge-ui`, `apps/hub-ui`, `apps/portal-ui`, `e2e/a11y-helper.ts`)**: Rolled out the matte industrial graphite dark default and warm technical-paper light mode, shared `<ZetikLogo />` mark, CSS-only motion gated by `prefers-reduced-motion: reduce`, redesigned Studio IDE chrome, and zero-dependency Playwright WCAG 2.2 AA checks (Spec `#278`, PR `#286`).
+- **Studio `?template=<id>` Deep Links (`apps/studio`)**: Added strictly client-side resolution of `?template=<id>` against the 25 bundled `templates-catalog/manifest.json` entries with `#ir=` taking precedence, non-blocking EN/FR fallback notices for unknown or malformed IDs, and zero runtime network requests (`#290`).
+- **Docs Template Deep-Link Mapping (`apps/docs/scripts/template-catalog.mjs`, `apps/docs/src/content.config.ts`, `apps/docs/src/components/overrides/TableOfContents.astro`)**: Added optional frontmatter `templateId` validation against `templates-catalog/manifest.json`, emitting `https://studio.zetik.io/?template=<id>` links across five EN/FR tutorial and guide pages with `verify-dist` and Playwright enforcement (`#293`).
+- **Deterministic Offline Documentation Archive (`scripts/package-docs-archive.py`, `crates/zetik-os/src/release.rs`, `apps/docs/src/components/OfflineDocsLink.astro`, `apps/web-portal/src/pages/DownloadsPage.tsx`)**: Added reproducible `zetik-docs-<version>.tar.gz` packaging (EN/FR HTML, offline Pagefind index, and local fonts without Cloudflare metadata or sourcemaps), Community release workflow integration, `documentation` release manifest classification (`zetik-docs-offline`), home/footer archive links on `apps/docs`, Cloudflare bundle archive bans, and conditional `/downloads` rendering with dynamic NIS2 section numbering (`#294`).
+- **Hyper-V Gen2 Dynamic `.vhdx` Appliance Images (`os/scripts/package.sh`, `os/scripts/check-artifacts.sh`, `crates/zetik-os/src/release.rs`, `.github/workflows/appliance-images.yml`)**: Added dynamic `.vhdx` disk image generation via `qemu-img`, `qemu-img info`/`check` validation gates, edition-isolated Community/Enterprise release manifest classification, and EN/FR Hyper-V Gen2 documentation noting that live Windows Hyper-V boot is not measured in CI (`#292`).
+- **Neutral Shareable TCO Simulator URL (`apps/web-portal/src/tco/tco-share-url.ts`, `apps/web-portal/src/components/CopyButton.tsx`, `apps/web-portal/src/pages/TcoPage.tsx`)**: Serialized 11 bounded numeric and boolean 36-month TCO inputs into neutral query parameters (zero competitor trademarks) with safe clamping, `replaceState` history sync, and a reusable copy-link button (`#291`).
+
+### Changed
+
+- **Retrospective CI & Verification Guardrails (`scripts/verify.sh`, `e2e/`)**: Fixed E2E timing races, hardened accessibility/UI/documentation guards, and expanded `verify.sh --scoped` coverage (PR `#287`).
+- **Pricing Download Version Parity (`apps/web-portal/src/pricing/pricing-data.ts`, `apps/web-portal/src/pages/PricingPage.tsx`)**: Parameterized the `/pricing` bottom download card copy with `RELEASE_MANIFEST.releaseVersion` so it stays aligned with the sealed manifest shown on `/downloads`.
+- **Fail-Closed `.vhdx` & Offline Docs Archive Leakage Scanning (`scripts/check-community-leakage.py`)**: Extended the ADR-0019 Community export zero-leakage gate to scan `.vhdx` appliance filenames and enforce narrow fail-closed validation on `zetik-docs-<version>.tar.gz` archives (`#292`, `#294`).
+- **Workspace & SBOM Version Alignment**: Bumped the Rust workspace, lockfile, all ten workspace frontend applications and shared TypeScript packages, current-release documentation examples, and the embedded CycloneDX 1.6 SBOM to `1.2.0` while keeping unchanged External ERP Addons (Odoo, ERPNext, Dolibarr) at `1.0.0` (`#295`).
+
+### Security
+
+- **`css-what` Build-Time Override (`package.json`, `pnpm-lock.yaml`, `crates/enterprise/zetik-compliance/sbom/zetik.cdx.json`)**: Pinned `css-what` to `8.1.0` via `pnpm.overrides` to remediate three medium-severity build-time advisories (`GHSA-9j36-46c5-8qff`, `GHSA-2xp8-p559-r942`, `GHSA-4x64-245j-54h4`) transitively pulled by `svgo` and `css-select` in `apps/docs` (`#289`).
+
 ## [1.1.0] - 2026-12-18
 
 Post-MVP feature release adding Modbus TCP server mode in the OT Bridge, reproducible native Debian and RPM packages, GPG-signed `apt`/`yum` repositories, and CI workflow secret-cleanup guardrails.

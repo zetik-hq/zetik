@@ -1,0 +1,21 @@
+{
+  "name": "@zetik/docs",
+  "version": "1.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync-docs": "node scripts/sync-docs.mjs",
+    "dev": "node scripts/sync-docs.mjs && astro dev --port 4321",
+    "build": "node scripts/sync-docs.mjs && astro build && node scripts/verify-dist.mjs",
+    "preview": "astro preview --port 4321",
+    "lint": "eslint --config ../../eslint.config.mjs scripts src",
+    "typecheck": "node scripts/sync-docs.mjs && astro sync && tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --root ../.. --config vitest.config.ts apps/docs/src"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "^0.43.3",
+    "@fontsource/inter": "^5.2.8",
+    "@fontsource/jetbrains-mono": "^5.2.8",
+    "astro": "^7.5.2"
+  }
+}

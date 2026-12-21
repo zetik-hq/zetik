@@ -1,0 +1,75 @@
+---
+title: Étiquetage agroalimentaire UE INCO 1169/2011
+description: Mettez en gras les 14 allergènes de l'Annexe II, bloquez le plancher légal à 1,2 mm, calculez les DLC et imprimez depuis vos données ERP.
+kind: how-to
+templateId: agrifood-fresh-weight-price-60x80
+sidebar:
+  order: 1
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+Ce guide accompagne **Alderbrook Valley Foods** sur une étiquette de quiche fraîche **Fraîcheur & Co** (`60 × 80 mm`), de Studio à l'ERP et à Station.
+
+## Ce dont vous avez besoin
+
+- Zetik Studio ouvert avec le modèle `agrifood-fresh-weight-price-60x80` ou l'étiquette de quiche **Fraîcheur & Co**.
+- Un hôte `zetik-edge` actif avec une imprimante dans `pool-line-1` (voir [Installer](/fr/install/) et [Connecter une imprimante](/fr/connect-a-printer/)).
+- Une station configurée sur la ligne 1 avec une balance réelle ou virtuelle (voir [Imprimer en atelier avec Zetik Station](/fr/print/station-quickstart/)).
+- Une liste d'ingrédients, un numéro de lot et une durée de vie issus de [Connecter votre ERP ou vos machines](/fr/connect-your-erp-or-machines/).
+
+## Étapes
+
+1. Ouvrez l'étiquette de quiche **Fraîcheur & Co** dans Studio et sélectionnez le calque `inco_ingredients`. Dans **Inspecteur**, vérifiez le profil EU INCO, activez la réduction auto à `1,2 mm` minimum, choisissez `FR` et le style `bold`.
+
+   ![Panneau Inspecteur de Zetik Studio affichant le profil UE INCO 1169/2011, le plancher de réduction auto à 1,2 mm entouré en orange et l'emphase en gras français](/screenshots/usecase-studio-inco-inspector-fr.png)
+
+   Utilisez le profil petit emballage `0,9 mm` uniquement si la plus grande face mesure moins de `80 cm²`. Zetik met en gras les 14 familles d'allergènes en `FR`, `EN`, `DE`, `ES`, `IT` et `NL` sans modifier votre texte source.
+
+   <Aside type="caution">
+   Si la liste déborde encore à `1,2 mm`, Studio affiche une erreur de débordement. Il ne réduit jamais le texte légal sous la hauteur réglementaire en silence.
+   </Aside>
+
+2. Définissez une formule de durée de vie pour le calque DDM ou DLC. Associez la même date à l'AI GS1 `15` (DDM) ou `17` (DLC) dans le code-barres.
+
+   ```text
+   roll_business_day(date_add(production_date, shelf_life_days, "days"), "previous_business_day")
+   ```
+
+   Cette règle ramène les dates des produits frais avant le week-end ou un jour férié. Vos étiquettes restent ainsi cohérentes d'une équipe à l'autre.
+
+3. Choisissez la résolution de votre imprimante (`203 DPI`, `300 DPI` ou `600 DPI`) et ouvrez **Audit GS1** dans Studio. Vérifiez que chaque code-barres respecte ses marges et que le texte à `1,2 mm` reste lisible.
+
+   ![Panneau Audit GS1 de Zetik Studio affichant le statut PASS, la note 300 DPI Grade A et l'onglet Audit GS1 entouré en orange](/screenshots/design-gs1-audit-fr.png)
+
+   Suivez [Vérifier la qualité des codes-barres](/fr/design-a-label/check-barcode-quality/) pour le contrôle complet des résolutions et zones de silence.
+
+4. Reliez votre mapping ERP afin que chaque commande transmette `ingredients`, `lot`, `gtin` et la durée de vie vers `pool-line-1`.
+
+   ![Formulaire de mapping ERP du tableau de bord Edge reliant un champ de document à la variable sscc avec le bouton Save Mapping entouré en orange](/screenshots/erp-field-mapping-en.png)
+
+   Consultez [Connecter votre ERP ou vos machines](/fr/connect-your-erp-or-machines/) pour configurer Odoo, ERPNext, Dolibarr ou un ERP Enterprise.
+
+5. Ouvrez Zetik Station sur la ligne 1, choisissez l'ordre `OF-2026-0412` (**QUICHE LORRAINE FRAICHE**, lot `AVF2649`) et posez une barquette sur la balance. Vérifiez que les allergènes restent en gras et que le poids s'affiche en direct.
+
+   ![Espace de travail Zetik Station affichant l'aperçu de la quiche Fraîcheur & Co, le poids 0,420 kg et le bouton Auto: ON entouré en orange](/screenshots/print-station-workspace-en.png)
+
+   Suivez [Imprimer en atelier avec Zetik Station](/fr/print/station-quickstart/) si la connexion par badge ou le contrôle code-barres n'est pas encore prêt.
+
+## Vérifier que cela fonctionne
+
+- Le blé, le lait et les œufs ressortent en gras dans la liste française, sans altération du texte.
+- **Inspecteur** refuse tout plancher inférieur à `1,2 mm` en profil standard (`0,9 mm` en petit emballage).
+- **Audit GS1** affiche **PASS** et la note **A** à la résolution de l'imprimante.
+- Zetik Station imprime une barquette de `0,420 kg` avec une date identique en clair et dans le code-barres.
+
+## Étape suivante
+
+Passez à [GS1-128, Sunrise 2027 et passeport batterie UE](/fr/use-cases/gs1-sunrise-2027/) pour préparer vos étiquettes colis et palettes.
+
+Pour les 14 familles d'allergènes, les règles `auto_shrink_min_um` et les fonctions de date, consultez les [règles agroalimentaires EU INCO 1169/2011](/fr/reference/standards-and-optical-quality/#règles-agroalimentaires-eu-inco-11692011).

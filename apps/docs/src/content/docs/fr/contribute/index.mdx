@@ -1,0 +1,80 @@
+---
+title: Contribuer
+description: Retrouvez les ADR, les runbooks d'exploitation internes et les outils de release sur le miroir public Zetik Community.
+sidebar:
+  order: 0
+  label: Présentation
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+La documentation contributeur, les décisions d'architecture (ADR) et les runbooks d'exploitation internes sont hébergés sur le miroir public Community `github.com/zetik-hq/zetik` et ne figurent plus dans ce guide utilisateur.
+
+## Guides du dépôt
+
+- [Guide de contribution (`CONTRIBUTING.md`)](https://github.com/zetik-hq/zetik/blob/main/CONTRIBUTING.md)
+- [Politique de sécurité (`SECURITY.md`)](https://github.com/zetik-hq/zetik/blob/main/SECURITY.md)
+- [Glossaire du domaine (`GLOSSARY.md`)](https://github.com/zetik-hq/zetik/blob/main/GLOSSARY.md)
+- [Code de conduite (`CODE_OF_CONDUCT.md`)](https://github.com/zetik-hq/zetik/blob/main/CODE_OF_CONDUCT.md)
+- [Accord de licence contributeur (`CLA.md`)](https://github.com/zetik-hq/zetik/blob/main/CLA.md)
+- [Journal des versions (`CHANGELOG.md`)](https://github.com/zetik-hq/zetik/blob/main/CHANGELOG.md)
+- [Licence (`LICENSE`)](https://github.com/zetik-hq/zetik/blob/main/LICENSE)
+
+## Décisions d'architecture (ADR)
+
+Parcourez le [dossier `docs/adr/`](https://github.com/zetik-hq/zetik/tree/main/docs/adr) sur le miroir public, ou ouvrez directement une décision (en anglais) :
+
+| ADR | Statut | Décision |
+| --- | --- | --- |
+| `0001` | `accepted` | [EAN-13 module floor at 0.249 mm with a 12X quiet zone](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0001-ean13-module-floor-and-quiet-zone.md) |
+| `0002` | `accepted` | [Split Zetik OS immutable A/B appliance into EPIC 3.4](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0002-split-zetik-os-appliance-into-epic-3-4.md) |
+| `0003` | `accepted` | [Open Core split for Air-Gap Diagnostics and PQC Licensing](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0003-open-core-split-air-gap-diagnostics-and-pqc-licensing.md) |
+| `0004` | `accepted` | [Hybrid KEM encryption and key custody for `.zdiag` bundles](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0004-zdiag-hybrid-kem-encryption-and-key-custody.md) |
+| `0005` | `accepted` | [Two-tier PQC trust chain for `.zfix` and `.zlic` artifacts](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0005-two-tier-pqc-trust-chain-for-zfix-and-zlic.md) |
+| `0006` | `accepted` | [Mandatory geometry-preserving PII Scrubber for `.zdiag` exports](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0006-mandatory-geometric-pii-scrubber.md) |
+| `0007` | `accepted` | [In-house pure-Rust systematic LT Fountain Code with Base45 QR framing](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0007-in-house-systematic-lt-fountain-code-base45.md) |
+| `0008` | `accepted` | [Non-blocking 30-day `.zlic` grace period, monotonic clock guard, and VM-resilient fingerprint](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0008-zlic-grace-state-machine-clock-guard-and-fingerprint.md) |
+| `0009` | `accepted` | [Strictly allowlisted declarative `.zfix` patches with digest-bound visual review](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0009-zfix-allowlisted-declarative-diffs-and-visual-review.md) |
+| `0010` | `accepted` | [Immutable A/B Root Slots, cold-signed `.zos` bundles, and a 5-second Boot Assessment Window](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0010-immutable-a-b-root-slots-zos-bundle-and-boot-assessment.md) |
+| `0011` | `accepted` | [`.zdr` Disaster Recovery sealed to an offline hybrid-KEM recovery key](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0011-zdr-hybrid-kem-disaster-recovery-and-offline-recovery-key.md) |
+| `0012` | `accepted` | [`zetik-os` crate, single `ApplianceHost` port, and a zero-shell console](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0012-zetik-os-crate-appliance-host-port-and-zero-shell-console.md) |
+| `0013` | `accepted` | [Level-3 Tele-Maintenance as allowlisted typed RPCs](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0013-level-3-allowlisted-typed-maintenance-rpcs.md) |
+| `0014` | `accepted` | [Split ERP connectors out of the OT Bridge into EPIC 4.2](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0014-split-erp-connectors-into-epic-4-2.md) |
+| `0015` | `accepted` | [Open Core boundary for OT and ERP integrations](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0015-open-core-boundary-for-ot-and-erp.md) |
+| `0016` | `accepted` | [Clean-room OPC-UA and Sparkplug B implementations](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0016-clean-room-opc-ua-and-sparkplug-b.md) |
+| `0017` | `accepted` | [Split Commercial Portal Backend and B2B Customer/Partner Portals into EPIC 4.4](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0017-split-commercial-portal-into-epic-4-4.md) |
+| `0018` | `accepted` | [Split Self-Service Integrator Partner Portal into EPIC 4.5](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0018-split-integrator-partner-portal-into-epic-4-5.md) |
+| `0019` | `accepted` | [Private Monorepo and Clean-History Public Community Mirror](https://github.com/zetik-hq/zetik/blob/main/docs/adr/0019-private-monorepo-and-public-community-mirror.md) |
+
+## Runbooks d'exploitation
+
+Parcourez le [dossier `docs/ops/`](https://github.com/zetik-hq/zetik/tree/main/docs/ops) sur le miroir public (documents en anglais) :
+
+- [Cold Root Ceremony and PQC Key Lifecycle](https://github.com/zetik-hq/zetik/blob/main/docs/ops/cold-root-ceremony.md)
+- [Shop-Floor Edge HA and Zetik OS Appliance Operations](https://github.com/zetik-hq/zetik/blob/main/docs/ops/edge-appliance-ops.md)
+- [Incident Response and 21 CFR Part 11 / NIS2 Compliance](https://github.com/zetik-hq/zetik/blob/main/docs/ops/incident-response-compliance.md)
+- [RFID lock key](https://github.com/zetik-hq/zetik/blob/main/docs/ops/rfid-lock-key.md)
+- [Central Server Production Deployment](https://github.com/zetik-hq/zetik/blob/main/docs/ops/server-deployment.md)
+- [Shadow Mode homologation guide](https://github.com/zetik-hq/zetik/blob/main/docs/ops/shadow-mode-homologation.md)
+
+## Outils de release et de build
+
+Utilisez ces outils sur le miroir public pour construire, empaqueter et vérifier les releases Zetik Community :
+
+- [Source du binaire `zetik-image`](https://github.com/zetik-hq/zetik/blob/main/crates/zetik-os/src/bin/zetik-image.rs) — scellement et vérification des OVA, `.zos` et manifestes de release
+- [Source du binaire `zetik-dr`](https://github.com/zetik-hq/zetik/blob/main/crates/zetik-os/src/bin/zetik-dr.rs) — CLI d'instantanés de reprise `.zdr`
+- [Source du binaire `zetik-os`](https://github.com/zetik-hq/zetik/blob/main/crates/zetik-os/src/bin/zetik-os.rs) — vérification de démarrage et gestion des slots
+- [Source du binaire `zetik-tui`](https://github.com/zetik-hq/zetik/blob/main/crates/zetik-os/src/bin/zetik-tui.rs) — console locale `tty1` sans shell
+- [Vue d'ensemble du build appliance (`os/README.md`)](https://github.com/zetik-hq/zetik/blob/main/os/README.md) et [`os/scripts/`](https://github.com/zetik-hq/zetik/tree/main/os/scripts)
+- [Empaquetage Debian/RPM (`scripts/package-deb-rpm.sh`)](https://github.com/zetik-hq/zetik/blob/main/scripts/package-deb-rpm.sh)
+- [Archives statiques musl (`scripts/package-musl-tarballs.sh`)](https://github.com/zetik-hq/zetik/blob/main/scripts/package-musl-tarballs.sh)
+- [Générateur de dépôts APT/RPM (`scripts/build-pkg-repos.py`)](https://github.com/zetik-hq/zetik/blob/main/scripts/build-pkg-repos.py)
+- [Générateur SBOM Community (`scripts/generate-community-sbom.py`)](https://github.com/zetik-hq/zetik/blob/main/scripts/generate-community-sbom.py)
+- [Workflow des images appliance (`.github/workflows/appliance-images.yml`)](https://github.com/zetik-hq/zetik/blob/main/.github/workflows/appliance-images.yml)
+- [Workflow de release Community (`.github/workflows/release.yml`)](https://github.com/zetik-hq/zetik/blob/main/.github/workflows/release.yml)
+
+Les scripts internes non reflétés sur le miroir public — comme `scripts/seal-release.sh`, `scripts/generate-sbom.sh`, `scripts/export-community.py`, `scripts/package-docs-archive.py`, `scripts/sync-community-r2.sh`, `.github/workflows/release-enterprise.yml` et `.github/workflows/release-community-mirror.yml` — restent dans le dépôt privé des mainteneurs.

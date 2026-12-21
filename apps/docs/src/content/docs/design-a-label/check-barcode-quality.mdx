@@ -1,0 +1,53 @@
+---
+title: Check barcode quality
+description: Match your printer resolution in Zetik Studio, check barcode spacing, and confirm ISO Grade A in GS1 Audit.
+kind: how-to
+templateId: agrifood-fresh-weight-price-60x80
+sidebar:
+  order: 2
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+This guide shows you how to check barcode sharpness, quiet zones, and print grade in Zetik Studio before printing.
+
+## What you need
+
+- Zetik Studio open with a label that contains at least one barcode.
+- Your thermal printer's resolution (`203 DPI`, `300 DPI`, or `600 DPI`).
+
+## Steps
+
+1. Click your printer resolution (`203 DPI`, `300 DPI`, or `600 DPI`) in the top bar.
+
+   ![Zetik Studio top bar with the 203 DPI, 300 DPI, and 600 DPI resolution group outlined in orange](/screenshots/design-dpi-selector-en.png)
+
+   `203 DPI` prints 8 dots per mm, `300 DPI` prints 12 dots per mm, and `600 DPI` prints 24 dots per mm.
+
+2. Select a barcode layer in the **Layers** tab or on the label. Review **Module width (mm)** and **Quiet Zone (modules)** inside **Inspector**.
+
+   ![Zetik Studio Inspector panel for the dm_fresh barcode layer with the Module width (mm) input outlined in orange](/screenshots/design-barcode-module-en.png)
+
+   Keep the hatched quiet-zone margin clear of text, lines, and label borders.
+
+3. Click **GS1 Audit** in the right panel to view live checks. You can also click the **GS1 Grade A** badge in the top bar.
+
+   ![Zetik Studio GS1 Audit panel showing PASS status, 300 DPI Grade A, and the GS1 Audit tab outlined in orange](/screenshots/design-gs1-audit-en.png)
+
+   Review the four sections: **Zetik IR Validation**, **GS1 Syntax & Profiles**, **Dot-Snapping & Thermal Render**, and **Barcode Quiet Zones**. Try lowering **Module width (mm)** at `203 DPI` to see Studio flag narrow bars before you print.
+
+## Check that it worked
+
+- The top bar badge shows **GS1 Grade A** in green, and **GS1 Audit** shows **PASS**.
+- Each barcode under **Dot-Snapping & Thermal Render** lists whole dots and grade **A**.
+- Each barcode under **Barcode Quiet Zones** shows **Quiet Zone valid**.
+
+## Next step
+
+Continue to [Print your first label](/print/print-your-first-label/) to send your checked label to a printer.
+
+For dot-pitch formulas and minimum module sizes per barcode type, see [Nanometer Dot-Snapping & Normative Floors](/reference/standards-and-optical-quality/#nanometer-dot-snapping--normative-floors).

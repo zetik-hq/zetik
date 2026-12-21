@@ -1,0 +1,40 @@
+---
+title: Install
+description: Pick one install method and get your first zetik-edge server running on Linux, Docker, a Zetik OS appliance, or an air-gapped site.
+sidebar:
+  order: 0
+  label: Overview
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+  <EditionBadge edition="pro" />
+  <EditionBadge edition="enterprise" />
+</div>
+
+Pick one install method below, then follow that single guide to start your first `zetik-edge` server.
+
+## Prerequisites
+
+This is the first step in the Zetik setup journey. Before you start, make sure you have:
+
+- A supported Linux server, VM host, or bare-metal appliance (`x86_64` or `arm64`).
+- Administrator (`sudo` or root) access on that machine.
+- Access to `packages.zetik.io`, container images, or verified offline release files for an air-gapped site.
+
+## Pick one install method
+
+Choose the row that fits your site. Do not mix two install methods on the same host.
+
+| Method | Best fit | Editions |
+| --- | --- | --- |
+| [Linux packages (`apt` / `dnf`)](/install/linux-packages/) | Standard Debian 12+, Ubuntu 22.04+, RHEL 9+, Rocky Linux 9+, or AlmaLinux 9+ server. | Community |
+| [Zetik OS appliance](/install/zetik-os-appliance/) | Hypervisor VM (`.ova`, `.vhdx`, `.qcow2`) or bare-metal hardware (`.img.zst`). Ships with no SSH or shell. | Community, Enterprise |
+| [Docker Compose and static binaries](/install/docker-and-binaries/) | Alpine, NixOS, custom Linux, or container hosts. Also covers `zetik-relay`. | Community, Enterprise |
+| [Air-gapped site](/install/air-gapped-deployment/) | Factories with no internet access. Covers offline verification, `.zlic` licenses, and offline support files. | Community, Pro, Enterprise |
+
+## Next step
+
+Once `zetik-edge` is running and healthy, continue to [Connect a printer](/connect-a-printer/).

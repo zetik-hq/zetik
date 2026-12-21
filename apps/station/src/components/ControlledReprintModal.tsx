@@ -122,14 +122,14 @@ export function ControlledReprintModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-5"
     >
       <div className="station-card flex max-h-[92vh] w-full max-w-5xl flex-col gap-5 overflow-hidden p-6">
-        <div className="flex items-center justify-between gap-4 border-b border-[#262C38] pb-4">
+        <div className="flex items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
           <div className="flex items-center gap-3">
-            <RotateCcw className="h-6 w-6 text-[#F97316]" aria-hidden="true" />
+            <RotateCcw className="h-6 w-6 text-[var(--color-thermal-orange)]" aria-hidden="true" />
             <div>
-              <h2 className="text-xl font-bold text-[#F1F5F9]">Controlled Reprint</h2>
-              <p className="text-sm text-[#94A3B8]">
+              <h2 className="text-xl font-bold text-[var(--text-primary)]">Controlled Reprint</h2>
+              <p className="text-sm text-[var(--text-muted)]">
                 Re-issues the exact original template commit and SSCC and seals a{" "}
-                <span className="font-mono text-[#CBD5E1]">LABEL_REPRINTED</span> audit entry.
+                <span className="font-mono text-[var(--text-secondary)]">LABEL_REPRINTED</span> audit entry.
               </p>
             </div>
           </div>
@@ -137,7 +137,7 @@ export function ControlledReprintModal({
             type="button"
             onClick={onClose}
             aria-label="Close controlled reprint"
-            className="station-btn-touch flex items-center justify-center border border-[#374151] bg-[#0D0F13] px-5 text-[#F1F5F9]"
+            className="station-btn-touch flex items-center justify-center border border-[var(--border-strong)] bg-[var(--surface-0)] px-5 text-[var(--text-primary)]"
           >
             <X className="h-6 w-6" aria-hidden="true" />
           </button>
@@ -168,7 +168,7 @@ export function ControlledReprintModal({
             <button
               type="button"
               onClick={onClose}
-              className="station-btn-touch border border-[#10B981] bg-[#0D0F13] px-5 text-sm font-bold text-[#10B981]"
+              className="station-btn-touch border border-[#10B981] bg-[var(--surface-0)] px-5 text-sm font-bold text-[#10B981]"
             >
               Done
             </button>
@@ -178,15 +178,15 @@ export function ControlledReprintModal({
         <div className="grid flex-1 grid-cols-1 gap-5 overflow-y-auto pr-1 lg:grid-cols-12">
           {/* Left column: Recent Jobs */}
           <div className="space-y-3 lg:col-span-5">
-            <h3 className="text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
+            <h3 className="text-xs font-bold tracking-wider text-[var(--text-muted)] uppercase">
               1. Select Original Print Job
             </h3>
             {loadingJobs ? (
-              <div className="station-well p-6 text-center font-mono text-sm text-[#94A3B8]">
+              <div className="station-well p-6 text-center font-mono text-sm text-[var(--text-muted)]">
                 Loading recent station jobs...
               </div>
             ) : jobs.length === 0 ? (
-              <div className="station-well p-6 text-center text-sm text-[#94A3B8]">
+              <div className="station-well p-6 text-center text-sm text-[var(--text-muted)]">
                 No print jobs recorded on this station yet.
               </div>
             ) : (
@@ -205,25 +205,25 @@ export function ControlledReprintModal({
                       }}
                       className={`station-btn-touch flex w-full flex-col gap-1.5 border p-4 text-left ${
                         isSelected
-                          ? "border-2 border-[#F97316] bg-[#F97316]/10"
-                          : "border-[#262C38] bg-[#0D0F13] hover:border-[#F97316]"
+                          ? "border-2 border-[var(--color-thermal-orange)] bg-[var(--color-thermal-orange)]/10"
+                          : "border-[var(--border-subtle)] bg-[var(--surface-0)] hover:border-[var(--color-thermal-orange)]"
                       }`}
                     >
                       <div className="flex w-full items-center justify-between gap-2">
-                        <span className="font-mono text-sm font-bold text-[#F1F5F9]">
+                        <span className="font-mono text-sm font-bold text-[var(--text-primary)]">
                           {job.job_id}
                         </span>
                         <span
                           className={`rounded-[4px] px-2 py-0.5 font-mono text-[11px] font-bold ${
                             capped
                               ? "bg-[#EF4444]/20 text-[#FCA5A5]"
-                              : "bg-[#181C24] text-[#CBD5E1]"
+                              : "bg-[var(--surface-1)] text-[var(--text-secondary)]"
                           }`}
                         >
                           {cap != null ? `${job.reprint_count}/${cap} reprints` : `${job.reprint_count} reprints`}
                         </span>
                       </div>
-                      <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-xs text-[#94A3B8]">
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-xs text-[var(--text-muted)]">
                         {job.of_number && <span>{job.of_number}</span>}
                         {job.sku && <span>{job.sku}</span>}
                         {job.locked_lot && <span>LOT {job.locked_lot}</span>}
@@ -241,7 +241,7 @@ export function ControlledReprintModal({
           {/* Right column: Canonical Reasons + Optional Note + Inline Supervisor Override */}
           <div className="space-y-5 lg:col-span-7">
             <div className="space-y-3">
-              <h3 className="text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
+              <h3 className="text-xs font-bold tracking-wider text-[var(--text-muted)] uppercase">
                 2. Select Canonical Reason
               </h3>
               <div className="grid grid-cols-2 gap-3">
@@ -257,12 +257,12 @@ export function ControlledReprintModal({
                       }}
                       className={`station-btn-touch flex flex-col items-start justify-center border px-4 py-3 text-left ${
                         active
-                          ? "border-2 border-[#F97316] bg-[#F97316]/15 text-[#F1F5F9]"
-                          : "border-[#262C38] bg-[#0D0F13] text-[#CBD5E1] hover:border-[#F97316]"
+                          ? "border-2 border-[var(--color-thermal-orange)] bg-[var(--color-thermal-orange)]/15 text-[var(--text-primary)]"
+                          : "border-[var(--border-subtle)] bg-[var(--surface-0)] text-[var(--text-secondary)] hover:border-[var(--color-thermal-orange)]"
                       }`}
                     >
                       <span className="font-mono text-sm font-bold">{reason}</span>
-                      <span className="text-xs text-[#94A3B8]">{formatReasonLabel(reason)}</span>
+                      <span className="text-xs text-[var(--text-muted)]">{formatReasonLabel(reason)}</span>
                     </button>
                   );
                 })}
@@ -283,7 +283,7 @@ export function ControlledReprintModal({
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
                   placeholder="Describe the defect or reason..."
-                  className="station-well min-h-[64px] w-full px-4 text-base text-[#F1F5F9] placeholder-[#64748B]"
+                  className="station-well min-h-[64px] w-full px-4 text-base text-[var(--text-primary)] placeholder-[var(--text-muted)]"
                 />
               </div>
             )}
@@ -307,9 +307,9 @@ export function ControlledReprintModal({
                   <div>
                     <label
                       htmlFor="supervisor-badge-input"
-                      className="mb-1 flex items-center gap-1.5 text-xs font-bold tracking-wider text-[#CBD5E1] uppercase"
+                      className="mb-1 flex items-center gap-1.5 text-xs font-bold tracking-wider text-[var(--text-secondary)] uppercase"
                     >
-                      <ScanLine className="h-4 w-4 text-[#F97316]" aria-hidden="true" />
+                      <ScanLine className="h-4 w-4 text-[var(--color-thermal-orange)]" aria-hidden="true" />
                       Supervisor badge
                     </label>
                     <input
@@ -324,16 +324,16 @@ export function ControlledReprintModal({
                         }
                       }}
                       placeholder="Scan supervisor badge..."
-                      className="station-well min-h-[64px] w-full px-4 font-mono text-base text-[#F1F5F9] placeholder-[#64748B]"
+                      className="station-well min-h-[64px] w-full px-4 font-mono text-base text-[var(--text-primary)] placeholder-[var(--text-muted)]"
                     />
                   </div>
 
                   <div>
                     <label
                       htmlFor="supervisor-pin-input"
-                      className="mb-1 flex items-center gap-1.5 text-xs font-bold tracking-wider text-[#CBD5E1] uppercase"
+                      className="mb-1 flex items-center gap-1.5 text-xs font-bold tracking-wider text-[var(--text-secondary)] uppercase"
                     >
-                      <KeyRound className="h-4 w-4 text-[#F97316]" aria-hidden="true" />
+                      <KeyRound className="h-4 w-4 text-[var(--color-thermal-orange)]" aria-hidden="true" />
                       Supervisor PIN
                     </label>
                     <input
@@ -349,7 +349,7 @@ export function ControlledReprintModal({
                         }
                       }}
                       placeholder="4-12 digit PIN..."
-                      className="station-well min-h-[64px] w-full px-4 font-mono text-base text-[#F1F5F9] placeholder-[#64748B]"
+                      className="station-well min-h-[64px] w-full px-4 font-mono text-base text-[var(--text-primary)] placeholder-[var(--text-muted)]"
                     />
                   </div>
                 </div>
@@ -363,7 +363,7 @@ export function ControlledReprintModal({
                         setSupervisorBadge("");
                         setSupervisorPin((prev) => (prev.length < 12 ? `${prev}${digit}` : prev));
                       }}
-                      className="station-btn-touch border border-[#374151] bg-[#0D0F13] font-mono text-lg font-bold text-[#F1F5F9] hover:border-[#F97316]"
+                      className="station-btn-touch border border-[var(--border-strong)] bg-[var(--surface-0)] font-mono text-lg font-bold text-[var(--text-primary)] hover:border-[var(--color-thermal-orange)]"
                     >
                       {digit}
                     </button>
@@ -374,7 +374,7 @@ export function ControlledReprintModal({
                       setSupervisorBadge("");
                       setSupervisorPin((prev) => (prev.length < 12 ? `${prev}0` : prev));
                     }}
-                    className="station-btn-touch border border-[#374151] bg-[#0D0F13] font-mono text-lg font-bold text-[#F1F5F9] hover:border-[#F97316]"
+                    className="station-btn-touch border border-[var(--border-strong)] bg-[var(--surface-0)] font-mono text-lg font-bold text-[var(--text-primary)] hover:border-[var(--color-thermal-orange)]"
                   >
                     0
                   </button>
@@ -382,7 +382,7 @@ export function ControlledReprintModal({
                     type="button"
                     aria-label="Clear supervisor PIN"
                     onClick={() => setSupervisorPin("")}
-                    className="station-btn-touch border border-[#374151] bg-[#0D0F13] text-xs font-bold text-[#94A3B8] uppercase hover:border-[#EF4444]"
+                    className="station-btn-touch border border-[var(--border-strong)] bg-[var(--surface-0)] text-xs font-bold text-[var(--text-muted)] uppercase hover:border-[#EF4444]"
                   >
                     Clr
                   </button>
@@ -390,7 +390,7 @@ export function ControlledReprintModal({
                     type="button"
                     aria-label="Backspace supervisor PIN"
                     onClick={() => setSupervisorPin((prev) => prev.slice(0, -1))}
-                    className="station-btn-touch flex items-center justify-center border border-[#374151] bg-[#0D0F13] text-[#CBD5E1] hover:border-[#F97316]"
+                    className="station-btn-touch flex items-center justify-center border border-[var(--border-strong)] bg-[var(--surface-0)] text-[var(--text-secondary)] hover:border-[var(--color-thermal-orange)]"
                   >
                     <Delete className="h-5 w-5" aria-hidden="true" />
                   </button>

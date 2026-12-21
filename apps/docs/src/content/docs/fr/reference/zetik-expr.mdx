@@ -1,0 +1,150 @@
+---
+title: "Référence des formules zetik-expr"
+description: "Syntaxe, opérateurs, limites de sandbox, arithmétique déterministe de dates/DLC, calendriers fériés européens et formateur d'allergènes EU INCO 1169/2011 dans zetik-expr."
+sidebar:
+  order: 4
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+`zetik-expr` (`crates/zetik-expr`) est le langage d'expressions pur, confiné (sandboxé) et déterministe utilisé dans `LabelDocument.computed`, `RichTextLayer.text_expr`, `Gs1Element.expr` et `RfidConfig.serial_expr`.
+
+## Garanties de confinement et bornes
+
+- **Zéro virgule flottante** : les nombres sont des entiers signés 64 bits (`i64`) ou des décimaux exacts `FixedDecimal`.
+- **Zéro E/S ambiante** : aucun accès à l'horloge système, au système de fichiers, au réseau ou au hasard. La date courante (`today()`) est injectée explicitement via `EvalContext::reference_date`.
+- **Analyse et évaluation bornées** :
+  - `DEFAULT_MAX_DEPTH = 32` niveaux d'imbrication AST.
+  - `DEFAULT_MAX_FUEL = 10_000` étapes d'évaluation par expression.
+  - `MAX_ROLL_STEPS = 366` jours chômés consécutifs lors du décalage de jours ouvrés.
+- **Formatage canonique** : `Expression::to_canonical_dsl()` normalise les espaces et parenthèses redondantes de façon déterministe.
+
+---
+
+## Types, opérateurs et conditions
+
+### Types de valeurs
+
+| Type | Exemples | Notes |
+| --- | --- | --- |
+| `bool` | `true`, `false` | Requis par `if`, `!`, `&&`, `\|\|`. |
+| `int` | `0`, `42`, `-7` | Arithmétique `i64` contrôlée ; un débordement retourne `ArithmeticOverflow`. |
+| `decimal` | `12.50`, `0.250` | `FixedDecimal` exact ; les opérations mixtes `int`/`decimal` promeuvent en `decimal`. |
+| `string` | `"LOT-42"`, `"A\nB"` | Prend en charge les échappements `\"`, `\\`, `\n`, `\r`, `\t`. |
+| `date` | `date("2026-12-19")` | Date civile grégorienne proleptique `CivilDate` (`YYYY-MM-DD`). |
+
+### Précédence des opérateurs (du plus faible au plus fort)
+
+| Précédence | Opérateurs | Sémantique |
+| --- | --- | --- |
+| `0` | `if <cond> then <expr1> else <expr2>` | Branchement conditionnel (n'évalue que la branche sélectionnée). |
+| `1` | `\|\|` | OU logique en court-circuit (`bool`). |
+| `2` | `&&` | ET logique en court-circuit (`bool`). |
+| `3` | `==`, `!=` | Égalité entre types compatibles (avec promotion `int`/`decimal`). |
+| `4` | `<`, `<=`, `>`, `>=` | Comparaison d'ordre sur `int`, `decimal`, `date` ou `string`. |
+| `5` | `+`, `-` | Addition/soustraction numérique ; concaténation `string + string` ; `date - date` retourne l'écart en jours entiers (`i64`). |
+| `6` | `*`, `/` | Multiplication/division numérique. La division entière `/` tronque ; la division `FixedDecimal` `/` utilise une échelle `>= 6` en arrondi `half_even` et normalise les zéros finaux. |
+| `7` | `-x`, `!x` | Négation unaire (`int`/`decimal`) et NON logique (`bool`). |
+
+---
+
+## Fonctions intégrées
+
+### Fonctions chaînes de caractères
+
+| Signature | Description |
+| --- | --- |
+| `concat(v1, v2, ...)` | Concatène 1 valeur ou plus (de tout type) en une chaîne `string`. |
+| `upper(s)` | Convertit `s` en majuscules (Unicode). |
+| `lower(s)` | Convertit `s` en minuscules (Unicode). |
+| `trim(s)` | Supprime les espaces en début et en fin de chaîne. |
+| `len(s)` | Retourne le nombre de caractères Unicode scalaires (`int`). |
+
+### Fonctions numériques et d'arrondi
+
+| Signature | Description |
+| --- | --- |
+| `round(x, scale[, mode])` | Arrondit un `int` ou `decimal` à `scale` décimales. `mode` vaut `"half_up"` (défaut) ou `"half_even"`. |
+| `div(a, b, scale[, mode])` | Division décimale contrôlée avec `scale` et `mode` explicites (`"half_up"` par défaut, ou `"half_even"`). |
+| `abs(x)` | Valeur absolue d'un `int` ou `decimal` (contrôlée contre le débordement). |
+| `min(a, b)` / `max(a, b)` | Retourne la plus petite ou la plus grande de deux valeurs comparables (`int`, `decimal`, `date`, `string`). |
+
+### Arithmétique de dates et calcul de DLC / DDM
+
+| Signature | Description |
+| --- | --- |
+| `date("YYYY-MM-DD")` ou `date(y, m, d)` | Construit une `CivilDate` validée. |
+| `today()` | Retourne la `reference_date` déterministe injectée dans `EvalContext`. Échoue si absente. |
+| `date_add(d, n, unit)` | Ajoute `n` (`int`) unités à `d`. `unit` accepte `"day"` \| `"days"`, `"month"` \| `"months"`, `"year"` \| `"years"`. Les ajouts en mois/années bornent proprement les fins de mois (ex. 31 janv. + 1 mois → 28/29 févr.). |
+| `date_sub(d, n, unit)` | Soustrait `n` unités (`"day(s)"`, `"month(s)"`, `"year(s)"`) à `d`. |
+| `date_diff(end, start)` | Retourne le nombre signé de jours entre `start` et `end` (`end - start`). |
+| `end_of_month(d)` | Retourne le dernier jour calendaire du mois de `d` (gère les années bissextiles). |
+| `weekday(d)` | Retourne le numéro de jour ISO-8601 (`1` = lundi … `7` = dimanche). |
+
+### Exclusion des dimanches et jours fériés européens
+
+| Signature | Description |
+| --- | --- |
+| `roll_business_day(d[, country[, direction]])` | Si `d` tombe un dimanche ou un jour férié, décale vers le jour ouvré le plus proche. `country` utilise le pays configuré dans `EvalContext` par défaut (passer `""` pour utiliser le contexte). `direction` accepte `"previous"` \| `"previous_business_day"` (défaut — règle DLC agroalimentaire/pharma conservatrice) ou `"next"` \| `"next_business_day"` (option logistique/expédition). |
+| `is_holiday(d[, country])` | Retourne `true` si `d` est un jour férié légal ou une fermeture usine configurée pour `country`. |
+
+**Calendriers fériés algorithmiques embarqués** (jours fixes + fêtes mobiles de Pâques par algorithme de Gauss-Butcher, zéro donnée externe) :
+
+`FR`, `DE`, `ES`, `IT`, `NL`, `BE`, `CH`, `LU`.
+
+Chaque site peut superposer des `HolidayOverrides` dans `EvalContext` (ajout de fermetures régionales ou retrait de jours fériés travaillés) sans modifier les modèles.
+
+```text
+// DLC agroalimentaire France conservatrice : production + 21 jours, reculée hors dimanches et fériés FR
+roll_business_day(date_add(prod_date, 21, "days"), "FR", "previous")
+
+// DDM fin de mois : production + 6 mois, calée sur le dernier jour du mois
+end_of_month(date_add(prod_date, 6, "months"))
+```
+
+### Marquage anti-contrefaçon
+
+| Signature | Description |
+| --- | --- |
+| `kmac_tag(payload[, purpose])` | Délègue au fournisseur injecté `AntiCounterfeitTagProvider` (KMAC256) pour produire un tag anti-contrefaçon déterministe (par ex. GS1 AI `91`). Échoue si aucun fournisseur n'est configuré dans `EvalContext`. |
+
+---
+
+## Formateur des 14 allergènes EU INCO 1169/2011
+
+Le règlement européen 1169/2011 (Annexe II) impose la mise en évidence visuelle des 14 familles d'allergènes dans la liste d'ingrédients. Dans Zetik, ce traitement s'exécute via `format_eu_inco_allergens(input, language, ctx)` dans `zetik-expr` et s'active automatiquement sur tout calque `rich_text` muni d'un bloc `inco_formatter` :
+
+```json
+{
+  "type": "rich_text",
+  "layer_id": "ingredients",
+  "x_um": 5000,
+  "y_um": 40000,
+  "width_um": 90000,
+  "height_um": 35000,
+  "font_family": "Inter",
+  "font_size_um": 1400,
+  "auto_shrink_min_um": 1200,
+  "text_expr": "ingredients_list",
+  "inco_formatter": {
+    "language": "fr",
+    "emphasis": "bold_underline"
+  }
+}
+```
+
+### Langues et modes de mise en évidence
+
+- **Langues (`AllergenLanguage`)** : `FR`, `EN`, `DE`, `ES`, `IT`, `NL` (insensible à la casse).
+- **Modes d'emphase (`AllergenEmphasis`)** : `"bold"`, `"underline"`, `"bold_underline"`, `"uppercase"`.
+
+### Sémantique de détection et de fidélité
+
+- **Préservation exacte à l'octet** : émet un `Vec<StyledSpan>` ordonné (`SpanStyle::Normal` ou `SpanStyle::AllergenEmphasis`) dont la concaténation des champs `text` restitue la chaîne d'ingrédients d'origine à l'octet près, casse et ponctuation comprises.
+- **Correspondance NFKD insensible aux accents** : reconnaît les formes accentuées et non accentuées (ex. `blé` / `ble`, `œufs` / `oeufs`, `céleri` / `celeri`).
+- **Radicaux composés et garde-fous anti-faux-positifs** : détecte les dérivés composés (ex. `Milchpulver`, `tarwebloem`) tout en excluant les expressions culinaires non allergènes connues (`cocoa butter`, `beurre de cacao`, `lait de coco`, `crème de tartre`, etc.).
+- **Surcharges usine** : `EvalContext` prend en charge des `allergen_overrides` par langue (`additions` et `exclusions`) pour les termes propriétaires ou régionaux.

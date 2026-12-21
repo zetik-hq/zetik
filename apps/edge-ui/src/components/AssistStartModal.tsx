@@ -140,7 +140,7 @@ export function AssistStartModal({
           {error && (
             <div
               role="alert"
-              className="rounded-[var(--radius-control)] border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-2 text-xs text-[#b91c1c] dark:text-[#f87171]"
+              className="rounded-[var(--radius-control)] border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-2 text-xs text-[var(--color-safety-red-text)]"
             >
               {error}
             </div>

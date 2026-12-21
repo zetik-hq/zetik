@@ -1,0 +1,80 @@
+---
+title: GS1-128, Sunrise 2027 et passeport batterie UE
+description: Créez vos codes colis et QR Digital Link, alignez les barres sur la tête thermique, lancez Audit GS1 et imprimez depuis l'ERP.
+kind: how-to
+templateId: logistics-case-gs1-128
+sidebar:
+  order: 2
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+Ce guide montre à **Alderbrook Valley Foods** comment étiqueter des cartons **Fraîcheur & Co** en GS1-128 et QR Digital Link Sunrise 2027.
+
+## Ce dont vous avez besoin
+
+- Un accès à Zetik Studio (voir [Concevoir une étiquette](/fr/design-a-label/studio-quickstart/)).
+- Un hôte `zetik-edge` actif avec une imprimante dans `pool-line-1` (voir [Installer](/fr/install/) et [Connecter une imprimante](/fr/connect-a-printer/)).
+- Vos champs d'expédition ERP : GTIN, lot, date limite et SSCC (voir [Connecter votre ERP ou vos machines](/fr/connect-your-erp-or-machines/)).
+
+## Étapes
+
+1. Ouvrez l'onglet **Gabarits** dans Studio, filtrez sur **Logistique**, puis cliquez sur **Ouvrir** sur le modèle `logistics-case-gs1-128`.
+
+   ![Onglet Gabarits de Zetik Studio filtré sur Logistique avec le bouton Ouvrir du modèle carton GS1-128 entouré en orange](/screenshots/usecase-studio-gs1-template-fr.png)
+
+   Pour apprendre à modifier les calques et exporter un fichier `.zetik.json`, suivez [Concevoir une étiquette](/fr/design-a-label/studio-quickstart/).
+
+2. Vérifiez l'étiquette carton `100 × 150 mm` sur le plan de travail. Contrôlez que le GTIN, la date limite (`17`), le lot (`10`) et le numéro de série (`21`) correspondent à vos cartons.
+
+   ![Zone de prévisualisation de Zetik Studio affichant l'étiquette carton d'exemple GS1-128 de 100 par 150 mm avec DataMatrix et code linéaire entourée en orange](/screenshots/usecase-studio-gs1-canvas-fr.png)
+
+   Zetik supprime les séparateurs inutiles après les champs fixes et place un seul `<GS>` (`0x1D`) uniquement entre champs variables :
+
+   ```text
+   Chaîne encodée : 01095060001343521727123110LOT42<GS>21SN0001
+   HRI :            (01)09506000134352(17)271231(10)LOT42(21)SN0001
+   Digital Link :   https://id.example.com/01/09506000134352/10/LOT42/21/SN0001?17=271231
+   ```
+
+   <Aside type="tip">
+   Les profils **Sunrise 2027** et **Passeport Batterie UE 2027** refusent `http://` et exigent l'AI `01` (GTIN). Le passeport batterie exige aussi l'AI `21` (série) et accepte une balise anti-contrefaçon AI `91`.
+   </Aside>
+
+3. Cliquez sur la résolution exacte de votre imprimante (`203 DPI`, `300 DPI` ou `600 DPI`) en haut de Studio. Chaque barre s'aligne sur des points entiers pour rester nette à l'impression.
+
+   ![Barre supérieure de Zetik Studio avec le groupe de résolution 203 DPI, 300 DPI et 600 DPI entouré en orange](/screenshots/design-dpi-selector-fr.png)
+
+   <Aside type="note">
+   Pour les anciens codes `EAN-13` à 2 points en `203 DPI`, Zetik n'a pas mesuré la lecture sur matériel. Testez-les avec votre lecteur de ligne avant la mise en production.
+   </Aside>
+
+4. Ouvrez **Audit GS1** dans le panneau droit pour vérifier clés de contrôle, dates, zones de silence et largeurs de barres. Suivez [Vérifier la qualité des codes-barres](/fr/design-a-label/check-barcode-quality/) si une alerte apparaît.
+
+   ![Panneau Audit GS1 de Zetik Studio affichant le statut PASS, la note 300 DPI Grade A et l'onglet Audit GS1 entouré en orange](/screenshots/design-gs1-audit-fr.png)
+
+   Saisissez un mauvais chiffre dans le GTIN ou le SSCC pour vérifier. Studio bloque le modèle au lieu d'imprimer un carton illisible.
+
+5. Reliez les champs d'expédition de votre ERP aux variables du modèle vers `pool-line-1`. Chargez le modèle sur Edge et lancez un test comme dans [Envoyer des impressions avec Zetik Edge](/fr/print/edge-quickstart/).
+
+   ![Formulaire de mapping ERP du tableau de bord Edge reliant DELVRY07 E1EDL37/EXIDV à la variable sscc avec Save Mapping entouré en orange](/screenshots/erp-field-mapping-en.png)
+
+   Consultez [Connecter votre ERP ou vos machines](/fr/connect-your-erp-or-machines/) pour automatiser les étiquettes depuis Odoo, ERPNext, Dolibarr ou un ERP Enterprise.
+
+## Vérifier que cela fonctionne
+
+- Studio refuse une clé de contrôle GTIN/SSCC invalide et toute URI Digital Link en `http://`.
+- **Audit GS1** affiche **PASS** et la note **A** à votre résolution d'impression.
+- Le mapping ERP renseigne GTIN, date limite, lot et SSCC sans séparateur final superflu.
+- Un carton imprimé de test se lit du premier coup avec votre douchette entrepôt.
+
+## Étape suivante
+
+Passez à [Encodage RFID UHF Gen2 RAIN](/fr/use-cases/uhf-rain-rfid/) pour ajouter des puces RFID à vos étiquettes GS1.
+
+Pour les jeux AI, les règles `0x1D`, Digital Link et `KMAC256` AI `91`, voir [Identifiants AI GS1 et profils Digital Link](/fr/reference/standards-and-optical-quality/#identifiants-dapplication-gs1-et-profils-digital-link).

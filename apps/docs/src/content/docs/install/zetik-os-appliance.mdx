@@ -1,0 +1,116 @@
+---
+title: Install the Zetik OS appliance
+description: Verify and deploy the Zetik OS appliance image (.ova, .vhdx, .qcow2, .img.zst) on a hypervisor or bare-metal hardware.
+kind: how-to
+sidebar:
+  order: 2
+---
+
+import { Aside, Tabs, TabItem } from "@astrojs/starlight/components";
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+  <EditionBadge edition="enterprise" />
+</div>
+
+This guide shows you how to verify and boot the Zetik OS appliance image on a hypervisor or bare-metal hardware.
+
+## What you need
+
+- An `x86_64` or `aarch64` host with UEFI boot (for `aarch64`, Arm EBBR UEFI via U-Boot EFI or EDK2).
+- At least `512 MiB` RAM (`1024 MiB` recommended) and `2 GB` of free disk space.
+- The `v1.2.0` release folder with `SHA512SUMS`, `zetik-cold-root-2026-v2.pub`, `zetik-image`, and your disk image.
+- Optional: a TPM 2.0 device (`/dev/tpmrm0`) to encrypt `/var` on first boot.
+
+## Steps
+
+1. Compare the `SHA-512` fingerprint of `zetik-cold-root-2026-v2.pub` against your trusted offline record.
+
+   ```bash
+   sha512sum ./zetik-v1.2.0/zetik-cold-root-2026-v2.pub
+   ```
+
+2. Verify the release signature and file checksums before importing any image.
+
+   ```bash
+   zetik-image verify-release \
+     --release-dir ./zetik-v1.2.0 \
+     --trust-root ./zetik-v1.2.0/zetik-cold-root-2026-v2.pub
+
+   (cd ./zetik-v1.2.0 && sha512sum -c SHA512SUMS)
+   ```
+
+   For `.ova` files, you can also check the manifest:
+
+   ```bash
+   zetik-image verify-ova ./zetik-v1.2.0/zetik-os-community-1.2.0-x86_64.ova
+   ```
+
+3. Import or flash the disk image for your platform. Pick one tab below.
+
+   <Tabs>
+     <TabItem label="VMware / XCP-ng / VirtualBox (.ova)">
+     Use `zetik-os-community-1.2.0-x86_64.ova` (or `aarch64.ova`, or the Enterprise image). No `.xva` package ships. Use `.ova` instead.
+
+     - VMware vSphere / ESXi: choose **Deploy OVF Template**, upload the `.ova`, turn on UEFI, and attach your printer VLAN.
+     - XCP-ng / Xen Orchestra: open **Import -> VM**, drop the `.ova`, select UEFI with `1024 MiB` RAM, and start the VM.
+     - VirtualBox: choose **File -> Import Appliance**, enable **EFI** under System settings, and attach a bridged or host-only network adapter.
+     </TabItem>
+     <TabItem label="Hyper-V Gen2 (.vhdx)">
+     Use `zetik-os-community-1.2.0-x86_64.vhdx` (or `aarch64.vhdx`, or the Enterprise image). It is a dynamic `.vhdx` disk for Hyper-V Generation 2 VMs.
+
+     - Create a **Generation 2** VM and attach the `.vhdx` file to the SCSI controller.
+     - Keep UEFI on and disable **Secure Boot**. The image uses `UnifiedKernelImages=unsigned` (see Microsoft Learn, *Should I create a generation 1 or 2 virtual machine in Hyper-V?*).
+     - Allocate `>= 512 MiB` RAM (`1024 MiB` recommended) and connect a virtual switch on your printer VLAN. Add a vTPM if you want encrypted `/var` storage.
+     - Note: live boot on Windows Hyper-V is not measured in CI. Releases check every `.vhdx` with `qemu-img check` and boot test UEFI disks in QEMU.
+     </TabItem>
+     <TabItem label="KVM / Proxmox VE (.qcow2)">
+     Use `zetik-os-community-1.2.0-x86_64.qcow2` (or `aarch64.qcow2`). Replace `900` and `local-lvm` for your cluster:
+
+     ```bash
+     qm create 900 --name zetik-edge-01 --memory 1024 --cores 2 \
+       --bios ovmf --machine q35 --net0 virtio,bridge=vmbr0
+     qm importdisk 900 ./zetik-os-community-1.2.0-x86_64.qcow2 local-lvm
+     qm set 900 --scsihw virtio-scsi-pci --scsi0 local-lvm:vm-900-disk-0
+     qm set 900 --boot order=scsi0
+     qm start 900
+     ```
+
+     Add `--efidisk0` and optional `--tpmstate0` before first boot if you want hardware-bound encryption on `/var`.
+     </TabItem>
+     <TabItem label="Bare-Metal DIN-Rail (.img.zst)">
+     Use `zetik-os-community-1.2.0-x86_64.img.zst` or `aarch64.img.zst` for DIN-rail gateways. Replace `/dev/sdX` carefully with your target disk.
+
+     ```bash
+     zstdcat ./zetik-os-community-1.2.0-x86_64.img.zst | \
+       sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+     sync
+     ```
+
+     Boot the device in UEFI mode. On first boot, Zetik OS grows `/var` to fill the rest of the disk.
+     </TabItem>
+   </Tabs>
+
+   <Aside type="note">
+   Zetik OS has no SSH access and no shell. Use `zetik-tui` on the local console (`tty1`) for network and update tasks.
+   </Aside>
+
+4. Wait for the machine to boot and note its IP address on `zetik-tui`.
+
+5. Open `http://<appliance-ip>:4175` in your browser. Create the administrator account, or sign in to the Edge dashboard.
+
+   ![Edge dashboard Local Administrator Sign In card with the Sign In button outlined in orange](/screenshots/install-edge-login-en.png)
+
+## Check that it worked
+
+- The console displays `zetik-tui` on `tty1` with no boot errors.
+- After you sign in, the Edge dashboard header shows `SSE Live`.
+
+![Edge dashboard header showing Zetik Edge Cockpit with the SSE Live badge outlined in orange](/screenshots/install-edge-status-en.png)
+
+## Next step
+
+Continue to [Connect a printer](/connect-a-printer/) to add your first thermal printer.
+
+For disk layout, A/B update slots, and the 5-second boot check, see [Architecture, Storage & Appliance Lifecycle](/reference/architecture-and-storage/#zetik-os-appliance--ab-root-slots).

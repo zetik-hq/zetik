@@ -79,7 +79,7 @@ export function GeometryTypographySection({
           {t("sectionCanvas")}
         </h3>
         <div className="rounded-[var(--radius-inner)] border border-[var(--border-subtle)] bg-[var(--surface-2)] p-2.5">
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 items-end gap-2">
             <MmNumberInput
               label={t("labelCanvasWidthMm")}
               valueUm={canvas.width_um}
@@ -191,7 +191,7 @@ export function GeometryTypographySection({
           </dl>
 
           {selectedLayer.type === "line" ? (
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 items-end gap-2">
               <MmNumberInput
                 label={t("labelX1Mm")}
                 valueUm={selectedLayer.x1_um}
@@ -230,7 +230,7 @@ export function GeometryTypographySection({
               />
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 items-end gap-2">
               <MmNumberInput
                 label={t("labelXMm")}
                 valueUm={selectedLayer.x_um}
@@ -331,7 +331,7 @@ export function GeometryTypographySection({
               </select>
             </label>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 items-end gap-2">
               <MmNumberInput
                 label={t("labelFontSizeMm")}
                 valueUm={selectedLayer.font_size_um}
@@ -409,7 +409,7 @@ export function GeometryTypographySection({
             {t("sectionBarcode")}
           </h3>
           <div className="flex flex-col gap-2 rounded-[var(--radius-inner)] border border-[var(--border-subtle)] bg-[var(--surface-2)] p-2.5">
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 items-end gap-2">
               <MmNumberInput
                 label={t("labelModuleWidthMm")}
                 valueUm={selectedLayer.target_module_um}
@@ -500,7 +500,7 @@ export function GeometryTypographySection({
             {t("sectionShape")}
           </h3>
           <div className="flex flex-col gap-2 rounded-[var(--radius-inner)] border border-[var(--border-subtle)] bg-[var(--surface-2)] p-2.5">
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 items-end gap-2">
               <MmNumberInput
                 label={t("labelStrokeMm")}
                 valueUm={selectedLayer.stroke_um}

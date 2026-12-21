@@ -1,0 +1,199 @@
+---
+title: Zetik Documentation
+description: Bilingual EN/FR industrial thermal labeling, GS1 Sunrise 2027, and Air-Gap printing documentation for Zetik v1.2.0.
+template: splash
+hero:
+  title: Zetik Documentation
+  tagline: Design labels in your browser, deploy Zetik Edge or Zetik OS, and run industrial thermal printing with zero cloud.
+  actions:
+    - text: Quickstart (5 min)
+      link: /design-a-label/studio-quickstart/
+      icon: right-arrow
+    - text: Open Wasm Playground
+      link: https://zetik.io/playground
+      variant: secondary
+      icon: external
+---
+
+import EditionBadge from "../../components/EditionBadge.astro";
+import OfflineDocsLink from "../../components/OfflineDocsLink.astro";
+
+<div class="zetik-home-stack">
+  <section aria-labelledby="quickstarts-heading">
+    <h2 id="quickstarts-heading" class="zetik-sr-only">Featured Quickstarts</h2>
+    <div class="zetik-featured-grid">
+      <a href="/design-a-label/studio-quickstart/" class="zetik-featured-card zetik-featured-card--orange">
+        <div class="zetik-featured-meta">
+          <span class="zetik-kicker zetik-kicker--orange">Design · 5 min</span>
+          <EditionBadge edition="community" />
+        </div>
+        <h3>Zetik Studio Quickstart</h3>
+        <p>Create your first GS1 DataMatrix and EU INCO allergen label locally, verify Dot-Snapping, and compile native ZPL II.</p>
+        <span class="zetik-featured-cta">Start designing →</span>
+      </a>
+
+      <a href="/install/zetik-os-appliance/" class="zetik-featured-card zetik-featured-card--green">
+        <div class="zetik-featured-meta">
+          <span class="zetik-kicker zetik-kicker--green">Deployment · 10 min</span>
+          <EditionBadge edition="community" />
+        </div>
+        <h3>Install Zetik OS Appliance</h3>
+        <p>Deploy verified .ova, .qcow2, or .img.zst appliance images on XCP-ng, Proxmox, or bare-metal hardware with atomic A/B updates.</p>
+        <span class="zetik-featured-cta">Deploy on Linux →</span>
+      </a>
+    </div>
+  </section>
+
+  <section aria-labelledby="pillars-heading">
+    <h2 id="pillars-heading" class="zetik-sr-only">Documentation Pillars</h2>
+    <div class="zetik-pillar-grid">
+      <a href="/reference/zetik-ir/" class="zetik-pillar-card">
+        <div class="zetik-pillar-top">
+          <span class="zetik-pillar-icon" aria-hidden="true">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75">
+              <rect x="4" y="4" width="16" height="16" rx="2" />
+              <path d="M9 9h6v6H9z" />
+            </svg>
+          </span>
+          <span class="zetik-pillar-badges">
+            <EditionBadge edition="community" />
+          </span>
+        </div>
+        <h3>Zetik Studio &amp; IR Format</h3>
+        <p>Exact whole-number layout geometry, multi-DPI dot snapping, shared fragments, and verified SHA-512 revisions.</p>
+        <span class="zetik-pillar-tag">IR · Fragments</span>
+      </a>
+
+      <a href="/print/station-quickstart/" class="zetik-pillar-card">
+        <div class="zetik-pillar-top">
+          <span class="zetik-pillar-icon" aria-hidden="true">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75">
+              <rect x="3" y="4" width="18" height="12" rx="2" />
+              <path d="M8 20h8M12 16v4" />
+            </svg>
+          </span>
+          <span class="zetik-pillar-badges">
+            <EditionBadge edition="community" />
+          </span>
+        </div>
+        <h3>Zetik Station &amp; Scales</h3>
+        <p>Touch kiosk workflow, SICS scale integration over RS-232/TCP, Auto-Print triggers, and scan verification.</p>
+        <span class="zetik-pillar-tag">Kiosk · RS-232 / TCP</span>
+      </a>
+
+      <a href="/use-cases/gs1-sunrise-2027/" class="zetik-pillar-card">
+        <div class="zetik-pillar-top">
+          <span class="zetik-pillar-icon" aria-hidden="true">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75">
+              <circle cx="12" cy="12" r="9" />
+              <path d="m9 12 2 2 4-4" />
+            </svg>
+          </span>
+          <span class="zetik-pillar-badges">
+            <EditionBadge edition="community" />
+            <EditionBadge edition="pro" />
+          </span>
+        </div>
+        <h3>GS1 &amp; INCO Compliance</h3>
+        <p>Sunrise 2027 2D barcodes, EU INCO 1169/2011 allergens, UHF RAIN RFID, and Battery Digital Product Passports.</p>
+        <span class="zetik-pillar-tag">GS1 2D · INCO · DPP</span>
+      </a>
+
+      <a href="/supervise/hub-quickstart/" class="zetik-pillar-card">
+        <div class="zetik-pillar-top">
+          <span class="zetik-pillar-icon" aria-hidden="true">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75">
+              <rect x="9" y="3" width="6" height="6" rx="1" />
+              <rect x="3" y="15" width="6" height="6" rx="1" />
+              <rect x="15" y="15" width="6" height="6" rx="1" />
+              <path d="M12 9v3M6 15v-3h12v3" />
+            </svg>
+          </span>
+          <span class="zetik-pillar-badges">
+            <EditionBadge edition="pro" />
+            <EditionBadge edition="enterprise" />
+          </span>
+        </div>
+        <h3>Hub &amp; Edge Architecture</h3>
+        <p>Autonomous local Edge printing, PQC mTLS Hub synchronization, Range Leases, and air-gapped site operation.</p>
+        <span class="zetik-pillar-tag">Edge · Hub · Air-Gap</span>
+      </a>
+
+      <a href="/reference/edge-rest-api/" class="zetik-pillar-card">
+        <div class="zetik-pillar-top">
+          <span class="zetik-pillar-icon" aria-hidden="true">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75">
+              <path d="m8 9-4 3 4 3M16 9l4 3-4 3M13 6l-2 12" />
+            </svg>
+          </span>
+          <span class="zetik-pillar-badges">
+            <EditionBadge edition="community" />
+            <EditionBadge edition="enterprise" />
+          </span>
+        </div>
+        <h3>REST API, ERP &amp; ZPL</h3>
+        <p>Odoo, ERPNext, and Dolibarr addons, Enterprise ERP connectors, High-Speed OT Bridge, and Zetik Migrate.</p>
+        <span class="zetik-pillar-tag">REST · Odoo · ZPL II</span>
+      </a>
+
+      <a href="/use-cases/regulated-compliance/" class="zetik-pillar-card">
+        <div class="zetik-pillar-top">
+          <span class="zetik-pillar-icon" aria-hidden="true">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75">
+              <path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3Z" />
+              <path d="m9.5 12 1.75 1.75L14.75 10" />
+            </svg>
+          </span>
+          <span class="zetik-pillar-badges">
+            <EditionBadge edition="enterprise" />
+          </span>
+        </div>
+        <h3>PQC Security &amp; Audits</h3>
+        <p>Four-Eyes governance, FDA 21 CFR Part 11, ML-DSA-65 trust chains, GHS/CLP labeling, and NIS2 readiness.</p>
+        <span class="zetik-pillar-tag">ML-DSA · 21 CFR 11</span>
+      </a>
+    </div>
+  </section>
+
+  <section aria-labelledby="editions-heading">
+    <h2 id="editions-heading" class="zetik-sr-only">Editions and Open Core</h2>
+    <div class="zetik-editions-bar">
+      <p>Open Core model (<a href="https://github.com/zetik-hq/zetik/blob/main/docs/adr/0019-private-monorepo-and-public-community-mirror.md" target="_blank" rel="noopener noreferrer">ADR 0019</a>). Every guide indicates its edition badge.</p>
+      <div class="zetik-edition-row">
+        <EditionBadge edition="community" />
+        <EditionBadge edition="pro" />
+        <EditionBadge edition="enterprise" />
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="resources-heading">
+    <h2 id="resources-heading" class="zetik-sr-only">Additional Resources</h2>
+    <div class="zetik-resource-strip">
+      <div class="zetik-resource-item">
+        <h3>CLI &amp; ZPL II Reference</h3>
+        <p>Code-verified zetik-cli commands, idempotent API contracts, and legacy ZPL/TSPL migration matrix.</p>
+        <a href="/reference/cli/" class="zetik-resource-link">View reference →</a>
+      </div>
+
+      <div class="zetik-resource-item">
+        <h3>25 Pre-Certified Templates</h3>
+        <p>GS1 A5 Pallet, GALIA/ODETTE, GHS/CLP, EU MDR/UDI, and Battery DPP catalog shipped inside Studio.</p>
+        <a href="/design-a-label/studio-quickstart/" class="zetik-resource-link">Open Studio guide →</a>
+      </div>
+
+      <div class="zetik-resource-item">
+        <h3>Air-Gap Operations</h3>
+        <p>Cold Root PQC key ceremonies, atomic A/B OS upgrades, Shadow Mode homologation, and ADRs 0001–0019.</p>
+        <div class="zetik-resource-links">
+          <a href="/contribute/" class="zetik-resource-link">Read runbooks →</a>
+          <OfflineDocsLink
+            testId="home-offline-docs-link"
+            class="zetik-resource-link"
+            label="Offline docs (.tar.gz)"
+          />
+        </div>
+      </div>
+    </div>
+  </section>
+</div>

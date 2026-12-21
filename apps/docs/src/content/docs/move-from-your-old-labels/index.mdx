@@ -1,0 +1,41 @@
+---
+title: Move from your old labels
+description: Export legacy label files, convert them into Zetik IR templates, and review them in Zetik Studio before switching printers.
+sidebar:
+  order: 0
+  label: Overview
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+  <EditionBadge edition="pro" />
+  <EditionBadge edition="enterprise" />
+</div>
+
+Move templates from BarTender, NiceLabel, or raw printer queues into Zetik without redrawing every label by hand.
+
+## Prerequisites
+
+You can start right here if you have:
+
+- [Installed `zetik-edge`](/install/) so you can convert legacy label files locally or over HTTP.
+- Checked [Design a label](/design-a-label/) basics in Zetik Studio to edit and audit imported templates.
+- Sample `.zpl`, `.tspl`, or `.prn` files printed to disk from your current labeling tool.
+
+## How the move works
+
+1. Export sample print files from your old system.
+2. Convert one file or a folder into `Zetik IR` templates.
+3. Open each converted template in Zetik Studio, review its variables, and check barcode quality.
+
+## Pages in this section
+
+1. [Import old labels into Zetik Studio](/move-from-your-old-labels/zetik-migrate/) — convert legacy files, open them in Studio, and run an optional Shadow Mode check.
+2. [Legacy Import Batch Guide](/migrate/batch-import/) — folder grouping rules, output files, and batch HTTP API contract.
+3. [Legacy Import Support Matrix](/migrate/support-matrix/) — command-by-command support table for `ZPL II` and `TSPL`.
+
+## Next step
+
+When your templates pass review, continue to [Use cases](/use-cases/) for industry label guides.

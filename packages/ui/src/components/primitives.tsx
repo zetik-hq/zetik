@@ -17,7 +17,7 @@ export function DialogOverlay({
 }: ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay>) {
   return (
     <DialogPrimitive.Overlay
-      className={cn("fixed inset-0 z-50 bg-slate-950/60", className)}
+      className={cn("fixed inset-0 z-50 bg-black/65", className)}
       {...props}
     />
   );
@@ -90,7 +90,7 @@ export function Switch({
       )}
       {...props}
     >
-      <SwitchPrimitive.Thumb className="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white transition-transform data-[state=checked]:translate-x-4" />
+      <SwitchPrimitive.Thumb className="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-[var(--text-primary)] transition-transform data-[state=checked]:translate-x-4 data-[state=checked]:bg-[var(--color-thermal-orange-ink)]" />
     </SwitchPrimitive.Root>
   );
 }

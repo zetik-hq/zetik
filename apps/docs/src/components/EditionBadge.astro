@@ -1,0 +1,35 @@
+---
+export interface Props {
+  edition: "community" | "pro" | "enterprise";
+  locale?: "en" | "fr";
+}
+
+const { edition, locale } = Astro.props;
+const activeLocale =
+  locale ?? (Astro.currentLocale === "fr" ? "fr" : "en");
+
+const labels = {
+  community: {
+    en: { text: "Community", title: "Included in Zetik Community (GNU AGPL-3.0-only)" },
+    fr: { text: "Community", title: "Inclus dans Zetik Community (GNU AGPL-3.0-only)" },
+  },
+  pro: {
+    en: { text: "Pro", title: "Requires Zetik Pro license" },
+    fr: { text: "Pro", title: "Requiert une licence Zetik Pro" },
+  },
+  enterprise: {
+    en: { text: "Enterprise", title: "Requires Zetik Enterprise license" },
+    fr: { text: "Enterprise", title: "Requiert une licence Zetik Enterprise" },
+  },
+} as const;
+
+const info = labels[edition][activeLocale];
+---
+
+<span
+  class={`zetik-edition-badge zetik-edition-badge--${edition}`}
+  data-edition={edition}
+  title={info.title}
+>
+  {info.text}
+</span>

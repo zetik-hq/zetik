@@ -1,0 +1,124 @@
+---
+title: "Security, Print Ledger & Post-Quantum Cryptography"
+description: "Reference for the chained SHA-512 print_ledger, PQC SuiteId and Domain framing, Cold Root artifacts (.zlic, .zdiag, .zfix, .zdr), KMAC256 AI 91, 21 CFR Part 11 lifecycle, PDF/A-2b dossiers, and RFID lock key derivation."
+sidebar:
+  order: 7
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+  <EditionBadge edition="pro" />
+  <EditionBadge edition="enterprise" />
+</div>
+
+This page consolidates the cryptographic suites, audit-ledger internals, air-gap artifact formats, regulatory approval controls, and key-derivation rules used across Zetik `v1.2.0`.
+
+## `print_ledger` & Periodic PQC Seals
+
+Every edge node maintains an append-only `print_ledger` table inside SQLite:
+
+- **Chained hashing**: each entry links its `SHA-512` digest (`SuiteId 0x21`) to the previous entry's digest. Structured event payloads are encoded as deterministic RFC 8949 CBOR (`BTreeMap` key ordering).
+- **Periodic composite seals**: automatic `Ed25519 + ML-DSA-65` seals (`Domain::AuditSeal`) run every `1,000` entries (`DEFAULT_SEAL_EVERY_ENTRIES`) or every `5` minutes (`DEFAULT_SEAL_INTERVAL_MS`), on `GracefulShutdown`, and on `Manual` request (`POST /api/v1/ledger/seal`).
+- **Signing key custody**: persisted at `<db>.key` (64-byte seed, Unix mode `0600`). Back it up together with `zetik-edge.db` and `<db>.rfid-lock.key`.
+- **Verification**: online via `GET /api/v1/ledger/verify` (`supervise` scope) or offline via `zetik-edge verify-ledger --db <PATH> --signing-key <PATH>`. See [Zetik Edge REST API & Idempotency](/reference/edge-rest-api/#print_ledger-verification--sealing).
+
+### Canonical Ledger Event Types
+
+| Event Type | Trigger |
+| --- | --- |
+| `PERIODIC_PQC_SEAL` | Periodic, shutdown, or manual composite seal checkpoint |
+| `SUPPORT_ASSIST_ACTION` | Remote assist session or `.zdiag` export action |
+| `LICENSE_EVENT` | License install, revocation, clock rollback, fingerprint drift, or re-bind |
+| `LABEL_REPRINTED` | Controlled reprint on Zetik Station (carries reason and operator) |
+| `VOID_RFID` | Dead transponder voided after read-after-write retries |
+| `PRINT_PAUSED` / `PRINT_RESUMED` | RFID job paused or resumed by an authorized operator |
+| `RFID_RECONCILIATION_REQUIRED` / `RFID_RECONCILIATION_DECIDED` | Ambiguous `~RV` counter delta and subsequent operator decision |
+| `SYSTEM_UPDATE_BLESSED` / `SYSTEM_UPDATE_ROLLBACK` | Zetik OS A/B slot boot-assessment outcome |
+| `VISION_GRADED` / `VISION_REJECTED` | Closed-Loop Vision ISO grade (`A`–`C` vs `D`–`F`) |
+| `PLC_LINE_STOP` | Consecutive vision rejects reached line failover threshold |
+| `CODER_DISPATCHED` | Job accepted by an inline coder |
+| `ERP_JOB_RECEIVED` / `ERP_CALLBACK_SENT` / `ERP_CALLBACK_FAILED` | Inbound Enterprise ERP job and outbound callback audit |
+
+## Post-Quantum `SuiteId` & Domain Framing
+
+Every serialized key, signature, and encrypted envelope starts with a self-describing 1-byte `SuiteId` (`crates/zetik-crypto/src/suite.rs`) and frames messages as:
+
+```text
+b"ZTK-DOM\x01" || suite_byte || (domain_len: u16 BE) || domain || (payload_len: u64 BE) || payload
+```
+
+| `SuiteId` | Algorithm Suite | Standard | Status / Usage in `v1.2.0` |
+| --- | --- | --- | --- |
+| `0x01` | `Ed25519 + ML-DSA-65` | FIPS 204 / ANSSI | Active: `ApprovalManifest`, `print_ledger` seals, `PDF/A-2b` compliance dossiers |
+| `0x02` | `Ed25519 + ML-DSA-87` | FIPS 204 / CNSA 2.0 | Active: delegated License Authority keys signing `.zlic` tokens |
+| `0x03` | `Ed25519 + SLH-DSA-SHA2-256s` | FIPS 205 | Active: offline Cold Root signing `.zos`, `.zfix`, release manifests, and License Delegation Certificates |
+| `0x11` | `X25519 + ML-KEM-768 + AES-256-GCM` | FIPS 203 | Active: default hybrid KEM + AEAD envelope |
+| `0x12` | `X25519 + ML-KEM-1024 + AES-256-GCM` | FIPS 203 | Active: high-security `.zdiag` and `.zdr` envelopes |
+| `0x13` | `SecP384r1 + ML-KEM-1024 + AES-256-GCM` | CNSA 2.0 | Reserved (not implemented in `v1.2.0`) |
+| `0x21` | `SHA-512` Audit Chain | FIPS 180-4 | Active: `print_ledger` hash chain |
+| `0x31` | `KMAC256` Base32 Crockford | NIST SP 800-185 | Active: GS1 AI `91` anti-counterfeit tags |
+
+Canonical `Domain` labels: `zetik.v1.sig.template-approval`, `zetik.v1.sig.license`, `zetik.v1.sig.cold-release`, `zetik.v1.sig.audit-seal`, `zetik.v1.kem.envelope`, `zetik.v1.mac.label-tag`, `zetik.v1.assist.handshake`, `zetik.v1.assist.stream`, `zetik.v1.sig.compliance-report`, `zetik.v1.sig.sbom-release`, `zetik.v1.sig.license-delegation`.
+
+## Cold Root & Air-Gap Artifacts
+
+Every official release is sealed offline by the Zetik Cold Root (`zetik-cold-root-2026-v2.pub`, `Ed25519 + SLH-DSA-SHA2-256s` under `Domain::ColdRelease`). For `v1.1.0`, the canonical public key path is `/releases/v1.1.0/zetik-cold-root-2026-v2.pub` and its `SHA-512` fingerprint starts with `0d87e070f33f471a...`. Release verification and sealing procedures are documented in [Contribute](/contribute/).
+
+| Artifact | Purpose & Cryptographic Structure | Edge REST Endpoints |
+| --- | --- | --- |
+| `.zlic` (Pro / Enterprise) | Offline PQC License signed by an operational `Ed25519 + ML-DSA-87` key backed by a Cold Root-signed License Delegation Certificate (`Domain::LicenseDelegation`, ADR 0005). Bound to Hardware Fingerprint (`NODE-XXXX-XXXX-XXXX`). Includes a 30-day non-blocking `Grace` period; `EdgePrint` never halts after expiry (Zero Factory Stoppage, ADR 0008). Supports systematic LT Fountain Code QR Base45 frames (ADR 0007). | `GET /api/v1/license`, `POST /api/v1/license/fountain/frames`, `POST /api/v1/license/zlic` |
+| `.zdiag` (Enterprise) | Encrypted Flight Recorder black box (`1,000` frames / `50 MiB` circular buffer). Mandatory geometric PII Scrubber (ADR 0006) replaces variable payloads with same-length placeholders while preserving GS1 AIs and `0x1D`/FNC1 separators. Sealed with `X25519 + ML-KEM-1024 + AES-256-GCM` (`SuiteId 0x12`, ADR 0004) to Support's pinned key or `--zdiag-operator-recipient` (`ZETIK_ZDIAG_OPERATOR_RECIPIENT`). Media type: `application/vnd.zetik.zdiag`. | `POST /api/v1/assist/zdiag/export` (optional body `{"recipient": "support" \| "operator"}`; request capped at `1,024` bytes) |
+| `.zfix` (Enterprise) | Cold Root-signed allowlisted declarative configuration patch (never shell commands or binaries, ADR 0009). Max validity: `30` days (`MAX_ZFIX_VALIDITY_MS`); clock skew allowance: `5` min (`ZFIX_CLOCK_SKEW_MS`); preview confirmation token TTL: `5` min (`ZFIX_TOKEN_TTL_MS`), max `16` pending tokens. | `POST /api/v1/airgap/zfix/preview`, `POST /api/v1/airgap/zfix/apply` |
+| `.zdr` (Community / Enterprise) | Disaster recovery archive encrypted with hybrid KEM to an offline DR Recovery Keypair (`zetik-dr keygen`). Restoring verifies `print_ledger` and writes a fresh node identity so licenses must be re-bound to the new Hardware Fingerprint (ADR 0011). | Managed via `zetik-dr` CLI (see [CLI Reference](/reference/cli/#zetik-dr)) |
+
+## `KMAC256` Anti-Counterfeit Tags (AI `91`)
+
+`kmac_tag(...)` in [`zetik-expr`](/reference/zetik-expr/) computes a post-quantum symmetric tag under `SuiteId 0x31` and `Domain::LabelTag`:
+
+- **Truncation & alphabet**: `96` bits by default, encoded as `20` Base32 Crockford characters (case-insensitive; `I`, `L`, `O`, and `U` excluded).
+- **Support-agnostic canonicalization**: strips any existing AI `91`, sorts remaining `(AI, value)` pairs by ascending AI code, and frames each pair as `ai || 0x1F || value || 0x1E` (neither control byte appears in any GS1 character set).
+
+## FDA 21 CFR Part 11 Lifecycle & `PDF/A-2b` Dossiers
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="enterprise" />
+</div>
+
+### Governed Four-Eyes Template Lifecycle
+
+Every template and Master Fragment commit on Zetik Hub transitions atomically through:
+
+```text
+DRAFT ──▶ QA_REVIEW ──▶ APPROVED_PROD ──▶ RETIRED
+              │
+              └──▶ DRAFT (REJECTED_QA)
+```
+
+1. **Four-Eyes separation**: the approver must differ from the commit author.
+2. **Step-up re-authentication**: single-use token (TTL `300` seconds; `5` failed attempts within `900` seconds trigger a `900`-second lockout) via OIDC (`prompt=login` / `max_age=0` with verified `auth_time`), SAML 2.0 (`ForceAuthn="true"` with verified `AuthnInstant`), fresh LDAP / AD bind, or local compliance password / PIN (minimum `8` characters).
+3. **Meaning & reason**: canonical `SignatureMeaning` (`APPROVED_FOR_PRODUCTION`, `REJECTED_QA`, or `RETIRED_OBSOLETE`) plus `regulatory_reason` (minimum `10` trimmed characters).
+4. **PQC seal**: seals `ApprovalManifest` (`version: 1`) with `Ed25519 + ML-DSA-65`, appends an audit row, and enqueues an immutable WORM outbox snapshot in the same database transaction.
+
+### Deterministic `PDF/A-2b` Reports & SBOM
+
+ISO 19005-2 (`PDF/A-2b`) dossiers are capped at `500` pages, embed `Inter`, use Flate compression, and carry `x-zetik-compliance-signature` and `x-zetik-compliance-key-id` HTTP headers:
+
+| Workflow | Hub Endpoint |
+| --- | --- |
+| Installation Qualification (IQ) | `POST /api/v1/compliance/qualification/iq` |
+| Operational Qualification (OQ) | `POST /api/v1/compliance/qualification/oq` |
+| Sanitary Inspection & Lot Recall | `GET /api/v1/compliance/inspection/search`, `GET /api/v1/compliance/inspection/{entry_id}/dossier.pdf` |
+| CycloneDX 1.6 SBOM | `GET /api/v1/compliance/sbom`, `POST /api/v1/compliance/sbom/verify` |
+
+## Per-Tag UHF RFID EPC Lock Key Derivation
+
+Templates with IR `1.1` `rfid.lock_epc: true` write-lock each tag using a unique 32-bit Gen2 access password derived locally on the Edge node from `<db>.rfid-lock.key` (32 bytes, Unix mode `0600`, never serialized or transmitted):
+
+```text
+access_password = first_nonzero_u32_be(HMAC-SHA256(lock_key, "zetik/rfid-access/v1\0" || epc_bytes))
+kill_password   = 0x00000000
+```
+
+Uppercase and lowercase hex spellings decode to the same `epc_bytes` and yield the same access password. Losing `<db>.rfid-lock.key` prevents rewriting previously locked tags; back it up alongside `zetik-edge.db` and `<db>.key`.

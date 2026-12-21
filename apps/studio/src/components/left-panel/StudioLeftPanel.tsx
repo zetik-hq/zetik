@@ -1,82 +1,99 @@
-import { useState } from "react";
-import { Blocks, Database, LayoutTemplate, Layers, Puzzle } from "lucide-react";
-import { useI18n } from "@zetik/ui";
+import { useMemo, useState } from "react";
+import { Tabs, TabsContent, TabsList, TabsTrigger, useI18n } from "@zetik/ui";
 import { STUDIO_DICTIONARY } from "../../i18n/studio-dictionary.js";
+import { getTemplatesCatalog } from "../../lib/templates-catalog.js";
 import { DomainComponentsTab } from "./DomainComponentsTab.js";
 import { ErpVariablesTab } from "./ErpVariablesTab.js";
 import { MasterFragmentsTab } from "./MasterFragmentsTab.js";
 import { TemplatesGalleryTab } from "./TemplatesGalleryTab.js";
 
-type LeftPanelTabId = "components" | "templates" | "fragments" | "variables";
+type LeftPanelTabId = "layers" | "fragments" | "variables" | "templates";
 
-const TABS: readonly {
-  id: LeftPanelTabId;
-  labelKey: "tabComponents" | "tabTemplates" | "tabFragments" | "tabVariables";
-  Icon: typeof Blocks;
-}[] = [
-  { id: "components", labelKey: "tabComponents", Icon: Blocks },
-  { id: "templates", labelKey: "tabTemplates", Icon: LayoutTemplate },
-  { id: "fragments", labelKey: "tabFragments", Icon: Puzzle },
-  { id: "variables", labelKey: "tabVariables", Icon: Database },
-];
+const UNDERLINE_TAB_CLASS =
+  "whitespace-nowrap rounded-none border-b-2 border-transparent px-2 py-2.5 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] data-[state=active]:border-[var(--color-thermal-orange)] data-[state=active]:bg-transparent data-[state=active]:text-[var(--color-thermal-orange-text)] data-[state=active]:shadow-none";
 
 /**
  * Zetik Studio Left Panel:
- * - Domain Components palette (click & drag-and-drop) + Active Layers stack
- * - 25 Pre-Certified Templates Gallery (family filters & search)
+ * - Layers stack with pinned Live Variables panel beneath it
  * - Master Fragments library (author, lock, inspect, insert)
  * - ERP Variables manager (define, edit, remove, quick-bind)
+ * - 25 Pre-Certified Templates Gallery (family filters & search)
  */
 export function StudioLeftPanel() {
   const { t } = useI18n(STUDIO_DICTIONARY);
-  const [activeTab, setActiveTab] = useState<LeftPanelTabId>("components");
+  const [activeTab, setActiveTab] = useState<LeftPanelTabId>("layers");
+  const templateCount = useMemo(() => getTemplatesCatalog().templates.length, []);
 
   return (
     <aside
       data-testid="studio-left-panel"
-      className="flex h-full w-72 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--surface-1)]"
+      aria-label={t("leftPanelTitle")}
+      className="flex h-full w-80 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--surface-1)]"
     >
-      <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] px-3 py-2.5">
-        <Layers className="h-4 w-4 text-[var(--text-muted)]" strokeWidth={1.75} />
-        <h2 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-primary)]">
-          {t("leftPanelTitle")}
-        </h2>
-      </div>
-
-      {/* Section tabs */}
-      <div
-        role="tablist"
-        aria-label={t("leftPanelTitle")}
-        className="grid grid-cols-4 border-b border-[var(--border-subtle)] bg-[var(--surface-2)] p-1"
+      <Tabs
+        value={activeTab}
+        onValueChange={(value) => setActiveTab(value as LeftPanelTabId)}
+        className="flex min-h-0 flex-1 flex-col"
       >
-        {TABS.map(({ id, labelKey, Icon }) => {
-          const isActive = activeTab === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={isActive}
-              data-testid={`left-panel-tab-${id}`}
-              onClick={() => setActiveTab(id)}
-              className={`flex cursor-pointer flex-col items-center gap-0.5 rounded-[var(--radius-control)] px-1 py-1.5 text-[10px] font-medium transition-colors ${
-                isActive
-                  ? "bg-[var(--surface-1)] text-[var(--color-thermal-orange)] shadow-xs"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span className="truncate">{t(labelKey)}</span>
-            </button>
-          );
-        })}
-      </div>
+        <TabsList
+          aria-label={t("leftPanelTitle")}
+          className="flex w-full shrink-0 items-stretch justify-between gap-0 rounded-none border-0 border-b border-[var(--border-subtle)] bg-[var(--surface-1)] p-0 px-2"
+        >
+          <TabsTrigger
+            value="layers"
+            data-testid="left-panel-tab-layers"
+            className={UNDERLINE_TAB_CLASS}
+          >
+            {t("tabLayers")}
+          </TabsTrigger>
+          <TabsTrigger
+            value="fragments"
+            data-testid="left-panel-tab-fragments"
+            className={UNDERLINE_TAB_CLASS}
+          >
+            {t("tabFragments")}
+          </TabsTrigger>
+          <TabsTrigger
+            value="variables"
+            data-testid="left-panel-tab-variables"
+            className={UNDERLINE_TAB_CLASS}
+          >
+            {t("tabVariables")}
+          </TabsTrigger>
+          <TabsTrigger
+            value="templates"
+            data-testid="left-panel-tab-templates"
+            className={UNDERLINE_TAB_CLASS}
+          >
+            {t("tabTemplatesCount", { count: templateCount })}
+          </TabsTrigger>
+        </TabsList>
 
-      {/* Active tab content */}
-      {activeTab === "components" && <DomainComponentsTab />}
-      {activeTab === "templates" && <TemplatesGalleryTab />}
-      {activeTab === "fragments" && <MasterFragmentsTab />}
-      {activeTab === "variables" && <ErpVariablesTab />}
+        <TabsContent
+          value="layers"
+          className="flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden"
+        >
+          <DomainComponentsTab />
+        </TabsContent>
+        <TabsContent
+          value="fragments"
+          className="flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden"
+        >
+          <MasterFragmentsTab />
+        </TabsContent>
+        <TabsContent
+          value="variables"
+          className="flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden"
+        >
+          <ErpVariablesTab />
+        </TabsContent>
+        <TabsContent
+          value="templates"
+          className="flex min-h-0 flex-1 flex-col overflow-hidden data-[state=inactive]:hidden"
+        >
+          <TemplatesGalleryTab />
+        </TabsContent>
+      </Tabs>
     </aside>
   );
 }

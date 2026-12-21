@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import {
   AlertTriangle,
+  BookOpen,
   CheckCircle2,
-  Printer,
   Redo2,
   ShieldAlert,
   Undo2,
@@ -12,6 +12,8 @@ import {
   Button,
   LanguageSwitcher,
   ThemeToggle,
+  ZetikLogo,
+  buildLocalizedDocsUrl,
   useI18n,
 } from "@zetik/ui";
 import type { LabelAuditReport, SupportedDpi } from "@zetik/wasm-client";
@@ -51,18 +53,30 @@ export function resolveComplianceSeverity(audit: LabelAuditReport | null): Compl
 }
 
 export interface StudioTopBarProps {
-  /** Optional slot for downstream export/import/save actions (#41). */
+  /** Optional slot for custom top-bar actions passed by embedding hosts. */
   extraActions?: ReactNode;
+  /** Optional documentation site origin from `VITE_DOCS_URL` (hidden when unset). */
+  docsUrl?: string;
+  /** When true (Four-Eyes governance view), Undo/Redo buttons are disabled. */
+  isGovernance?: boolean;
+  /** Optional handler when clicking the GS1 grade badge (switches to Design and opens GS1 Audit tab). */
+  onOpenAudit?: () => void;
 }
 
-/** Sticky industrial Studio top bar with DPI switcher, GS1 Grade badge, Undo/Redo, Theme & i18n. */
-export function StudioTopBar({ extraActions }: StudioTopBarProps) {
-  const { t } = useI18n(STUDIO_DICTIONARY);
+/** Sticky industrial Studio top bar with ZetikLogo, DPI switcher, GS1 Grade badge, Undo/Redo, Theme & i18n. */
+export function StudioTopBar({
+  extraActions,
+  docsUrl,
+  isGovernance = false,
+  onOpenAudit,
+}: StudioTopBarProps) {
+  const { locale, t } = useI18n(STUDIO_DICTIONARY);
+  const docsHref = buildLocalizedDocsUrl(docsUrl, locale);
   const dpi = useStudioStore((s) => s.dpi);
   const setDpi = useStudioStore((s) => s.setDpi);
   const auditReport = useStudioStore((s) => s.auditReport);
-  const diagnosticsOpen = useStudioStore((s) => s.diagnosticsOpen);
-  const setDiagnosticsOpen = useStudioStore((s) => s.setDiagnosticsOpen);
+  const rightPanelTab = useStudioStore((s) => s.rightPanelTab);
+  const setRightPanelTab = useStudioStore((s) => s.setRightPanelTab);
   const canUndo = useStudioStore((s) => s.past.length > 0);
   const canRedo = useStudioStore((s) => s.future.length > 0);
   const undo = useStudioStore((s) => s.undo);
@@ -79,35 +93,32 @@ export function StudioTopBar({ extraActions }: StudioTopBarProps) {
           : "neutral";
 
   return (
-    <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-1)] px-4 py-2.5">
-      <div className="flex items-center gap-3">
-        <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-inner)] bg-[var(--color-thermal-orange)] text-white">
-          <Printer className="h-4 w-4" strokeWidth={1.75} />
-        </div>
-        <div className="flex flex-col">
-          <div className="flex items-center gap-2">
-            <h1 className="text-sm font-semibold tracking-tight">{t("appTitle")}</h1>
-            <Badge data-testid="studio-status-badge" variant="neutral">
-              {t("statusDraftLocal")}
-            </Badge>
-          </div>
-          <p data-testid="studio-subtitle" className="text-[11px] text-[var(--text-muted)]">
-            {t("subtitle")}
-          </p>
-        </div>
+    <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-1)] px-4 py-2">
+      <div className="flex items-center gap-2.5">
+        <h1 className="flex items-center text-sm font-semibold tracking-tight">
+          <ZetikLogo size="sm" decorative />
+          <span className="sr-only">{t("appTitle")}</span>
+        </h1>
+        <Badge
+          data-testid="studio-app-badge"
+          variant="neutral"
+          className="text-[10px] uppercase tracking-[0.1em]"
+        >
+          {t("studioBadge")}
+        </Badge>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex items-center gap-1 rounded-[var(--radius-inner)] border border-[var(--border-subtle)] bg-[var(--surface-2)] p-0.5">
+        <div className="inline-flex items-center gap-0.5 rounded-[var(--radius-inner)] border border-[var(--border-subtle)] bg-[var(--surface-2)] p-0.5">
           <Button
             type="button"
             size="sm"
             variant="ghost"
             aria-label={t("undo")}
             title={t("undo")}
-            disabled={!canUndo}
+            disabled={isGovernance || !canUndo}
             onClick={undo}
-            className="h-7 px-2"
+            className="zetik-transition-fast zetik-press h-7 w-7 p-0"
           >
             <Undo2 className="h-3.5 w-3.5" strokeWidth={1.75} />
           </Button>
@@ -117,16 +128,16 @@ export function StudioTopBar({ extraActions }: StudioTopBarProps) {
             variant="ghost"
             aria-label={t("redo")}
             title={t("redo")}
-            disabled={!canRedo}
+            disabled={isGovernance || !canRedo}
             onClick={redo}
-            className="h-7 px-2"
+            className="zetik-transition-fast zetik-press h-7 w-7 p-0"
           >
             <Redo2 className="h-3.5 w-3.5" strokeWidth={1.75} />
           </Button>
         </div>
 
         <div
-          className="inline-flex items-center gap-1 rounded-[var(--radius-inner)] border border-[var(--border-subtle)] bg-[var(--surface-2)] p-0.5"
+          className="inline-flex items-center gap-0.5 rounded-[var(--radius-inner)] border border-[var(--border-subtle)] bg-[var(--surface-2)] p-0.5"
           role="group"
           aria-label={t("dpiGroupLabel")}
         >
@@ -138,7 +149,7 @@ export function StudioTopBar({ extraActions }: StudioTopBarProps) {
               variant={dpi === option ? "primary" : "ghost"}
               aria-pressed={dpi === option}
               onClick={() => setDpi(option)}
-              className="h-7 px-2.5"
+              className="zetik-transition-fast zetik-press h-7 px-2.5"
             >
               <span className="font-mono">{option} DPI</span>
             </Button>
@@ -149,11 +160,17 @@ export function StudioTopBar({ extraActions }: StudioTopBarProps) {
           type="button"
           data-testid="studio-grade-badge"
           data-severity={severity}
-          aria-expanded={diagnosticsOpen}
-          onClick={() => setDiagnosticsOpen(!diagnosticsOpen)}
-          className="cursor-pointer rounded-[var(--radius-control)] focus-visible:outline-2"
+          aria-pressed={!isGovernance && rightPanelTab === "audit"}
+          onClick={() => {
+            if (onOpenAudit) {
+              onOpenAudit();
+            } else {
+              setRightPanelTab("audit");
+            }
+          }}
+          className="zetik-transition-fast inline-flex h-7 cursor-pointer items-center rounded-[var(--radius-control)] focus-visible:outline-2"
         >
-          <Badge variant={badgeVariant}>
+          <Badge variant={badgeVariant} className="h-7">
             {severity === "ok" && <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.75} />}
             {severity === "warning" && (
               <AlertTriangle className="h-3.5 w-3.5" strokeWidth={1.75} />
@@ -166,6 +183,19 @@ export function StudioTopBar({ extraActions }: StudioTopBarProps) {
         </button>
 
         {extraActions}
+
+        {docsHref && (
+          <a
+            href={docsHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="studio-docs-link"
+            className="zetik-transition-fast inline-flex h-7 items-center gap-1 rounded-[var(--radius-inner)] px-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+          >
+            <BookOpen className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <span>{t("docsLink")}</span>
+          </a>
+        )}
 
         <LanguageSwitcher />
         <ThemeToggle />

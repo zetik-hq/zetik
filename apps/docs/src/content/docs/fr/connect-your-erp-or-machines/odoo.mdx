@@ -1,0 +1,73 @@
+---
+title: Connecter Odoo (16–19)
+description: Appairez l'addon open source odoo_zetik_print avec Zetik Edge pour imprimer automatiquement depuis vos expéditions, ordres MRP et colis.
+kind: how-to
+sidebar:
+  order: 1
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+Connectez Odoo 16 à 19 (Community ou Enterprise) à `zetik-edge` pour imprimer vos étiquettes lors des validations d'entrepôt.
+
+## Ce dont vous avez besoin
+
+- Odoo 16, 17, 18 ou 19 avec `base`, `mail` et `stock`, plus Python `requests`.
+- Un nœud `zetik-edge` Community ou Pro avec `pool-line-1` et un compte administrateur.
+- Un modèle d'étiquette approuvé pour les produits **Fraîcheur & Co**.
+- Pour Odoo.sh ou un Odoo cloud, une URL `zetik-relay` afin de n'ouvrir aucun port entrant.
+
+`odoo_zetik_print` (`LGPL-3`) ne nécessite aucune licence Enterprise Zetik.
+
+## Étapes
+
+1. **Installez l'archive du module.** Générez ou téléchargez le ZIP de votre version majeure d'Odoo (`16`, `17`, `18` ou `19`) :
+
+   ```bash
+   python3 scripts/package-odoo-addons.py --version 18 --out dist/odoo
+   ```
+
+   Extrayez `odoo_zetik_print` dans votre `addons_path` (ou votre branche Odoo.sh). Ouvrez **Apps -> Update Apps List**, puis installez **Zetik Industrial Thermal Printing**. Les modules compagnons s'installent automatiquement dès que leur application Odoo est présente :
+
+   - `odoo_zetik_print_barcode` (avec `stock_barcode`) : bouton **Print Label** utilisable avec des gants, sans rechargement.
+   - `odoo_zetik_print_mrp` (avec `mrp`) : routage par poste de charge et **Weigh & Label** sur `mrp.workorder`.
+   - `odoo_zetik_print_delivery` (avec `delivery`) : filtrage transporteur et double sortie étiquette et bon A4.
+
+2. **Appairez Odoo avec Zetik Edge.** Ouvrez le tableau de bord Edge, cliquez sur **API Keys**, puis sur **Generate Pairing Key**.
+
+   ![Carte 1-Click Odoo / ERP Pairing du tableau de bord Edge avec le bouton Generate Pairing Key encadré en orange](/screenshots/erp-pairing-key-en.png)
+
+   Copiez la clé à usage unique `ztk_pair_...`. Dans Odoo, ouvrez **Zetik Print -> Configuration -> Edge Nodes**, créez une fiche et collez la clé. Cliquez sur **Pair Edge Node (1-Click)**. Odoo détecte `lan` ou `cloud_relay` et enregistre une clé `connector` et le secret webhook. Cliquez ensuite sur **Sync Pools & Templates**, puis sur **Register Odoo Webhook**.
+
+3. **Mappez documents, champs et pool cible.** Ouvrez **Zetik Print -> Mapping Rules** et créez une règle pour `stock.picking` (ou `stock.quant.package` pour un SSCC-18 palette). Cliquez sur **Load Variables from Template**, puis mappez des champs comme `partner_id.name` ou `lot_id.expiration_date`.
+
+   Choisissez la granularité (`record`, `per_line` ou `per_unit`), les formateurs et un pool par défaut tel que `pool-line-1`. Odoo résout le pool dans cet ordre : opérateur (`res.users`), opération ou emplacement, entrepôt, puis défaut de la règle.
+
+4. **Lancez une impression de test.** Validez un bon de livraison de test pour **Alderbrook Valley Foods** dans Odoo, ou cliquez sur le bouton d'impression. Sur `stock.quant.package`, Odoo vérifie un SSCC-18 existant ou en alloue un nouveau depuis Edge.
+
+5. **Vérifiez l'état et les relances.** Ouvrez **Fleet Pools** dans le tableau de bord Edge pour confirmer l'impression sur **Line 1 Printer A**.
+
+   ![Carte Fleet Pools du tableau de bord Edge montrant Line 1 Printer A encadré en orange avec 1 étiquette imprimée](/screenshots/printer-test-print-done-en.png)
+
+   Dans Odoo, lisez le badge Chatter : vert pour imprimé, orange pour bascule réussie, rouge pour échec avec bouton **Retry**. Chaque relance réutilise `Idempotency-Key` (`odoo:{db}:{model}:{id}:rule:{rule_id}:v{seq}`), ce qui évite tout doublon après coupure réseau.
+
+## Vérifier que cela fonctionne
+
+- La fiche Edge dans Odoo affiche l'état appairé, les pools et les modèles approuvés.
+- Le compteur **Line 1 Printer A** augmente de `1` dans **Fleet Pools**.
+- Le Chatter du transfert affiche un badge vert avec un lien vers Zetik Station.
+- Les tests unitaires hors ligne passent sans serveur Odoo :
+
+  ```bash
+  python3 -m unittest discover -s addons/odoo_zetik_print/tests -p "test_unit_*.py" -v
+  ```
+
+## Étape suivante
+
+Passez à [Migrer vos anciennes étiquettes](/fr/move-from-your-old-labels/) pour importer vos anciens modèles dans Zetik.
+
+Pour le routage, le mappeur, les en-têtes webhook et les clés, consultez la [référence des addons ERP externes](/fr/reference/protocols-and-hardware/#addons-erp-externes-open-source-sans-licence-enterprise).

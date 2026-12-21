@@ -235,7 +235,7 @@ export function IncoLegalFloorBanner() {
     <div
       role="alert"
       data-testid="inco-legal-floor-alert"
-      className="mx-3 mt-3 flex flex-col gap-1 rounded-[var(--radius-inner)] border border-[var(--color-safety-red)] bg-[var(--color-safety-red)]/12 p-2.5 text-xs text-[var(--color-safety-red)]"
+      className="mx-3 mt-3 flex flex-col gap-1 rounded-[var(--radius-inner)] border border-[var(--color-safety-red)] bg-[var(--color-safety-red)]/12 p-2.5 text-xs text-[var(--color-safety-red-text)]"
     >
       <div className="flex items-center gap-1.5 font-semibold">
         <ShieldAlert className="h-4 w-4 shrink-0" strokeWidth={2} />

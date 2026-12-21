@@ -1,0 +1,68 @@
+---
+title: Connect machines with the OT Bridge
+description: Configure PLC handshakes, vision grading cameras, escalation rules, and inline coders on an Enterprise Zetik Edge node.
+kind: how-to
+sidebar:
+  order: 5
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="enterprise" />
+</div>
+
+Connect PLCs, closed-loop vision cameras, and inline coders to an Enterprise `zetik-edge` node so cartons print, grade, and reject at line speed.
+
+## What you need
+
+- An Enterprise `zetik-edge` license with `OtPlcConnectors`, `VisionClosedLoop`, or `InlineCoders` (non-blocking during grace or expiry).
+- An administrator login for the Edge dashboard and `pool-line-1` with `avf-prt-01`.
+- Reachable PLC, camera, or coder IP addresses on your plant network.
+
+On Community builds, OT endpoints return `403 Forbidden`. In high-availability clusters, only the active leader binds PLC sockets and runs line handshakes.
+
+## Steps
+
+1. **Enable the OT Bridge.** Open the Edge dashboard and click the **OT Lines** tab. Confirm the status card shows the Enterprise OT Bridge enabled.
+
+2. **Create API credentials.** Click **API Keys** and create an `admin` key for scripts or inline coders. Copy the secret once.
+
+   ![Edge dashboard Scoped API Keys form with scope set to admin outlined in orange](/screenshots/printer-api-key-admin-en.png)
+
+3. **Map PLC tags, vision camera, and target pool.** Return to **OT Lines** and fill **PLC Handshake Profiles**. Pick `OPC_UA`, `MODBUS`, `MODBUS_SERVER`, or `SPARKPLUG_B`, set the endpoint and `pool-line-1`, and enter tag addresses for `trigger_seq`, `ack_seq`, `reject_code`, `line_stop`, and variables. Click **Save Profile**.
+
+   ![Edge dashboard PLC Handshake Profiles form filled for line-1-fresh-deli with the Save Profile button outlined in orange](/screenshots/erp-ot-plc-profile-en.png)
+
+   We test OPC-UA in CI against our built-in simulator only. Validate interoperability with vendor Siemens, Schneider, or Rockwell OPC-UA servers during site commissioning.
+
+   Next, register a grading camera (`COGNEX`, `KEYENCE`, `SICK_COLA_A`, `SICK_COLA_B`, or `DATALOGIC`) under **Vision Camera Endpoints** and click **Add Camera**.
+
+   ![Edge dashboard Vision Camera Endpoints form filled for Line 1 Vision Cam with the Add Camera button outlined in orange](/screenshots/erp-ot-camera-en.png)
+
+   Set the **Vision Escalation Policy** for `line-1-fresh-deli`. Pick the Grade C action and confirm whether a reject diverter is fitted. Set consecutive `D`/`F` failures before failover (default `3`, or click **Apply Strict Pharma (threshold = 1)**). Click **Save Policy**.
+
+   ![Edge dashboard Vision Escalation Policy form for line-1-fresh-deli with the Save Policy button outlined in orange](/screenshots/erp-ot-escalation-en.png)
+
+   To drive Domino, Markem-Imaje, or Videojet inline coders, register them via `POST /api/v1/ot/coders` (generic printer routes reject `CODER_*`).
+
+4. **Send a test trigger.** Increment `trigger_seq` on your PLC or simulator for one **Fraîcheur & Co** carton on `line-1-fresh-deli`. Edge prints, waits for the camera grade (`ISO_15415` or `ISO_15416`), and writes `ack_seq` (grades A/B) or `reject_code` (grades D/F).
+
+5. **Verify status and retry safety.** Check **Live OT Lines** (or `GET /api/v1/ot/status`) and **Fleet Pools** to confirm **Line 1 Printer A** printed the label.
+
+   ![Edge dashboard Fleet Pools card showing Line 1 Printer A outlined in orange with 1 labels printed](/screenshots/printer-test-print-done-en.png)
+
+   Edge saves every processed `(session_epoch, trigger_seq)` pair in its local database, so restarts or failovers never print an acknowledged carton twice.
+
+## Check that it worked
+
+- **Live OT Lines** shows `PLC connected` and an `ISO A` or `ISO B` badge on `line-1-fresh-deli`.
+- `GET /api/v1/ot/events` emits `VISION_GRADED` (or `VISION_REJECTED`, `PLC_LINE_STOP`, and `CODER_DISPATCHED`).
+- **Line 1 Printer A** counter increments by `1` in **Fleet Pools**.
+- In multi-site setups, Zetik Hub aggregates line health at `GET /api/v1/sites/{site_id}/ot-line-rollups`.
+
+## Next step
+
+Continue to [Move from your old labels](/move-from-your-old-labels/) to bring existing label files into Zetik.
+
+For wire bounds, ISO grade tenths, escalation defaults, and coder limits, see the [OT Bridge reference](/reference/protocols-and-hardware/#ot-bridge-plcs-vision--inline-coders).

@@ -1,0 +1,158 @@
+---
+title: "Référence protocoles, matériel, ERP et OT"
+description: "Protocoles filaires, endpoints, clés d'idempotence et limites pour les balances industrielles, UHF RFID/NFC, la migration legacy et le Mode Shadow, les addons ERP externes, les connecteurs ERP Enterprise et l'OT Bridge."
+sidebar:
+  order: 8
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+  <EditionBadge edition="pro" locale="fr" />
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+Cette page regroupe les protocoles matériels, contrats de migration, spécifications d'intégration ERP et règles filaires de l'OT Bridge cités dans le guide utilisateur.
+
+## Balances industrielles et Zetik Station
+
+`zetik-edge` décode toutes les trames de pesage en milligrammes entiers signés (`i128` -> `i64`) par mise à l'échelle rationnelle exacte sur `mg`, `g`, `kg`, `lb` et `oz` (aucune erreur d'arrondi flottant).
+
+| Identifiant de protocole | Fabricant / Norme filaire | Commande de lecture | Commandes Tare / Zéro |
+| --- | --- | --- | --- |
+| `METTLER_TOLEDO_SICS` | Mettler Toledo MT-SICS (`S S` / `S D`) | `SI\r\n` | `T\r\n` / `Z\r\n` |
+| `OHAUS` | Ohaus Defender / Valor / Ranger ASCII | `IP\r\n` | `T\r\n` / `Z\r\n` |
+| `SARTORIUS` | Sartorius Balance Interface (SBI 16/22 octets) | `ESC P\r\n` | `ESC T\r\n` / `ESC K\r\n` |
+| `PRECIA_MOLEN` | Indicateurs industriels Precia Molen | `P\r\n` | `T\r\n` / `Z\r\n` |
+| `VIRTUAL` | Simulateur de balance virtuelle déterministe | Interne | Interne |
+
+- **Transports** : `TCP`, `SERIAL` (`9600` bauds `8N1`, scrutation `250 ms` par défaut) et `VIRTUAL`.
+- **Sécurité Auto-Print** : déclenche uniquement lorsque `stable: true` au-dessus du seuil minimal sans défaut `MOTION`, `OVERLOAD`, `UNDERLOAD` ni mesure périmée ; se réarme uniquement après retour à zéro.
+- **Match & Verify** : normalise les préfixes/suffixes USB HID keyboard-wedge et les séparateurs GS1 FNC1/GS (`0x1D`) sur claviers AZERTY et QWERTY. Toute réimpression contrôlée exige un motif journalisé dans `print_ledger` (`LABEL_REPRINTED`).
+- **Endpoints Station et balances** : `POST/GET /api/v1/scales`, `GET /api/v1/scales/{scale_id}/weight` (`net_mg`, `tare_mg`, `stable`, `status`), `POST /api/v1/scales/{scale_id}/{tare,zero}`, `POST /api/v1/stations`, `POST /api/v1/station-operators`, `POST /api/v1/station-products`, `POST /api/v1/station-work-orders`, `POST /api/v1/stations/{station_id}/auth/login`, `POST /api/v1/stations/{station_id}/auto-print`.
+
+## Encodage UHF Gen2 RAIN RFID et NFC
+
+Zetik encode les charges EPC au niveau binaire avec `copies: 1` par travail RFID :
+
+- **`SSCC-96`** (`Sscc96::from_sscc`) : mot `Epc96` de 96 bits et URI `urn:epc:id:sscc:...` / `urn:epc:tag:sscc-96:...`.
+- **`SGTIN-96`** (`Sgtin96::from_gtin`) : mot `Epc96` de 96 bits et URI EPC associés.
+- **EPC hex brut** : jusqu'à `496` bits (`124` caractères hex, aligné sur mots Gen2 de 16 bits).
+- **URI NDEF NFC** : `NdefUriRecord::from_digital_link` encapsule un URI GS1 Digital Link validé pour les inserts HF/NFC.
+
+### Paramètres `RfidEncodeJob`
+
+| Champ | Plage / Défaut | Rôle |
+| --- | --- | --- |
+| `epc_hex` | Jusqu'à `124` caractères hex | Charge EPC pré-encodée (alignée sur 16 bits) |
+| `max_attempts` | `1..=10` (défaut `3`) | Nombre d'essais avant marquage `VOID` (Zebra `^RS`) |
+| `void_length_dots` | `u32` optionnel | Longueur de surimpression `VOID` en rangées de points |
+| `read_back` | `bool` (défaut `true`) | Relecture EPC et TID usine après écriture (`^HV`) |
+| `write_power` | `0..=30` (optionnel) | Puissance d'écriture RF de l'encodeur (Zebra `^RW`) |
+| `encode_position` | `F<n>` / `B<n>` (1–4 chiffres) | Décalage de l'inlay avant/arrière |
+
+### Gestion `VOID_RFID` et réconciliation `~RV`
+
+Lorsque les essais échouent sur un inlay défectueux, l'imprimante surimprime `VOID`, `zetik-edge` écrit `VOID_RFID` dans `print_ledger` et réémet le **même** numéro de série SSCC/SGTIN sur l'étiquette suivante. Si le paquet `^HV` est perdu, `zetik-edge` compare les compteurs `~RV` de l'imprimante à sa référence persistée :
+
+| Delta de compteur `~RV` | Action | Conséquence sur le numéro de série |
+| --- | --- | --- |
+| `valid` incrémenté de `+1` | Enregistré comme bon avec `read_back = missing` (sans TID) | Série confirmée une fois |
+| `void` incrémenté de `+1` | Écrit `VOID_RFID` dans `print_ledger` | Même série réémise |
+| Autre delta / injoignable | Travail passé à `PAUSED`, émet `rfid_reconciliation_required` | Bloqué jusqu'à décision opérateur |
+
+- **Endpoints de réconciliation** (scope `station`, `supervise` ou `admin`) : `GET /api/v1/rfid/decisions`, `POST /api/v1/rfid/decisions/{decision_id}` (`{"decision": "confirm" | "void"}`), `GET /api/v1/rfid/paused-jobs` (`?pool_id=<pool>` optionnel) et `POST /api/v1/jobs/{job_id}/resume`.
+- **Dérivation de la clé de verrouillage EPC** : voir [Sécurité, registre `print_ledger` et cryptographie post-quantique](/fr/reference/security-and-cryptography/#dérivation-des-clés-de-verrouillage-uhf-rfid-epc).
+
+## Migration legacy et Mode Shadow
+
+### Décompilation et import par lot
+
+- **Classification des commandes** : `native` (calques `Zetik IR` natifs, repli raster local isolé pour les éléments non natifs), `ignored` (vitesse, contraste, suivi média) ou non pris en charge (ignoré et marqué incomplet). Les champs variables (`^FN`, `^SN`, `^SF` en ZPL II) deviennent toujours des variables ou compteurs natifs, jamais du raster.
+- **API mono-flux** (toutes éditions, scope `admin`) : `POST /api/v1/migrate/import` impose l'enveloppe JSON `{"stream": {...}}` (`#[serde(deny_unknown_fields)]`), avec `dpi` (`203`/`300`/`600`) et `strict` optionnels au premier niveau. Dans `stream`, fournissez `name`, `language` optionnel (auto-détection `zpl`/`tspl`), et `text` ou `base64url` RFC 4648 pour les flux binaires.
+- **Import par lot (`zetik-edge import-batch`, Pro/Enterprise)** : jusqu'à `1 000` fichiers, `4 MiB` max par fichier (`MAX_LEGACY_FILE_BYTES`). Regroupe les flux partageant la même structure (ne différant que par `^FD` ou `TEXT`/`BARCODE`), extrait les champs variables en `field_<n>` (`variable_kinds_inferred` vaut toujours `false`) et produit `structure-<n>.ir.json`, `structure-<n>.report.json`, les `.pbm` et `batch.report.json`. Voir la [Matrice de support d'import legacy](/fr/migrate/support-matrix/) et le [Guide d'import par lot](/fr/migrate/batch-import/).
+
+### Homologation passive en Mode Shadow (Enterprise)
+
+- **Capture hors chemin critique** : puits TCP passif (`READY_STATUS` vs `NEVER_REPLY`) ou dossier surveillé confiné (`--shadow-drop-root`) ; ne se connecte jamais aux imprimantes physiques.
+- **Plafonds et rétention** : taille de campagne par défaut `1 GiB`, fichier déposé max `16 MiB` (`MAX_DROPPED_FILE_BYTES`), étiquettes comparées max `4 096` (`MAX_COMPARED_LABELS`), rétention des captures brutes `30` jours (`--shadow-purge-delay-days`).
+- **Endpoints** : `POST /api/v1/shadow/campaigns`, `POST /api/v1/shadow/campaigns/{campaign_id}/sinks`, `POST /api/v1/shadow/campaigns/{campaign_id}/close` et `GET /api/v1/shadow/campaigns/{campaign_id}/certificate.pdf`. Produit un certificat PDF d'équivalence optique avant purge des captures.
+
+## Addons ERP externes (open source, sans licence Enterprise)
+
+Les trois addons ERP externes s'appairent via un jeton unique `ztk_pair_<base64url>` échangé sur `POST /api/v1/auth/pair` (détection automatique `lan` / `cloud_relay`) et envoient des en-têtes `Idempotency-Key` déterministes.
+
+| Addon | Licence et versions | Architecture clé et motif d'idempotence |
+| --- | --- | --- |
+| `odoo_zetik_print` (+ `_barcode`, `_mrp`, `_delivery`) | `LGPL-3`, Odoo 16–19 (`base`, `mail`, `stock`, `requests`) | Routage pool à 4 niveaux (Utilisateur → Opération/Emplacement → Entrepôt → Règle), SSCC-18 sur `stock.quant.package`, mappeur `_fields` sans `eval` (`record`/`per_line`/`per_unit` plafonné à `1 000` ; formateurs `none`/`upper`/`lower`/`strip`/`date_yymmdd`/`date_iso`/`decimal_2`/`decimal_3`/`int`), `/zetik/webhook/event` (`X-Zetik-Timestamp`, `X-Zetik-Signature-256`, `X-Zetik-Delivery`). Clés : `odoo:{db}:{model}:{id}:rule:{rule_id}:v{seq}` et `odoo:{db}:{model}:{id}:reprint:{seq}`. |
+| `erpnext_zetik_print` | `GPL-3.0-or-later`, Frappe/ERPNext `>= 14.0.0`, Python `>= 3.10` | Zéro dépendance Python externe, Single DocType `Zetik Print Settings` (`doctype_rules_json`), champs `Password` chiffrés, vérification de webhook par `X-Zetik-Signature` (`sha256=<hex>` sur `<timestamp>.<body>`), 7 DocTypes (`Delivery Note`, `Stock Entry`, `Work Order`, `Purchase Receipt` `on_submit` ; `Batch`, `Serial No` `after_insert` ; `Item` `on_update`). Clés : `erpnext:{site}:{doctype}:{docname}:{trigger}:v{seq}` et `...:reprint:{seq}`. |
+| `dolibarr_zetik_print` (`modZetikPrint` `500420`) | `GPL-3.0-or-later`, Dolibarr `18.x`–`20.x`, PHP `8.1+` | Zéro dépendance Composer, constantes `$conf->global` (`ZETIK_EDGE_URL`, `ZETIK_API_KEY`, `ZETIK_CONNECTION_MODE`, `ZETIK_NODE_ID`, `ZETIK_RELAY_URL`, `ZETIK_DEFAULT_POOL_ID`, `ZETIK_DEFAULT_FORMAT`, `ZETIK_VERIFY_TLS`, `ZETIK_TIMEOUT_SECONDS` `1..60`, `ZETIK_EVENT_MAPPINGS_JSON` max `64 KiB`), 5 déclencheurs (`SHIPPING_VALIDATE`, `ORDER_VALIDATE`, `PRODUCT_MODIFY`, `STOCK_MOVEMENT`, `MO_MODIFY`), valeurs plafonnées à `1 024` caractères. Clés : `dolibarr:{entity}:{event}:{object_type}:{id}:v{seq}` et `...:reprint:{seq}`. |
+
+## Connecteurs ERP Enterprise
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+Exécutés sous la capacité non bloquante `EnterpriseErp` (ADR 0015, Zero Factory Stoppage). Les profils ne stockent que des références logiques ; les secrets sont chargés depuis `ZETIK_ERP_SECRET_*` ou `*_FILE` (max `64 KiB`). Réservé au leader en cluster Raft HA. Enregistre `print_jobs.source = 'ERP'` et `ERP_JOB_RECEIVED` dans `print_ledger`.
+
+### SAP S/4HANA et ECC (zéro SDK C)
+
+- **IDoc XML-HTTP (`SM59` type `G` / `WE21`)** : `POST /api/v1/erp/inbound/sap/idoc/{profile_id}` (max `2 MiB`, `64` niveaux imbriqués, `10 000` segments). Auth : Basic, OAuth 2.0 Bearer ou mTLS. Analyse `EDI_DC40` et `DELVRY07`/`DELVRY05`, `WMMBID02`, `ORDERS05`, `MATMAS05`, `LOIPRO05`, `SHPMNT05`. Déduplication `sap:{SNDPRN}:{DOCNUM}` ; rappels asynchrones `ALEAUD01`.
+- **Adaptateur CLI BC-XOM (`SPAD` méthode `E`)** : `zetik-bc-xom submit|query|cancel` lit `ZETIK_EDGE_URL` et `ZETIK_ERP_SECRET_BC_XOM_API_KEY` (ou `_FILE`), traduit `&F`/`&P`/`&S`/`&I`/`&J`/`&R`/`&C`/`&T`/`&E*`, limite le spool à `16 MiB` et retourne `0` (OK), `2` (invalide/trop grand), `3` (introuvable), `4` (conflit), `5` (auth), `6` (transport), `7` (serveur).
+
+### Microsoft Dynamics 365
+
+- **Business Central** : `/api/v1/erp/inbound/dynamics/bc/webhook/{profile_id}` (max `2 MiB`). Renvoie `validationToken` (max `1 024` octets) en `text/plain` `200 OK`, renouvelle les abonnements de 3 jours `12` h avant échéance, vérifie `clientState` en temps constant, s'authentifie via Entra ID OAuth 2.0 et hydrate via OData v4.
+- **Finance & SCM** : `/api/v1/erp/inbound/dynamics/fscm/events/{profile_id}` (max `2 MiB`). Suit `@odata.nextLink` jusqu'à `100` pages avec backoff `429` / `Retry-After` borné.
+
+### Sage X3 (Syracuse)
+
+Clé de déduplication unifiée : `sagex3:{scope}:{object_type}:{document_key}`.
+
+- **Pool SOAP (`CAdxWebServiceXmlCC`)** : `CAdxCallContext` (`code_lang`, `pool_alias`, option `adxwss.optreturn=JSON`) et `<PARAM><GRP><FLD>`, protégé par sémaphore par pool (`4` requêtes concurrentes par défaut), `3` nouvelles tentatives avec backoff `200 ms`–`5 000 ms` sur `HTTP 503` / timeout.
+- **REST et Xtrem GraphQL** : `/api1/x3/erp/<ENDPOINT>/<CLASS>` (Basic/Bearer) et `POST /xtrem/api` (`X-X3-Endpoint`).
+
+### Endpoints de gestion ERP
+
+Edge : `GET /api/v1/erp/status`, `/api/v1/erp/profiles`, `/profiles/{profile_id}`, `POST /profiles/{profile_id}/test-connection`, `/api/v1/erp/mappings`, `/mappings/{mapping_id}`, `GET /api/v1/erp/subscriptions`, `GET /api/v1/erp/events`. Agrégation Hub : `GET /api/v1/sites/{site_id}/erp-connector-rollups`.
+
+## OT Bridge (automates PLC, vision et codeurs en ligne)
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+Protégé par les capacités Enterprise non bloquantes `OtPlcConnectors`, `VisionClosedLoop` et `InlineCoders` (ADR 0015 ; renvoie `403 Forbidden` sur Community). Piloté par le leader en Raft HA avec idempotence `(session_epoch, trigger_seq)` persistée dans SQLite.
+
+### Protocoles PLC
+
+| Protocole | Défaut / Format | Règles filaires et limites |
+| --- | --- | --- |
+| `OPC_UA` | `opc.tcp` port `4840` | UACP pur Rust (`HEL`, `ACK`, `OPN`, `MSG`, `CLO`), `SecurityPolicy::None` et `Basic256Sha256`, `Read`/`Write`/`CreateSubscription`/`Publish` (ADR 0016). Vérifié en CI contre le simulateur interne ; l'interopérabilité PLC constructeur est validée à la mise en service site. |
+| `MODBUS` | TCP port `502` | Client `tokio-modbus`, timeout `500 ms`, bornes Modbus 1.1b3 (`125` registres lus / `123` écrits ; `2 000` bobines lues / `1 968` écrites). Ferme la session sur timeout ou violation. |
+| `MODBUS_SERVER` | `host:port` / `[ipv6]:port` | Serveur de registres `v1.1.0` (sans schéma ni chemin, port non nul), réservé au leader Raft HA. Impose une largeur `ack_seq >= trigger_seq` (`hr:<addr>[:count]`). |
+| `SPARKPLUG_B` | `host:port/group/node` | Nœud EoN MQTT Sparkplug B v3.0 publiant `bdSeq`, cadence, étiquettes consommées, ISO Grade et dixièmes entiers (`0..=40`) ; gère `REBIRTH`. |
+
+Machine à états de poignée de main : `TRIGGER_SEQ -> PRINTING -> VISION_VERIFIED -> ACK_SEQ` (ou `REJECT_CODE` sur erreur d'impression, note `D`/`F` ou indisponibilité caméra).
+
+### Caméras de vision en boucle fermée et escalade
+
+Protocoles pris en charge : `COGNEX` (In-Sight/DataMan TCP), `KEYENCE` (SR/CV TCP), `SICK_COLA_A` (ASCII), `SICK_COLA_B` (binaire avec somme de contrôle), `DATALOGIC` (Matrix TCP). Les notes (`ISO_15415` / `ISO_15416`) sont stockées en dixièmes entiers exacts `0..=40` :
+
+| Note | Dixièmes | Résultat | Événement registre |
+| --- | --- | --- | --- |
+| `A` / `B` | `35..=40` / `25..=34` | Écrit `ACK_SEQ`, réinitialise le compteur d'échecs | `VISION_GRADED` |
+| `C` | `15..=24` | Réinitialise le compteur, alerte `#F59E0B`, applique `grade_c_action` (`WARN_ONLY`, `PAUSE_LINE`, `EJECT_CARTON`) | `VISION_GRADED` |
+| `D` / `F` | `5..=14` / `0..=4` | Écrit `REJECT_CODE`, annule l'étiquette, alerte `#EF4444`, incrémente les échecs consécutifs | `VISION_REJECTED` |
+
+`VisionEscalationPolicy` (`PUT /api/v1/ot/escalation-policies/{line_id}`) configure `grade_c_action`, `diverter_enabled` et `failover_after_consecutive_failures` (défaut `3` ; le préréglage **Strict Pharma** fixe `1`, déclenchant bascule et `PLC_LINE_STOP` dès le premier rejet).
+
+### Codeurs en ligne
+
+Enregistrés uniquement sous `/api/v1/ot/coders` (les routes d'imprimantes génériques refusent `CODER_*`) : `CODER_DOMINO` (Codenet TCP), `CODER_MARKEM` (NGPCL TCP) et `CODER_VIDEOJET` (Zipher/CLARiTY TCP). Préserve `0x1D`/`FNC1`, borne les trames à `4 096` octets / `32` variables / `2 s` connexion / `1 s` réponse, surveille `READY`/`PRINTING`/`FAULT`, signale les consommables à `<= 10 %` et journalise `CODER_DISPATCHED`.
+
+### Endpoints de gestion OT
+
+Edge : `GET /api/v1/ot/status`, `GET/POST /api/v1/ot/profiles`, `PUT /api/v1/ot/profiles/{line_id}`, `GET/POST /api/v1/ot/cameras`, `PUT /api/v1/ot/escalation-policies/{line_id}`, `GET/POST /api/v1/ot/coders`, `GET /api/v1/ot/events`. Agrégation Hub : `GET /api/v1/sites/{site_id}/ot-line-rollups`.

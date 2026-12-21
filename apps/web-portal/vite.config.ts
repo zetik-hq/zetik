@@ -1,42 +1,26 @@
-import fs from "node:fs";
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig, type Plugin } from "vite";
-import {
-  PORTAL_ROUTE_IDS,
-  PORTAL_SEO_ROUTES,
-  renderPrerenderedRouteHtml,
-} from "./src/seo-routes.js";
+import { defineConfig, loadEnv, type Plugin } from "vite";
+import { writePrerenderedPortalFiles } from "./src/prerender.js";
+import { normalizeSiteOrigin } from "./src/seo-routes.js";
 
 function staticSeoPrerenderPlugin(): Plugin {
   let outDir = "dist";
+  let siteOrigin: string | null = null;
 
   return {
     name: "zetik-static-seo-prerender",
     apply: "build",
     configResolved(config) {
       outDir = path.resolve(config.root, config.build.outDir);
+      const env = loadEnv(config.mode, config.envDir || config.root, "VITE_");
+      siteOrigin = normalizeSiteOrigin(
+        process.env["VITE_SITE_ORIGIN"] ?? env["VITE_SITE_ORIGIN"],
+      );
     },
     closeBundle() {
-      const rootIndexPath = path.join(outDir, "index.html");
-      if (!fs.existsSync(rootIndexPath)) {
-        return;
-      }
-      const templateHtml = fs.readFileSync(rootIndexPath, "utf8");
-
-      for (const route of PORTAL_ROUTE_IDS) {
-        const spec = PORTAL_SEO_ROUTES[route];
-
-        for (const locale of ["en", "fr"] as const) {
-          const subdir = locale === "en" ? spec.enOutSubdir : spec.frOutSubdir;
-          const targetDir = subdir ? path.join(outDir, subdir) : outDir;
-          fs.mkdirSync(targetDir, { recursive: true });
-
-          const html = renderPrerenderedRouteHtml(templateHtml, route, locale);
-          fs.writeFileSync(path.join(targetDir, "index.html"), html, "utf8");
-        }
-      }
+      writePrerenderedPortalFiles(outDir, siteOrigin);
     },
   };
 }

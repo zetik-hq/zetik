@@ -1,0 +1,35 @@
+---
+title: Supervise
+description: Monitor print activity on one site with the Edge dashboard and manage several sites with Zetik Hub.
+sidebar:
+  order: 0
+  label: Overview
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+  <EditionBadge edition="enterprise" />
+</div>
+
+Check live printer status for one site in `edge-ui`, then coordinate templates, serial ranges, and logs across multiple plants with Zetik Hub.
+
+## Prerequisites
+
+Before you start this section, complete:
+
+- [Install](/install/) — one or more running `zetik-edge` servers.
+- [Connect a printer](/connect-a-printer/) — printers online on the site network.
+- [Print](/print/) — active print jobs you can inspect and verify.
+
+Multi-site supervision with Zetik Hub also needs a Zetik Enterprise license and central hosting for `zetik-hub`.
+
+## Pages in this section
+
+1. [Monitor one site in Edge](/supervise/monitor-a-site/) <EditionBadge edition="community" /> — check live status, printhead wear, failover, and the print log for one plant.
+2. [Supervise multiple sites with Zetik Hub](/supervise/hub-quickstart/) <EditionBadge edition="enterprise" /> — deploy `zetik-hub`, register plants, allocate serial ranges, and verify replicated logs.
+
+## Next step
+
+To trigger print jobs from business software or shop-floor machines, continue to [Connect your ERP or machines](/connect-your-erp-or-machines/).

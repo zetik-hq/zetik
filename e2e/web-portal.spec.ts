@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
+import { checkTapTargets, runA11yAudit } from "./a11y-helper.js";
 import {
   STUDIO_ORIGIN,
   WEB_PORTAL_ORIGIN,
@@ -511,6 +512,113 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
     airGap.assertZeroExternalRequests();
   });
 
+  test("copies and restores neutral shareable /tco URLs across EN and FR with history replacement, clamping, fallback, and air-gap safety", async ({
+    context,
+    page,
+  }) => {
+    const airGap = await installAirGapGuard(context);
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+      origin: WEB_PORTAL_ORIGIN,
+    });
+
+    await page.goto(`${WEB_PORTAL_ORIGIN}/tco?utm=e2e-check#breakdown`);
+    await expect(page.getByTestId("zero-cloud-banner")).toContainText("AIR-GAP SAFE");
+    const historyLengthBefore = await page.evaluate(() => window.history.length);
+
+    // Edit deployment inputs and custom assumptions.
+    await page.getByTestId("tco-sites-slider").fill("4");
+    await page.getByTestId("tco-printers-slider").fill("65");
+    await page.getByTestId("tco-windows-sql-toggle").click();
+    await page.getByTestId("tco-part11-toggle").click();
+    await page.getByTestId("tco-tier-select").selectOption("enterprise_490");
+    await page.getByTestId("tco-annual-discount-toggle").click();
+    await page.getByTestId("tco-assumptions-toggle").click();
+    await page.getByTestId("tco-assumption-per-printer").fill("320");
+    await page.getByTestId("tco-assumption-escalation").fill("12");
+
+    // URL replaced in place (zero extra history entries) while keeping unrelated query/hash state.
+    expect(await page.evaluate(() => window.history.length)).toBe(historyLengthBefore);
+    const currentUrl = new URL(page.url());
+    expect(currentUrl.hash).toBe("#breakdown");
+    expect(currentUrl.searchParams.get("utm")).toBe("e2e-check");
+    expect(currentUrl.searchParams.get("sites")).toBe("4");
+    expect(currentUrl.searchParams.get("printers")).toBe("65");
+    expect(currentUrl.searchParams.get("winsql")).toBe("0");
+    expect(currentUrl.searchParams.get("part11")).toBe("1");
+    expect(currentUrl.searchParams.get("tier")).toBe("enterprise_490");
+    expect(currentUrl.searchParams.get("annual")).toBe("1");
+    expect(currentUrl.searchParams.get("license")).toBe("320");
+    expect(currentUrl.searchParams.get("escalation")).toBe("12");
+
+    const expectedZetikTotal = await page.getByTestId("tco-zetik-total").textContent();
+    const expectedLegacyTotal = await page.getByTestId("tco-legacy-total").textContent();
+
+    // Activate Copy share link via keyboard (Enter) under reduced motion.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const copyBtn = page.getByTestId("tco-copy-link-button");
+    await copyBtn.focus();
+    await page.keyboard.press("Enter");
+    await expect(copyBtn).toContainText("Link copied!");
+    const swappedIcon = page.locator('[data-testid="tco-copy-link-button"] .zetik-icon-swap');
+    await expect(swappedIcon).toBeVisible();
+    const swapDuration = await swappedIcon.evaluate(
+      (el) => window.getComputedStyle(el).animationDuration,
+    );
+    expect(Number.parseFloat(swapDuration)).toBeLessThanOrEqual(0.05);
+    await page.emulateMedia({ reducedMotion: null });
+
+    const copiedUrl = await page.evaluate(() => navigator.clipboard.readText());
+    expect(copiedUrl).not.toMatch(/\b(bartender|loftware|teklynx)\b/i);
+    expect(copiedUrl).not.toContain("utm=");
+    expect(copiedUrl).not.toContain("#breakdown");
+    expect(copiedUrl.startsWith(`${WEB_PORTAL_ORIGIN}/tco?`)).toBe(true);
+
+    // Reload the copied URL in EN and confirm exact restoration.
+    await page.goto(copiedUrl);
+    await expect(page.getByTestId("zero-cloud-banner")).toContainText("AIR-GAP SAFE");
+    await expect(page.getByTestId("tco-sites-value")).toHaveText("4");
+    await expect(page.getByTestId("tco-printers-value")).toHaveText("65");
+    await expect(page.getByTestId("tco-windows-sql-toggle")).not.toBeChecked();
+    await expect(page.getByTestId("tco-part11-toggle")).toBeChecked();
+    await expect(page.getByTestId("tco-tier-select")).toHaveValue("enterprise_490");
+    await expect(page.getByTestId("tco-annual-discount-toggle")).toBeChecked();
+    await expect(page.getByTestId("tco-assumptions-drawer")).toBeVisible();
+    await expect(page.getByTestId("tco-assumption-per-printer")).toHaveValue("320");
+    await expect(page.getByTestId("tco-assumption-escalation")).toHaveValue("12");
+    await expect(page.getByTestId("tco-zetik-total")).toHaveText(expectedZetikTotal ?? "");
+    await expect(page.getByTestId("tco-legacy-total")).toHaveText(expectedLegacyTotal ?? "");
+
+    // Switch EN -> FR and verify query parameters survive on /fr/tco.
+    await page.getByRole("button", { name: "FR", exact: true }).click();
+    await expect(page).toHaveURL(/\/fr\/tco\?/);
+    await expect(page.getByTestId("tco-copy-link-button")).toContainText(
+      "Copier le lien de partage",
+    );
+    await expect(page.getByTestId("tco-sites-value")).toHaveText("4");
+    await expect(page.getByTestId("tco-printers-value")).toHaveText("65");
+
+    // Load FR mirror directly.
+    const frUrl = copiedUrl.replace("/tco?", "/fr/tco?");
+    await page.goto(frUrl);
+    await expect(page.getByTestId("zero-cloud-banner")).toContainText("AIR-GAP SAFE");
+    await expect(page.getByTestId("tco-sites-value")).toHaveText("4");
+    await expect(page.getByTestId("tco-printers-value")).toHaveText("65");
+    await expect(page.getByTestId("tco-assumption-per-printer")).toHaveValue("320");
+
+    // Out-of-range clamps, unknown keys are ignored, and negative/non-numeric fall back with zero NaN.
+    await page.goto(
+      `${WEB_PORTAL_ORIGIN}/tco?sites=999&printers=-10&license=abc&escalation=85&unknown=1`,
+    );
+    await expect(page.getByTestId("zero-cloud-banner")).toContainText("AIR-GAP SAFE");
+    await expect(page.getByTestId("tco-sites-value")).toHaveText("50");
+    await expect(page.getByTestId("tco-printers-value")).toHaveText("15");
+    await expect(page.getByTestId("tco-assumption-per-printer")).toHaveValue("280");
+    await expect(page.getByTestId("tco-assumption-escalation")).toHaveValue("50");
+    expect(await page.getByTestId("tco-page").innerText()).not.toContain("NaN");
+
+    airGap.assertZeroExternalRequests();
+  });
+
   test("renders transparent /pricing and air-gap /downloads with Cold Root fingerprint and NIS2 matrix", async ({
     context,
     page,
@@ -535,6 +643,23 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
     await expect(page.getByTestId("downloads-section-edge")).toBeVisible();
     await expect(page.getByTestId("downloads-section-erp")).toBeVisible();
     await expect(page.getByTestId("downloads-section-pkg-repo")).toBeVisible();
+    const manifestJson = JSON.parse(
+      fs.readFileSync("apps/web-portal/src/downloads/release-manifest.json", "utf8"),
+    ) as {
+      releaseVersion: string;
+      artifacts: Array<{ id: string; category: string; fileName: string; downloadPath: string }>;
+    };
+    const docsArtifact = manifestJson.artifacts.find((a) => a.category === "documentation");
+    if (docsArtifact) {
+      await expect(page.getByTestId("downloads-section-documentation")).toBeVisible();
+      await expect(page.getByTestId(`artifact-link-${docsArtifact.id}`)).toHaveAttribute(
+        "href",
+        docsArtifact.downloadPath,
+      );
+      await expect(page.getByTestId(`copy-sha512-${docsArtifact.id}`)).toBeVisible();
+    } else {
+      await expect(page.getByTestId("downloads-section-documentation")).toHaveCount(0);
+    }
     await expect(page.getByTestId("pkg-repo-apt-commands")).toContainText(
       "https://packages.zetik.io/community/gpg.asc",
     );
@@ -589,6 +714,13 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
     for (const route of frRoutes) {
       await page.goto(`${WEB_PORTAL_ORIGIN}${route.path}`);
       await expect(page.getByTestId("zero-cloud-banner")).toContainText(/0 octet/i);
+      await expect(page.getByTestId("zero-cloud-banner")).toContainText("AIR-GAP SAFE");
+      await expect(page.getByTestId("portal-brand-link")).toContainText("ZETIK");
+      await expect(page.getByTestId("portal-footer")).toBeVisible();
+      await expect(page.getByTestId("footer-col-products")).toBeVisible();
+      await expect(page.getByTestId("footer-col-compliance")).toBeVisible();
+      await expect(page.getByTestId("footer-col-resources")).toBeVisible();
+      await expect(page.getByTestId("footer-col-security")).toBeVisible();
       await expect(page.getByTestId(route.testId)).toBeVisible();
     }
 
@@ -638,6 +770,366 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
       `Failed asset/HTTP responses on /fr/* routes: ${failedResponses.join("; ")}`,
     ).toEqual([]);
 
+    airGap.assertZeroExternalRequests();
+  });
+
+  test("defaults to dark theme with CSP-safe anti-flash init and restores saved light preference before first paint", async ({
+    context,
+    page,
+  }) => {
+    const airGap = await installAirGapGuard(context);
+    const consoleErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        consoleErrors.push(msg.text());
+      }
+    });
+
+    // Verify prerendered static HTML ships dark defaults and an external classic theme-init script.
+    for (const [routePath, lang] of [
+      ["/", "en"],
+      ["/fr/", "fr"],
+    ] as const) {
+      const response = await page.request.get(`${WEB_PORTAL_ORIGIN}${routePath}`);
+      expect(response.status()).toBe(200);
+      const html = await response.text();
+      expect(html).toContain(`<html lang="${lang}" class="dark" data-theme="dark">`);
+      expect(html).toContain('<script src="/theme-init.js"></script>');
+      expect(html).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/i);
+    }
+
+    // First visit with empty storage starts in matte graphite dark mode.
+    await page.goto(`${WEB_PORTAL_ORIGIN}/`);
+    await expect
+      .poll(() =>
+        page.evaluate(() => ({
+          theme: document.documentElement.dataset.theme,
+          hasDark: document.documentElement.classList.contains("dark"),
+        })),
+      )
+      .toEqual({ theme: "dark", hasDark: true });
+
+    // Switch to light mode via toggle and reload: theme-init.js restores light at DOMContentLoaded.
+    await page.getByRole("button", { name: "Switch to light theme" }).click();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.dataset.theme))
+      .toBe("light");
+
+    await page.goto(`${WEB_PORTAL_ORIGIN}/`, { waitUntil: "domcontentloaded" });
+    const themeAtDomReady = await page.evaluate(() => ({
+      theme: document.documentElement.dataset.theme,
+      hasDark: document.documentElement.classList.contains("dark"),
+    }));
+    expect(themeAtDomReady).toEqual({ theme: "light", hasDark: false });
+
+    // Shared header/footer chrome renders consistently on all 6 EN routes.
+    for (const navId of [
+      "nav-home",
+      "nav-checker",
+      "nav-playground",
+      "nav-tco",
+      "nav-pricing",
+      "nav-downloads",
+    ] as const) {
+      await page.getByTestId(navId).click();
+      await expect(page.getByTestId("portal-brand-link")).toContainText("ZETIK");
+      await expect(page.getByTestId("zero-cloud-banner")).toContainText("AIR-GAP SAFE");
+      await expect(page.getByTestId("portal-footer")).toBeVisible();
+    }
+
+    // Footer language selector syncs EN -> FR cleanly.
+    await page.getByTestId("footer-language-select").selectOption("fr");
+    await expect(page).toHaveURL(`${WEB_PORTAL_ORIGIN}/fr/downloads`);
+    await expect(page.getByTestId("nav-checker")).toContainText("Vérificateur GS1");
+    await expect(page.getByTestId("nav-downloads")).toContainText("Téléchargements");
+
+    expect(consoleErrors, `Console errors: ${consoleErrors.join("; ")}`).toEqual([]);
+    airGap.assertZeroExternalRequests();
+  });
+
+  test("passes scan-line motion, white-paper invariant, and WCAG 2.2 AA audits on / and /fr/ in dark and light themes", async ({
+    context,
+    page,
+  }) => {
+    const airGap = await installAirGapGuard(context);
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        consoleErrors.push(msg.text());
+      }
+    });
+    page.on("pageerror", (err) => {
+      pageErrors.push(err.message);
+    });
+
+    const primaryCtaSelector = [
+      '[data-testid="header-cta-playground"]',
+      '[data-testid="home-cta-downloads"]',
+      '[data-testid="home-cta-migrate"]',
+      '[data-testid="studio-live-handoff-button"]',
+      '[data-testid="home-bottom-cta-download"]',
+      '[data-testid="home-bottom-cta-contact"]',
+    ].join(", ");
+
+    // Verify EN / in dark (default) and light modes.
+    await page.goto(`${WEB_PORTAL_ORIGIN}/`);
+    await expect
+      .poll(async () => {
+        const stats = await readThermalCanvasStats(page, '[data-testid="studio-live-canvas"]');
+        return stats.darkPixels;
+      })
+      .toBeGreaterThan(0);
+
+    // Thermal paper canvas always stays true white (#ffffff).
+    expect(
+      await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="studio-live-canvas"]');
+        return el ? window.getComputedStyle(el).backgroundColor : "";
+      }),
+    ).toBe("rgb(255, 255, 255)");
+
+    // Scan line plays once on mount, replays on explicit trigger, and stops under reduced motion.
+    const scanMeta = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="studio-live-scan-line"]');
+      if (!el) return null;
+      const after = window.getComputedStyle(el, "::after");
+      return {
+        iterationCount: after.animationIterationCount,
+        animationName: after.animationName,
+      };
+    });
+    expect(scanMeta?.iterationCount).toBe("1");
+    expect(scanMeta?.animationName).toBe("zetik-scan-sweep");
+
+    await page.getByTestId("studio-live-replay-scan").click();
+    await expect(page.getByTestId("studio-live-scan-line")).toHaveAttribute("data-scan-run", "1");
+
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const reducedScan = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="studio-live-scan-line"]');
+      if (!el) return null;
+      const after = window.getComputedStyle(el, "::after");
+      return { animationName: after.animationName, opacity: after.opacity };
+    });
+    expect(reducedScan).toEqual({ animationName: "none", opacity: "0" });
+    await page.emulateMedia({ reducedMotion: null });
+
+    const auditPageA11y = async () => {
+      await runA11yAudit(page);
+    };
+
+    await auditPageA11y();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const mobileCtaIssues = await checkTapTargets(page, {
+      selector: primaryCtaSelector,
+      minWidth: 44,
+      minHeight: 44,
+    });
+    expect(mobileCtaIssues, JSON.stringify(mobileCtaIssues, null, 2)).toEqual([]);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // Switch to light mode and confirm paper canvas stays true white and WCAG AA still passes.
+    await page.getByRole("button", { name: "Switch to light theme" }).click();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.dataset.theme))
+      .toBe("light");
+    expect(
+      await page.evaluate(() => {
+        const el = document.querySelector('[data-testid="studio-live-canvas"]');
+        return el ? window.getComputedStyle(el).backgroundColor : "";
+      }),
+    ).toBe("rgb(255, 255, 255)");
+    await auditPageA11y();
+
+    // Verify FR /fr/ in light and dark modes.
+    await page.goto(`${WEB_PORTAL_ORIGIN}/fr/`);
+    await expect
+      .poll(async () => {
+        const stats = await readThermalCanvasStats(page, '[data-testid="studio-live-canvas"]');
+        return stats.darkPixels;
+      })
+      .toBeGreaterThan(0);
+    await expect(page.getByTestId("nav-checker")).toContainText("Vérificateur GS1");
+    await expect(page.getByTestId("nav-downloads")).toContainText("Téléchargements");
+    await auditPageA11y();
+
+    await page.getByRole("button", { name: "Switch to dark theme" }).click();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.dataset.theme))
+      .toBe("dark");
+    await auditPageA11y();
+
+    expect(consoleErrors, `Console errors: ${consoleErrors.join("; ")}`).toEqual([]);
+    expect(pageErrors, `Page errors: ${pageErrors.join("; ")}`).toEqual([]);
+    airGap.assertZeroExternalRequests();
+  });
+
+  test("passes WCAG 2.2 AA, zero dead controls, copy-flip reduced motion, and 1280px/390px audits across all 5 secondary routes in EN & FR (dark & light)", async ({
+    context,
+    page,
+  }) => {
+    const airGap = await installAirGapGuard(context);
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        consoleErrors.push(msg.text());
+      }
+    });
+    page.on("pageerror", (err) => {
+      pageErrors.push(err.message);
+    });
+
+    const auditRoute = async (ctaSelector: string) => {
+      await runA11yAudit(page);
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      const mobileCtaIssues = await checkTapTargets(page, {
+        selector: ctaSelector,
+        minWidth: 44,
+        minHeight: 44,
+      });
+      expect(mobileCtaIssues, JSON.stringify(mobileCtaIssues, null, 2)).toEqual([]);
+      await page.setViewportSize({ width: 1280, height: 800 });
+    };
+
+    const routes: ReadonlyArray<{
+      enPath: string;
+      frPath: string;
+      readyTestId: string;
+      ctaSelector: string;
+      prepare?: () => Promise<void>;
+    }> = [
+      {
+        enPath: "/checker",
+        frPath: "/fr/checker/",
+        readyTestId: "portal-gs1-status",
+        ctaSelector: '[data-testid="checker-run-button"], [data-testid="studio-handoff-button"]',
+        prepare: async () => {
+          await expect
+            .poll(async () => {
+              const stats = await readThermalCanvasStats(
+                page,
+                '[data-testid="portal-preview-canvas"]',
+              );
+              return stats.darkPixels;
+            })
+            .toBeGreaterThan(0);
+          await expect(page.getByRole("tab", { name: /image/i })).toHaveCount(0);
+        },
+      },
+      {
+        enPath: "/playground",
+        frPath: "/fr/playground/",
+        readyTestId: "scenario-1-panel",
+        ctaSelector: '[data-testid="inco-handoff-button"], [data-testid="playground-cta-downloads"]',
+        prepare: async () => {
+          await expect
+            .poll(async () => {
+              const stats = await readThermalCanvasStats(page, '[data-testid="inco-canvas-203"]');
+              return stats.darkPixels;
+            })
+            .toBeGreaterThan(0);
+        },
+      },
+      {
+        enPath: "/tco",
+        frPath: "/fr/tco/",
+        readyTestId: "tco-page",
+        ctaSelector:
+          '[data-testid="tco-download-pdf-button"], [data-testid="tco-copy-link-button"], [data-testid="tco-link-pricing"]',
+        prepare: async () => {
+          await expect(page.getByTestId("tco-bar-legacy")).toBeVisible();
+          await expect(page.getByTestId("tco-bar-zetik")).toBeVisible();
+          await expect(page.getByTestId("tco-copy-link-button")).toBeVisible();
+          await expect(page.getByRole("button", { name: /teklynx/i })).toHaveCount(0);
+        },
+      },
+      {
+        enPath: "/pricing",
+        frPath: "/fr/pricing/",
+        readyTestId: "pricing-matrix",
+        ctaSelector:
+          '[data-testid="pricing-cta-community"], [data-testid="pricing-cta-pro-tco"], [data-testid="pricing-cta-enterprise-tco"]',
+        prepare: async () => {
+          await expect(page.getByTestId("pricing-card-enterprise")).toContainText("590");
+          await expect(page.getByTestId("pricing-annual-discount-note")).toContainText("15");
+        },
+      },
+      {
+        enPath: "/downloads",
+        frPath: "/fr/downloads/",
+        readyTestId: "cold-root-card",
+        ctaSelector:
+          '[data-testid="artifact-link-zetik-os-ova-x86_64"], [data-testid="copy-cold-root-fingerprint"]',
+        prepare: async () => {
+          const text = await page.getByTestId("downloads-page").innerText();
+          expect(text).not.toMatch(/\.xva\b/i);
+          expect(text).not.toMatch(/\.vhdx\b/i);
+          expect(text).toContain("v1.1.0");
+        },
+      },
+    ];
+
+    for (const route of routes) {
+      // EN dark (default) & light
+      await page.goto(`${WEB_PORTAL_ORIGIN}${route.enPath}`);
+      await expect(page.getByTestId(route.readyTestId)).toBeVisible();
+      if (route.prepare) {
+        await route.prepare();
+      }
+      await auditRoute(route.ctaSelector);
+
+      await page.getByRole("button", { name: "Switch to light theme" }).click();
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.dataset.theme))
+        .toBe("light");
+      await auditRoute(route.ctaSelector);
+
+      // FR light & dark
+      await page.goto(`${WEB_PORTAL_ORIGIN}${route.frPath}`);
+      await expect(page.getByTestId(route.readyTestId)).toBeVisible();
+      if (route.prepare) {
+        await route.prepare();
+      }
+      await auditRoute(route.ctaSelector);
+
+      await page.getByRole("button", { name: "Switch to dark theme" }).click();
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.dataset.theme))
+        .toBe("dark");
+      await auditRoute(route.ctaSelector);
+    }
+
+    // Verify Playground Scenarios 2, 3, and 4 also pass contrast/overflow checks in dark mode.
+    await page.goto(`${WEB_PORTAL_ORIGIN}/playground?scenario=2`);
+    await expect(page.getByTestId("migrate-verdict-badge")).toBeVisible();
+    await auditRoute('[data-testid="migrate-run-button"], [data-testid="migrate-handoff-button"]');
+
+    await page.goto(`${WEB_PORTAL_ORIGIN}/playground?scenario=3`);
+    await expect(page.getByTestId("scenario-3-panel")).toBeVisible();
+    await auditRoute('[data-testid="station-scan-valid-button"]');
+
+    await page.goto(`${WEB_PORTAL_ORIGIN}/playground?scenario=4`);
+    await expect(page.getByTestId("four-eyes-diff-summary")).toBeVisible();
+    await auditRoute('[data-testid="pqc-sign-button"]');
+
+    // Verify Downloads copy button icon swap honors prefers-reduced-motion: reduce.
+    await page.goto(`${WEB_PORTAL_ORIGIN}/downloads`);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.getByTestId("copy-cold-root-fingerprint").click();
+    const swappedIcon = page.locator('[data-testid="copy-cold-root-fingerprint"] .zetik-icon-swap');
+    await expect(swappedIcon).toBeVisible();
+    const swapDuration = await swappedIcon.evaluate(
+      (el) => window.getComputedStyle(el).animationDuration,
+    );
+    expect(Number.parseFloat(swapDuration)).toBeLessThanOrEqual(0.05);
+    await page.emulateMedia({ reducedMotion: null });
+
+    expect(consoleErrors, `Console errors: ${consoleErrors.join("; ")}`).toEqual([]);
+    expect(pageErrors, `Page errors: ${pageErrors.join("; ")}`).toEqual([]);
     airGap.assertZeroExternalRequests();
   });
 });

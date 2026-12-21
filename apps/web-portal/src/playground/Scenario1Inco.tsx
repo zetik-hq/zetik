@@ -192,9 +192,9 @@ export function Scenario1Inco({
                     data-testid={`inco-lang-${lang}`}
                     aria-pressed={active}
                     onClick={() => handleLanguageSelect(lang)}
-                    className={`cursor-pointer rounded-[var(--radius-inner)] border px-3 py-1.5 font-mono text-xs font-semibold uppercase transition-colors ${
+                    className={`zetik-transition-fast zetik-press min-h-[44px] cursor-pointer rounded-[var(--radius-inner)] border px-3 py-1.5 font-mono text-xs font-semibold uppercase sm:min-h-[34px] ${
                       active
-                        ? "border-[var(--color-thermal-orange)] bg-[var(--color-thermal-orange)] text-white"
+                        ? "border-[var(--color-thermal-orange)] bg-[var(--color-thermal-orange)] text-[var(--color-thermal-orange-ink)] hover:bg-[var(--color-thermal-orange-hover)]"
                         : "border-[var(--border-subtle)] bg-[var(--surface-0)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                     }`}
                   >
@@ -213,7 +213,7 @@ export function Scenario1Inco({
               data-testid="inco-emphasis-select"
               value={emphasis}
               onChange={(e) => setEmphasis(e.target.value as IncoEmphasis)}
-              className="h-9 rounded-[var(--radius-inner)] border border-[var(--border-strong)] bg-[var(--surface-0)] px-3 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--color-thermal-orange)]"
+              className="h-9 rounded-[var(--radius-inner)] border border-[var(--border-strong)] bg-[var(--surface-0)] px-3 text-xs text-[var(--text-primary)] focus:border-[var(--focus-ring)]"
             >
               {INCO_EMPHASIS_MODES.map((mode) => (
                 <option key={mode} value={mode}>
@@ -236,7 +236,7 @@ export function Scenario1Inco({
                 data-testid="inco-product-input"
                 value={productName}
                 onChange={(e) => setProductName(e.target.value)}
-                className="h-9 rounded-[var(--radius-inner)] border border-[var(--border-strong)] bg-[var(--surface-0)] px-3 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--color-thermal-orange)]"
+                className="h-9 rounded-[var(--radius-inner)] border border-[var(--border-strong)] bg-[var(--surface-0)] px-3 text-xs text-[var(--text-primary)] focus:border-[var(--focus-ring)]"
               />
             </label>
 
@@ -249,7 +249,7 @@ export function Scenario1Inco({
                   type="button"
                   data-testid="inco-reset-sample-button"
                   onClick={handleResetSample}
-                  className="inline-flex cursor-pointer items-center gap-1 font-mono text-[11px] text-[var(--color-thermal-orange)] hover:underline"
+                  className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 font-mono text-[11px] font-medium text-[var(--color-thermal-orange-text)] hover:underline sm:min-h-[24px]"
                 >
                   <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
                   {t("s1ResetSample", { lang: language.toUpperCase() })}
@@ -260,7 +260,7 @@ export function Scenario1Inco({
                 rows={4}
                 value={ingredients}
                 onChange={(e) => setIngredients(e.target.value)}
-                className="rounded-[var(--radius-inner)] border border-[var(--border-strong)] bg-[var(--surface-0)] p-3 text-xs leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--color-thermal-orange)]"
+                className="rounded-[var(--radius-inner)] border border-[var(--border-strong)] bg-[var(--surface-0)] p-3 text-xs leading-relaxed text-[var(--text-primary)] focus:border-[var(--focus-ring)]"
               />
             </label>
           </div>
@@ -313,6 +313,7 @@ export function Scenario1Inco({
             variant="primary"
             size="md"
             data-testid="inco-handoff-button"
+            className="min-h-[44px] max-w-full whitespace-normal py-2 text-center leading-tight sm:min-h-[36px] sm:whitespace-nowrap"
             disabled={!result}
             onClick={() => void handleStudioHandoff()}
           >
@@ -322,7 +323,7 @@ export function Scenario1Inco({
           {handoffFallbackActive && (
             <span
               data-testid="inco-handoff-fallback"
-              className="rounded-[var(--radius-inner)] border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3 py-1.5 text-xs text-[#b45309] dark:text-[#fbbf24]"
+              className="rounded-[var(--radius-inner)] border border-[#f59e0b]/45 bg-[#f59e0b]/10 px-3 py-1.5 text-xs text-[var(--color-amber-text)]"
             >
               {t("s1HandoffFallback")}
             </span>
@@ -333,12 +334,12 @@ export function Scenario1Inco({
       {/* Side-by-side 203 DPI vs 600 DPI Thermal Canvases */}
       <SurfaceCard elevation={1} className="flex flex-col gap-4">
         <div className="flex items-center gap-2">
-          <Printer className="h-4 w-4 text-[var(--color-thermal-orange)]" strokeWidth={1.75} />
+          <Printer className="h-4 w-4 text-[var(--color-thermal-orange-text)]" strokeWidth={1.75} />
           <h3 className="text-sm font-semibold">{t("s1MultiDpiTitle")}</h3>
         </div>
 
         {renderError ? (
-          <p role="alert" className="font-mono text-xs text-[#b91c1c] dark:text-[#f87171]">
+          <p role="alert" className="font-mono text-xs text-[var(--color-safety-red-text)]">
             {renderError}
           </p>
         ) : !result && isRendering ? (
@@ -350,11 +351,12 @@ export function Scenario1Inco({
               return (
                 <div
                   key={snapshot.dpi}
+                  data-theme="dark"
                   data-testid={`inco-dpi-card-${snapshot.dpi}`}
-                  className="flex flex-col gap-3 rounded-[var(--radius-inner)] border border-[var(--border-subtle)] bg-[var(--surface-0)] p-3.5"
+                  className="flex flex-col gap-3 rounded-[var(--radius-inner)] border border-[#25282d] bg-[#090a0b] p-3.5 text-[#f4f5f6]"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono text-xs font-semibold">
+                    <span className="font-mono text-xs font-semibold text-[#f4f5f6]">
                       {t("s1DpiCardTitle", { dpi: snapshot.dpi })}
                     </span>
                     <Badge variant={gradeBadgeVariant(snapshot.audit.iso_grade)}>
@@ -362,19 +364,23 @@ export function Scenario1Inco({
                     </Badge>
                   </div>
 
-                  <div className="flex min-h-44 items-center justify-center rounded-[var(--radius-inner)] border border-[var(--border-subtle)] bg-[var(--surface-1)] p-3">
+                  <div aria-hidden="true" className="zetik-ruler-h w-full opacity-75" />
+
+                  <div className="flex min-h-44 items-center justify-center rounded-[var(--radius-inner)] border border-[#25282d] bg-[#121315] p-3">
                     {snapshot.preview ? (
-                      <ThermalCanvas
-                        frame={snapshot.preview}
-                        testId={`inco-canvas-${snapshot.dpi}`}
-                        className="antigravity-canvas-paper max-h-[220px] max-w-full rounded-[var(--radius-control)] border border-[var(--border-strong)]"
-                      />
+                      <div className="zetik-crossfade max-w-full rounded-[var(--radius-control)] border border-[#363b42] bg-white p-1.5">
+                        <ThermalCanvas
+                          frame={snapshot.preview}
+                          testId={`inco-canvas-${snapshot.dpi}`}
+                          className="antigravity-canvas-paper block max-h-[220px] max-w-full"
+                        />
+                      </div>
                     ) : snapshot.audit.render_error ? (
-                      <span className="font-mono text-xs text-[#b91c1c] dark:text-[#f87171]">
+                      <span className="font-mono text-xs text-[#f87171]">
                         {snapshot.audit.render_error}
                       </span>
                     ) : (
-                      <span className="font-mono text-xs text-[var(--text-muted)]">
+                      <span className="font-mono text-xs text-[#9ca3af]">
                         {t("s1Rendering")}
                       </span>
                     )}
@@ -382,38 +388,36 @@ export function Scenario1Inco({
 
                   <div className="grid grid-cols-2 gap-2 font-mono text-[11px] sm:grid-cols-4">
                     <div>
-                      <span className="block text-[10px] uppercase text-[var(--text-muted)]">
+                      <span className="block text-[10px] uppercase text-[#9ca3af]">
                         {t("s1DotPitch")}
                       </span>
-                      <span className="font-semibold">
+                      <span className="font-semibold text-[#f4f5f6]">
                         {(snapshot.audit.dot_pitch_nm / 1000).toFixed(1)} µm
                       </span>
                     </div>
                     <div>
-                      <span className="block text-[10px] uppercase text-[var(--text-muted)]">
+                      <span className="block text-[10px] uppercase text-[#9ca3af]">
                         {t("s1ModuleDots")}
                       </span>
-                      <span className="font-semibold">
+                      <span className="font-semibold text-[#f4f5f6]">
                         {barcode ? `${barcode.module_dots} dots` : "—"}
                       </span>
                     </div>
                     <div>
-                      <span className="block text-[10px] uppercase text-[var(--text-muted)]">
+                      <span className="block text-[10px] uppercase text-[#9ca3af]">
                         {t("s1Jitter")}
                       </span>
-                      <span className="font-semibold">
+                      <span className="font-semibold text-[#f4f5f6]">
                         {barcode ? `${(barcode.jitter_nm / 1000).toFixed(1)} µm` : "—"}
                       </span>
                     </div>
                     <div>
-                      <span className="block text-[10px] uppercase text-[var(--text-muted)]">
+                      <span className="block text-[10px] uppercase text-[#9ca3af]">
                         {t("s1QuietZone")}
                       </span>
                       <span
                         className={`font-semibold ${
-                          barcode?.quiet_zone_valid
-                            ? "text-[#047857] dark:text-[#34d399]"
-                            : "text-[#b91c1c] dark:text-[#f87171]"
+                          barcode?.quiet_zone_valid ? "text-[#34d399]" : "text-[#f87171]"
                         }`}
                       >
                         {barcode

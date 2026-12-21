@@ -29,10 +29,10 @@ export function RfidDecisionPrompt({
       aria-modal="true"
       aria-labelledby="rfid-decision-title"
       data-testid="rfid-decision-prompt"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#09090B]/90 p-6 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--color-thermal-orange-ink)]/90 p-6 backdrop-blur-sm"
     >
-      <div className="w-full max-w-2xl space-y-5 rounded-[12px] border-2 border-[#F59E0B] bg-[#111318] p-6 shadow-2xl">
-        <div className="flex items-center gap-4 rounded-[8px] border border-[#F59E0B] bg-[#F59E0B] px-5 py-4 text-[#09090B]">
+      <div className="w-full max-w-2xl space-y-5 rounded-[12px] border-2 border-[#F59E0B] bg-[var(--surface-0)] p-6 shadow-2xl">
+        <div className="flex items-center gap-4 rounded-[8px] border border-[#F59E0B] bg-[#F59E0B] px-5 py-4 text-[var(--color-thermal-orange-ink)]">
           <RadioTower className="h-10 w-10 shrink-0" aria-hidden="true" />
           <div>
             <h2 id="rfid-decision-title" className="text-2xl font-black tracking-wide uppercase">
@@ -44,22 +44,22 @@ export function RfidDecisionPrompt({
           </div>
         </div>
 
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm text-[#F1F5F9]">
-          <dt className="font-semibold text-[#94A3B8]">Job</dt>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm text-[var(--text-primary)]">
+          <dt className="font-semibold text-[var(--text-muted)]">Job</dt>
           <dd className="font-mono">{pending.job_id}</dd>
-          <dt className="font-semibold text-[#94A3B8]">Label</dt>
+          <dt className="font-semibold text-[var(--text-muted)]">Label</dt>
           <dd className="font-mono">#{pending.sequence}</dd>
           {pending.sscc ? (
             <>
-              <dt className="font-semibold text-[#94A3B8]">Serial</dt>
+              <dt className="font-semibold text-[var(--text-muted)]">Serial</dt>
               <dd className="font-mono">{pending.sscc}</dd>
             </>
           ) : null}
-          <dt className="font-semibold text-[#94A3B8]">Intended EPC</dt>
+          <dt className="font-semibold text-[var(--text-muted)]">Intended EPC</dt>
           <dd className="font-mono break-all">{pending.intended_epc}</dd>
-          <dt className="font-semibold text-[#94A3B8]">Expected</dt>
+          <dt className="font-semibold text-[var(--text-muted)]">Expected</dt>
           <dd className="font-mono">{formatCounters(pending.expected)}</dd>
-          <dt className="font-semibold text-[#94A3B8]">Observed</dt>
+          <dt className="font-semibold text-[var(--text-muted)]">Observed</dt>
           <dd className="font-mono">{formatCounters(pending.observed)}</dd>
         </dl>
 
@@ -83,7 +83,7 @@ export function RfidDecisionPrompt({
             type="button"
             disabled={busy}
             onClick={() => onDecide("void")}
-            className="station-btn-touch flex items-center justify-center gap-2 rounded-[8px] border-2 border-[#EF4444] bg-[#EF4444]/15 px-5 text-base font-black tracking-wide text-[#EF4444] uppercase disabled:opacity-50"
+            className="station-btn-touch flex items-center justify-center gap-2 rounded-[8px] border-2 border-[#EF4444] bg-[#EF4444]/15 px-5 text-base font-black tracking-wide text-[#f87171] uppercase disabled:opacity-50"
           >
             <CircleX className="h-6 w-6" aria-hidden="true" />
             Void the label

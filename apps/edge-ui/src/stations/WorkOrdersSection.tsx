@@ -269,7 +269,7 @@ export function WorkOrdersSection({
           {error && (
             <div
               role="alert"
-              className="rounded border border-[#ef4444]/40 bg-[#ef4444]/10 px-2.5 py-1.5 text-xs text-[#f87171]"
+              className="rounded border border-[#ef4444]/40 bg-[#ef4444]/10 px-2.5 py-1.5 text-xs text-[var(--color-safety-red-text)]"
             >
               {error}
             </div>
@@ -338,7 +338,7 @@ export function WorkOrdersSection({
                     data-testid={`wo-delete-${wo.id}`}
                     onClick={() => void onDelete(wo.id)}
                   >
-                    <Trash2 className="h-3.5 w-3.5 text-[#ef4444]" />
+                    <Trash2 className="h-3.5 w-3.5 text-[var(--color-safety-red-text)]" />
                   </Button>
                 </div>
               </div>

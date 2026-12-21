@@ -9,13 +9,13 @@ const buttonVariants = cva(
     variants: {
       variant: {
         primary:
-          "bg-[var(--color-thermal-orange)] text-white hover:bg-[var(--color-thermal-orange-hover)]",
+          "bg-[var(--color-thermal-orange)] text-[var(--color-thermal-orange-ink)] hover:bg-[var(--color-thermal-orange-hover)]",
         secondary:
           "border border-[var(--border-subtle)] bg-[var(--surface-2)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-1)]",
         outline:
           "border border-[var(--border-strong)] bg-transparent text-[var(--text-primary)] hover:bg-[var(--surface-2)]",
         ghost: "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]",
-        danger: "bg-[var(--color-safety-red)] text-white hover:opacity-90",
+        danger: "bg-[var(--color-danger)] text-white hover:bg-[var(--color-danger-hover)]",
       },
       size: {
         sm: "h-8 px-2.5 text-xs",

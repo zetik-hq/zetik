@@ -167,7 +167,7 @@ export function Scenario4FourEyes({ client, referenceDate }: PlaygroundScenarioP
           className="flex flex-col gap-3 rounded-[var(--radius-inner)] border border-[var(--border-subtle)] bg-[var(--surface-0)] p-4 lg:col-span-6"
         >
           <div className="flex items-center gap-2">
-            <KeyRound className="h-4 w-4 text-[var(--color-thermal-orange)]" aria-hidden="true" />
+            <KeyRound className="h-4 w-4 text-[var(--color-thermal-orange-text)]" aria-hidden="true" />
             <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-primary)]">
               {t("s4ApprovalFormTitle")}
             </h3>
@@ -178,7 +178,7 @@ export function Scenario4FourEyes({ client, referenceDate }: PlaygroundScenarioP
             className="flex items-start gap-2 rounded-[var(--radius-control)] border border-[var(--color-industrial-amber)]/50 bg-[var(--color-industrial-amber)]/10 p-2.5 text-[11px] leading-relaxed text-[var(--text-secondary)]"
           >
             <AlertTriangle
-              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-industrial-amber)]"
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-amber-text)]"
               aria-hidden="true"
             />
             <span>{t("s4EphemeralNotice")}</span>
@@ -246,7 +246,7 @@ export function Scenario4FourEyes({ client, referenceDate }: PlaygroundScenarioP
             <p
               role="alert"
               data-testid="pqc-form-error"
-              className="rounded-[var(--radius-control)] border border-[var(--color-safety-red)] bg-[var(--color-safety-red)]/10 px-2.5 py-1.5 text-xs text-[var(--color-safety-red)]"
+              className="rounded-[var(--radius-control)] border border-[var(--color-safety-red)] bg-[var(--color-safety-red)]/10 px-2.5 py-1.5 text-xs text-[var(--color-safety-red-text)]"
             >
               {formError}
             </p>
@@ -258,6 +258,7 @@ export function Scenario4FourEyes({ client, referenceDate }: PlaygroundScenarioP
               variant="primary"
               disabled={signing}
               data-testid="pqc-sign-button"
+              className="min-h-[44px] max-w-full whitespace-normal py-2 text-center leading-tight sm:min-h-[36px] sm:whitespace-nowrap"
             >
               <ShieldCheck className="mr-1.5 h-4 w-4" aria-hidden="true" />
               {signing ? t("s4SigningButton") : t("s4SignButton")}
@@ -289,7 +290,7 @@ export function Scenario4FourEyes({ client, referenceDate }: PlaygroundScenarioP
                   <dt className="text-[var(--text-muted)]">{t("s4SuiteLabel")}</dt>
                   <dd
                     data-testid="pqc-suite-id"
-                    className="font-mono font-semibold text-[var(--color-optical-green)]"
+                    className="font-mono font-semibold text-[var(--color-optical-text)]"
                   >
                     {signedApproval.seal.suite}
                   </dd>
@@ -393,8 +394,8 @@ export function Scenario4FourEyes({ client, referenceDate }: PlaygroundScenarioP
                   data-target={tamperCheck.target}
                   className={`flex items-start gap-2 rounded-[var(--radius-control)] border px-3 py-2.5 text-xs ${
                     tamperCheck.verification.valid
-                      ? "border-[var(--color-optical-green)] bg-[var(--color-optical-green)]/10 text-[var(--color-optical-green)]"
-                      : "border-[var(--color-safety-red)] bg-[var(--color-safety-red)]/10 text-[var(--color-safety-red)]"
+                      ? "border-[var(--color-optical-green)] bg-[var(--color-optical-green)]/10 text-[var(--color-optical-text)]"
+                      : "border-[var(--color-safety-red)] bg-[var(--color-safety-red)]/10 text-[var(--color-safety-red-text)]"
                   }`}
                 >
                   {tamperCheck.verification.valid ? (

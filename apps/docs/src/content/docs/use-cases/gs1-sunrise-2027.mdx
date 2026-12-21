@@ -1,0 +1,80 @@
+---
+title: GS1-128, Sunrise 2027, and EU Battery Passport
+description: Build case barcodes and Digital Link QR codes, align bars to printer dots, run GS1 Audit, and print from ERP shipping orders.
+kind: how-to
+templateId: logistics-case-gs1-128
+sidebar:
+  order: 2
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+This guide shows **Alderbrook Valley Foods** how to label **Fraîcheur & Co** shipping cases with GS1-128 barcodes and Sunrise 2027 Digital Link QR codes.
+
+## What you need
+
+- Access to Zetik Studio (see [Design a label](/design-a-label/studio-quickstart/)).
+- A running `zetik-edge` host with a printer in `pool-line-1` (see [Install](/install/) and [Connect a printer](/connect-a-printer/)).
+- Shipping fields from your ERP such as GTIN, lot, expiration date, and SSCC (see [Connect your ERP or machines](/connect-your-erp-or-machines/)).
+
+## Steps
+
+1. Open the **Templates** tab in Studio, filter by **Logistics**, and click **Open** on the `logistics-case-gs1-128` template.
+
+   ![Zetik Studio Templates tab filtered to Logistics with the Open button on the GS1-128 case template outlined in orange](/screenshots/usecase-studio-gs1-template-en.png)
+
+   To learn how to edit layers and save a `.zetik.json` file, follow [Design a label](/design-a-label/studio-quickstart/).
+
+2. Inspect the `100 × 150 mm` case label on the canvas. Confirm your GTIN, expiration date (`17`), lot (`10`), and serial (`21`) fields match your case data.
+
+   ![Zetik Studio canvas showing the rendered 100 by 150 mm GS1-128 sample case label with DataMatrix and linear barcodes outlined in orange](/screenshots/usecase-studio-gs1-canvas-en.png)
+
+   Zetik omits extra group separators after fixed-length fields and inserts one `<GS>` (`0x1D`) only between variable-length fields:
+
+   ```text
+   Element string:  01095060001343521727123110LOT42<GS>21SN0001
+   HRI:             (01)09506000134352(17)271231(10)LOT42(21)SN0001
+   Digital Link:    https://id.example.com/01/09506000134352/10/LOT42/21/SN0001?17=271231
+   ```
+
+   <Aside type="tip">
+   Both **Sunrise 2027** and **EU Battery Passport 2027** reject plain `http://` links and require AI `01` (GTIN). EU Battery Passport also requires AI `21` (serial) and can require an AI `91` anti-counterfeit tag.
+   </Aside>
+
+3. Click your printer's exact resolution (`203 DPI`, `300 DPI`, or `600 DPI`) in the Studio top bar. Every bar aligns to whole dots so your barcode stays sharp on thermal print heads.
+
+   ![Zetik Studio top bar with the 203 DPI, 300 DPI, and 600 DPI resolution group outlined in orange](/screenshots/design-dpi-selector-en.png)
+
+   <Aside type="note">
+   If you print legacy 2-dot `EAN-13` retail barcodes at `203 DPI`, Zetik hasn't measured hardware scan grades for that size. Test with your line scanner before production cutover.
+   </Aside>
+
+4. Open **GS1 Audit** in the right panel to check check-digits, calendar dates, quiet zones, and bar widths. Follow [Check barcode quality](/design-a-label/check-barcode-quality/) if any warning appears.
+
+   ![Zetik Studio GS1 Audit panel showing PASS status, 300 DPI Grade A, and the GS1 Audit tab outlined in orange](/screenshots/design-gs1-audit-en.png)
+
+   Test entering a bad digit in your GTIN or SSCC. Studio blocks the label instead of printing an unscannable shipping case.
+
+5. Map your ERP shipping document fields to the template variables and target `pool-line-1`. Upload the template to Edge and send one test case label as shown in [Send print jobs with Zetik Edge](/print/edge-quickstart/).
+
+   ![Edge dashboard ERP field mapping form linking DELVRY07 E1EDL37/EXIDV to the sscc variable with Save Mapping outlined in orange](/screenshots/erp-field-mapping-en.png)
+
+   See [Connect your ERP or machines](/connect-your-erp-or-machines/) to trigger case labels automatically from Odoo, ERPNext, Dolibarr, or Enterprise ERP.
+
+## Check that it worked
+
+- Studio rejects a corrupt GTIN/SSCC check digit or a plain `http://` Digital Link URI.
+- **GS1 Audit** shows **PASS** and grade **A** at your printer's DPI.
+- Your ERP mapping fills GTIN, expiration date, lot, and SSCC without trailing separators.
+- A printed test case label scans cleanly with your warehouse handheld scanner.
+
+## Next step
+
+Continue to [UHF Gen2 RAIN RFID encoding](/use-cases/uhf-rain-rfid/) to add smart RFID tags alongside your GS1 labels.
+
+For AI character sets, `0x1D` rules, Digital Link validators, dot-pitch tables, and `KMAC256` AI `91` details, see [GS1 Application Identifiers & Digital Link Profiles](/reference/standards-and-optical-quality/#gs1-application-identifiers--digital-link-profiles).

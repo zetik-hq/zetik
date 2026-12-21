@@ -1,0 +1,92 @@
+---
+title: Supervise multiple sites with Zetik Hub
+description: Deploy Zetik Hub, register your plants and Edge servers, allocate serial ranges, and verify replicated print logs across sites.
+kind: how-to
+sidebar:
+  order: 2
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="enterprise" />
+</div>
+
+This guide shows you how to start Zetik Hub, add a site and Edge server, allocate serial numbers, and verify logs centrally.
+
+<Aside type="note">
+Factories keep printing if the connection to Zetik Hub drops (**Zero Factory Stoppage**). Each site uses its local database, cached templates, and active serial ranges until the link returns.
+</Aside>
+
+## What you need
+
+- A Zetik Enterprise license and central hosting for `zetik-hub`.
+- Completed [Install](/install/), [Connect a printer](/connect-a-printer/), and [Monitor one site in Edge](/supervise/monitor-a-site/).
+- PostgreSQL 19 TLS files (`ca.crt`, `server.crt`, `server.key` with mode `0600`) under `./tls/postgres/`.
+- `ZETIK_HUB_CA_MASTER_KEY`, `ZETIK_LICENSE_COLD_ROOT`, and the initial admin password stored in `/run/secrets/hub_admin_pw`.
+- `curl` on your workstation for health and API checks.
+
+## Steps
+
+1. Configure `docker/compose/zetik-hub/.env` from `env.example`, start PostgreSQL, and create the first administrator account. Then start the full stack and check `/healthz`.
+
+   ```bash
+   cd docker/compose/zetik-hub
+   docker compose --env-file .env config -q
+   docker compose up -d postgres
+
+   docker compose run --rm -i zetik-hub bootstrap \
+     --username hub-admin \
+     --name "Primary Hub Admin" \
+     --password-stdin < /run/secrets/hub_admin_pw
+
+   docker compose up -d
+   curl -fsS https://<ZETIK_HUB_DOMAIN>/healthz
+   ```
+
+   In production, `zetik-hub` refuses to start if database TLS is off, `ZETIK_HUB_CA_MASTER_KEY` is weak, or `ZETIK_LICENSE_COLD_ROOT` is missing. Zetik also rejects plaintext passwords on the command line.
+
+2. Open `https://<ZETIK_HUB_DOMAIN>` in your browser. Complete the first sign-in using your administrator credentials (or an Enterprise SSO provider once configured).
+
+   ![Zetik Hub sign-in screen with the Bootstrap and Sign In button outlined in orange](/screenshots/supervise-hub-login-en.png)
+
+3. In **Organization & RBAC**, create your tenant, site, and production line. For **Alderbrook Valley Foods**, use `alderbrook-valley`, `lyon-plant`, and `line-01`.
+
+   ![Zetik Hub Organization and RBAC hierarchy cards for Alderbrook Valley Foods with the Add Line button outlined in orange](/screenshots/supervise-hub-org-en.png)
+
+4. Open **Edge Fleet & HA**, register `edge-lyon-01` (**Lyon Edge 01**), and click **Mint Enrollment Token**. Copy the single-use token to pair the site server over an encrypted link.
+
+   ![Zetik Hub Edge Fleet and HA view showing Lyon Edge 01 registered with the Mint Enrollment Token button outlined in orange](/screenshots/supervise-hub-fleet-en.png)
+
+   To disconnect a lost or replaced server immediately, click **Revoke Node** in the **Managed Edge Fleet** table.
+
+5. Open **Serial Pools & Leases**, create the `EU-SSCC-Pallets` pool (`SSCC_18`), and select **Lyon Edge 01**. Click **Allocate Range Lease** to assign slice `[1 .. 1000]`.
+
+   ![Zetik Hub Offline Collision-Free Range Leases table showing slice 1 to 1000 assigned to Lyon Edge 01 with Allocate Range Lease outlined in orange](/screenshots/supervise-hub-leases-en.png)
+
+   Each server draws from its own non-overlapping slice (1,000 numbers by default). It requests a backup slice automatically once usage hits 70%.
+
+6. Open **Print Ledger & WORM**, pick **Lyon Edge 01**, and click **Verify SHA-512 Chain & PQC Seals**. You can also query the Hub API directly with your session header.
+
+   ```bash
+   curl -fsS -H "Authorization: $HUB_AUTH" \
+     "$HUB/api/v1/ledger/edge-nodes/$EDGE_NODE_ID/verify"
+   curl -fsS -H "Authorization: $HUB_AUTH" "$HUB/api/v1/license"
+   curl -fsS -H "Authorization: $HUB_AUTH" "$HUB/api/v1/audit/outbox"
+   ```
+
+   ![Zetik Hub Consolidated Print Ledger and WORM Explorer with the Cryptographic Verification PASSED banner outlined in orange](/screenshots/supervise-hub-ledger-en.png)
+
+## Check that it worked
+
+- `GET /healthz` returns HTTP `200`, and `/api/v1/license` and `/api/v1/audit/outbox` respond with your session.
+- **Lyon Edge 01** appears under **Managed Edge Fleet** in **Edge Fleet & HA**.
+- **Serial Pools & Leases** shows an `ACTIVE` slice `[1 .. 1000]` for **Lyon Edge 01**.
+- **Print Ledger & WORM** displays **Cryptographic Verification PASSED**.
+
+## Next step
+
+Continue to [Connect your ERP or machines](/connect-your-erp-or-machines/) to automate print jobs from business software or line equipment.
+
+For ports, storage, serial pools, and archive variables, see the [Zetik Hub control plane reference](/reference/architecture-and-storage/#zetik-hub-control-plane).

@@ -1,0 +1,281 @@
+---
+title: "Zetik Edge REST API & Idempotency"
+description: "Code-verified HTTP endpoints, authentication scopes, pairing keys, Idempotency-Key semantics, print payloads, Watched Folders, MQTT UNS contracts, and print_ledger verification."
+sidebar:
+  order: 2
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+  <EditionBadge edition="pro" />
+  <EditionBadge edition="enterprise" />
+</div>
+
+`zetik-edge` exposes a local-first JSON REST API and Server-Sent Events (SSE) stream on `http://127.0.0.1:4175` by default. Every mutating request is guarded by the leadership write gate and authenticated via scoped Bearer API keys or `HttpOnly` session cookies.
+
+## Authentication & Pairing
+
+### Credential Types & Scopes
+
+| Mechanism | Header / Cookie | Notes |
+| --- | --- | --- |
+| Bearer API Key | `Authorization: Bearer ztk_<secret>` | Scoped key minted via `POST /api/v1/auth/keys` or 1-click pairing. |
+| Admin Session Cookie | `Cookie: zetik_session=<token>` | `HttpOnly` cookie issued by `POST /api/v1/auth/login` (default TTL: 8 hours). Grants `admin` scope. |
+| Station Session Cookie | `Cookie: zetik_station_session=<token>` | `HttpOnly` cookie for Zetik Station kiosks (default TTL: 12 hours). Grants `station` scope. |
+
+**Least-privilege scopes (`ApiKeyScope`)**:
+
+| Scope | Allowed Operations |
+| --- | --- |
+| `print` | Dispatch print jobs (`POST /api/v1/print`, `POST /api/v1/print/batch`) and query/cancel jobs. |
+| `supervise` | Read pools, templates, MQTT configs, `print_ledger` verification/entries, and SSE streams. |
+| `connector` | ERP connector scope: includes `print` plus previews and read-only pool/template discovery. |
+| `station` | Shop-floor Zetik Station kiosk runtime endpoints. |
+| `admin` | Full administrative access across all REST and SSE endpoints. |
+
+### 1-Click ERP Connector Pairing
+
+1. An administrator calls `POST /api/v1/auth/pairing-keys` to mint a single-use `ztk_pair_<base64url>` key (default TTL: 15 minutes; maximum: 1 hour). The base64url JSON payload carries `edge_url`, optional `relay_url`, `node_id`, and a single-use `token`.
+2. The ERP addon (Odoo, ERPNext, Dolibarr) exchanges the pairing key via `POST /api/v1/auth/pair`:
+
+```json
+{
+  "pairing_key": "ztk_pair_eyJlZGdlX3VybCI6Imh0dHA6Ly8xMjcuMC4wLjE6NDE3NSIsIm5vZGVfaWQiOiJsaW5lLTAxIiwidG9rZW4iOiIuLi4ifQ",
+  "connector_name": "odoo-prod-01"
+}
+```
+
+3. `zetik-edge` atomically burns the pairing token and returns a `connector`-scoped Bearer key (`ztk_...`) and an HMAC-SHA256 webhook signing secret (`whsec_...`):
+
+```json
+{
+  "node_id": "line-01",
+  "edge_url": "http://127.0.0.1:4175",
+  "api_key": "ztk_...",
+  "api_key_id": "key_01...",
+  "scope": "connector",
+  "webhook_secret": "whsec_..."
+}
+```
+
+### Auth & Health Endpoints
+
+| Method | Path | Min. Scope | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/healthz` | Public | Liveness probe. |
+| `GET` | `/api/v1/auth/status` | Public | Returns whether initial admin bootstrap is completed. |
+| `POST` | `/api/v1/auth/bootstrap` | Public (once) | Creates the initial local administrator account. |
+| `POST` | `/api/v1/auth/login` | Public | Authenticates an administrator and sets `zetik_session`. |
+| `POST` | `/api/v1/auth/logout` | Session | Invalidates the active administrator session. |
+| `POST` / `GET` | `/api/v1/auth/keys` | `admin` | Create or list scoped API keys. |
+| `DELETE` | `/api/v1/auth/keys/{id}` | `admin` | Revoke an API key. |
+| `POST` | `/api/v1/auth/keys/{id}/rotate` | `admin` | Rotate an API key secret. |
+| `POST` | `/api/v1/auth/pairing-keys` | `admin` | Issue a single-use `ztk_pair_...` connector pairing key. |
+| `POST` | `/api/v1/auth/pair` | Pairing token | Exchange a single-use pairing key for a `connector` API key and `whsec_...` secret. |
+
+---
+
+## Idempotency Semantics
+
+Every print dispatch (`POST /api/v1/print` and `POST /api/v1/print/batch`) **requires** an idempotency key supplied via either:
+
+1. HTTP header `Idempotency-Key: <key>` (takes precedence), or
+2. JSON body field `"idempotency_key": "<key>"`.
+
+Omitting both returns `400 Bad Request` (`bad_request`).
+
+Before any thermal payload leaves the process, `zetik-edge` atomically reserves the key and canonical payload digest in SQLite `print_jobs`:
+
+| Scenario | HTTP Status | `deduplicated` | Behavior |
+| --- | --- | --- | --- |
+| First request with new key | `201 Created` | `false` | Dispatches to the target printer pool and seals `print_ledger`. |
+| Retry with identical key **and** identical payload | `200 OK` | `true` | Returns the original `PrintJobResponse` without reprinting. |
+| Reuse of key with a **different** payload digest | `409 Conflict` | — | Rejects the request (`code: "conflict"`) and names `existing_job_id`. |
+
+---
+
+## Print Dispatch & Job Status
+
+### Endpoints
+
+| Method | Path | Min. Scope | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/print` | `print` | Dispatch a single template-rendered or pre-rendered print job. |
+| `POST` | `/api/v1/print/batch` | `print` | Dispatch a batch of items sharing a pool, format, and optional template commit. |
+| `GET` | `/api/v1/jobs/{job_id}` | `print` or `supervise` | Fetch persisted `PrintJobRecord` status, counts, and `ledger_ref`. |
+| `DELETE` | `/api/v1/jobs/{job_id}` | `print` or `admin` | Cancel a pending or paused print job. |
+| `POST` | `/api/v1/preview` | `connector` / `print` | Render a label preview without printing. |
+| `POST` | `/api/v1/sscc/allocate` | `connector` / `print` | Allocate a deterministic GS1 SSCC-18 serial from a lease pool. |
+| `GET` | `/api/v1/events` | `supervise` | Live Server-Sent Events (SSE) stream of pool, printer, and job events. |
+
+### `POST /api/v1/print` Request Payload
+
+```json
+{
+  "pool_id": "pool-line-01",
+  "template_commit_id": "a3f1...128-hex-sha512",
+  "variables": {
+    "sku": "CHOC-DARK-70",
+    "lot": "LOT-2026-042",
+    "production_date": "2026-12-19"
+  },
+  "format": "ZPL2",
+  "quantity": 1,
+  "height_um": 100000,
+  "gap_um": 3000
+}
+```
+
+- `format` (`PayloadFormat`, `SCREAMING_SNAKE_CASE`, default `"ZPL2"`): `"ZPL2"`, `"TSPL2"`, `"SBPL"`, `"DPL"`, or `"PDF"`.
+- `raw_payload` *(optional string)*: bypasses template rendering and dispatches pre-rendered printer commands directly.
+- `reprint_reason` and `reprint_operator` *(optional strings)*: recorded in the `print_ledger` CBOR audit payload for controlled reprints.
+- For `POST /api/v1/print/batch`, replace `variables`/`quantity` with `"items": [{ "variables": { ... }, "raw_payload": null }, ...]`.
+
+### `PrintJobResponse`
+
+```json
+{
+  "job_id": "job_019b...",
+  "status": "COMPLETED",
+  "deduplicated": false,
+  "total_labels": 1,
+  "printed_by_printer": {
+    "zebra-zt411-01": 1
+  },
+  "failovers": [],
+  "wear_alerts": [],
+  "ledger_ref": "sha512:9f82..."
+}
+```
+
+- `void_count` is omitted from JSON when `0`; for UHF RFID jobs, `total_labels` counts verified tags only while `void_count` counts `VOID_RFID` dead chips.
+- `GET /api/v1/jobs/{job_id}` returns `PrintJobRecord` with `status` in `QUEUED`, `DISPATCHING`, `PAUSED`, `COMPLETED`, `FAILED`, or `CANCELLED`, and `source` in `REST`, `WATCHED_FOLDER`, `MQTT`, `CLI`, or `UI`.
+
+---
+
+## Pools, Templates & Scales
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` / `GET` | `/api/v1/pools` | Create or list printer pools. |
+| `GET` | `/api/v1/pools/{pool_id}` | Inspect pool health, endpoints, and wear metrics. |
+| `POST` | `/api/v1/pools/{pool_id}/failover` | Trigger a manual printer failover. |
+| `POST` | `/api/v1/pools/{pool_id}/printers` | Register a printer endpoint in a pool. |
+| `POST` | `/api/v1/pools/{pool_id}/printers/{printer_id}/recover` | Mark a faulted printer recovered. |
+| `PUT` | `/api/v1/pools/{pool_id}/printers/{printer_id}/rfid` | Update printer RFID calibration. |
+| `GET` | `/api/v1/pools/{pool_id}/printers/{printer_id}/rfid/voids` | List `VOID_RFID` dead-chip log entries. |
+| `POST` / `GET` | `/api/v1/templates` | Create or list label templates. |
+| `POST` | `/api/v1/templates/{template_id}/commits` | Commit an immutable `Zetik IR` JSON revision. |
+| `GET` | `/api/v1/templates/{template_id}/schema` | Fetch typed variable schema for ERP field mappers. |
+| `POST` / `GET` | `/api/v1/scales` | Register or list industrial weighing scales. |
+| `GET` / `PUT` / `DELETE` | `/api/v1/scales/{scale_id}` | Inspect, update, or remove a scale. |
+| `GET` | `/api/v1/scales/{scale_id}/health` | Query scale connection health. |
+| `GET` | `/api/v1/scales/{scale_id}/weight` | Read stabilized weight in integer milligrams. |
+| `POST` | `/api/v1/scales/{scale_id}/tare` & `.../zero` | Send tare or zero command to the scale. |
+
+---
+
+## Transactional Watched Folders (CSV / XML / TXT)
+
+Watched Folders ingest ERP drop files through a crash-safe 4-directory state machine under `directory_path`:
+
+`incoming/` → *(stability window, default 250 ms)* → `processing/` → `archive/` (on success) or `error/` (on failure, alongside a structured `<file>.err.json` sidecar containing `rule_id`, `file_sha512`, `stage` in `parse`/`mapping`/`print`, `row_index`, `error_code`, and `message`).
+
+Each data row receives a deterministic idempotency key:
+
+```text
+wf:<sha512_hex_of_file_bytes>:<zero_based_row_index>
+```
+
+Re-dropping a file or recovering from a mid-file daemon crash deduplicates already-printed rows without reprinting.
+
+### Watched Folder Endpoints (`admin` scope)
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` / `GET` | `/api/v1/watched-folders` | Create or list Watched Folder rules. |
+| `POST` | `/api/v1/watched-folders/preview` | Parse up to 10 sample rows and return `detected_fields` for visual mapping. |
+| `GET` / `PUT` / `DELETE` | `/api/v1/watched-folders/{id}` | Inspect, update, or delete a rule (reloads watcher automatically). |
+
+**Rule fields**: `name`, `directory_path`, `file_format` (`"CSV"`, `"XML"`, or `"TXT"`), `template_id`, `pool_id`, `enabled` (default `true`), and `field_mapping` (`mappings`, `delimiter`, `has_headers`, `xml_record_path`, `fixed_widths`, `quantity_field`, `height_um`, `gap_um`, `format`).
+
+---
+
+## MQTT UNS Bridge
+
+`zetik-edge` embeds a pure-Rust `rumqttc` client with exponential reconnect backoff (`250 ms` to `30 s`) and `QoS 1` at-least-once delivery upgraded to end-to-end exactly-once execution via `idempotency_key`.
+
+### Configuration Endpoints
+
+| Method | Path | Min. Scope | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/mqtt/configs` | `admin` | Upsert an MQTT broker configuration and reload bridges. |
+| `GET` | `/api/v1/mqtt/configs` | `supervise` | List configured MQTT bridges. |
+| `DELETE` | `/api/v1/mqtt/configs/{id}` | `admin` | Delete an MQTT configuration and stop its bridge. |
+
+### Default UNS Topic Templates
+
+| Purpose | Default Template | Retain |
+| --- | --- | --- |
+| Print request subscription | `zetik/{site}/{pool}/print/request` | No (`QoS 1`) |
+| Pool telemetry & wear | `zetik/{site}/{pool}/telemetry` | `true` |
+| Failover & health events | `zetik/{site}/{pool}/events` | `false` |
+
+### `MqttPrintRequest` JSON Contract
+
+```json
+{
+  "idempotency_key": "order-1001-1",
+  "pool_id": "pool-line-01",
+  "template_commit_id": "a3f1...",
+  "variables": { "lot": "LOT-2026-042" },
+  "format": "ZPL2",
+  "quantity": 1,
+  "height_um": 100000,
+  "gap_um": 3000
+}
+```
+
+When `pool_id` is omitted, `zetik-edge` extracts `{pool}` from the MQTT topic path.
+
+---
+
+## `print_ledger` Verification & Sealing
+
+| Method | Path | Min. Scope | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/ledger/verify` | `supervise` | Verifies every `SHA-512` hash link and composite PQC (`Ed25519 + ML-DSA-65`) seal. |
+| `GET` | `/api/v1/ledger/entries` | `supervise` | Paginated ledger rows. Query params: `from_seq` (default `1`), `limit` (default `100`). |
+| `POST` | `/api/v1/ledger/seal` | `admin` | Forces an immediate composite PQC seal (`SealReason::Manual`) on the latest ledger entry. |
+
+### `GET /api/v1/ledger/verify` Response
+
+```json
+{
+  "valid": true,
+  "total_entries": 1482,
+  "sealed_entries": 15,
+  "last_seq_no": 1482,
+  "last_entry_hash": "7c4e...",
+  "last_sealed_seq_no": 1482
+}
+```
+
+If any row has been altered or deleted, `GET /api/v1/ledger/verify` returns `500 Internal Server Error` with error code `ledger_integrity_violation`.
+
+---
+
+## Standard HTTP Error Codes
+
+| HTTP Status | Error Code | Typical Cause |
+| --- | --- | --- |
+| `400 Bad Request` | `bad_request` | Missing `Idempotency-Key`, invalid JSON, unknown scope, or invalid parameter. |
+| `401 Unauthorized` | `unauthorized` | Missing/invalid Bearer key, expired session cookie, or wrong node pairing key. |
+| `403 Forbidden` | `forbidden` | Valid credential lacking the required `ApiKeyScope` or edition entitlement. |
+| `404 Not Found` | `not_found` | Unknown `job_id`, `pool_id`, `template_id`, or rule ID. |
+| `409 Conflict` | `conflict` | `Idempotency-Key` reused with a different payload digest, or unique constraint collision. |
+| `500 Internal Server Error` | `ledger_integrity_violation` / `internal_error` | Tampered `print_ledger` chain or unexpected storage/crypto failure. |
+| `502 Bad Gateway` | `spool_error` / `assist_tunnel_error` | Printer TCP/spool failure or remote assist relay error. |
+| `503 Service Unavailable` | `service_unavailable` | Standby HA node rejecting mutating write requests. |

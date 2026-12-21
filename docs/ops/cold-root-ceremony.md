@@ -28,7 +28,21 @@ chmod 600 /dev/shm/zetik-ceremony/cold-root-2026-v1.seed
 wc -c /dev/shm/zetik-ceremony/cold-root-2026-v1.seed
 ```
 
-Verify the byte count is exactly `64`. Immediately record the `SHA-512` of the public verifying key exported during the first sealing run (never record or print the seed itself).
+Verify the byte count is exactly `64`. Immediately create an AES-256 symmetrically encrypted offline backup and verify round-trip decryption in `/dev/shm` before ever shredding the RAM copy, and record the `SHA-512` of the public verifying key exported during the first sealing run (never record or print the seed itself):
+
+```bash
+umask 077
+mkdir -p "${HOME}/zetik-cold-root-backups"
+gpg --symmetric --cipher-algo AES256 \
+  --output "${HOME}/zetik-cold-root-backups/cold-root-2026-v1.seed.gpg" \
+  /dev/shm/zetik-ceremony/cold-root-2026-v1.seed
+gpg --decrypt --output /dev/shm/zetik-ceremony/verify.seed \
+  "${HOME}/zetik-cold-root-backups/cold-root-2026-v1.seed.gpg"
+cmp -s /dev/shm/zetik-ceremony/cold-root-2026-v1.seed /dev/shm/zetik-ceremony/verify.seed
+shred -u /dev/shm/zetik-ceremony/verify.seed
+```
+
+Copy the encrypted `.seed.gpg` archive to both offline backup media (primary + fireproof offsite backup) before shredding `/dev/shm/zetik-ceremony/cold-root-2026-v1.seed`.
 
 ## 2. Issue an Operational License Delegation Certificate (`zetik-portal`)
 

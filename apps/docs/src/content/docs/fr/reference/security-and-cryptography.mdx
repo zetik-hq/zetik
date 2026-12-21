@@ -1,0 +1,124 @@
+---
+title: "Sécurité, registre print_ledger et cryptographie post-quantique"
+description: "Référence pour print_ledger chaîné SHA-512, les suites PQC et le cadrage Domain, les artefacts Cold Root (.zlic, .zdiag, .zfix, .zdr), KMAC256 AI 91, le cycle 21 CFR Part 11, PDF/A-2b et les clés RFID."
+sidebar:
+  order: 7
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+  <EditionBadge edition="pro" locale="fr" />
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+Cette page centralise les suites cryptographiques, le fonctionnement interne du registre d'audit, les formats d'artefacts air-gap, les contrôles réglementaires d'approbation et les règles de dérivation de clés de Zetik `v1.2.0`.
+
+## `print_ledger` et sceaux PQC périodiques
+
+Chaque nœud Edge tient une table `print_ledger` en ajout seul dans SQLite :
+
+- **Chaînage** : chaque entrée lie son empreinte `SHA-512` (`SuiteId 0x21`) à celle de l'entrée précédente. Les charges structurées sont sérialisées en CBOR déterministe RFC 8949 (clés `BTreeMap` triées).
+- **Sceaux composites périodiques** : des sceaux `Ed25519 + ML-DSA-65` (`Domain::AuditSeal`) sont créés automatiquement toutes les `1 000` entrées (`DEFAULT_SEAL_EVERY_ENTRIES`) ou toutes les `5` minutes (`DEFAULT_SEAL_INTERVAL_MS`), lors d'un arrêt propre (`GracefulShutdown`) et sur demande manuelle (`POST /api/v1/ledger/seal`).
+- **Garde de la clé de signature** : persistée dans `<db>.key` (graine de 64 octets, mode Unix `0600`). Sauvegardez-la avec `zetik-edge.db` et `<db>.rfid-lock.key`.
+- **Vérification** : en ligne via `GET /api/v1/ledger/verify` (scope `supervise`) ou hors ligne via `zetik-edge verify-ledger --db <PATH> --signing-key <PATH>`. Voir [API REST Zetik Edge et idempotence](/fr/reference/edge-rest-api/#vérification-et-scellement-du-registre-print_ledger).
+
+### Types d'événements canoniques du registre
+
+| Type d'événement | Déclencheur |
+| --- | --- |
+| `PERIODIC_PQC_SEAL` | Point de contrôle périodique, arrêt propre ou sceau manuel |
+| `SUPPORT_ASSIST_ACTION` | Session de télémaintenance ou export `.zdiag` |
+| `LICENSE_EVENT` | Installation, révocation, retour d'horloge, dérive d'empreinte ou réassociation de licence |
+| `LABEL_REPRINTED` | Réimpression contrôlée sur Zetik Station (motif et opérateur) |
+| `VOID_RFID` | Transpondeur défectueux annulé après tentatives de lecture après écriture |
+| `PRINT_PAUSED` / `PRINT_RESUMED` | Travail RFID mis en pause ou repris par un opérateur autorisé |
+| `RFID_RECONCILIATION_REQUIRED` / `RFID_RECONCILIATION_DECIDED` | Delta `~RV` ambigu et décision opérateur associée |
+| `SYSTEM_UPDATE_BLESSED` / `SYSTEM_UPDATE_ROLLBACK` | Résultat d'évaluation de démarrage d'un slot A/B Zetik OS |
+| `VISION_GRADED` / `VISION_REJECTED` | Note ISO de vision en boucle fermée (`A`–`C` vs `D`–`F`) |
+| `PLC_LINE_STOP` | Seuil de rejets consécutifs atteint provoquant l'arrêt de ligne |
+| `CODER_DISPATCHED` | Travail accepté par un codeur en ligne |
+| `ERP_JOB_RECEIVED` / `ERP_CALLBACK_SENT` / `ERP_CALLBACK_FAILED` | Audit des travaux ERP Enterprise entrants et rappels sortants |
+
+## Identifiants `SuiteId` post-quantiques et cadrage de domaine
+
+Chaque clé, signature et enveloppe chiffrée sérialisée commence par un octet `SuiteId` auto-descriptif (`crates/zetik-crypto/src/suite.rs`) et encadre les messages sous la forme :
+
+```text
+b"ZTK-DOM\x01" || suite_byte || (domain_len: u16 BE) || domain || (payload_len: u64 BE) || payload
+```
+
+| `SuiteId` | Suite cryptographique | Norme | Statut / Usage dans `v1.2.0` |
+| --- | --- | --- | --- |
+| `0x01` | `Ed25519 + ML-DSA-65` | FIPS 204 / ANSSI | Actif : `ApprovalManifest`, sceaux `print_ledger`, dossiers de conformité `PDF/A-2b` |
+| `0x02` | `Ed25519 + ML-DSA-87` | FIPS 204 / CNSA 2.0 | Actif : clés déléguées d'autorité de licence signant les jetons `.zlic` |
+| `0x03` | `Ed25519 + SLH-DSA-SHA2-256s` | FIPS 205 | Actif : Cold Root hors ligne signant `.zos`, `.zfix`, manifestes et certificats de délégation |
+| `0x11` | `X25519 + ML-KEM-768 + AES-256-GCM` | FIPS 203 | Actif : enveloppe KEM + AEAD hybride par défaut |
+| `0x12` | `X25519 + ML-KEM-1024 + AES-256-GCM` | FIPS 203 | Actif : enveloppes haute sécurité `.zdiag` et `.zdr` |
+| `0x13` | `SecP384r1 + ML-KEM-1024 + AES-256-GCM` | CNSA 2.0 | Réservé (non implémenté dans `v1.2.0`) |
+| `0x21` | Chaîne d'audit `SHA-512` | FIPS 180-4 | Actif : chaîne de hachage `print_ledger` |
+| `0x31` | `KMAC256` Base32 Crockford | NIST SP 800-185 | Actif : balises anti-contrefaçon GS1 AI `91` |
+
+Libellés `Domain` canoniques : `zetik.v1.sig.template-approval`, `zetik.v1.sig.license`, `zetik.v1.sig.cold-release`, `zetik.v1.sig.audit-seal`, `zetik.v1.kem.envelope`, `zetik.v1.mac.label-tag`, `zetik.v1.assist.handshake`, `zetik.v1.assist.stream`, `zetik.v1.sig.compliance-report`, `zetik.v1.sig.sbom-release`, `zetik.v1.sig.license-delegation`.
+
+## Cold Root et artefacts air-gap
+
+Chaque publication officielle est scellée hors ligne par le Cold Root Zetik (`zetik-cold-root-2026-v2.pub`, `Ed25519 + SLH-DSA-SHA2-256s` sous `Domain::ColdRelease`). Pour `v1.1.0`, le chemin canonique de la clé publique est `/releases/v1.1.0/zetik-cold-root-2026-v2.pub` et son empreinte `SHA-512` commence par `0d87e070f33f471a...`. Les procédures de signature et de vérification de release sont documentées dans [Contribuer](/fr/contribute/).
+
+| Artefact | Rôle et structure cryptographique | Endpoints REST Edge |
+| --- | --- | --- |
+| `.zlic` (Pro / Enterprise) | Licence PQC hors ligne signée par une clé opérationnelle `Ed25519 + ML-DSA-87` adossée à un certificat de délégation signé par le Cold Root (`Domain::LicenseDelegation`, ADR 0005). Liée au Hardware Fingerprint (`NODE-XXXX-XXXX-XXXX`). Période `Grace` non bloquante de 30 jours ; `EdgePrint` ne s'arrête jamais après expiration (Zero Factory Stoppage, ADR 0008). Prend en charge les trames QR Base45 Fountain Code LT systématiques (ADR 0007). | `GET /api/v1/license`, `POST /api/v1/license/fountain/frames`, `POST /api/v1/license/zlic` |
+| `.zdiag` (Enterprise) | Boîte noire Flight Recorder chiffrée (tampon circulaire de `1 000` trames / `50 MiB`). Le PII Scrubber géométrique obligatoire (ADR 0006) remplace les variables sensibles par des caractères factices de même longueur en conservant les AI GS1 et séparateurs `0x1D`/FNC1. Scellée en `X25519 + ML-KEM-1024 + AES-256-GCM` (`SuiteId 0x12`, ADR 0004) vers la clé Support ou `--zdiag-operator-recipient` (`ZETIK_ZDIAG_OPERATOR_RECIPIENT`). Type MIME : `application/vnd.zetik.zdiag`. | `POST /api/v1/assist/zdiag/export` (corps optionnel `{"recipient": "support" \| "operator"}` ; taille max `1 024` octets) |
+| `.zfix` (Enterprise) | Correctif déclaratif de configuration sur liste blanche signé par le Cold Root (jamais de commandes shell ni de binaires, ADR 0009). Validité max : `30` jours (`MAX_ZFIX_VALIDITY_MS`) ; tolérance d'horloge : `5` min (`ZFIX_CLOCK_SKEW_MS`) ; TTL du jeton de prévisualisation : `5` min (`ZFIX_TOKEN_TTL_MS`), `16` jetons en attente max. | `POST /api/v1/airgap/zfix/preview`, `POST /api/v1/airgap/zfix/apply` |
+| `.zdr` (Community / Enterprise) | Archive de reprise d'activité chiffrée en KEM hybride vers une paire de clés DR hors ligne (`zetik-dr keygen`). La restauration vérifie `print_ledger` et crée une nouvelle identité de nœud (réassociez la licence au nouveau Hardware Fingerprint, ADR 0011). | Piloté par la CLI `zetik-dr` (voir [Référence CLI](/fr/reference/cli/#zetik-dr)) |
+
+## Balises anti-contrefaçon `KMAC256` (AI `91`)
+
+`kmac_tag(...)` dans [`zetik-expr`](/fr/reference/zetik-expr/) calcule une balise symétrique post-quantique sous `SuiteId 0x31` et `Domain::LabelTag` :
+
+- **Troncature et alphabet** : `96` bits par défaut, encodés en `20` caractères Base32 Crockford (insensible à la casse ; `I`, `L`, `O` et `U` exclus).
+- **Canonisation agnostique au support** : retire tout AI `91` existant, trie les paires `(AI, valeur)` restantes par code AI croissant et encadre chacune en `ai || 0x1F || valeur || 0x1E` (aucun de ces deux octets de contrôle n'est autorisé dans les jeux de caractères GS1).
+
+## Cycle 21 CFR Part 11 et dossiers `PDF/A-2b`
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+### Cycle de vie Four-Eyes des modèles
+
+Chaque révision de modèle ou de Master Fragment sur Zetik Hub suit une machine à états atomique :
+
+```text
+DRAFT ──▶ QA_REVIEW ──▶ APPROVED_PROD ──▶ RETIRED
+              │
+              └──▶ DRAFT (REJECTED_QA)
+```
+
+1. **Séparation Four-Eyes** : l'approbateur doit être une personne distincte de l'auteur.
+2. **Ré-authentification step-up** : jeton à usage unique (TTL `300` secondes ; `5` échecs en `900` secondes déclenchent un verrouillage de `900` secondes) via OIDC (`prompt=login` / `max_age=0` avec `auth_time` vérifié), SAML 2.0 (`ForceAuthn="true"` avec `AuthnInstant` vérifié), liaison LDAP / AD fraîche, ou mot de passe / PIN de conformité local (minimum `8` caractères).
+3. **Signification et motif** : `SignatureMeaning` canonique (`APPROVED_FOR_PRODUCTION`, `REJECTED_QA` ou `RETIRED_OBSOLETE`) et `regulatory_reason` (minimum `10` caractères après trim).
+4. **Sceau PQC** : scelle `ApprovalManifest` (`version: 1`) avec `Ed25519 + ML-DSA-65`, ajoute une ligne d'audit et met en file un instantané WORM dans la même transaction.
+
+### Rapports `PDF/A-2b` déterministes et SBOM
+
+Les dossiers ISO 19005-2 (`PDF/A-2b`) sont plafonnés à `500` pages, embarquent `Inter`, utilisent la compression Flate et exposent les en-têtes HTTP `x-zetik-compliance-signature` et `x-zetik-compliance-key-id` :
+
+| Flux de conformité | Endpoint Hub |
+| --- | --- |
+| Qualification d'installation (IQ) | `POST /api/v1/compliance/qualification/iq` |
+| Qualification opérationnelle (OQ) | `POST /api/v1/compliance/qualification/oq` |
+| Inspection sanitaire et rappel de lot | `GET /api/v1/compliance/inspection/search`, `GET /api/v1/compliance/inspection/{entry_id}/dossier.pdf` |
+| SBOM CycloneDX 1.6 | `GET /api/v1/compliance/sbom`, `POST /api/v1/compliance/sbom/verify` |
+
+## Dérivation des clés de verrouillage UHF RFID EPC
+
+Les modèles IR `1.1` activant `rfid.lock_epc: true` verrouillent chaque tag avec un mot de passe d'accès Gen2 de 32 bits unique, dérivé localement sur le nœud Edge depuis `<db>.rfid-lock.key` (32 octets, mode Unix `0600`, jamais sérialisé ni transmis) :
+
+```text
+access_password = first_nonzero_u32_be(HMAC-SHA256(lock_key, "zetik/rfid-access/v1\0" || epc_bytes))
+kill_password   = 0x00000000
+```
+
+Les graphies hexadécimales majuscules et minuscules se décodent vers les mêmes `epc_bytes` et donnent le même mot de passe. La perte de `<db>.rfid-lock.key` empêche toute réécriture des tags verrouillés ; sauvegardez ce fichier avec `zetik-edge.db` et `<db>.key`.

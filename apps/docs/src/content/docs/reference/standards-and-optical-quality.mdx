@@ -1,0 +1,94 @@
+---
+title: "Standards & Optical Quality Reference"
+description: "Reference for GS1 Application Identifiers, Digital Link profiles, nanometer Dot-Snapping, normative module and quiet-zone floors, EU INCO 1169/2011 rules, and GHS/CLP bicolor mode."
+sidebar:
+  order: 9
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+  <EditionBadge edition="enterprise" />
+</div>
+
+This page centralizes the barcode, regulatory typography, and bicolor chemical-labeling invariants enforced by `zetik-gs1`, `zetik-ir`, `zetik-expr`, and `zetik-render`.
+
+## GS1 Application Identifiers & Digital Link Profiles
+
+- **AI dictionary validation**: validates fixed-length numeric AIs (`00` SSCC-18, `01` GTIN-14, `02` content GTIN, `11`/`15`/`17` `YYMMDD` dates) and variable-length alphanumeric AIs (`10` batch/lot, `21` serial, `91` authentication tag) against `Numeric`, `CSET 82`, `CSET 39`, and `CSET 64` character sets and maximum lengths.
+- **Modulo-10 check digits**: verifies **GTIN-8**, **GTIN-12**, **GTIN-13**, **GTIN-14**, and **SSCC-18**.
+- **Calendar dates**: `YYMMDD` dates are validated against real Gregorian calendar bounds (including leap years) with an explicit reference year where century disambiguation applies.
+- **`0x1D` / FNC1 separator optimization**: places fixed-length AIs with zero redundant separators, emits ASCII Group Separator (`0x1D` / FNC1) strictly after variable-length AIs when followed by another element, and omits any trailing `0x1D`.
+
+| Regulatory Profile | Validator Function | Mandatory Transport | Mandatory Primary Key | Mandatory Qualifiers / Attributes |
+| --- | --- | --- | --- | --- |
+| **Sunrise 2027** | `validate_sunrise_2027` | `https://` | AI `01` (GTIN) | Standard GS1 Digital Link qualifier order |
+| **EU Battery Passport 2027** (Reg. (EU) 2023/1542) | `validate_eu_battery_passport_2027` | `https://` | AI `01` (GTIN) | AI `21` (serial); optional strict flag requiring AI `91` (`KMAC256`, see [Security & Cryptography](/reference/security-and-cryptography/#kmac256-anti-counterfeit-tags-ai-91)) |
+
+Both validators reject plain `http://` URIs and non-GTIN primary keys prior to rendering.
+
+## Nanometer Dot-Snapping & Normative Floors
+
+Every barcode module snaps in signed integer **nanometers** (`i64`) against the physical resistor pitch of the target thermal print head to avoid fractional-dot jitter:
+
+| Print Head Profile | Nominal Density | Physical Dot Pitch (`dot_pitch_nm`) | 2-Dot Module | 3-Dot Module |
+| --- | --- | --- | --- | --- |
+| **203 DPI** | 8 dots/mm | `125,000 nm` (0.125 mm) | `0.250 mm` | `0.375 mm` |
+| **300 DPI** | 12 dots/mm | `84,667 nm` (~0.0847 mm) | `0.169 mm` | `0.254 mm` |
+| **600 DPI** | 24 dots/mm | `42,333 nm` (~0.0423 mm) | `0.085 mm` | `0.127 mm` |
+
+### Floor-to-Ceil Promotion Rule
+
+```text
+dots = floor(target_module_um * 1000 / dot_pitch_nm)
+if dots * dot_pitch_nm < min_target_module_um * 1000:
+    dots = dots + 1
+```
+
+Whenever flooring would drop below the normative minimum, Zetik promotes the module width to `dots + 1` and emits a structured render diagnostic.
+
+### Normative Module & Quiet-Zone Floors
+
+| Symbology | IR Key | Min. Module (`min_target_module_um`) | Min. Quiet Zone | Standard Reference |
+| --- | --- | --- | --- | --- |
+| **GS1-128** | `gs1_128` | `250 µm` (0.250 mm) | `10X` | GS1 General Specifications / ISO/IEC 15417 |
+| **ITF-14** | `itf_14` | `495 µm` (0.495 mm) | `10X` | GS1 General Specifications / ISO/IEC 16390 |
+| **EAN-13** | `ean_13` | `249 µm` (0.249 mm, 75% thermal) | `12X` | GS1 on-demand thermal allowance (ADR 0001) |
+| **Code 128 (raw)** | `code128_raw` / `code128_b` | `190 µm` (0.190 mm) | `10X` | ISO/IEC 15417 |
+| **GS1 DataMatrix** | `gs1_datamatrix` | `255 µm` (0.255 mm) | `1X` | GS1 General Specifications / ISO/IEC 16022 |
+| **GS1 Digital Link QR** | `gs1_digital_link_qr` | `375 µm` (0.375 mm) | `4X` | GS1 General Specifications / ISO/IEC 18004 |
+| **QR / DataMatrix (raw)** | `qr_raw` / `datamatrix_raw` | `250 µm` (0.250 mm) | `4X` / `1X` | ISO/IEC 18004 / ISO/IEC 16022 |
+
+For EAN-13, ADR 0001 pairs the `0.249 mm` thermal floor with a `12X` quiet zone (`12 × 0.249 mm = 2.988 mm >= 11 × 0.264 mm`) so legacy 203 DPI 2-dot (`0.250 mm`) labels do not jump to 3 dots (`0.375 mm`). Scan quality at 2 dots on 203 DPI is **not measured** on hardware by Zetik; verify with your line scanner before cutover.
+
+## EU INCO 1169/2011 Agrifood Rules
+
+- **14 Annex II allergens**: cereals containing gluten (wheat, rye, barley, oats, spelt, kamut), crustaceans, eggs, fish, peanuts, soybeans, milk (lactose, butter, cream, whey, casein), tree nuts (almonds, hazelnuts, walnuts, cashews, pecans, Brazil nuts, pistachios, macadamia), celery, mustard, sesame seeds, sulphur dioxide and sulphites, lupin, and molluscs.
+- **Supported languages**: `FR`, `EN`, `DE`, `ES`, `IT`, `NL` (case-insensitive).
+- **Render-neutral output**: `format_eu_inco_allergens` produces `StyledSpan` segments (`Normal` / `AllergenEmphasis`) reproducing the input string byte-for-byte, using NFKD diacritic-insensitive matching, compound stems (*Weizenmehl*, *Melkpoeder*), and culinary false-positive exclusions.
+- **Legal font-size floors (Article 13(2))**:
+
+| Validation Constant | Legal Floor | Scope |
+| --- | --- | --- |
+| `INCO_STANDARD_MIN_FONT_UM` | `1200 µm` (1.2 mm) | Default EU INCO 1169/2011 profile |
+| `INCO_SMALL_PACKAGE_MIN_FONT_UM` | `900 µm` (0.9 mm) | Small packages with largest surface `< 80 cm²` |
+
+- **`auto_shrink_min_um` validation invariants**: IR validation rejects any EU INCO `rich_text` layer where `auto_shrink_min_um <= 0`, `auto_shrink_min_um > font_size_um`, or `auto_shrink_min_um < effective_inco_floor_um`. If text still overflows at `auto_shrink_min_um`, rendering raises a deterministic overflow error instead of shrinking below the legal floor.
+- **203 DPI stem-dropout prevention**: single-dot vertical stem preservation keeps `1200 µm` text (< 10 dots tall at `125,000 nm` pitch) legible across 203, 300, and 600 DPI heads.
+- **Deterministic date math**: see [`zetik-expr` Formula Reference](/reference/zetik-expr/#date--dlc--best-before-arithmetic).
+
+## GHS/CLP & BS 5609 Bicolor Mode
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="enterprise" />
+</div>
+
+`Zetik IR` `1.1` represents red-bordered chemical hazard diamonds using `media_type: "die_cut_bicolor_ghs"`, `ink_channel: "spot_red"`, and `polygon` layers (`PolygonLayer::diamond`):
+
+| `BicolorMode` | Target Hardware | Behavior & Empty-Diamond Prevention |
+| --- | --- | --- |
+| `dual_head` | Synchronized two-head BS 5609 thermal printers | Emits black plane followed by red plane per label. Only active hazard diamonds print on the red head, preventing empty pre-printed frames. |
+| `preprinted_stock` (`slots`) | Single-head printers with pre-printed red-diamond stock | Verifies every `spot_red` diamond lands on a declared `PreprintedSlot` (micrometers, within stroke-derived dot tolerance); fails closed with `PreprintedStockMismatch` if misaligned and emits only the black plane. |
+| `monochrome` (default) | Standard single-ribbon black thermal printers | **Fails closed** with `UnsupportedFeature` when any `spot_red` layer exists, preventing silent black-only downgrades. |
+| `PDF/A-2b` target | Archival / color laser & inkjet | Always renders `spot_red` layers in true color regardless of thermal `BicolorMode`. |

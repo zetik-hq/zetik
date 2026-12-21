@@ -1,0 +1,68 @@
+---
+title: Lancer une impression de test
+description: Créez une clé API d'impression et envoyez une étiquette de test pour vérifier votre imprimante avant de concevoir des modèles.
+kind: how-to
+sidebar:
+  order: 2
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+Ce guide vous montre comment envoyer une étiquette de test pour vérifier que votre imprimante reçoit les travaux de `zetik-edge`.
+
+## Ce dont vous avez besoin
+
+- Une imprimante ou `zetik-printer-sim` enregistrée dans `pool-line-1` (voir [Ajouter une imprimante ou un simulateur](/fr/connect-a-printer/add-a-printer/)).
+- Un compte administrateur sur le tableau de bord Edge.
+- Les outils `curl` et `jq` sur votre poste.
+
+## Étapes
+
+1. Ouvrez le tableau de bord Edge (en anglais) et allez dans **API Keys**. Saisissez `line-1-first-print`, laissez **Scope** sur `print`, puis cliquez sur **Create API Key**.
+
+   ![Carte Scoped API Keys du tableau de bord Edge avec le bouton Create API Key entouré en orange](/screenshots/edge-ui-create-api-key-en.png)
+
+   Copiez la clé affichée. Utilisez cette clé `print` plutôt que votre clé `admin` pour les impressions de test.
+
+2. Exportez la clé et envoyez une étiquette de test vers `POST /api/v1/print`.
+
+   ```bash
+   export ZETIK_API_KEY="ztk_collez_votre_cle_ici"
+   curl -fsS -X POST http://127.0.0.1:4175/api/v1/print \
+     -H "Authorization: Bearer $ZETIK_API_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "pool_id": "pool-line-1",
+       "idempotency_key": "connect-test-0001",
+       "format": "ZPL2",
+       "raw_payload": "^XA^FO40,40^A0N,40,40^FDALDERBROOK TEST OK^FS^XZ",
+       "quantity": 1,
+       "height_um": 100000,
+       "gap_um": 3000
+     }' | jq .
+   ```
+
+   Pour une imprimante `TSPL`, `SBPL` ou `DPL`, réglez `format` sur `TSPL2`, `SBPL` ou `DPL` avec une courte commande adaptée.
+
+3. Ouvrez **Fleet Pools** dans le tableau de bord Edge pour vérifier que le compteur de **Line 1 Printer A** a augmenté.
+
+   ![Carte Fleet Pools du tableau de bord Edge montrant Line 1 Printer A entourée en orange avec 1 labels imprimée](/screenshots/printer-test-print-done-en.png)
+
+   Gardez la même valeur `idempotency_key` si vous relancez la requête après une coupure réseau. `zetik-edge` renvoie le résultat enregistré sans imprimer en double.
+
+## Vérifier que cela fonctionne
+
+- L'API renvoie le code HTTP `201` avec `status: "COMPLETED"` et un `job_id`.
+- **Line 1 Printer A** affiche `1 labels` dans **Fleet Pools**.
+- Sur une imprimante physique, une étiquette s'imprime avec le texte `ALDERBROOK TEST OK`.
+- Si vous utilisez `zetik-printer-sim`, `http://127.0.0.1:9180/labels` renvoie `{"count":1}`.
+
+## Étape suivante
+
+Poursuivez avec [Concevoir une étiquette](/fr/design-a-label/) pour créer votre premier modèle dans Zetik Studio.
+
+Pour les champs de requête, les règles de relance et les points d'entrée de groupes, consultez la [référence API REST Edge](/fr/reference/edge-rest-api/).

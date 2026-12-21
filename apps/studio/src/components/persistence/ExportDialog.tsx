@@ -50,20 +50,25 @@ export function ExportDialog({
   const sampleData = useStudioStore((s) => s.sampleData);
   const documentName = useStudioStore((s) => s.documentName);
   const studioDpi = useStudioStore((s) => s.dpi);
+  const exportTarget = useStudioStore((s) => s.exportTarget);
+  const setExportTarget = useStudioStore((s) => s.setExportTarget);
   const rfidBlocking = useStudioStore(isRfidEpcBlocking);
 
-  const [form, setForm] = useState<ExportFormValues>(() => createDefaultExportForm(studioDpi));
+  const [form, setForm] = useState<ExportFormValues>(() => ({
+    ...createDefaultExportForm(studioDpi),
+    target: exportTarget,
+  }));
   const [isCompiling, setIsCompiling] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
-      setForm((prev) => ({ ...prev, dpi: studioDpi }));
+      setForm((prev) => ({ ...prev, dpi: studioDpi, target: exportTarget }));
       setStatusMessage(null);
       setErrorMessage(null);
     }
-  }, [open, studioDpi]);
+  }, [open, studioDpi, exportTarget]);
 
   const handleCompile = async () => {
     setIsCompiling(true);
@@ -99,7 +104,7 @@ export function ExportDialog({
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-inner)] bg-[var(--color-thermal-orange)] text-white">
+            <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-inner)] bg-[var(--color-thermal-orange)] text-[var(--color-thermal-orange-ink)]">
               <Printer className="h-4 w-4" strokeWidth={1.75} />
             </div>
             <div>
@@ -131,12 +136,14 @@ export function ExportDialog({
               <select
                 data-testid="export-target-select"
                 value={form.target}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const nextTarget = e.target.value as CompileTarget;
+                  setExportTarget(nextTarget);
                   setForm((prev) => ({
                     ...prev,
-                    target: e.target.value as CompileTarget,
-                  }))
-                }
+                    target: nextTarget,
+                  }));
+                }}
                 className="h-8 rounded-[var(--radius-control)] border border-[var(--border-strong)] bg-[var(--surface-0)] px-2 text-xs text-[var(--text-primary)]"
               >
                 {PRINTER_TARGET_SPECS.map((spec) => (

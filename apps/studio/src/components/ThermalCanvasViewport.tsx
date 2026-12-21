@@ -198,6 +198,12 @@ export function ThermalCanvasViewport() {
     };
   }, [pxPerUm, storeApi]);
 
+  useEffect(() => {
+    return () => {
+      storeApi.getState().setPointerCoordsUm(null);
+    };
+  }, [storeApi]);
+
   const startLayerDrag = (event: React.PointerEvent, layer: LabelLayer) => {
     event.stopPropagation();
     const state = storeApi.getState();
@@ -379,7 +385,7 @@ export function ThermalCanvasViewport() {
 
       {/* Main scrollable stage with graduated millimeter rulers & Paper White thermal surface */}
       <div
-        className="relative flex flex-1 items-center justify-center overflow-auto p-8"
+        className="zetik-hero-grid relative flex flex-1 items-center justify-center overflow-auto p-8"
         onPointerDown={(event) => {
           if (event.target === event.currentTarget) {
             clearSelection();
@@ -449,6 +455,31 @@ export function ThermalCanvasViewport() {
               height: surfaceHeightPx,
               borderRadius: cornerRadiusPx,
               backgroundColor: "#FFFFFF",
+              color: "#000000",
+            }}
+            onPointerMove={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              if (
+                !Number.isFinite(event.clientX) ||
+                !Number.isFinite(event.clientY) ||
+                rect.width <= 0 ||
+                rect.height <= 0 ||
+                pxPerUm <= 0
+              ) {
+                return;
+              }
+              const xUm = Math.min(
+                document.canvas.width_um,
+                Math.max(0, Math.round((event.clientX - rect.left) / pxPerUm)),
+              );
+              const yUm = Math.min(
+                document.canvas.height_um,
+                Math.max(0, Math.round((event.clientY - rect.top) / pxPerUm)),
+              );
+              storeApi.getState().setPointerCoordsUm({ x_um: xUm, y_um: yUm });
+            }}
+            onPointerLeave={() => {
+              storeApi.getState().setPointerCoordsUm(null);
             }}
             onPointerDown={(event) => {
               if (event.target === event.currentTarget) {
@@ -503,7 +534,7 @@ export function ThermalCanvasViewport() {
                 }}
               />
             ) : (
-              <div className="flex h-full w-full items-center justify-center font-mono text-xs text-[#64748b]">
+              <div className="flex h-full w-full items-center justify-center font-mono text-xs text-[#475569]">
                 {t("loadingPreview")}
               </div>
             )}
@@ -633,7 +664,7 @@ export function ThermalCanvasViewport() {
                         selectLayer(layer.layer_id, event.shiftKey);
                       }
                     }}
-                    className={`pointer-events-auto absolute transition-colors ${
+                    className={`pointer-events-auto absolute ${
                       isLocked ? "cursor-not-allowed" : "cursor-move"
                     } ${
                       isSelected
@@ -652,7 +683,7 @@ export function ThermalCanvasViewport() {
                     {isSelected && (
                       <>
                         <span
-                          className={`pointer-events-none absolute -top-5 left-0 rounded-[var(--radius-control)] px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-white ${
+                          className={`pointer-events-none absolute -top-5 left-0 rounded-[var(--radius-control)] px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-[var(--color-thermal-orange-ink)] ${
                             isLocked
                               ? "bg-[var(--color-industrial-amber)]"
                               : "bg-[var(--color-thermal-orange)]"
@@ -684,8 +715,8 @@ export function ThermalCanvasViewport() {
         </div>
       </div>
 
-      {/* Bottom status bar */}
-      <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--surface-1)] px-4 py-1.5 font-mono text-[11px] text-[var(--text-secondary)]">
+      {/* Compact canvas frame telemetry strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--surface-1)] px-4 py-1 font-mono text-[11px] text-[var(--text-secondary)]">
         <span data-testid="studio-frame-meta">
           {previewFrame
             ? `${previewFrame.widthDots} × ${previewFrame.heightDots} dots @ ${dpi} DPI`
@@ -696,7 +727,7 @@ export function ThermalCanvasViewport() {
           {t("layersCount", { count: document.layers.length })} ·{" "}
           {t("overlaysCount", { count: previewFrame?.overlays.length ?? 0 })}
         </span>
-      </footer>
+      </div>
     </section>
   );
 }

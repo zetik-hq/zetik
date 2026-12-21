@@ -294,6 +294,8 @@ impl PrinterState {
 }
 
 /// Entrypoint for spawning a virtual thermal printer simulator.
+///
+/// Does not simulate `^RS` in-printer retries: each `^XA...^XZ` is one physical label.
 #[derive(Debug, Clone, Copy)]
 pub struct VirtualPrinter;
 

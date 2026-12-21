@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -149,6 +149,227 @@ describe("@zetik/web-portal 6-route bilingual shell & Home Zetik Studio Live", (
     expect(window.location.pathname).toBe("/playground");
     expect(window.location.search).toBe("?scenario=2");
     expect(screen.getByTestId("scenario-2-panel")).toBeInTheDocument();
+
+    wasmClient.dispose();
+  });
+
+  it("hides the Docs navbar link when docsUrl is unset and renders locale-aware EN/FR Docs links when configured", async () => {
+    const user = userEvent.setup();
+    const wasmClient = createFakeWasmClient();
+
+    const { rerender } = render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/"
+        initialLocale="en"
+        initialTheme="light"
+        docsUrl=""
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    expect(screen.queryByTestId("nav-docs")).not.toBeInTheDocument();
+
+    rerender(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/"
+        initialLocale="en"
+        initialTheme="light"
+        docsUrl="https://docs.zetik.io/"
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    const enDocsLink = screen.getByTestId("nav-docs");
+    expect(enDocsLink).toHaveAttribute("href", "https://docs.zetik.io/");
+    expect(enDocsLink).toHaveAttribute("target", "_blank");
+    expect(enDocsLink).toHaveAttribute("rel", "noopener noreferrer");
+    expect(enDocsLink).toHaveTextContent(/Docs/i);
+
+    await user.click(screen.getByRole("button", { name: "FR" }));
+    expect(screen.getByTestId("nav-docs")).toHaveAttribute("href", "https://docs.zetik.io/fr/");
+
+    await user.click(screen.getByRole("button", { name: "EN" }));
+    expect(screen.getByTestId("nav-docs")).toHaveAttribute("href", "https://docs.zetik.io/");
+
+    wasmClient.dispose();
+  });
+
+  it("renders unified header logo, compact zero-cloud pill, and 4-column footer with language selector across all 6 routes", async () => {
+    const user = userEvent.setup();
+    const wasmClient = createFakeWasmClient();
+
+    render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/"
+        initialLocale="en"
+        docsUrl="https://docs.zetik.io/"
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    const brandLink = screen.getByTestId("portal-brand-link");
+    expect(brandLink).toHaveTextContent("ZETIK");
+    expect(brandLink.querySelector("svg")).toBeInTheDocument();
+
+    const headerCta = screen.getByTestId("header-cta-playground");
+    expect(headerCta).toHaveAttribute("href", "/playground");
+
+    const routes = [
+      "nav-home",
+      "nav-checker",
+      "nav-playground",
+      "nav-tco",
+      "nav-pricing",
+      "nav-downloads",
+    ] as const;
+
+    for (const navId of routes) {
+      await user.click(screen.getByTestId(navId));
+      const pill = screen.getByTestId("zero-cloud-banner");
+      expect(pill).toHaveTextContent("AIR-GAP SAFE");
+      expect(pill).toHaveTextContent(/zero bytes leave/i);
+
+      const footer = screen.getByTestId("portal-footer");
+      expect(footer).toHaveTextContent("ZETIK");
+      expect(footer).toHaveTextContent(/© 2026 Zetik/i);
+      expect(within(footer).getByTestId("footer-col-products")).toBeInTheDocument();
+      expect(within(footer).getByTestId("footer-col-compliance")).toBeInTheDocument();
+      expect(within(footer).getByTestId("footer-col-resources")).toBeInTheDocument();
+      expect(within(footer).getByTestId("footer-col-security")).toBeInTheDocument();
+      expect(within(footer).getByRole("link", { name: /Documentation/i })).toHaveAttribute(
+        "href",
+        "https://docs.zetik.io/",
+      );
+      expect(within(footer).getByRole("link", { name: /GitHub/i })).toHaveAttribute(
+        "href",
+        "https://github.com/zetik-hq/zetik",
+      );
+      expect(within(footer).getByRole("link", { name: /Release Manifest/i })).toHaveAttribute(
+        "href",
+        "/downloads#release-manifest",
+      );
+      expect(within(footer).getByRole("link", { name: /Air-Gap Architecture/i })).toHaveAttribute(
+        "href",
+        "/downloads#appliances",
+      );
+      expect(within(footer).getByRole("link", { name: /Cold Root & SHA-512/i })).toHaveAttribute(
+        "href",
+        "/downloads#cold-root",
+      );
+      expect(within(footer).getByRole("link", { name: /NIS2 \/ ANSSI PQC/i })).toHaveAttribute(
+        "href",
+        "/downloads#nis2",
+      );
+    }
+
+    // Footer language <select> switches EN -> FR cleanly without breaking header button selectors.
+    const langSelect = screen.getByTestId("footer-language-select");
+    await user.selectOptions(langSelect, "fr");
+    expect(window.location.pathname).toBe("/fr/downloads");
+    expect(document.getElementById("release-manifest")).toBeInTheDocument();
+    expect(document.getElementById("appliances")).toBeInTheDocument();
+    expect(document.getElementById("cold-root")).toBeInTheDocument();
+    expect(document.getElementById("nis2")).toBeInTheDocument();
+    expect(screen.getByTestId("zero-cloud-banner")).toHaveTextContent(/0 octet/i);
+    expect(screen.getByTestId("nav-checker")).toHaveTextContent("Vérificateur GS1");
+    expect(screen.getByTestId("nav-downloads")).toHaveTextContent("Téléchargements");
+    expect(screen.getByTestId("portal-footer")).toHaveTextContent("Produits");
+    expect(screen.getByTestId("portal-footer")).toHaveTextContent("Conformité");
+    expect(screen.getByTestId("portal-footer")).toHaveTextContent("Ressources");
+    expect(screen.getByTestId("portal-footer")).toHaveTextContent("Sécurité");
+
+    // Header segmented button still resolves uniquely.
+    await user.click(screen.getByRole("button", { name: "EN" }));
+    expect(window.location.pathname).toBe("/downloads");
+    expect(langSelect).toHaveValue("en");
+
+    // Verify Playground badge localizes cleanly between EN and FR.
+    await user.click(screen.getByTestId("nav-playground"));
+    expect(screen.getByTestId("playground-airgap-badge")).toHaveTextContent("AIR-GAP LOCAL");
+    await user.selectOptions(screen.getByTestId("footer-language-select"), "fr");
+    expect(screen.getByTestId("playground-airgap-badge")).toHaveTextContent("LOCAL AIR-GAP");
+
+    wasmClient.dispose();
+  });
+
+  it("renders editorial metrology hero, replayable scan line, 4-metric strip, 2x2 bento grid, and bottom CTA card on Home", async () => {
+    const user = userEvent.setup();
+    const wasmClient = createFakeWasmClient();
+
+    render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/"
+        initialLocale="en"
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    const hero = screen.getByTestId("home-hero");
+    expect(hero).toHaveClass("zetik-hero-grid");
+    expect(hero.querySelector('[aria-hidden="true"].zetik-hero-rulers')).toBeInTheDocument();
+
+    // Active DPI button uses the thermal-orange-ink token rather than low-contrast white text.
+    await waitFor(() => {
+      expect(screen.getByTestId("studio-live-canvas")).toBeInTheDocument();
+    });
+    const activeDpi = screen.getByTestId("studio-live-dpi-300");
+    expect(activeDpi).toHaveAttribute("aria-pressed", "true");
+    expect(activeDpi.className).toContain("text-[var(--color-thermal-orange-ink)]");
+    expect(activeDpi.className).not.toContain("text-white");
+
+    // Scan line cue renders once on mount, replays on click, and resets to idle on animationend so hover works again.
+    const scanLineBefore = screen.getByTestId("studio-live-scan-line");
+    expect(scanLineBefore).toHaveAttribute("data-scan-run", "0");
+    expect(scanLineBefore).toHaveAttribute("aria-hidden", "true");
+    await user.click(screen.getByTestId("studio-live-replay-scan"));
+    const scanLineAfter = screen.getByTestId("studio-live-scan-line");
+    expect(scanLineAfter).toHaveAttribute("data-scan-run", "1");
+    expect(scanLineAfter).toHaveClass("zetik-scan-line--replay");
+    fireEvent.animationEnd(scanLineAfter);
+    expect(scanLineAfter).not.toHaveClass("zetik-scan-line--replay");
+    expect(scanLineAfter).toHaveClass("zetik-scan-line--idle");
+
+    // 4-metric strip.
+    const metricsStrip = screen.getByTestId("home-metrics-strip");
+    expect(metricsStrip).toHaveTextContent(/< 2 ms/);
+    expect(metricsStrip).toHaveTextContent(/0 cloud calls/i);
+    expect(metricsStrip).toHaveTextContent(/GS1 Grade A/i);
+    expect(metricsStrip).toHaveTextContent(/Unlimited/i);
+
+    // 2x2 capability bento grid.
+    const bentoGrid = screen.getByTestId("home-bento-grid");
+    expect(within(bentoGrid).getByTestId("bento-card-studio")).toHaveAttribute(
+      "href",
+      "/playground?scenario=1",
+    );
+    expect(within(bentoGrid).getByTestId("bento-card-hub-edge")).toHaveAttribute(
+      "href",
+      "/downloads",
+    );
+    expect(within(bentoGrid).getByTestId("bento-card-governance")).toHaveAttribute(
+      "href",
+      "/playground?scenario=4",
+    );
+    expect(within(bentoGrid).getByTestId("bento-card-station")).toHaveAttribute(
+      "href",
+      "/playground?scenario=3",
+    );
+
+    // Bottom CTA card referencing the sealed release manifest version.
+    const bottomCta = screen.getByTestId("home-bottom-cta");
+    expect(bottomCta).toHaveTextContent(/v1\.1\.0/);
+    expect(within(bottomCta).getByTestId("home-bottom-cta-download")).toHaveAttribute(
+      "href",
+      "/downloads",
+    );
+    expect(within(bottomCta).getByTestId("home-bottom-cta-contact")).toHaveAttribute(
+      "href",
+      "mailto:sales@zetik.io",
+    );
 
     wasmClient.dispose();
   });
@@ -388,6 +609,44 @@ describe("@zetik/web-portal GS1 & Sunrise 2027 Readiness Checker (/checker)", ()
     });
     expect(spyOpen).not.toHaveBeenCalled();
     expect(screen.getByTestId("handoff-fallback-notice")).toBeInTheDocument();
+
+    wasmClient.dispose();
+  });
+
+  it("frames /checker with a hero drafting band, exactly two real input tabs (no Image tab), and zero white-on-orange styling", async () => {
+    const user = userEvent.setup();
+    const wasmClient = createFakeWasmClient();
+
+    render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/checker"
+        initialLocale="en"
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    const hero = screen.getByTestId("checker-hero");
+    expect(hero).toHaveClass("zetik-hero-grid");
+    expect(hero.querySelector('[aria-hidden="true"].zetik-hero-rulers')).toBeInTheDocument();
+
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs).toHaveLength(2);
+    expect(screen.queryByRole("tab", { name: /image/i })).not.toBeInTheDocument();
+
+    const fileTab = screen.getByTestId("checker-mode-file");
+    const gs1Tab = screen.getByTestId("checker-mode-gs1");
+    expect(gs1Tab).toHaveAttribute("aria-selected", "true");
+    await user.click(fileTab);
+    expect(fileTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("checker-file-input")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("studio-handoff-button")).toBeInTheDocument();
+    });
+    const handoffBtn = screen.getByTestId("studio-handoff-button");
+    expect(handoffBtn.className).not.toContain("text-white");
+    expect(screen.getByTestId("checker-run-button").className).not.toContain("text-white");
 
     wasmClient.dispose();
   });

@@ -1,0 +1,78 @@
+---
+title: Imprimer votre première étiquette
+description: Ouvrez un modèle alimentaire dans Zetik Studio, exportez-le puis lancez une première impression avec Zetik Edge.
+kind: how-to
+templateId: agrifood-fresh-weight-price-60x80
+sidebar:
+  order: 1
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+Ce guide vous montre comment exporter une étiquette **Fraîcheur & Co** depuis Zetik Studio puis l'imprimer avec Zetik Edge.
+
+## Ce dont vous avez besoin
+
+- Un navigateur de bureau avec Zetik Studio ouvert.
+- Un serveur `zetik-edge` actif avec un groupe d'imprimantes ou l'imprimante de test `zetik-printer-sim`.
+- Un compte administrateur sur le tableau de bord Edge.
+- Les outils `curl` et `jq` sur votre poste.
+
+## Étapes
+
+1. Ouvrez Zetik Studio et cliquez sur **Gabarits** dans le panneau gauche. Choisissez le modèle **Frais / Traiteur Poids-Prix (60x80 mm, UE INCO)**.
+
+   ![Panneau gauche de Zetik Studio avec l'onglet Gabarits entouré en orange](/screenshots/studio-open-templates-fr.png)
+
+2. Cliquez sur **Imprimer / Exporter** à droite de la barre d'outils.
+
+   ![Barre d'outils de Zetik Studio avec le bouton Imprimer / Exporter entouré en orange](/screenshots/studio-print-export-fr.png)
+
+3. Choisissez `Zebra ZPL II (.zpl)` comme format de sortie. Cliquez sur **Compiler & Télécharger** pour enregistrer `fresh-quiche-lorraine.zpl`.
+
+   ![Fenêtre d'export de Zetik Studio avec le bouton Compiler & Télécharger entouré en orange](/screenshots/studio-export-dialog-fr.png)
+
+4. Connectez-vous au tableau de bord Edge (en anglais) et ouvrez **Fleet Pools**. Vérifiez que **Line 1 Printer A** est en ligne.
+
+   ![Carte Fleet Pools du tableau de bord Edge pour Line 1 Fresh Deli avec Line 1 Printer A entourée en orange](/screenshots/edge-ui-fleet-pools-en.png)
+
+5. Ouvrez l'onglet **API Keys** et saisissez `line-1-first-print` comme nom de clé. Cliquez sur **Create API Key** puis copiez la clé affichée.
+
+   ![Carte Scoped API Keys du tableau de bord Edge avec le bouton Create API Key entouré en orange](/screenshots/edge-ui-create-api-key-en.png)
+
+6. Exportez la clé copiée et envoyez votre fichier vers le point d'entrée d'impression.
+
+   ```bash
+   export ZETIK_API_KEY="ztk_collez_votre_cle_ici"
+   jq -n \
+     --arg pool "pool-line-1" \
+     --arg key "first-label-0001" \
+     --rawfile payload fresh-quiche-lorraine.zpl \
+     '{
+       pool_id: $pool,
+       idempotency_key: $key,
+       format: "ZPL2",
+       raw_payload: $payload,
+       quantity: 1
+     }' |
+     curl -fsS -X POST http://127.0.0.1:4175/api/v1/print \
+       -H "Authorization: Bearer $ZETIK_API_KEY" \
+       -H "Content-Type: application/json" \
+       -d @- | jq .
+   ```
+
+## Vérifier que cela fonctionne
+
+- L'API renvoie le code HTTP `201` avec un `job_id`.
+- **Line 1 Printer A** imprime une étiquette **QUICHE LORRAINE FRAICHE** pour **Alderbrook Valley Foods**.
+- Si vous utilisez `zetik-printer-sim`, `http://127.0.0.1:9180/labels` affiche un compteur à `1`.
+
+## Étape suivante
+
+Poursuivez avec le [démarrage rapide Zetik Station](/fr/print/station-quickstart/) pour imprimer depuis un écran tactile en atelier.
+
+Pour les champs de requête et le journal d'impression, consultez la [référence API REST Edge](/fr/reference/edge-rest-api/).

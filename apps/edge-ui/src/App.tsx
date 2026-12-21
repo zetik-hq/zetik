@@ -137,7 +137,7 @@ function EdgeCockpitInner({
       <header className="border-b border-[var(--border-subtle)] bg-[var(--surface-1)]">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="flex items-center gap-3">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-inner)] bg-[var(--color-thermal-orange)] font-mono text-sm font-bold text-white">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-inner)] bg-[var(--color-thermal-orange)] font-mono text-sm font-bold text-[var(--color-thermal-orange-ink)]">
               ZE
             </span>
             <div>
@@ -184,7 +184,7 @@ function EdgeCockpitInner({
                   setAssistModalOpen(true);
                 }}
               >
-                <ShieldAlert className="h-3.5 w-3.5 text-[#F59E0B]" />
+                <ShieldAlert className="h-3.5 w-3.5 text-[var(--color-amber-text)]" />
                 zetik-assist
               </Button>
             )}
@@ -206,7 +206,7 @@ function EdgeCockpitInner({
 
       <main className="mx-auto max-w-7xl px-4 py-5">
         <Tabs defaultValue="pools" className="space-y-4">
-          <TabsList>
+          <TabsList className="flex flex-wrap gap-1">
             <TabsTrigger value="pools" data-testid="tab-pools">
               <Activity className="mr-1.5 h-3.5 w-3.5" />
               Fleet Pools

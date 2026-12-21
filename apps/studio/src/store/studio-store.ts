@@ -3,6 +3,7 @@ import {
   SAMPLE_LABEL_DATA,
   SAMPLE_LABEL_DOCUMENT,
   type CanvasSpec,
+  type CompileTarget,
   type EpcOutcome,
   type LabelAuditReport,
   type LabelDocument,
@@ -30,6 +31,7 @@ export const MAX_ZOOM = 4.0;
 export const ZOOM_STEP = 0.25;
 
 export type DocumentStatus = "draft_local";
+export type RightPanelTab = "inspector" | "audit" | "zpl";
 
 export interface StudioInitialState {
   document?: LabelDocument;
@@ -70,9 +72,13 @@ export interface StudioState {
   auditReport: LabelAuditReport | null;
   engineError: string | null;
   isRendering: boolean;
-  diagnosticsOpen: boolean;
+  rightPanelTab: RightPanelTab;
   /** Live EPC resolved from `document.rfid`; `null` when the document has no RFID block. */
   rfidEpc: EpcOutcome | null;
+  /** Live pointer coordinates over the label surface in integer micrometers. */
+  pointerCoordsUm: { x_um: number; y_um: number } | null;
+  /** Active printer/output target shared between ExportDialog and StudioStatusBar. */
+  exportTarget: CompileTarget;
 
   // Bounded immutable Undo/Redo stack + gesture coalescing
   past: LabelDocument[];
@@ -128,7 +134,7 @@ export interface StudioState {
   setGridSizeUm: (gridSizeUm: number) => void;
   setSampleData: (data: Record<string, unknown>) => void;
   setDocumentName: (name: string) => void;
-  setDiagnosticsOpen: (open: boolean) => void;
+  setRightPanelTab: (tab: RightPanelTab) => void;
 
   // External UI metadata (kept outside LabelDocument for serde deny_unknown_fields)
   setVariableRequired: (name: string, required: boolean) => void;
@@ -150,6 +156,8 @@ export interface StudioState {
   setEngineResult: (frame: PreviewFrameResult, audit: LabelAuditReport) => void;
   setEngineError: (message: string | null, audit?: LabelAuditReport) => void;
   setRfidEpc: (outcome: EpcOutcome | null) => void;
+  setPointerCoordsUm: (coords: { x_um: number; y_um: number } | null) => void;
+  setExportTarget: (target: CompileTarget) => void;
 }
 
 /** True when the document's RFID block cannot resolve to an EPC, which blocks export. */
@@ -262,8 +270,10 @@ export function createStudioStore(initial: StudioInitialState = {}): StudioStore
     auditReport: null,
     engineError: null,
     isRendering: false,
-    diagnosticsOpen: false,
+    rightPanelTab: "inspector",
     rfidEpc: null,
+    pointerCoordsUm: null,
+    exportTarget: "zpl2",
 
     past: [],
     future: [],
@@ -612,7 +622,7 @@ export function createStudioStore(initial: StudioInitialState = {}): StudioStore
     setGridSizeUm: (gridSizeUm) => set({ gridSizeUm: Math.max(100, Math.round(gridSizeUm)) }),
     setSampleData: (sampleData) => set({ sampleData: structuredClone(sampleData) }),
     setDocumentName: (documentName) => set({ documentName }),
-    setDiagnosticsOpen: (diagnosticsOpen) => set({ diagnosticsOpen }),
+    setRightPanelTab: (rightPanelTab) => set({ rightPanelTab }),
 
     setVariableRequired: (name, required) =>
       set((state) => ({
@@ -733,5 +743,7 @@ export function createStudioStore(initial: StudioInitialState = {}): StudioStore
         isRendering: false,
       }),
     setRfidEpc: (rfidEpc) => set({ rfidEpc }),
+    setPointerCoordsUm: (pointerCoordsUm) => set({ pointerCoordsUm }),
+    setExportTarget: (exportTarget) => set({ exportTarget }),
   }));
 }

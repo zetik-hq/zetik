@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Verifies air-gap bundle hygiene across all built Community frontend SPAs:
+# Verifies air-gap bundle hygiene across all built Community frontend SPAs and docs:
 # zero external CDN/font/analytics URLs and zero external script/stylesheet tags in built HTML.
 
-BUNDLES=(
-  "apps/studio/dist"
-  "apps/web-portal/dist"
-  "apps/edge-ui/dist"
-  "apps/station/dist"
-)
+if [ "$#" -gt 0 ]; then
+  BUNDLES=("$@")
+else
+  BUNDLES=(
+    "apps/studio/dist"
+    "apps/web-portal/dist"
+    "apps/edge-ui/dist"
+    "apps/station/dist"
+    "apps/docs/dist"
+  )
+fi
 
 for dir in "${BUNDLES[@]}"; do
   if [ ! -d "$dir" ]; then

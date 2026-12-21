@@ -10,6 +10,8 @@ import {
   SurfaceCard,
   ThemeProvider,
   ThemeToggle,
+  ZETIK_LOGO_PATHS,
+  ZetikLogo,
   createTranslator,
   resolveInitialLocale,
   useI18n,
@@ -110,6 +112,60 @@ describe("@zetik/ui theme & Antigravity primitives", () => {
     delete document.documentElement.dataset.theme;
   });
 
+  it("defaults to dark theme when no initialTheme or localStorage value is set", () => {
+    render(
+      <ThemeProvider>
+        <ThemeConsumer />
+      </ThemeProvider>,
+    );
+
+    expect(screen.getByTestId("active-theme")).toHaveTextContent("dark");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+  });
+
+  it("honors explicit localStorage preference over the dark default and persists toggles", async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem("zetik.theme", "light");
+
+    const { unmount } = render(
+      <ThemeProvider>
+        <ThemeConsumer />
+      </ThemeProvider>,
+    );
+
+    expect(screen.getByTestId("active-theme")).toHaveTextContent("light");
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+
+    await user.click(screen.getByRole("button", { name: /switch to dark theme/i }));
+
+    expect(screen.getByTestId("active-theme")).toHaveTextContent("dark");
+    expect(window.localStorage.getItem("zetik.theme")).toBe("dark");
+    unmount();
+
+    render(
+      <ThemeProvider>
+        <ThemeConsumer />
+      </ThemeProvider>,
+    );
+    expect(screen.getByTestId("active-theme")).toHaveTextContent("dark");
+  });
+
+  it("lets initialTheme prop override a stored localStorage preference", () => {
+    window.localStorage.setItem("zetik.theme", "dark");
+
+    render(
+      <ThemeProvider initialTheme="light">
+        <ThemeConsumer />
+      </ThemeProvider>,
+    );
+
+    expect(screen.getByTestId("active-theme")).toHaveTextContent("light");
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+  });
+
   it("toggles Light/Dark theme and updates document root attributes", async () => {
     const user = userEvent.setup();
 
@@ -135,10 +191,65 @@ describe("@zetik/ui theme & Antigravity primitives", () => {
       <SurfaceCard elevation={2}>
         <Badge variant="optical">GS1 Grade A</Badge>
         <Button variant="primary">Print Thermal</Button>
+        <Button variant="danger">Revoke</Button>
       </SurfaceCard>,
     );
 
     expect(screen.getByText("GS1 Grade A")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Print Thermal" })).toBeInTheDocument();
+    const primary = screen.getByRole("button", { name: "Print Thermal" });
+    expect(primary).toHaveClass("bg-[var(--color-thermal-orange)]");
+    expect(primary).toHaveClass("text-[var(--color-thermal-orange-ink)]");
+    expect(primary).toHaveClass("hover:bg-[var(--color-thermal-orange-hover)]");
+    expect(primary).not.toHaveClass("text-white");
+
+    const danger = screen.getByRole("button", { name: "Revoke" });
+    expect(danger).toHaveClass("bg-[var(--color-danger)]");
+    expect(danger).toHaveClass("text-white");
+  });
+
+  it("renders active LanguageSwitcher pill with carbon-dark ink on thermal orange", () => {
+    render(
+      <I18nProvider initialLocale="en">
+        <LanguageSwitcher />
+      </I18nProvider>,
+    );
+
+    const active = screen.getByRole("button", { name: "EN" });
+    const inactive = screen.getByRole("button", { name: "FR" });
+    expect(active).toHaveAttribute("aria-pressed", "true");
+    expect(active).toHaveClass("bg-[var(--color-thermal-orange)]");
+    expect(active).toHaveClass("text-[var(--color-thermal-orange-ink)]");
+    expect(active).not.toHaveClass("text-white");
+    expect(inactive).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("renders ZetikLogo variants with theme-adaptive fills and accessible markup", () => {
+    const { container, rerender } = render(<ZetikLogo />);
+    expect(screen.getByText("ZETIK")).toBeInTheDocument();
+    const fullSvg = container.querySelector("svg");
+    expect(fullSvg).toHaveAttribute("viewBox", ZETIK_LOGO_PATHS.viewBox);
+    expect(fullSvg).toHaveAttribute("aria-hidden", "true");
+    expect(fullSvg).not.toHaveAttribute("role", "img");
+
+    const paths = Array.from(fullSvg?.querySelectorAll("path") ?? []);
+    expect(paths).toHaveLength(3);
+    expect(paths[0]).toHaveAttribute("fill", "currentColor");
+    expect(paths[1]).toHaveAttribute("fill", "var(--color-thermal-orange, #f97316)");
+    expect(paths[2]).toHaveAttribute("fill", "currentColor");
+
+    rerender(<ZetikLogo variant="mark" size="sm" label="Zetik home" />);
+    expect(screen.queryByText("ZETIK")).not.toBeInTheDocument();
+    const markImg = screen.getByRole("img", { name: "Zetik home" });
+    expect(markImg).toHaveClass("h-5", "w-5");
+
+    rerender(<ZetikLogo variant="boxed" size="lg" />);
+    const boxedImg = screen.getByRole("img", { name: "Zetik" });
+    expect(boxedImg).toHaveClass("h-8", "w-8");
+    expect(boxedImg.parentElement).toHaveClass("bg-[var(--surface-1)]", "border-[var(--border-subtle)]");
+
+    rerender(<ZetikLogo variant="mark" decorative data-testid="decorative-logo" />);
+    const wrapper = screen.getByTestId("decorative-logo");
+    expect(wrapper).toHaveAttribute("aria-hidden", "true");
+    expect(wrapper.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
   });
 });

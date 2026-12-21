@@ -295,7 +295,7 @@ function NdefOutcomeView({ outcome }: { outcome: NdefOutcome }) {
         role="alert"
         data-testid="ndef-error"
         data-code={outcome.code}
-        className="flex flex-col gap-1 rounded-[var(--radius-inner)] border border-[var(--color-safety-red)] bg-[var(--color-safety-red)]/12 p-2 text-xs text-[var(--color-safety-red)]"
+        className="flex flex-col gap-1 rounded-[var(--radius-inner)] border border-[var(--color-safety-red)] bg-[var(--color-safety-red)]/12 p-2 text-xs text-[var(--color-safety-red-text)]"
       >
         <div className="flex items-center gap-1.5 font-semibold">
           <ShieldAlert className="h-4 w-4 shrink-0" strokeWidth={2} />
@@ -358,7 +358,7 @@ function RfidEpcPreview({ outcome }: { outcome: EpcOutcome | null }) {
         role="alert"
         data-testid="rfid-epc-error"
         data-code={outcome.code}
-        className="flex flex-col gap-1 rounded-[var(--radius-inner)] border border-[var(--color-safety-red)] bg-[var(--color-safety-red)]/12 p-2 text-xs text-[var(--color-safety-red)]"
+        className="flex flex-col gap-1 rounded-[var(--radius-inner)] border border-[var(--color-safety-red)] bg-[var(--color-safety-red)]/12 p-2 text-xs text-[var(--color-safety-red-text)]"
       >
         <div className="flex items-center gap-1.5 font-semibold">
           <ShieldAlert className="h-4 w-4 shrink-0" strokeWidth={2} />

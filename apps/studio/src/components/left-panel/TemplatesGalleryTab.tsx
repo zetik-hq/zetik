@@ -61,7 +61,7 @@ export function TemplatesGalleryTab() {
           data-testid="template-search-input"
           placeholder={t("templatesSearchPlaceholder")}
           aria-label={t("templatesSearchPlaceholder")}
-          className="w-full rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--surface-2)] py-1.5 pl-8 pr-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--color-thermal-orange)] focus:outline-none"
+          className="w-full rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--surface-2)] py-1.5 pl-8 pr-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--focus-ring)]"
         />
       </div>
 

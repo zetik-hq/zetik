@@ -11,7 +11,14 @@ export {
   type ComplianceSeverity,
   type StudioTopBarProps,
 } from "./components/StudioTopBar.js";
-export { DiagnosticsDrawer } from "./components/DiagnosticsDrawer.js";
+export {
+  StudioToolbar,
+  type StudioToolbarProps,
+} from "./components/StudioToolbar.js";
+export {
+  StudioStatusBar,
+  formatUmCoords,
+} from "./components/StudioStatusBar.js";
 export {
   StudioLeftPanel,
   StudioLeftPanel as LeftPanelSlot,
@@ -33,6 +40,7 @@ export {
   createStudioStore,
   isLayerLocked,
   type DocumentStatus,
+  type RightPanelTab,
   type StudioInitialState,
   type StudioState,
   type StudioStore,
@@ -87,6 +95,15 @@ export {
   type IrHandoffDecodeSuccess,
   type IrHandoffEnvelope,
 } from "./lib/ir-handoff.js";
+export {
+  TEMPLATE_ID_MAX_LENGTH,
+  TEMPLATE_QUERY_PARAM,
+  getAllowedTemplateIds,
+  resolveTemplateDeepLink,
+  stripTemplateQueryParam,
+  type TemplateDeepLinkInvalidReason,
+  type TemplateDeepLinkResult,
+} from "./lib/template-deeplink.js";
 export {
   buildZetikFilename,
   parseZetikJsonPayload,

@@ -1,20 +1,20 @@
 @import "@zetik/ui/styles.css";
 @source "../../../packages/ui/src";
 
-/* Design System 00.4 — Zetik Station Obsidian Dark Kiosk Tokens */
+/* Design System 00.4 — Zetik Station Matte Graphite Kiosk Tokens */
 :root,
 :root.dark,
 [data-theme="dark"] {
-  --station-obsidian: #111318;
-  --station-surface: #181c24;
-  --station-well: #0d0f13;
-  --station-border: #262c38;
-  --station-border-strong: #374151;
-  --station-thermal-orange: #f97316;
-  --station-thermal-orange-hover: #ea580c;
-  --station-thermal-ink: #09090b;
-  --station-optical-green: #10b981;
-  --station-safety-red: #ef4444;
+  --station-obsidian: var(--surface-0);
+  --station-surface: var(--surface-1);
+  --station-well: var(--surface-0);
+  --station-border: var(--border-subtle);
+  --station-border-strong: var(--border-strong);
+  --station-thermal-orange: var(--color-thermal-orange);
+  --station-thermal-orange-hover: var(--color-thermal-orange-hover);
+  --station-thermal-ink: var(--color-thermal-orange-ink);
+  --station-optical-green: var(--color-optical-green);
+  --station-safety-red: var(--color-safety-red);
   --station-radius-b1: 12px;
   --station-radius-b2: 8px;
   --station-radius-b3: 6px;
@@ -22,17 +22,22 @@
 
 .station-obsidian {
   background-color: var(--station-obsidian);
-  color: #f1f5f9;
+  color: var(--text-primary);
   font-family: var(--font-sans);
   min-height: 100vh;
   touch-action: manipulation;
   user-select: none;
 }
 
-/* Zero neon focus rings on kiosk touch surfaces (Design System 00.4) */
-.station-obsidian *:focus,
-.station-obsidian *:focus-visible {
+/* Zero focus rings on kiosk touch/pointer taps; keep crisp indicator for keyboard Tab focus. */
+.station-obsidian *:focus:not(:focus-visible) {
   outline: none;
+  box-shadow: none;
+}
+
+.station-obsidian *:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
   box-shadow: none;
 }
 
@@ -65,7 +70,10 @@
   min-height: 64px;
   min-width: 64px;
   border-radius: var(--station-radius-b2);
-  transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
+  transition:
+    background-color var(--motion-duration-fast) var(--motion-ease-mechanical),
+    border-color var(--motion-duration-fast) var(--motion-ease-mechanical),
+    transform var(--motion-duration-fast) var(--motion-ease-mechanical);
 }
 
 .station-btn-touch:active:not(:disabled) {
@@ -81,7 +89,9 @@
   border-radius: var(--station-radius-b2);
   font-weight: 800;
   letter-spacing: 0.04em;
-  transition: background-color 120ms ease, transform 80ms ease;
+  transition:
+    background-color var(--motion-duration-fast) var(--motion-ease-mechanical),
+    transform var(--motion-duration-fast) var(--motion-ease-mechanical);
 }
 
 .station-btn-primary:hover:not(:disabled) {

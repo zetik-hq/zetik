@@ -1,0 +1,94 @@
+---
+title: Add a printer or simulator
+description: Start the built-in test printer if needed, create a printer pool, and register your thermal printer in zetik-edge.
+kind: how-to
+sidebar:
+  order: 1
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+This guide shows you how to create a printer pool and register a thermal printer or test simulator in `zetik-edge`.
+
+## What you need
+
+- A running `zetik-edge` server at `http://127.0.0.1:4175` (see [Install](/install/)).
+- An administrator login for the Edge dashboard.
+- A Zebra, TSC, SATO, or Honeywell printer on TCP port `9100`, or the `zetik-printer-sim` tool.
+- `curl` and `jq` on your workstation.
+
+## Steps
+
+1. If you do not have a physical printer yet, start `zetik-printer-sim` in a terminal. Leave that terminal open.
+
+   ```bash
+   zetik-printer-sim \
+     --name "Line 1 Printer A" \
+     --tcp-addr 127.0.0.1:9100 \
+     --snmp-addr 127.0.0.1:1161 \
+     --http-addr 127.0.0.1:9180
+   ```
+
+2. Sign in to the Edge dashboard and open **API Keys**. Enter `printer-setup` as the key name, set **Scope** to `admin`, and click **Create API Key**.
+
+   ![Edge dashboard Scoped API Keys card with the Scope dropdown set to admin and outlined in orange](/screenshots/printer-api-key-admin-en.png)
+
+   Copy the key shown on screen. You need `admin` scope to create pools and register printers.
+
+3. Export the key and create a printer pool for your line.
+
+   ```bash
+   export ZETIK_ADMIN_KEY="ztk_paste_your_admin_key_here"
+   curl -fsS -X POST http://127.0.0.1:4175/api/v1/pools \
+     -H "Authorization: Bearer $ZETIK_ADMIN_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "id": "pool-line-1",
+       "site_id": "site-avf-lyon",
+       "name": "Line 1 — Fresh Deli",
+       "failover_policy": "ACTIVE_STANDBY"
+     }' | jq .
+   ```
+
+   Use `LOAD_BALANCED` instead of `ACTIVE_STANDBY` if you want to split jobs across printers.
+
+4. Register your printer or simulator inside `pool-line-1`. Replace `127.0.0.1` with your printer's IP address for real hardware.
+
+   ```bash
+   curl -fsS -X POST http://127.0.0.1:4175/api/v1/pools/pool-line-1/printers \
+     -H "Authorization: Bearer $ZETIK_ADMIN_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "id": "avf-prt-01",
+       "name": "Line 1 Printer A",
+       "host": "127.0.0.1",
+       "port": 9100,
+       "protocol": "ZPL",
+       "role": "PRIMARY",
+       "dpi": 300
+     }' | jq .
+   ```
+
+   Change `protocol` to `TSPL`, `SBPL`, or `DPL` if your printer uses another language. Set `dpi` to `203`, `300`, or `600` to match your printhead.
+
+5. Open **Fleet Pools** in the Edge dashboard to view your new pool.
+
+   ![Edge dashboard Fleet Pools card for Line 1 Fresh Deli with Line 1 Printer A outlined in orange](/screenshots/edge-ui-fleet-pools-en.png)
+
+   The example screenshot above shows an Alderbrook Valley Foods pool with both a primary and a standby printer.
+
+## Check that it worked
+
+- Both API calls return HTTP `201`.
+- **Line 1 — Fresh Deli** shows `Nominal` in **Fleet Pools**.
+- **Line 1 Printer A** shows `PRIMARY`, `127.0.0.1:9100` (or your printer IP), and `0 labels`.
+
+## Next step
+
+Continue to [Run a test print](/connect-a-printer/run-a-test-print/) to send one test label and confirm the connection.
+
+For all simulator flags and fault-injection options, see the [`zetik-printer-sim` CLI reference](/reference/cli/#zetik-printer-sim).

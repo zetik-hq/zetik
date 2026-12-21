@@ -1,0 +1,97 @@
+---
+title: Envoyer des travaux d'impression avec Zetik Edge
+description: Envoyez des travaux d'impression sans doublon avec Zetik Edge, imprimez depuis un modèle enregistré et vérifiez le journal.
+kind: how-to
+sidebar:
+  order: 2
+---
+
+import { Aside, Tabs, TabItem } from "@astrojs/starlight/components";
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+Ce guide vous montre comment envoyer des travaux d'impression via `zetik-edge`, relancer sans doublon et vérifier le journal d'impression.
+
+## Ce dont vous avez besoin
+
+- Un serveur `zetik-edge` actif sur `http://127.0.0.1:4175` (voir [Installer](/fr/install/)).
+- Une imprimante ou `zetik-printer-sim` dans `pool-line-1` (voir [Ajouter une imprimante ou un simulateur](/fr/connect-a-printer/add-a-printer/)).
+- Un compte administrateur sur le tableau de bord Edge.
+- Les outils `curl` et `jq` sur votre poste.
+
+## Étapes
+
+1. Connectez-vous au tableau de bord Edge (en anglais) et ouvrez **Fleet Pools**. Vérifiez que **Line 1 Printer A** est en ligne.
+
+   ![Carte Fleet Pools du tableau de bord Edge pour Line 1 Fresh Deli avec Line 1 Printer A entourée en orange](/screenshots/edge-ui-fleet-pools-en.png)
+
+   Pour créer un groupe ou ajouter une imprimante, suivez [Ajouter une imprimante ou un simulateur](/fr/connect-a-printer/add-a-printer/). Les groupes acceptent `ACTIVE_STANDBY` ou `LOAD_BALANCED`.
+
+2. Ouvrez **API Keys** et saisissez `line-1-print` comme nom de clé. Laissez **Scope** sur `print` et cliquez sur **Create API Key**.
+
+   ![Carte Scoped API Keys du tableau de bord Edge avec le bouton Create API Key entouré en orange](/screenshots/edge-ui-create-api-key-en.png)
+
+   Copiez la clé affichée à l'écran. La portée `print` suffit pour envoyer des travaux.
+
+3. Exportez la clé et envoyez un travail d'impression vers `POST /api/v1/print`.
+
+   ```bash
+   export ZETIK_API_KEY="ztk_collez_votre_cle_ici"
+   curl -fsS -X POST http://127.0.0.1:4175/api/v1/print \
+     -H "Authorization: Bearer $ZETIK_API_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "pool_id": "pool-line-1",
+       "idempotency_key": "print-order-0001",
+       "format": "ZPL2",
+       "raw_payload": "^XA^FO40,40^A0N,40,40^FDALDERBROOK TEST OK^FS^XZ",
+       "quantity": 1,
+       "height_um": 100000,
+       "gap_um": 3000
+     }' | jq .
+   ```
+
+   Renvoyez exactement la même requête avec `print-order-0001`. Zetik renvoie le résultat enregistré sans imprimer de seconde étiquette.
+
+   ![Carte Fleet Pools du tableau de bord Edge montrant Line 1 Printer A entourée en orange avec 1 étiquette imprimée](/screenshots/printer-test-print-done-en.png)
+
+   <Aside type="note">
+   Pour imprimer un modèle `.zetik.json` au lieu de `raw_payload`, importez-le via `POST /api/v1/templates` et `POST /api/v1/templates/{id}/commits`. Passez ensuite `template_commit_id` et `variables` à `POST /api/v1/print`.
+   </Aside>
+
+4. Vérifiez le journal d'impression pour confirmer qu'aucune entrée n'a été modifiée. La vérification HTTP exige une clé `supervise` ou `admin`.
+
+   <Tabs>
+     <TabItem label="API HTTP">
+     ```bash
+     export ZETIK_SUPERVISE_KEY="ztk_collez_votre_cle_supervise_ou_admin"
+     curl -fsS -H "Authorization: Bearer $ZETIK_SUPERVISE_KEY" \
+       http://127.0.0.1:4175/api/v1/ledger/verify | jq .
+     ```
+     </TabItem>
+     <TabItem label="CLI hors ligne">
+     ```bash
+     zetik-edge verify-ledger \
+       --db /var/lib/zetik/zetik-edge.db \
+       --signing-key /var/lib/zetik/zetik-edge.db.key
+     ```
+     </TabItem>
+   </Tabs>
+
+   ![En-tête du tableau de bord Edge avec le badge Ledger entouré en orange](/screenshots/print-edge-ledger-status-en.png)
+
+## Vérifier que cela fonctionne
+
+- Le premier appel `POST /api/v1/print` renvoie HTTP `201` avec un `job_id`.
+- La relance identique renvoie HTTP `200` avec `deduplicated: true` sans imprimer de doublon.
+- **Line 1 Printer A** affiche `1 labels` dans **Fleet Pools**.
+- `GET /api/v1/ledger/verify` ou `zetik-edge verify-ledger` renvoie `"valid": true`.
+
+## Étape suivante
+
+Poursuivez avec [Imprimer en atelier avec Zetik Station](/fr/print/station-quickstart/) ou ouvrez [Superviser](/fr/supervise/) pour suivre votre site.
+
+Pour le chaînage et les signatures du journal, consultez la [référence sur le journal d'impression et les sceaux](/fr/reference/security-and-cryptography/#print_ledger-et-sceaux-pqc-périodiques).

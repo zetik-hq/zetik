@@ -376,7 +376,7 @@ export function FourEyesComparator({
         role={status.state === "error" ? "alert" : "status"}
         className={cn(
           "text-xs",
-          status.state === "error" ? "text-[var(--color-safety-red)]" : "text-[var(--text-muted)]",
+          status.state === "error" ? "text-[var(--color-safety-red-text)]" : "text-[var(--text-muted)]",
         )}
       >
         {status.state === "loading" && t("loading")}

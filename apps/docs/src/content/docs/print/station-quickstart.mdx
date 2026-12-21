@@ -1,0 +1,126 @@
+---
+title: Print on the shop floor with Zetik Station
+description: Sign in to Zetik Station on a touch screen, connect a scale, print on stable weight, scan barcodes, and run controlled reprints.
+kind: how-to
+templateId: agrifood-fresh-weight-price-60x80
+sidebar:
+  order: 3
+---
+
+import { Aside, Tabs, TabItem } from "@astrojs/starlight/components";
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+This guide shows you how to set up Zetik Station on a touch screen, connect a scale, and check labels on the line.
+
+## What you need
+
+- A running `zetik-edge` server with a printer pool and a saved template (see [Send print jobs with Zetik Edge](/print/edge-quickstart/)).
+- An `admin` API key exported as `ZETIK_ADMIN_KEY`.
+- A touch screen or browser on the local network (no internet required).
+- Optional: a USB barcode scanner and an industrial scale (`TCP` or `SERIAL`).
+
+## Steps
+
+1. Register a scale in `zetik-edge`. Pick your connection type or use `VIRTUAL` to test without hardware.
+
+   <Tabs>
+     <TabItem label="Mettler Toledo SICS (TCP)">
+     ```bash
+     curl -fsS -X POST http://127.0.0.1:4175/api/v1/scales \
+       -H "Authorization: Bearer $ZETIK_ADMIN_KEY" \
+       -H "Content-Type: application/json" \
+       -d '{
+         "id": "scale-avf-1",
+         "name": "Line 1 MT-SICS",
+         "protocol": "METTLER_TOLEDO_SICS",
+         "transport_type": "TCP",
+         "host": "10.20.4.50",
+         "port": 4001
+       }' | jq .
+     ```
+     </TabItem>
+     <TabItem label="Sartorius (Serial)">
+     ```bash
+     curl -fsS -X POST http://127.0.0.1:4175/api/v1/scales \
+       -H "Authorization: Bearer $ZETIK_ADMIN_KEY" \
+       -H "Content-Type: application/json" \
+       -d '{
+         "id": "scale-avf-1",
+         "name": "Line 1 Sartorius",
+         "protocol": "SARTORIUS",
+         "transport_type": "SERIAL",
+         "device_path": "/dev/ttyUSB0",
+         "baud_rate": 9600
+       }' | jq .
+     ```
+     </TabItem>
+     <TabItem label="Virtual Simulator">
+     ```bash
+     curl -fsS -X POST http://127.0.0.1:4175/api/v1/scales \
+       -H "Authorization: Bearer $ZETIK_ADMIN_KEY" \
+       -H "Content-Type: application/json" \
+       -d '{
+         "id": "scale-avf-1",
+         "name": "Virtual Catch-Weight Scale",
+         "protocol": "VIRTUAL",
+         "transport_type": "VIRTUAL"
+       }' | jq .
+     ```
+     </TabItem>
+   </Tabs>
+
+   Read live weights with `GET /api/v1/scales/scale-avf-1/weight`. You can also call `POST /api/v1/scales/scale-avf-1/tare` or `zero`.
+
+2. Add an operator, a product, a work order, and a station profile in `zetik-edge`. You can use the **Stations** tab in the Edge dashboard or the REST API (`POST /api/v1/station-operators`, `POST /api/v1/station-products`, `POST /api/v1/station-work-orders`, `POST /api/v1/stations`).
+
+   ```bash
+   curl -fsS -X POST http://127.0.0.1:4175/api/v1/stations \
+     -H "Authorization: Bearer $ZETIK_ADMIN_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "id": "station-avf-line-1",
+       "name": "Line 1 — Fresh Deli",
+       "template_id": "tpl-avf-fresh-deli",
+       "pool_id": "pool-line-1",
+       "scale_id": "scale-avf-1",
+       "auto_print_config": { "enabled": true, "min_weight_mg": 50000, "zero_return_mg": 10000 },
+       "match_verify_config": { "pre_print_enabled": true, "require_lot_match": true }
+     }' | jq .
+   ```
+
+3. Open `http://127.0.0.1:4175/station/` in fullscreen mode on your line terminal. Scan your operator badge in **Badge Scan (1-Second Login)** and click **Unlock with Badge**, or enter your PIN on **Gloved PIN Keypad**.
+
+   ![Zetik Station sign-in screen with the badge scan field outlined in orange](/screenshots/print-station-login-en.png)
+
+4. Click **Change OF / Product** and pick `OF-2026-0412` (**QUICHE LORRAINE FRAICHE**, lot `AVF2649`). Place a tray on the scale and check that **Auto: ON** is active.
+
+   ![Zetik Station workspace showing live 0.420 kg weight, thermal label preview, and Auto: ON button outlined in orange](/screenshots/print-station-workspace-en.png)
+
+   <Aside type="caution">
+   Keep the scale status visible on screen. Zetik stops auto-printing if the scale reports `MOTION`, `OVERLOAD`, `UNDERLOAD`, or a stale reading. It waits for the platform to return to zero before printing the next tray.
+   </Aside>
+
+5. Scan the tote barcode with your USB scanner before printing. A matching scan arms **Match & Verify**. A wrong barcode locks the station in red until a supervisor scans a badge or enters a PIN.
+
+   ![Zetik Station Match and Verify mismatch lock screen with the scanned barcode payload outlined in orange](/screenshots/print-station-match-lock-en.png)
+
+6. If a label tears or smudges, click **Controlled Reprint**. Pick the original job, select a reason like `DAMAGED_LABEL`, and click **Confirm Reprint**.
+
+   ![Zetik Station Controlled Reprint dialog with DAMAGED_LABEL selected and Confirm Reprint outlined in orange](/screenshots/print-station-reprint-en.png)
+
+## Check that it worked
+
+- The live weight reads `0.420 kg` (or your tray weight) and the banner shows `POIDS STABLE — Impression Auto`.
+- **Auto: ON** prints one label per tray and waits for zero before arming again.
+- Scanning the wrong barcode opens the red **Match & Verify** lock screen.
+- **Controlled Reprint** prints a replacement label and records the reason in the print log.
+
+## Next step
+
+Continue to [Supervise](/supervise/) to monitor pools, print logs, and multi-site alerts.
+
+For supported scale commands, serial defaults, and Station API endpoints, see the [industrial scales and Zetik Station reference](/reference/protocols-and-hardware/#industrial-scales--zetik-station).

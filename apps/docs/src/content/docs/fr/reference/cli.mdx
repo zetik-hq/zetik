@@ -1,0 +1,166 @@
+---
+title: "Référence CLI (v1.2.0)"
+description: "Commandes, options, variables d'environnement et codes de retour vérifiés dans le code pour les binaires utilisateur Zetik : zetik-edge, zetik-dr, zetik-os et zetik-printer-sim."
+sidebar:
+  order: 1
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+  <EditionBadge edition="pro" locale="fr" />
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+Cette référence documente les binaires CLI destinés aux utilisateurs de Zetik `v1.2.0`, vérifiés directement dans le code source Rust. Tous les binaires retournent `0` en cas de succès ; les codes d'erreur spécifiques sont précisés ci-dessous.
+
+Pour administrer un relais auto-hébergé, consultez [Administration de `zetik-relay` auto-hébergé](/fr/reference/zetik-relay/). Pour les outils de signature de release, d'empaquetage d'images et de développement, consultez [Contribuer](/fr/contribute/).
+
+## `zetik-edge`
+
+Démon d'impression industriel autonome, serveur du cockpit de supervision `edge-ui` embarqué, vérificateur hors ligne du registre `print_ledger`, importateur de flux historiques et contrôleur de télémaintenance.
+
+### Syntaxe
+
+```bash
+zetik-edge [serve] [OPTIONS]
+zetik-edge verify-ledger --db <PATH> [--signing-key <PATH>]
+zetik-edge assist <start|status|kill> [ASSIST OPTIONS]
+zetik-edge assist replay <file.zdiag> --key <seed-file> --out-dir <dir> [--json]
+zetik-edge import <FILE.zpl|FILE.tspl|FILE.prn> [--dpi <203|300|600>] [--out-ir <PATH>] [--out-report <PATH>] [--strict]
+zetik-edge import-batch <DIR> [--dpi <203|300|600>] [--out <DIR>] [--strict]
+```
+
+**Codes de retour** : `0` en cas de succès (y compris `-h` / `--help`), `1` sur erreur d'exécution, `2` sur arguments CLI invalides.
+
+### `serve` (sous-commande par défaut)
+
+Démarre le démon HTTP/SSE, le cockpit `edge-ui` embarqué, les dossiers surveillés transactionnels (Watched Folders), le pont MQTT UNS et les tunnels relais ou Cloud optionnels.
+
+| Option | Valeur par défaut | Description |
+| --- | --- | --- |
+| `--bind <IP:PORT>` | `127.0.0.1:4175` | Adresse d'écoute HTTP/SSE. Une écoute hors loopback exige `ZETIK_TRUSTED_PROXY=true` (ou TLS natif) sous `ZETIK_ENV=production`. |
+| `--db <PATH>` | `zetik-edge.db` | Chemin de la base SQLite en mode WAL. |
+| `--signing-key <PATH>` | `<db>.key` | Chemin de la graine persistante de 64 octets pour la clé de signature PQC hybride (`Ed25519 + ML-DSA-65`). Générée automatiquement en mode `0600` si absente. |
+| `--rfid-lock-key <PATH>` | `<db>.rfid-lock.key` | Chemin du secret local de 32 octets dérivant les mots de passe d'accès UHF RFID EPC. Généré automatiquement en mode `0600` si absent. |
+| `--watched-folder-scan-ms <MS>` | `2000` | Intervalle de balayage périodique de secours en millisecondes (minimum `10`, pour les partages SMB/NFS sans `inotify`). |
+| `--watched-folder-stability-ms <MS>` | `250` | Fenêtre minimale de stabilité taille/mtime en millisecondes (minimum `10`) avant déplacement de `incoming/` vers `processing/`. |
+| `--shadow-purge-delay-days <DAYS>` | `30` | Durée de rétention en jours des captures brutes en Mode Shadow après clôture d'une campagne. |
+| `--shadow-drop-root <DIR>` | *(aucun)* | Répertoire racine absolu confinant les dossiers surveillés Shadow. Si absent, les dossiers surveillés Shadow sont refusés. |
+| `--relay-url <URL>` | *(aucun)* | URL WSS/HTTPS d'un `zetik-relay` externe (par ex. `wss://relay.zetik.io:443`). |
+| `--relay-ca-der <PATH>` | *(aucun)* | Certificat CA racine au format DER optionnel pour `--relay-url`. |
+| `--proxy-url <URL>` | *(aucun)* | Proxy HTTP `CONNECT` d'entreprise optionnel (par ex. `http://127.0.0.1:8080`). |
+| `--node-id <ID>` | *(dérivé)* | Identifiant stable du nœud Edge intégré aux clés d'appairage et au tunnel Cloud. |
+| `--public-edge-url <URL>` | *(aucun)* | URL LAN annoncée intégrée aux clés d'appairage générées. |
+| `--cloud-tunnel-url <URL>` | `--relay-url` | URL sortante du relais Cloud pour le mode tunnel ERP Cloud. |
+| `--cloud-tunnel-token <TOKEN>` | `ZETIK_CLOUD_TUNNEL_TOKEN` | Jeton persistant du tunnel nœud. |
+| `--cloud-relay-public-url <URL>` | *(aucun)* | URL publique HTTPS du relais annoncée dans les clés d'appairage. |
+| `--zdiag-operator-recipient <ID=HEX>` | `ZETIK_ZDIAG_OPERATOR_RECIPIENT` | Clé publique destinataire opérateur de suite `0x12` optionnelle pour les archives `.zdiag`. |
+
+### `verify-ledger`
+
+Vérifie hors ligne l'intégralité de la chaîne `SHA-512` et des sceaux PQC composites dans `print_ledger`.
+
+| Option | Valeur par défaut | Description |
+| --- | --- | --- |
+| `--db <PATH>` | `zetik-edge.db` | Base SQLite contenant `print_ledger`. |
+| `--signing-key <PATH>` | `<db>.key` | Fichier graine de signature utilisé pour dériver la clé publique de vérification. |
+
+### `assist`
+
+Pilote les sessions de télémaintenance (`start`, `status`, `kill`) auprès d'un démon `zetik-edge` actif, ou rejoue une archive `.zdiag` hors ligne (`replay`).
+
+| Sous-commande / Option | Valeur par défaut | Description |
+| --- | --- | --- |
+| `assist start` | — | Ouvre une session bornée de télémaintenance (`--level level1` ou `level2` ; le niveau 3 requiert une licence Enterprise). |
+| `assist status` | — | Affiche l'état de la session active, son code et son expiration. |
+| `assist kill` | — | Interrompt immédiatement la session de télémaintenance active. |
+| `--url <URL>` | `http://127.0.0.1:4175` | URL de base du démon `zetik-edge` cible. |
+| `--api-key <KEY>` | *(aucun)* | Clé API Bearer administrateur (`ztk_...`). |
+| `--session-cookie <TOKEN>` | *(aucun)* | Jeton de cookie de session administrateur `zetik_session`. |
+| `--level <level1\|level2>` | `level1` | Niveau d'assistance demandé pour `assist start`. |
+| `--printer-id <ID>` | *(aucun)* | Identifiant d'imprimante cible pour `assist start --level level2`. |
+| `assist replay <file.zdiag>` | — | Rejoue hors ligne une archive `.zdiag` sur le jumeau numérique d'imprimante virtuelle. Exige `--key <seed-file>` (graine 64 octets brute ou hex) et `--out-dir <dir>` ; `--json` affiche le résumé en JSON. Retourne `1` si une trame est refusée. |
+
+### `import` et `import-batch`
+
+Décompile des flux d'impression historiques ZPL II, TSPL2 ou `.prn` en documents `Zetik IR` et rapports d'équivalence.
+
+- `import <FILE>` (<EditionBadge edition="community" locale="fr" />) : écrit `<stem>.ir.json` (`--out-ir`), `<stem>.report.json` (`--out-report`) et `<stem>.ir.assets/legacy/<id>.pbm` pour les graphiques embarqués. Accepte `--dpi <203|300|600>` et `--strict`.
+- `import-batch <DIR>` (<EditionBadge edition="pro" locale="fr" />) : regroupe un dossier de flux historiques par structure d'étiquette dans `--out <DIR>` (par défaut `<DIR>/zetik-import`), en générant `structure-<n>.ir.json`, `structure-<n>.report.json` et `batch.report.json`. Accepte `--dpi <203|300|600>` et `--strict`.
+
+---
+
+## `zetik-dr`
+
+Outil CLI de reprise d'activité (DR) pour les sauvegardes `.zdr` chiffrées post-quantiques, la gestion de la clé de récupération hors ligne et l'export vers S3 Object Lock. La clé secrète S3 est lue exclusivement depuis `ZETIK_DR_S3_SECRET_ACCESS_KEY`, jamais en argument CLI.
+
+```bash
+zetik-dr [--state-root DIR] <command> [options]
+```
+
+Valeur par défaut de `--state-root` : `/var/lib/zetik`.
+
+| Commande | Options | Description |
+| --- | --- | --- |
+| `keygen` | `--export PATH` | Génère la paire de clés DR, installe uniquement la clé publique sous `--state-root` et écrit la clé privée hors ligne dans `PATH`. |
+| `verify-key` | `--key PATH` | Vérifie qu'une clé privée hors ligne correspond à la clé publique DR installée. |
+| `backup` | `--to DIR` **ou** `--s3-endpoint URL --s3-bucket NAME --s3-region REGION --s3-access-key-id ID --s3-insecure-http [--s3-prefix P] [--s3-retain-days N]`, plus `[--interval-secs N]` (`>= 60`) et `[--source-version V]` | Exporte une archive `.zdr` scellée vers un dossier local/monté ou un bucket S3 Object Lock. Avec `--interval-secs`, tourne en mode planifié. |
+| `restore` | `--archive PATH --key PATH [--target DIR]` | Déchiffre et restaure une archive `.zdr` dans `DIR` (défaut : `--state-root`), vérifie le `print_ledger` restauré et génère une nouvelle identité de nœud (réassociez la licence au nouveau Hardware Fingerprint). |
+| `status` | *(aucune)* | Affiche l'état DR (`healthy`, `degraded`, `failing`, `not configured`), l'identifiant de clé, les derniers essais/succès et le SHA-512 de la dernière archive. |
+
+**Codes de retour** : `0` en succès (y compris `--help`), `1` sur erreur d'exécution/DR, `2` sur arguments CLI invalides.
+
+---
+
+## `zetik-os`
+
+Prépare hors ligne les archives de mise à jour `.zos` et affiche l'état des slots racine A/B d'une appliance Zetik OS. Les hooks internes exécutés au démarrage par systemd sont documentés dans [Architecture, stockage et cycle de vie appliance](/fr/reference/architecture-and-storage/#appliance-zetik-os-et-slots-racine-ab).
+
+```bash
+zetik-os --machine <dir> [--edge <addr:port>] <command>
+```
+
+| Commande | Options | Description |
+| --- | --- | --- |
+| `update <bundle-name>` | `--trust-root <key-file>`, `--inbox <dir>`, `[--edition <community\|enterprise>]` | Vérifie `<bundle-name>` dans `--inbox`, prend un instantané de la base Edge, prépare le slot inactif et demande un redémarrage. Édition par défaut : `community`. |
+| `slot-status` | — | Affiche les métadonnées des slots A/B actif, inactif et en attente. |
+
+**Codes de retour** : `0` en succès, `1` sur erreur d'usage, de vérification, d'E/S ou d'appliance.
+
+---
+
+## `zetik-printer-sim`
+
+Simulateur d'imprimante thermique virtuelle écoutant en loopback sur TCP `9100`, UDP SNMP et un serveur HTTP d'injection de pannes pour les tests locaux.
+
+```bash
+zetik-printer-sim [OPTIONS]
+```
+
+| Option | Valeur par défaut | Description |
+| --- | --- | --- |
+| `--name <NAME>` | `ZETIK-SIM-01` | Nom affiché de l'imprimante. |
+| `--tcp-addr <IP:PORT>` | `127.0.0.1:9100` | Adresse d'écoute brute TCP 9100. |
+| `--snmp-addr <IP:PORT>` | `127.0.0.1:1161` | Adresse d'écoute UDP SNMP. |
+| `--http-addr <IP:PORT>` | `127.0.0.1:9180` | Adresse d'écoute HTTP d'injection de pannes. |
+| `--fault-kind <KIND>` | *(aucun)* | Arme une panne (`ribbon_out`, `paper_out`, `head_open`, `paused`, `jammed` ou `disconnect`). |
+| `--fault-at <INDEX>` | *(aucun)* | Déclenche `--fault-kind` à l'index d'étiquette base 0 (requiert `--fault-kind`). |
+
+**Codes de retour** : `0` en succès (y compris `-h` / `--help`), `1` sur échec de démarrage, `2` sur arguments CLI invalides.
+
+---
+
+## Variables d'environnement de production
+
+| Variable | Consommée par | Sémantique |
+| --- | --- | --- |
+| `ZETIK_ENV` | `zetik-edge` | Mode d'exécution : `development` / `dev` (défaut), `test` ou `production` / `prod`. Le mode production échoue (fail-closed) sur les jetons de tunnel faibles, les cookies de session non-`Secure` et les écoutes non-loopback sans proxy de confiance. |
+| `ZETIK_TRUSTED_PROXY` | `zetik-edge` | Booléen (`true` / `false`, défaut `false`). Requis pour écouter hors loopback sans TLS natif en production. |
+| `ZETIK_EDGE_COOKIE_SECURE` | `zetik-edge` | Booléen contrôlant l'attribut `Secure` sur les cookies `zetik_session` et `zetik_station_session` (doit être `true` en production). |
+| `ZETIK_CLOUD_TUNNEL_TOKEN` | `zetik-edge` | Variable de secours pour `--cloud-tunnel-token`. Exige au moins 16 octets et 4 valeurs d'octets distinctes sous `ZETIK_ENV=production`. |
+| `ZETIK_ZDIAG_OPERATOR_RECIPIENT` | `zetik-edge` | Variable de secours pour `--zdiag-operator-recipient` (`<key_id>=<hex encapsulation key>`). |
+| `ZETIK_DR_S3_SECRET_ACCESS_KEY` | `zetik-dr` | Clé secrète S3 pour les envois S3 Object Lock de `zetik-dr backup`. |
+
+Pour les options et variables d'environnement de `zetik-relay`, consultez [Administration de `zetik-relay` auto-hébergé](/fr/reference/zetik-relay/).

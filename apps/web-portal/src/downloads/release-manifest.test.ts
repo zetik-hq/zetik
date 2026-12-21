@@ -81,6 +81,48 @@ describe("Static Air-Gap Download Center release manifest", () => {
     expect(errors.some((e) => e.includes("air-gap"))).toBe(true);
   });
 
+  it("validates documentation category artifacts and rejects malformed entries", () => {
+    const validSha = "b".repeat(128);
+    const withDocs: ReleaseManifest = {
+      ...manifestUnderTest,
+      artifacts: [
+        ...manifestUnderTest.artifacts,
+        {
+          id: "zetik-docs-offline",
+          category: "documentation",
+          name: "Zetik Offline Documentation (EN / FR + Pagefind)",
+          nameFr: "Documentation hors-ligne Zetik (EN / FR + Pagefind)",
+          fileName: "zetik-docs-1.2.0.tar.gz",
+          format: ".tar.gz",
+          arch: "noarch",
+          sizeLabel: "4.2 MiB",
+          license: "AGPL-3.0-only",
+          targetSummary:
+            "Self-contained bilingual EN/FR documentation with offline Pagefind search and local fonts",
+          targetSummaryFr:
+            "Documentation bilingue EN/FR autonome avec recherche Pagefind hors-ligne et polices locales",
+          downloadPath: "/releases/v1.2.0/zetik-docs-1.2.0.tar.gz",
+          sha512: validSha,
+        },
+      ],
+    };
+    expect(validateReleaseManifest(withDocs)).toEqual([]);
+
+    const badDocs: ReleaseManifest = {
+      ...withDocs,
+      artifacts: [
+        {
+          ...(withDocs.artifacts.at(-1) as ReleaseManifest["artifacts"][number]),
+          sha512: "not-hex",
+          downloadPath: "https://cdn.example.com/zetik-docs-1.2.0.tar.gz",
+        },
+      ],
+    };
+    const badErrors = validateReleaseManifest(badDocs);
+    expect(badErrors.some((e) => e.includes("SHA-512"))).toBe(true);
+    expect(badErrors.some((e) => e.includes("air-gap"))).toBe(true);
+  });
+
   it("exposes signed Community apt and dnf repository setup instructions pointing to packages.zetik.io/community", () => {
     expect(COMMUNITY_PACKAGE_REPO_BASE_URL).toBe("https://packages.zetik.io/community");
     expect(COMMUNITY_PACKAGE_REPO_GPG_KEY_URL).toBe("https://packages.zetik.io/community/gpg.asc");

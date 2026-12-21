@@ -1,0 +1,74 @@
+---
+title: Connecter Dolibarr (18–20)
+description: Appairez le module open source dolibarr_zetik_print avec Zetik Edge pour imprimer depuis vos expéditions, commandes et mouvements.
+kind: how-to
+sidebar:
+  order: 3
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+Connectez Dolibarr 18 à 20 à `zetik-edge` pour imprimer vos étiquettes depuis vos expéditions, commandes, produits, stocks et ordres de fabrication.
+
+## Ce dont vous avez besoin
+
+- Dolibarr `18.x`, `19.x` ou `20.x` avec PHP `8.1+` (vérifié sur PHP `8.3`).
+- Un nœud `zetik-edge` Community ou Pro avec `pool-line-1` et un compte administrateur.
+- Un modèle d'étiquette approuvé pour les produits **Fraîcheur & Co**.
+- Pour un Dolibarr hébergé, une URL `zetik-relay` afin de n'ouvrir aucun port entrant.
+
+`dolibarr_zetik_print` (`modZetikPrint` `500420`, `GPL-3.0-or-later`) ne demande aucune licence Enterprise ni paquet Composer.
+
+## Étapes
+
+1. **Installez et activez le module.** Générez ou téléchargez l'archive ZIP :
+
+   ```bash
+   python3 scripts/package-dolibarr-addon.py --out dist/dolibarr
+   ```
+
+   Extrayez le dossier dans `htdocs/custom/dolibarr_zetik_print/`. Dans Dolibarr, ouvrez **Accueil -> Configuration -> Modules/Applications**, trouvez **Zetik Print Connector** (*Interface*) et activez-le.
+
+2. **Appairez Dolibarr avec Zetik Edge.** Ouvrez le tableau de bord Edge, cliquez sur **API Keys**, puis sur **Generate Pairing Key**.
+
+   ![Carte 1-Click Odoo / ERP Pairing du tableau de bord Edge avec le bouton Generate Pairing Key encadré en orange](/screenshots/erp-pairing-key-en.png)
+
+   Copiez la clé unique `ztk_pair_...`. Dans Dolibarr, ouvrez **Configuration -> Modules -> Zetik Print Connector** (`admin/setup.php`), collez la clé et cliquez sur **Pair with Zetik Edge**. Dolibarr détecte `lan` ou `cloud_relay` et enregistre `ZETIK_EDGE_URL`, `ZETIK_API_KEY` et `ZETIK_NODE_ID`. Laissez `ZETIK_VERIFY_TLS` à `1` en production.
+
+3. **Mappez déclencheurs, champs et pool cible.** Réglez `ZETIK_DEFAULT_POOL_ID` (par exemple `pool-line-1`) et `ZETIK_DEFAULT_FORMAT` (`ZPL2`). Ajoutez vos règles événement vers pool et `template_var => dot.path` dans `ZETIK_EVENT_MAPPINGS_JSON`.
+
+   Le module câble cinq déclencheurs et le bouton natif **Print Zetik Label** :
+
+   - `SHIPPING_VALIDATE` (`expeditioncard`)
+   - `ORDER_VALIDATE` (`ordercard`)
+   - `PRODUCT_MODIFY` (`productcard`)
+   - `STOCK_MOVEMENT` (sans hook de fiche)
+   - `MO_MODIFY` (`mocard`)
+
+4. **Lancez une impression de test.** Validez une expédition de test pour **Alderbrook Valley Foods** dans Dolibarr, ou cliquez sur **Print Zetik Label** sur la fiche. Chaque variable reste plafonnée à `1 024` caractères.
+
+5. **Vérifiez l'état et les relances.** Ouvrez **Fleet Pools** dans le tableau de bord Edge pour confirmer l'impression sur **Line 1 Printer A**.
+
+   ![Carte Fleet Pools du tableau de bord Edge montrant Line 1 Printer A encadré en orange avec 1 étiquette imprimée](/screenshots/printer-test-print-done-en.png)
+
+   Chaque envoi porte `Idempotency-Key` (`dolibarr:{entity}:{event}:{object_type}:{id}:v{seq}`). Les réimpressions contrôlées utilisent `dolibarr:{entity}:{object_type}:{id}:reprint:{seq}`.
+
+## Vérifier que cela fonctionne
+
+- La page de configuration affiche `ZETIK_NODE_ID` et `ZETIK_EDGE_URL`.
+- Le compteur **Line 1 Printer A** augmente de `1` dans **Fleet Pools**.
+- La vérification PHP et les tests unitaires passent sans base Dolibarr :
+
+  ```bash
+  bash scripts/test-dolibarr-addon.sh
+  ```
+
+## Étape suivante
+
+Passez à [Migrer vos anciennes étiquettes](/fr/move-from-your-old-labels/) pour importer vos anciens modèles dans Zetik.
+
+Pour les constantes, plafonds et clés, consultez la [référence des addons ERP externes](/fr/reference/protocols-and-hardware/#addons-erp-externes-open-source-sans-licence-enterprise).

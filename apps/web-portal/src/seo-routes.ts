@@ -28,12 +28,23 @@ export interface PortalRouteSeoSpec {
   enPath: string;
   /** Canonical FR path (root-relative, e.g. "/fr/" or "/fr/checker"). */
   frPath: string;
-  /** Output subdirectory relative to dist/ for EN ("" for root). */
-  enOutSubdir: string;
-  /** Output subdirectory relative to dist/ for FR ("fr" for /fr/). */
-  frOutSubdir: string;
   en: LocalizedRouteSeo;
   fr: LocalizedRouteSeo;
+}
+
+/**
+ * Maps a canonical root-relative portal path to its static HTML output file
+ * relative to `dist/`, aligned with Cloudflare Workers Static Assets
+ * `html_handling: "auto-trailing-slash"`:
+ * - Trailing-slash paths (`"/"`, `"/fr/"`) -> `"index.html"`, `"fr/index.html"`
+ * - Slashless paths (`"/checker"`, `"/fr/checker"`) -> `"checker.html"`, `"fr/checker.html"`
+ */
+export function resolvePrerenderedHtmlFile(canonicalPath: string): string {
+  const trimmed = canonicalPath.replace(/^\/+/, "");
+  if (!trimmed || trimmed.endsWith("/")) {
+    return `${trimmed}index.html`;
+  }
+  return `${trimmed}.html`;
 }
 
 export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpec>> = {
@@ -41,8 +52,6 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
     id: "home",
     enPath: "/",
     frPath: "/fr/",
-    enOutSubdir: "",
-    frOutSubdir: "fr",
     en: {
       plainTitle: "Zetik — Industrial Thermal Labeling & Zetik Studio Live (100% Local)",
       title: "Zetik — Industrial Thermal Labeling &amp; Zetik Studio Live (100% Local)",
@@ -63,21 +72,21 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
 </main>`,
     },
     fr: {
-      plainTitle: "Zetik — Etiquetage thermique industriel & Zetik Studio Live (100 % local)",
-      title: "Zetik — Etiquetage thermique industriel &amp; Zetik Studio Live (100 % local)",
+      plainTitle: "Zetik — Étiquetage thermique industriel & Zetik Studio Live (100 % local)",
+      title: "Zetik — Étiquetage thermique industriel &amp; Zetik Studio Live (100 % local)",
       description:
-        "Modifiez en direct une etiquette palette GS1-128 et DataMatrix Sunrise 2027 en 203, 300 et 600 DPI dans votre navigateur sans aucun envoi cloud.",
+        "Modifiez en direct une étiquette palette GS1-128 et DataMatrix Sunrise 2027 en 203, 300 et 600 DPI dans votre navigateur sans aucun envoi cloud.",
       ogTitle: "Zetik — Preuve en 10 secondes avec Zetik Studio Live",
       ogDescription:
         "Rendu thermique 100 % local, quantification Dot-Snapping Grade ISO A et transfert sans cloud #ir= vers Zetik Studio.",
       bodyHtml: `<main data-prerendered="fr" data-route="home">
-  <h1>Zetik — Plateforme d'etiquetage thermique industriel (Preuve en 10 secondes)</h1>
-  <p>100 % local &amp; compatible air-gap — 0 octet ne quitte votre navigateur. Modifiez en direct une etiquette palette GS1-128 et DataMatrix Sunrise 2027 en 203, 300 et 600 DPI via zetik-wasm.</p>
+  <h1>Zetik — Plateforme d'étiquetage thermique industriel (Preuve en 10 secondes)</h1>
+  <p>100 % local &amp; compatible air-gap — 0 octet ne quitte votre navigateur. Modifiez en direct une étiquette palette GS1-128 et DataMatrix Sunrise 2027 en 203, 300 et 600 DPI via zetik-wasm.</p>
   <ul>
-    <li>Edition en direct Lot, GTIN et DDM avec quantification thermique Dot-Snapping</li>
-    <li>Selecteur instantane 203 / 300 / 600 DPI avec controle optique Grade ISO A</li>
+    <li>Édition en direct Lot, GTIN et DDM avec quantification thermique Dot-Snapping</li>
+    <li>Sélecteur instantané 203 / 300 / 600 DPI avec contrôle optique Grade ISO A</li>
     <li>Transfert en un clic #ir= sans cloud vers Zetik Studio</li>
-    <li>Plateforme Open Core Linux — imprimantes illimitees, zero taxe par imprimante</li>
+    <li>Plateforme Open Core Linux — imprimantes illimitées, zéro taxe par imprimante</li>
   </ul>
 </main>`,
     },
@@ -86,8 +95,6 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
     id: "checker",
     enPath: "/checker",
     frPath: "/fr/checker",
-    enOutSubdir: "checker",
-    frOutSubdir: "fr/checker",
     en: {
       plainTitle: "Zetik GS1 & Sunrise 2027 Readiness Checker — 100% Local Thermal Audit",
       title: "Zetik GS1 &amp; Sunrise 2027 Readiness Checker — 100% Local Thermal Audit",
@@ -109,22 +116,22 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
 </main>`,
     },
     fr: {
-      plainTitle: "Verificateur GS1 & Sunrise 2027 Zetik — Audit thermique 100 % local",
-      title: "Verificateur GS1 &amp; Sunrise 2027 Zetik — Audit thermique 100 % local",
+      plainTitle: "Vérificateur GS1 & Sunrise 2027 Zetik — Audit thermique 100 % local",
+      title: "Vérificateur GS1 &amp; Sunrise 2027 Zetik — Audit thermique 100 % local",
       description:
-        "Verificateur GS1 &amp; Sunrise 2027 sans inscription et 100 % local dans votre navigateur. Auditez chaines GS1, URI Digital Link, Zetik IR JSON et fichiers .zpl/.tspl en 203/300/600 DPI sans envoi cloud.",
-      ogTitle: "Verificateur GS1 &amp; Sunrise 2027 — Zetik",
+        "Vérificateur GS1 &amp; Sunrise 2027 sans inscription et 100 % local dans votre navigateur. Auditez chaînes GS1, URI Digital Link, Zetik IR JSON et fichiers .zpl/.tspl en 203/300/600 DPI sans envoi cloud.",
+      ogTitle: "Vérificateur GS1 &amp; Sunrise 2027 — Zetik",
       ogDescription:
         "Audit local sans cloud : syntaxe GS1, Modulo-10, FNC1, Dot-Snapping 203/300/600 DPI, Passeport Batterie UE et UE INCO 1169/2011.",
       bodyHtml: `<main data-prerendered="fr" data-route="checker">
-  <h1>Verificateur GS1 &amp; Sunrise 2027 — Zetik</h1>
-  <p>100 % local &amp; compatible air-gap — 0 octet ne quitte votre navigateur. Toute validation GS1, simulation thermique 203/300/600 DPI et generation de rapport PDF s'executent localement via zetik-wasm.</p>
+  <h1>Vérificateur GS1 &amp; Sunrise 2027 — Zetik</h1>
+  <p>100 % local &amp; compatible air-gap — 0 octet ne quitte votre navigateur. Toute validation GS1, simulation thermique 203/300/600 DPI et génération de rapport PDF s'exécutent localement via zetik-wasm.</p>
   <ul>
-    <li>Syntaxe des identifiants GS1, cles Modulo-10 et separateurs FNC1 (0x1D)</li>
+    <li>Syntaxe des identifiants GS1, clés Modulo-10 et séparateurs FNC1 (0x1D)</li>
     <li>Simulation thermique Dot-Snapping et Quiet Zone 203 / 300 / 600 DPI</li>
     <li>Conversion automatique GS1 Sunrise 2027 DataMatrix et QR Digital Link</li>
-    <li>Pre-controles Passeport Numerique Batterie UE (fev. 2027) et UE INCO 1169/2011</li>
-    <li>Rapport d'audit PDF cote client et transfert sans cloud #ir= vers Zetik Studio</li>
+    <li>Pré-contrôles Passeport Numérique Batterie UE (fév. 2027) et UE INCO 1169/2011</li>
+    <li>Rapport d'audit PDF côté client et transfert sans cloud #ir= vers Zetik Studio</li>
   </ul>
 </main>`,
     },
@@ -133,8 +140,6 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
     id: "playground",
     enPath: "/playground",
     frPath: "/fr/playground",
-    enOutSubdir: "playground",
-    frOutSubdir: "fr/playground",
     en: {
       plainTitle: "Zetik Playground — 4 Interactive Browser-Local Industrial Scenarios",
       title: "Zetik Playground — 4 Interactive Browser-Local Industrial Scenarios",
@@ -155,21 +160,21 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
 </main>`,
     },
     fr: {
-      plainTitle: "Zetik Playground — 4 scenarios industriels interactifs 100 % locaux",
-      title: "Zetik Playground — 4 scenarios industriels interactifs 100 % locaux",
+      plainTitle: "Zetik Playground — 4 scénarios industriels interactifs 100 % locaux",
+      title: "Zetik Playground — 4 scénarios industriels interactifs 100 % locaux",
       description:
         "Testez le formatage UE INCO 1169/2011, Zetik Migrate Live (.zpl/.tspl), la balance virtuelle SICS Zetik Station et la signature post-quantique 21 CFR Part 11 localement en WebAssembly.",
       ogTitle: "Zetik Playground interactif WebAssembly",
       ogDescription:
-        "4 scenarios d'etiquetage industriel sans inscription executes a 100 % dans votre navigateur.",
+        "4 scénarios d'étiquetage industriel sans inscription exécutés à 100 % dans votre navigateur.",
       bodyHtml: `<main data-prerendered="fr" data-route="playground">
-  <h1>Zetik Playground — 4 scenarios industriels</h1>
-  <p>100 % local &amp; compatible air-gap — 0 octet ne quitte votre navigateur. Executez nos moteurs Rust en WebAssembly sans inscription.</p>
+  <h1>Zetik Playground — 4 scénarios industriels</h1>
+  <p>100 % local &amp; compatible air-gap — 0 octet ne quitte votre navigateur. Exécutez nos moteurs Rust en WebAssembly sans inscription.</p>
   <ul>
-    <li>Scenario 1 : Agroalimentaire UE INCO 1169/2011 (14 allergenes) et comparaison 203 vs 600 DPI</li>
-    <li>Scenario 2 : Zetik Migrate Live (.zpl, .prn, .tspl) avec superposition d'equivalence optique</li>
-    <li>Scenario 3 : Zetik Station atelier mode sombre avec balance virtuelle SICS Auto-Print</li>
-    <li>Scenario 4 : Revue quatre yeux FDA 21 CFR Part 11 et scellement post-quantique Ed25519 + ML-DSA-65</li>
+    <li>Scénario 1 : Agroalimentaire UE INCO 1169/2011 (14 allergènes) et comparaison 203 vs 600 DPI</li>
+    <li>Scénario 2 : Zetik Migrate Live (.zpl, .prn, .tspl) avec superposition d'équivalence optique</li>
+    <li>Scénario 3 : Zetik Station atelier mode sombre avec balance virtuelle SICS Auto-Print</li>
+    <li>Scénario 4 : Revue quatre yeux FDA 21 CFR Part 11 et scellement post-quantique Ed25519 + ML-DSA-65</li>
   </ul>
 </main>`,
     },
@@ -178,8 +183,6 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
     id: "tco",
     enPath: "/tco",
     frPath: "/fr/tco",
-    enOutSubdir: "tco",
-    frOutSubdir: "fr/tco",
     en: {
       plainTitle: "Zetik 36-Month TCO & ROI Simulator — Loftware & BarTender Cost Comparison",
       title: "Zetik 36-Month TCO &amp; ROI Simulator — Loftware &amp; BarTender Cost Comparison",
@@ -202,17 +205,17 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
       plainTitle: "Simulateur TCO & ROI 36 mois Zetik — Comparatif Loftware & BarTender",
       title: "Simulateur TCO &amp; ROI 36 mois Zetik — Comparatif Loftware &amp; BarTender",
       description:
-        "Calculez votre cout total de possession sur 36 mois entre la tarification par site Zetik et les licences par imprimante Loftware ou BarTender avec Windows Server/SQL. Export PDF local.",
+        "Calculez votre coût total de possession sur 36 mois entre la tarification par site Zetik et les licences par imprimante Loftware ou BarTender avec Windows Server/SQL. Export PDF local.",
       ogTitle: "Simulateur TCO &amp; ROI 36 mois — Zetik",
       ogDescription:
-        "Calculateur transparent de ROI sur 36 mois avec hypotheses concurrents editables et synthese budgetaire PDF cote client.",
+        "Calculateur transparent de ROI sur 36 mois avec hypothèses concurrents éditables et synthèse budgétaire PDF côté client.",
       bodyHtml: `<main data-prerendered="fr" data-route="tco">
   <h1>Simulateur TCO &amp; ROI 36 mois</h1>
-  <p>100 % local &amp; compatible air-gap — Quantifiez vos economies sur 36 mois face aux licences par imprimante Loftware ou BarTender.</p>
+  <p>100 % local &amp; compatible air-gap — Quantifiez vos économies sur 36 mois face aux licences par imprimante Loftware ou BarTender.</p>
   <ul>
     <li>Curseurs interactifs : sites industriels, imprimantes, serveurs Windows/SQL et validation 21 CFR Part 11</li>
-    <li>Tiroir d'hypotheses concurrents editables base sur nos references documentees</li>
-    <li>Export PDF Synthese Budgetaire en un clic cote client</li>
+    <li>Tiroir d'hypothèses concurrents éditables basé sur nos références documentées</li>
+    <li>Export PDF Synthèse Budgétaire en un clic côté client</li>
   </ul>
 </main>`,
     },
@@ -221,8 +224,6 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
     id: "pricing",
     enPath: "/pricing",
     frPath: "/fr/pricing",
-    enOutSubdir: "pricing",
-    frOutSubdir: "fr/pricing",
     en: {
       plainTitle: "Zetik Pricing — Transparent Community, Pro & Enterprise Site Licensing",
       title: "Zetik Pricing — Transparent Community, Pro &amp; Enterprise Site Licensing",
@@ -245,17 +246,17 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
       plainTitle: "Tarifs Zetik — Licences transparentes Community, Pro & Enterprise par site",
       title: "Tarifs Zetik — Licences transparentes Community, Pro &amp; Enterprise par site",
       description:
-        "Tarification transparente d'etiquetage industriel : Zetik Community (0 EUR AGPLv3), Zetik Pro (190 EUR HT/mois/site) et Zetik Enterprise (490-890 EUR HT/mois/site), imprimantes et utilisateurs illimites.",
+        "Tarification transparente d'étiquetage industriel : Zetik Community (0 EUR AGPLv3), Zetik Pro (190 EUR HT/mois/site) et Zetik Enterprise (490-890 EUR HT/mois/site), imprimantes et utilisateurs illimités.",
       ogTitle: "Tarifs publics transparents — Zetik",
       ogDescription:
-        "Imprimantes et utilisateurs illimites par site industriel. Zero taxe par imprimante, souverainete Linux et Zero Arret Usine.",
+        "Imprimantes et utilisateurs illimités par site industriel. Zéro taxe par imprimante, souveraineté Linux et Zéro Arrêt Usine.",
       bodyHtml: `<main data-prerendered="fr" data-route="pricing">
   <h1>Tarification industrielle transparente</h1>
-  <p>Imprimantes et utilisateurs illimites par site. Comparez Zetik Community (0 EUR AGPLv3), Zetik Pro (190 EUR HT/mois/site) et Zetik Enterprise (490-890 EUR HT/mois/site).</p>
+  <p>Imprimantes et utilisateurs illimités par site. Comparez Zetik Community (0 EUR AGPLv3), Zetik Pro (190 EUR HT/mois/site) et Zetik Enterprise (490-890 EUR HT/mois/site).</p>
   <ul>
     <li>Zetik Community : 0 EUR — Open Core AGPLv3, moteur thermique local et Zetik Studio</li>
     <li>Zetik Pro : 190 EUR HT/mois/site — Licence commerciale, connecteurs industriels et support</li>
-    <li>Zetik Enterprise : 490-890 EUR HT/mois/site — Haute disponibilite, 21 CFR Part 11, scellement post-quantique et ERP certifies</li>
+    <li>Zetik Enterprise : 490-890 EUR HT/mois/site — Haute disponibilité, 21 CFR Part 11, scellement post-quantique et ERP certifiés</li>
   </ul>
 </main>`,
     },
@@ -264,8 +265,6 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
     id: "downloads",
     enPath: "/downloads",
     frPath: "/fr/downloads",
-    enOutSubdir: "downloads",
-    frOutSubdir: "fr/downloads",
     en: {
       plainTitle: "Zetik Download Center — Air-Gap Appliances, Binaries & SHA-512 Checksums",
       title: "Zetik Download Center — Air-Gap Appliances, Binaries &amp; SHA-512 Checksums",
@@ -286,26 +285,110 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
 </main>`,
     },
     fr: {
-      plainTitle: "Centre de telechargement Zetik — Appliances air-gap, binaires & SHA-512",
-      title: "Centre de telechargement Zetik — Appliances air-gap, binaires &amp; SHA-512",
+      plainTitle: "Centre de téléchargement Zetik — Appliances air-gap, binaires & SHA-512",
+      title: "Centre de téléchargement Zetik — Appliances air-gap, binaires &amp; SHA-512",
       description:
-        "Telechargement libre sans inscription : images Zetik OS Appliance (.ova, .qcow2, .img.zst), binaires Linux zetik-edge, addons ERP (Odoo, ERPNext, Dolibarr), matrice NIS2/ANSSI et empreintes SHA-512.",
-      ogTitle: "Centre de telechargement air-gap — Zetik",
+        "Téléchargement libre sans inscription : images Zetik OS Appliance (.ova, .qcow2, .img.zst), binaires Linux zetik-edge, addons ERP (Odoo, ERPNext, Dolibarr), matrice NIS2/ANSSI et empreintes SHA-512.",
+      ogTitle: "Centre de téléchargement air-gap — Zetik",
       ogDescription:
-        "Empreintes SHA-512 verifiables, cle Cold Root publique, images Zetik OS Appliance et binaires Linux statiques.",
+        "Empreintes SHA-512 vérifiables, clé Cold Root publique, images Zetik OS Appliance et binaires Linux statiques.",
       bodyHtml: `<main data-prerendered="fr" data-route="downloads">
-  <h1>Centre de telechargement air-gap Zetik</h1>
-  <p>Acces libre sans inscription aux images Zetik OS Appliance, binaires Linux statiques, addons ERP open-source et empreintes SHA-512 verifiables.</p>
+  <h1>Centre de téléchargement air-gap Zetik</h1>
+  <p>Accès libre sans inscription aux images Zetik OS Appliance, binaires Linux statiques, addons ERP open-source et empreintes SHA-512 vérifiables.</p>
   <ul>
     <li>Images Zetik OS Appliance (.ova, .qcow2, .img.zst) pour x86_64 et ARM64</li>
-    <li>Binaires Linux statiques zetik-edge avec verification SHA-512 en un clic</li>
+    <li>Binaires Linux statiques zetik-edge avec vérification SHA-512 en un clic</li>
     <li>Addons ERP externes GPL-3.0-or-later pour Odoo, ERPNext et Dolibarr</li>
-    <li>Matrice de conformite post-quantique NIS2 / ANSSI et empreinte Cold Root publique</li>
+    <li>Matrice de conformité post-quantique NIS2 / ANSSI et empreinte Cold Root publique</li>
   </ul>
 </main>`,
     },
   },
 };
+
+export const PORTAL_OG_IMAGE_PATH = "/og-image.png";
+export const PORTAL_OG_IMAGE_WIDTH = 1200;
+export const PORTAL_OG_IMAGE_HEIGHT = 630;
+
+export interface RenderPrerenderOptions {
+  /** Optional public site origin (e.g. "https://zetik.io") from `VITE_SITE_ORIGIN`. */
+  siteOrigin?: string | null;
+}
+
+/**
+ * Normalizes an optional `VITE_SITE_ORIGIN` value to a canonical `http(s)://host[:port]`
+ * origin without trailing slash, or returns `null` when unset/blank.
+ * Throws if a non-empty value is not a valid HTTP(S) origin.
+ */
+export function normalizeSiteOrigin(rawOrigin: string | undefined | null): string | null {
+  const trimmed = (rawOrigin ?? "").trim();
+  if (!trimmed) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid VITE_SITE_ORIGIN "${rawOrigin}": expected an http(s) origin URL`);
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error(
+      `Invalid VITE_SITE_ORIGIN "${rawOrigin}": protocol must be http: or https:`,
+    );
+  }
+  return parsed.origin;
+}
+
+function requireSiteOrigin(siteOrigin: string): string {
+  const normalized = normalizeSiteOrigin(siteOrigin);
+  if (!normalized) {
+    throw new Error("siteOrigin must be a non-empty http(s) origin URL");
+  }
+  return normalized;
+}
+
+/**
+ * Generates `robots.txt` pointing crawlers to the absolute `sitemap.xml` URL.
+ */
+export function renderRobotsTxt(siteOrigin: string): string {
+  const origin = requireSiteOrigin(siteOrigin);
+  return [`User-agent: *`, `Allow: /`, ``, `Sitemap: ${origin}/sitemap.xml`, ``].join("\n");
+}
+
+/**
+ * Generates a bilingual `sitemap.xml` with `xhtml:link` alternates for all 12 EN/FR routes.
+ */
+export function renderSitemapXml(siteOrigin: string): string {
+  const origin = requireSiteOrigin(siteOrigin);
+  const urlBlocks: string[] = [];
+
+  for (const route of PORTAL_ROUTE_IDS) {
+    const spec = PORTAL_SEO_ROUTES[route];
+    const enUrl = `${origin}${spec.enPath}`;
+    const frUrl = `${origin}${spec.frPath}`;
+
+    for (const loc of [enUrl, frUrl]) {
+      urlBlocks.push(
+        [
+          `  <url>`,
+          `    <loc>${loc}</loc>`,
+          `    <xhtml:link rel="alternate" hreflang="en" href="${enUrl}" />`,
+          `    <xhtml:link rel="alternate" hreflang="fr" href="${frUrl}" />`,
+          `    <xhtml:link rel="alternate" hreflang="x-default" href="${enUrl}" />`,
+          `  </url>`,
+        ].join("\n"),
+      );
+    }
+  }
+
+  return [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">`,
+    ...urlBlocks,
+    `</urlset>`,
+    ``,
+  ].join("\n");
+}
 
 /**
  * Transforms a built Vite `index.html` template into a static SEO-prerendered
@@ -316,17 +399,41 @@ export function renderPrerenderedRouteHtml(
   templateHtml: string,
   route: PortalRouteId,
   locale: PortalLocale,
+  options?: RenderPrerenderOptions,
 ): string {
   const spec = PORTAL_SEO_ROUTES[route];
   const localized = spec[locale];
-  const hreflangTags = [
-    `<link rel="alternate" hreflang="en" href="${spec.enPath}" />`,
-    `<link rel="alternate" hreflang="fr" href="${spec.frPath}" />`,
-    `<link rel="alternate" hreflang="x-default" href="${spec.enPath}" />`,
-  ].join("\n    ");
+  const siteOrigin = normalizeSiteOrigin(options?.siteOrigin);
+
+  const enHref = siteOrigin ? `${siteOrigin}${spec.enPath}` : spec.enPath;
+  const frHref = siteOrigin ? `${siteOrigin}${spec.frPath}` : spec.frPath;
+  const canonicalHref = locale === "en" ? enHref : frHref;
+
+  const headTags: string[] = [];
+  if (siteOrigin) {
+    const ogImageUrl = `${siteOrigin}${PORTAL_OG_IMAGE_PATH}`;
+    headTags.push(
+      `<link rel="canonical" href="${canonicalHref}" />`,
+      `<meta property="og:url" content="${canonicalHref}" />`,
+      `<meta property="og:locale" content="${locale === "fr" ? "fr_FR" : "en_US"}" />`,
+      `<meta property="og:image" content="${ogImageUrl}" />`,
+      `<meta property="og:image:width" content="${PORTAL_OG_IMAGE_WIDTH}" />`,
+      `<meta property="og:image:height" content="${PORTAL_OG_IMAGE_HEIGHT}" />`,
+      `<meta property="og:image:alt" content="${localized.ogTitle}" />`,
+      `<meta name="twitter:card" content="summary_large_image" />`,
+      `<meta name="twitter:title" content="${localized.ogTitle}" />`,
+      `<meta name="twitter:description" content="${localized.ogDescription}" />`,
+      `<meta name="twitter:image" content="${ogImageUrl}" />`,
+    );
+  }
+  headTags.push(
+    `<link rel="alternate" hreflang="en" href="${enHref}" />`,
+    `<link rel="alternate" hreflang="fr" href="${frHref}" />`,
+    `<link rel="alternate" hreflang="x-default" href="${enHref}" />`,
+  );
 
   return templateHtml
-    .replace(/<html\s+lang="[^"]*"\s*>/, `<html lang="${locale}">`)
+    .replace(/<html(\s+[^>]*?)lang="[^"]*"([^>]*)>/, `<html$1lang="${locale}"$2>`)
     .replace(/<title>[\s\S]*?<\/title>/, `<title>${localized.title}</title>`)
     .replace(
       /<meta\s+name="description"\s+content="[\s\S]*?"\s*\/>/,
@@ -340,6 +447,6 @@ export function renderPrerenderedRouteHtml(
       /<meta\s+property="og:description"\s+content="[\s\S]*?"\s*\/>/,
       `<meta property="og:description" content="${localized.ogDescription}" />`,
     )
-    .replace("</head>", `    ${hreflangTags}\n  </head>`)
+    .replace("</head>", `    ${headTags.join("\n    ")}\n  </head>`)
     .replace('<div id="root"></div>', `<div id="root">${localized.bodyHtml}</div>`);
 }

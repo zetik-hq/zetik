@@ -12,7 +12,7 @@ import { cn } from "../lib/cn.js";
 
 export type ThemeMode = "light" | "dark";
 
-const THEME_STORAGE_KEY = "zetik.theme";
+export const THEME_STORAGE_KEY = "zetik.theme";
 
 interface ThemeContextValue {
   theme: ThemeMode;
@@ -36,7 +36,7 @@ function resolveInitialTheme(initialTheme?: ThemeMode): ThemeMode {
   } catch {
     // Ignore storage access errors.
   }
-  return "light";
+  return "dark";
 }
 
 export interface ThemeProviderProps {

@@ -95,7 +95,7 @@ export function ApiKeysPanel({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
-                <Link2 className="h-4 w-4 text-[var(--color-thermal-orange)]" />
+                <Link2 className="h-4 w-4 text-[var(--color-thermal-orange-text)]" />
                 1-Click Odoo / ERP Pairing
               </h2>
               <p className="mt-0.5 text-xs text-[var(--text-muted)]">
@@ -123,7 +123,7 @@ export function ApiKeysPanel({
               data-testid="issued-pairing-key-banner"
               className="rounded-[var(--radius-inner)] border border-[#10B981]/50 bg-[#10B981]/10 p-3 text-xs"
             >
-              <div className="font-semibold text-[#047857] dark:text-[#34d399]">
+              <div className="font-semibold text-[var(--color-optical-text)]">
                 Single-Use Pairing Key ({issuedPairing.node_id} · expires{" "}
                 {issuedPairing.expires_at})
               </div>
@@ -142,7 +142,7 @@ export function ApiKeysPanel({
       <SurfaceCard elevation={1} className="space-y-4">
         <div className="border-b border-[var(--border-subtle)] pb-3">
           <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
-            <KeyRound className="h-4 w-4 text-[var(--color-thermal-orange)]" />
+            <KeyRound className="h-4 w-4 text-[var(--color-thermal-orange-text)]" />
             Scoped API Keys
           </h2>
           <p className="mt-0.5 text-xs text-[var(--text-muted)]">
@@ -205,7 +205,7 @@ export function ApiKeysPanel({
             data-testid="issued-api-key-banner"
             className="rounded-[var(--radius-inner)] border border-[#10B981]/50 bg-[#10B981]/10 p-3 text-xs"
           >
-            <div className="font-semibold text-[#047857] dark:text-[#34d399]">
+            <div className="font-semibold text-[var(--color-optical-text)]">
               One-Time API Key Secret ({issuedSecret.record.name} ·{" "}
               {issuedSecret.record.scope})
             </div>
@@ -222,7 +222,7 @@ export function ApiKeysPanel({
         {error && (
           <div
             role="alert"
-            className="rounded-[var(--radius-control)] border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-2 text-xs text-[#b91c1c] dark:text-[#f87171]"
+            className="rounded-[var(--radius-control)] border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-2 text-xs text-[var(--color-safety-red-text)]"
           >
             {error}
           </div>

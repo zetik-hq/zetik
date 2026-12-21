@@ -145,7 +145,7 @@ export function StationsTab(props: StationsTabProps) {
               onClick={() => setSection(item.id)}
               className={`inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-medium transition-colors ${
                 active
-                  ? "bg-[var(--color-thermal-orange)] text-[#09090B]"
+                  ? "bg-[var(--color-thermal-orange)] text-[var(--color-thermal-orange-ink)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
               }`}
             >

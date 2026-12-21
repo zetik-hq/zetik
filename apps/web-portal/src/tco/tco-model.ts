@@ -6,6 +6,15 @@ export type ZetikTcoTier = "pro" | "enterprise_490" | "enterprise_590" | "enterp
 /** User-selectable tier mode: automatic selection or explicit manual override. */
 export type ZetikTcoTierSelection = "auto" | ZetikTcoTier;
 
+/** Canonical allowlist of selectable tier modes shared by UI and URL parser. */
+export const ZETIK_TCO_TIER_SELECTIONS: readonly ZetikTcoTierSelection[] = [
+  "auto",
+  "pro",
+  "enterprise_490",
+  "enterprise_590",
+  "enterprise_890",
+];
+
 /** Documented monthly HT rate per industrial site in integer euro cents. */
 export const ZETIK_TIER_MONTHLY_RATE_CENTS: Readonly<Record<ZetikTcoTier, number>> = {
   pro: 19_000, // €190.00 HT/month/site
@@ -26,6 +35,11 @@ export const TCO_MIN_PRINTERS = 1;
 export const TCO_MAX_PRINTERS = 500;
 export const TCO_MIN_ESCALATION_PERCENT = 0;
 export const TCO_MAX_ESCALATION_PERCENT = 50;
+export const TCO_MIN_EUR_ASSUMPTION = 0;
+export const TCO_MAX_PER_PRINTER_ANNUAL_EUR = 10_000;
+export const TCO_MAX_WIN_SQL_PER_SITE_36M_EUR = 1_000_000;
+export const TCO_MAX_IT_MAINT_ANNUAL_EUR = 500_000;
+export const TCO_MAX_PART11_ANNUAL_EUR = 500_000;
 
 /**
  * Editable competitor baseline assumptions, strictly in integer euro cents
@@ -144,11 +158,6 @@ function clampInt(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, safe));
 }
 
-function clampNonNegativeInt(value: number): number {
-  const safe = Number.isFinite(value) ? Math.trunc(value) : 0;
-  return Math.max(0, safe);
-}
-
 /** Integer half-up division with zero floating-point rounding drift. */
 function divRoundInt(numerator: number, denominator: number): number {
   if (denominator <= 0) {
@@ -177,20 +186,30 @@ export function calculateTco36Months(rawInput: TcoSimulationInput): TcoSimulatio
 
   const rawAssumptions = rawInput.assumptions ?? DEFAULT_COMPETITOR_ASSUMPTIONS;
   const assumptions: CompetitorAssumptions = {
-    perPrinterAnnualLicenseCents: clampNonNegativeInt(rawAssumptions.perPrinterAnnualLicenseCents),
+    perPrinterAnnualLicenseCents: clampInt(
+      rawAssumptions.perPrinterAnnualLicenseCents,
+      TCO_MIN_EUR_ASSUMPTION * 100,
+      TCO_MAX_PER_PRINTER_ANNUAL_EUR * 100,
+    ),
     annualEscalationPercent: clampInt(
       rawAssumptions.annualEscalationPercent,
       TCO_MIN_ESCALATION_PERCENT,
       TCO_MAX_ESCALATION_PERCENT,
     ),
-    windowsSqlInfraPerSite36mCents: clampNonNegativeInt(
+    windowsSqlInfraPerSite36mCents: clampInt(
       rawAssumptions.windowsSqlInfraPerSite36mCents,
+      TCO_MIN_EUR_ASSUMPTION * 100,
+      TCO_MAX_WIN_SQL_PER_SITE_36M_EUR * 100,
     ),
-    annualItMaintenancePerSiteCents: clampNonNegativeInt(
+    annualItMaintenancePerSiteCents: clampInt(
       rawAssumptions.annualItMaintenancePerSiteCents,
+      TCO_MIN_EUR_ASSUMPTION * 100,
+      TCO_MAX_IT_MAINT_ANNUAL_EUR * 100,
     ),
-    part11GovernanceAnnualPerSiteCents: clampNonNegativeInt(
+    part11GovernanceAnnualPerSiteCents: clampInt(
       rawAssumptions.part11GovernanceAnnualPerSiteCents,
+      TCO_MIN_EUR_ASSUMPTION * 100,
+      TCO_MAX_PART11_ANNUAL_EUR * 100,
     ),
   };
 

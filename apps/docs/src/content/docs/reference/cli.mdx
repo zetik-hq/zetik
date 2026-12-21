@@ -1,0 +1,166 @@
+---
+title: "CLI Reference (v1.2.0)"
+description: "Code-verified commands, flags, environment variables, and exit codes for user-run Zetik binaries: zetik-edge, zetik-dr, zetik-os, and zetik-printer-sim."
+sidebar:
+  order: 1
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+  <EditionBadge edition="pro" />
+  <EditionBadge edition="enterprise" />
+</div>
+
+This reference documents the user-run CLI binaries in Zetik `v1.2.0`, verified against the Rust source tree. All binaries exit with `0` on success; binary-specific error exit codes are listed under each tool.
+
+For self-hosted relay administration, see [Self-Hosted `zetik-relay` Administration](/reference/zetik-relay/). For release signing, image packaging, and developer tools, see [Contribute](/contribute/).
+
+## `zetik-edge`
+
+Autonomous factory edge printing daemon, embedded `edge-ui` supervision cockpit server, offline ledger verifier, legacy stream importer, and tele-maintenance controller.
+
+### Usage
+
+```bash
+zetik-edge [serve] [OPTIONS]
+zetik-edge verify-ledger --db <PATH> [--signing-key <PATH>]
+zetik-edge assist <start|status|kill> [ASSIST OPTIONS]
+zetik-edge assist replay <file.zdiag> --key <seed-file> --out-dir <dir> [--json]
+zetik-edge import <FILE.zpl|FILE.tspl|FILE.prn> [--dpi <203|300|600>] [--out-ir <PATH>] [--out-report <PATH>] [--strict]
+zetik-edge import-batch <DIR> [--dpi <203|300|600>] [--out <DIR>] [--strict]
+```
+
+**Exit codes**: `0` on success (including `-h` / `--help`), `1` on runtime failure, `2` on invalid CLI arguments.
+
+### `serve` (default subcommand)
+
+Starts the HTTP/SSE daemon, embedded `edge-ui` cockpit, transactional Watched Folders, MQTT UNS bridge, and optional relay or cloud tunnels.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--bind <IP:PORT>` | `127.0.0.1:4175` | HTTP/SSE listen address. Non-loopback bindings require `ZETIK_TRUSTED_PROXY=true` (or native TLS) under `ZETIK_ENV=production`. |
+| `--db <PATH>` | `zetik-edge.db` | SQLite WAL database path. |
+| `--signing-key <PATH>` | `<db>.key` | Persistent 64-byte hybrid PQC (`Ed25519 + ML-DSA-65`) signing key seed path. Auto-generated with mode `0600` if absent. |
+| `--rfid-lock-key <PATH>` | `<db>.rfid-lock.key` | Edge-local 32-byte secret key path used to derive per-tag UHF RFID EPC access passwords. Auto-generated with mode `0600` if absent. |
+| `--watched-folder-scan-ms <MS>` | `2000` | Fallback directory scan interval in milliseconds (minimum `10`, for SMB/NFS shares without `inotify`). |
+| `--watched-folder-stability-ms <MS>` | `250` | Minimum file size/mtime stability window in milliseconds (minimum `10`) before moving `incoming/` to `processing/`. |
+| `--shadow-purge-delay-days <DAYS>` | `30` | Retention window in days for raw shadow captures after a campaign closes. |
+| `--shadow-drop-root <DIR>` | *(none)* | Absolute directory root confining shadow watched folders. When unset, shadow watched folders are refused. |
+| `--relay-url <URL>` | *(none)* | External `zetik-relay` WSS/HTTPS URL (for example `wss://relay.zetik.io:443`). |
+| `--relay-ca-der <PATH>` | *(none)* | Optional DER-encoded root CA certificate for `--relay-url`. |
+| `--proxy-url <URL>` | *(none)* | Optional corporate HTTP `CONNECT` proxy URL (for example `http://127.0.0.1:8080`). |
+| `--node-id <ID>` | *(derived)* | Stable edge node identifier embedded in Pairing Keys and Cloud tunnel registration. |
+| `--public-edge-url <URL>` | *(none)* | Advertised LAN base URL embedded in generated Pairing Keys. |
+| `--cloud-tunnel-url <URL>` | `--relay-url` | Outbound Cloud relay URL for ERP Cloud tunnel mode. |
+| `--cloud-tunnel-token <TOKEN>` | `ZETIK_CLOUD_TUNNEL_TOKEN` | Persistent node tunnel credential. |
+| `--cloud-relay-public-url <URL>` | *(none)* | Optional public HTTPS relay base URL advertised in Pairing Keys. |
+| `--zdiag-operator-recipient <ID=HEX>` | `ZETIK_ZDIAG_OPERATOR_RECIPIENT` | Optional suite `0x12` operator recipient public key for `.zdiag` diagnostic bundles. |
+
+### `verify-ledger`
+
+Independently verifies the full `SHA-512` hash chain and composite PQC seals in `print_ledger` offline.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--db <PATH>` | `zetik-edge.db` | SQLite database containing `print_ledger`. |
+| `--signing-key <PATH>` | `<db>.key` | Signing key seed file used to derive the verifying public key. |
+
+### `assist`
+
+Manages local tele-maintenance sessions (`start`, `status`, `kill`) against a running `zetik-edge` daemon, or replays a `.zdiag` bundle offline (`replay`).
+
+| Subcommand / Flag | Default | Description |
+| --- | --- | --- |
+| `assist start` | — | Opens a bounded tele-maintenance session (`--level level1` or `level2`; Level-3 requires an Enterprise entitlement). |
+| `assist status` | — | Prints active tele-maintenance session state, code, and expiration. |
+| `assist kill` | — | Immediately terminates the active tele-maintenance session. |
+| `--url <URL>` | `http://127.0.0.1:4175` | Target `zetik-edge` daemon base URL. |
+| `--api-key <KEY>` | *(none)* | Admin bearer API key (`ztk_...`). |
+| `--session-cookie <TOKEN>` | *(none)* | Admin `zetik_session` cookie token. |
+| `--level <level1\|level2>` | `level1` | Requested assist level for `assist start`. |
+| `--printer-id <ID>` | *(none)* | Target printer identifier for `assist start --level level2`. |
+| `assist replay <file.zdiag>` | — | Replays a sealed `.zdiag` bundle offline against the virtual printer digital twin. Requires `--key <seed-file>` (64-byte raw or hex seed) and `--out-dir <dir>`; optional `--json` prints a JSON summary. Exits `1` if any frame is refused. |
+
+### `import` & `import-batch`
+
+Decompiles legacy ZPL II, TSPL2, or `.prn` print streams into `Zetik IR` documents and equivalence reports.
+
+- `import <FILE>` (<EditionBadge edition="community" />): writes `<stem>.ir.json` (`--out-ir`), `<stem>.report.json` (`--out-report`), and `<stem>.ir.assets/legacy/<id>.pbm` for embedded bitmaps. Accepts `--dpi <203|300|600>` and `--strict`.
+- `import-batch <DIR>` (<EditionBadge edition="pro" />): groups a folder of legacy streams by label structure into `--out <DIR>` (default `<DIR>/zetik-import`), emitting `structure-<n>.ir.json`, `structure-<n>.report.json`, and `batch.report.json`. Accepts `--dpi <203|300|600>` and `--strict`.
+
+---
+
+## `zetik-dr`
+
+Disaster recovery CLI for post-quantum encrypted `.zdr` backups, offline recovery key management, and S3 Object Lock exports. The S3 secret access key is read exclusively from `ZETIK_DR_S3_SECRET_ACCESS_KEY`, never from a CLI flag.
+
+```bash
+zetik-dr [--state-root DIR] <command> [options]
+```
+
+Default `--state-root` is `/var/lib/zetik`.
+
+| Command | Options | Description |
+| --- | --- | --- |
+| `keygen` | `--export PATH` | Generates a DR Recovery Keypair, installs only the public key under `--state-root`, and writes the offline private key to `PATH`. |
+| `verify-key` | `--key PATH` | Verifies that an offline private key export matches the installed DR public key. |
+| `backup` | `--to DIR` **or** `--s3-endpoint URL --s3-bucket NAME --s3-region REGION --s3-access-key-id ID --s3-insecure-http [--s3-prefix P] [--s3-retain-days N]`, plus optional `[--interval-secs N]` (`>= 60`) and `[--source-version V]` | Exports a sealed `.zdr` archive to a local/mounted directory or an S3 Object Lock bucket. With `--interval-secs`, runs in scheduled loop mode. |
+| `restore` | `--archive PATH --key PATH [--target DIR]` | Decrypts and restores a `.zdr` archive into `DIR` (default: `--state-root`), verifies the restored `print_ledger`, and writes a fresh node identity (re-bind the license to the new Hardware Fingerprint). |
+| `status` | *(none)* | Prints DR health (`healthy`, `degraded`, `failing`, `not configured`), recovery key ID, last attempt/success timestamps, and last archive SHA-512. |
+
+**Exit codes**: `0` on success (including `--help`), `1` on runtime/DR failure, `2` on invalid CLI arguments.
+
+---
+
+## `zetik-os`
+
+Stages verified offline `.zos` OS Update Bundles and reports A/B root slot state on a Zetik OS appliance. Internal boot-time lifecycle hooks run automatically via systemd and are described in [Architecture, Storage & Appliance Lifecycle](/reference/architecture-and-storage/#zetik-os-appliance--ab-root-slots).
+
+```bash
+zetik-os --machine <dir> [--edge <addr:port>] <command>
+```
+
+| Command | Flags | Description |
+| --- | --- | --- |
+| `update <bundle-name>` | `--trust-root <key-file>`, `--inbox <dir>`, `[--edition <community\|enterprise>]` | Verifies `<bundle-name>` inside `--inbox`, snapshots the edge database, stages the inactive slot, and requests a reboot. Default edition is `community`. |
+| `slot-status` | — | Prints active, inactive, and pending A/B slot metadata. |
+
+**Exit codes**: `0` on success, `1` on usage, verification, I/O, or appliance error.
+
+---
+
+## `zetik-printer-sim`
+
+Virtual thermal printer simulator binding loopback raw TCP `9100`, UDP SNMP, and an HTTP fault-injection server for local evaluation and testing.
+
+```bash
+zetik-printer-sim [OPTIONS]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--name <NAME>` | `ZETIK-SIM-01` | Printer display name. |
+| `--tcp-addr <IP:PORT>` | `127.0.0.1:9100` | Raw TCP 9100 bind address. |
+| `--snmp-addr <IP:PORT>` | `127.0.0.1:1161` | UDP SNMP bind address. |
+| `--http-addr <IP:PORT>` | `127.0.0.1:9180` | HTTP fault-injection bind address. |
+| `--fault-kind <KIND>` | *(none)* | Pre-arm a fault (`ribbon_out`, `paper_out`, `head_open`, `paused`, `jammed`, or `disconnect`). |
+| `--fault-at <INDEX>` | *(none)* | Trigger `--fault-kind` at a zero-based label index (requires `--fault-kind`). |
+
+**Exit codes**: `0` on success (including `-h` / `--help`), `1` on startup failure, `2` on invalid CLI arguments.
+
+---
+
+## Production Environment Variables
+
+| Variable | Consumed By | Semantics |
+| --- | --- | --- |
+| `ZETIK_ENV` | `zetik-edge` | Runtime mode: `development` / `dev` (default), `test`, or `production` / `prod`. Production mode fails closed on weak tunnel tokens, non-Secure session cookies, and unproxied non-loopback binds. |
+| `ZETIK_TRUSTED_PROXY` | `zetik-edge` | Boolean (`true` / `false`, default `false`). Required to bind non-loopback addresses without native TLS in production. |
+| `ZETIK_EDGE_COOKIE_SECURE` | `zetik-edge` | Boolean controlling the `Secure` attribute on `zetik_session` and `zetik_station_session` cookies (must be `true` in production). |
+| `ZETIK_CLOUD_TUNNEL_TOKEN` | `zetik-edge` | Fallback for `--cloud-tunnel-token`. Must be at least 16 bytes with at least 4 distinct byte values under `ZETIK_ENV=production`. |
+| `ZETIK_ZDIAG_OPERATOR_RECIPIENT` | `zetik-edge` | Fallback for `--zdiag-operator-recipient` (`<key_id>=<hex encapsulation key>`). |
+| `ZETIK_DR_S3_SECRET_ACCESS_KEY` | `zetik-dr` | S3 secret access key for `zetik-dr backup` S3 Object Lock uploads. |
+
+For `zetik-relay` flags and environment variables, see [Self-Hosted `zetik-relay` Administration](/reference/zetik-relay/).

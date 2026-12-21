@@ -270,7 +270,7 @@ async fn setup_rig() -> ResumeRig {
             name: "RFID Resume Pool".to_owned(),
             site_id: "site-local".to_owned(),
             failover_policy: "ACTIVE_STANDBY".to_owned(),
-            max_in_flight: 4,
+            max_in_flight: 1,
         })
         .expect("create pool");
 

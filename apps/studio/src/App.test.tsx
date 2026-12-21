@@ -140,11 +140,12 @@ describe("@zetik/studio workspace", () => {
 
     await user.click(screen.getByTestId("studio-grade-badge"));
 
-    const drawer = screen.getByTestId("studio-diagnostics-drawer");
-    expect(drawer).toBeInTheDocument();
-    expect(drawer).toHaveTextContent("EU INCO 1169/2011 requires >= 1200 um");
-    expect(drawer).toHaveTextContent("GTIN-14 check digit mismatch");
-    expect(drawer).toHaveTextContent(/Quiet Zone/i);
+    expect(screen.queryByTestId("studio-diagnostics-drawer")).not.toBeInTheDocument();
+    const auditPanel = screen.getByTestId("studio-gs1-audit-panel");
+    expect(auditPanel).toBeInTheDocument();
+    expect(auditPanel).toHaveTextContent("EU INCO 1169/2011 requires >= 1200 um");
+    expect(auditPanel).toHaveTextContent("GTIN-14 check digit mismatch");
+    expect(auditPanel).toHaveTextContent(/Quiet Zone/i);
 
     await user.click(screen.getByRole("button", { name: "203 DPI" }));
     await waitFor(() => {
@@ -152,7 +153,7 @@ describe("@zetik/studio workspace", () => {
       expect(badge).toHaveAttribute("data-severity", "warning");
       expect(badge).toHaveTextContent("GS1 Grade B");
     });
-    expect(drawer).toHaveTextContent("Barcode module promoted to ceiling dot count");
+    expect(auditPanel).toHaveTextContent("Barcode module promoted to ceiling dot count");
 
     wasmClient.dispose();
   });
@@ -299,6 +300,46 @@ describe("@zetik/studio workspace", () => {
     await waitFor(() => {
       expect(renderSpy).toHaveBeenCalledTimes(1);
     });
+
+    wasmClient.dispose();
+  });
+
+  it("hides the Docs top-bar link when docsUrl is unset and renders locale-aware EN/FR Docs links when configured", async () => {
+    const user = userEvent.setup();
+    const wasmClient = createFakeWasmClient();
+
+    const { rerender } = render(
+      <StudioApp wasmClient={wasmClient} initialLocale="en" initialTheme="light" docsUrl="" />,
+    );
+
+    expect(screen.queryByTestId("studio-docs-link")).not.toBeInTheDocument();
+
+    rerender(
+      <StudioApp
+        wasmClient={wasmClient}
+        initialLocale="en"
+        initialTheme="light"
+        docsUrl="https://docs.zetik.io"
+      />,
+    );
+
+    const enDocsLink = screen.getByTestId("studio-docs-link");
+    expect(enDocsLink).toHaveAttribute("href", "https://docs.zetik.io/");
+    expect(enDocsLink).toHaveAttribute("target", "_blank");
+    expect(enDocsLink).toHaveAttribute("rel", "noopener noreferrer");
+    expect(enDocsLink).toHaveTextContent(/Docs/i);
+
+    await user.click(screen.getByRole("button", { name: "FR" }));
+    expect(screen.getByTestId("studio-docs-link")).toHaveAttribute(
+      "href",
+      "https://docs.zetik.io/fr/",
+    );
+
+    await user.click(screen.getByRole("button", { name: "EN" }));
+    expect(screen.getByTestId("studio-docs-link")).toHaveAttribute(
+      "href",
+      "https://docs.zetik.io/",
+    );
 
     wasmClient.dispose();
   });

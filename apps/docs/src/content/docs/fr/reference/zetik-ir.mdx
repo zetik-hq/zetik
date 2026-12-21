@@ -1,0 +1,193 @@
+---
+title: "Format JSON Zetik IR"
+description: "Schéma vérifié dans le code pour Zetik IR v1.0 et v1.1 (LabelDocument) : géométrie en micromètres entiers, empreinte SHA-512 canonique, Master Fragments, 8 types de calques, RFID et transfert #ir=."
+sidebar:
+  order: 3
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+`Zetik IR` (`crates/zetik-ir`) est la représentation intermédiaire JSON ouverte, versionnée et strictement typée des modèles d'étiquettes industrielles. Chaque coordonnée et dimension est stockée en micromètres entiers signés sur 64 bits (`i64`, avec `1 mm = 1000 µm`) sans aucun flottant, et chaque table associative utilise `BTreeMap` pour une sérialisation canonique identique au bit près.
+
+## Schéma racine `LabelDocument`
+
+Toutes les structures appliquent `#[serde(deny_unknown_fields)]` : tout champ inconnu est rejeté au chargement.
+
+```json
+{
+  "ir_version": "1.1",
+  "id": "0194f1a2-7b3c-7def-8012-3456789abcde",
+  "canvas": {
+    "width_um": 100000,
+    "height_um": 150000,
+    "corner_radius_um": 2000,
+    "gap_um": 3000,
+    "media_type": "thermal_transfer",
+    "orientation": 0
+  },
+  "variables": {
+    "gtin": { "type": "gs1_gtin14" },
+    "lot": { "type": "string", "max_length": 20 },
+    "prod_date": { "type": "date" }
+  },
+  "computed": {
+    "expiry_date": "roll_business_day(date_add(prod_date, 30, \"days\"), \"FR\", \"previous\")"
+  },
+  "fragments": [],
+  "layers": []
+}
+```
+
+| Champ | Type | Requis | Description |
+| --- | --- | --- | --- |
+| `ir_version` | `"1.0"` \| `"1.1"` | Oui | Version de schéma. `"1.1"` active les calques `polygon`, `ink_channel: "spot_red"` et `rfid.filter_value` / `rfid.lock_epc`. |
+| `id` | `string` (UUID) | Oui | Identifiant immuable du modèle (`DocumentId`). |
+| `canvas` | `Canvas` | Oui | Géométrie physique du support, type de média et orientation de base. |
+| `variables` | `BTreeMap<String, VariableSpec>` | Non | Contrat typé des variables d'entrée ERP. |
+| `computed` | `BTreeMap<String, String>` | Non | Variables calculées évaluées par [`zetik-expr`](/fr/reference/zetik-expr/). |
+| `fragments` | `FragmentInclusion[]` | Non | Inclusions ordonnées de Master Fragments. |
+| `rfid` | `RfidConfig` | Non | Configuration optionnelle d'encodage UHF RFID/EPC (omise si `null`). |
+| `translations` | `BTreeMap<String, BTreeMap<String, String>>` | Non | Dictionnaires multilingues optionnels indexés par code langue ISO (omis si vides). |
+| `layers` | `Layer[]` | Non | Calques visuels et de données peints de l'arrière vers l'avant. |
+
+### `Canvas`
+
+| Champ | Type | Défaut | Valeurs / Notes |
+| --- | --- | --- | --- |
+| `width_um` | `i64` | *(requis)* | Largeur physique de l'étiquette en micromètres (`µm`). |
+| `height_um` | `i64` | *(requis)* | Hauteur physique de l'étiquette en micromètres (`µm`). |
+| `corner_radius_um` | `i64` | `0` | Rayon d'angle en `µm` (`0` pour des coins carrés). |
+| `gap_um` | `i64` | `0` | Échenillage inter-étiquettes en `µm` (`0` pour film continu). |
+| `media_type` | `string` | *(requis)* | `"direct_thermal"`, `"thermal_transfer"`, `"continuous_film"` ou `"die_cut_bicolor_ghs"`. |
+| `orientation` | `u16` | `0` | Rotation horaire en degrés entiers : `0`, `90`, `180` ou `270`. |
+
+### `VariableSpec` (`tag = "type"`)
+
+| `type` | Champs optionnels / requis |
+| --- | --- |
+| `"string"` | `regex?: string`, `max_length?: u32` |
+| `"int"` | `min?: i64`, `max?: i64` |
+| `"date"` | *(aucun)* — date ISO `YYYY-MM-DD` |
+| `"gs1_gtin14"` | *(aucun)* — code GS1 GTIN-14 validé à 14 chiffres |
+| `"counter_ref"` | `pool_id: string` — série prélevée dans un pool de compteurs atomique |
+
+---
+
+## JSON canonique et `commit_id` `SHA-512`
+
+`LabelDocument::to_canonical_json()` produit un JSON UTF-8 compact dont toutes les clés d'objet sont triées lexicographiquement à chaque niveau (via `BTreeMap` et le tri de clés `serde_json::Value`). Les valeurs par défaut d'IR `1.1` (`ink_channel: "black"`, `rfid.filter_value: 0`, `rfid.lock_epc: false`, `reverse: false`) sont omises à la sérialisation afin que les documents IR `1.0` conservent exactement les mêmes octets et empreintes.
+
+`LabelDocument::commit_id()` calcule le `SHA-512` brut sur les octets du JSON canonique **sans préfixe binaire de domaine**, produisant une empreinte hexadécimale minuscule de 128 caractères vérifiable indépendamment avec `sha512sum`.
+
+---
+
+## Inclusion récursive de Master Fragments
+
+Un `FragmentDocument` est un sous-modèle réutilisable et épinglé par version (`ir_version`, `id`, `width_um`, `height_um`, `variables`, `computed`, `fragments`, `layers` — sans `canvas` ni `rfid`), haché selon la même règle canonique `SHA-512`.
+
+Chaque entrée de `LabelDocument.fragments` est un `FragmentInclusion` :
+
+| Champ | Type | Description |
+| --- | --- | --- |
+| `fragment` | `string` | Référence immuable au format `<fragment_id>@<commit_id>`. |
+| `alias` | `string` | Préfixe local appliqué aux identifiants de calques aplatis (`<alias>/<layer_id>`). |
+| `x_um`, `y_um` | `i64` | Décalage relatif en micromètres ajouté à chaque calque inclus par arithmétique `i64` contrôlée. |
+| `bindings` | `BTreeMap<String, String>` | Table optionnelle liant les variables du fragment à des expressions DSL du parent. |
+
+La résolution récursive (`resolve_fragments`) impose une profondeur maximale de `MAX_FRAGMENT_DEPTH = 16`, détecte les cycles directs et indirects, rejette les dépassements de coordonnées et interdit les conflits de variables partagées ou d'identifiants de calques résolus.
+
+---
+
+## Schémas des calques (`tag = "type"`)
+
+Tous les calques possèdent un `layer_id: string` unique. Les calques acceptant `ink_channel` prennent `"black"` (défaut, omis en JSON canonique) ou `"spot_red"` (exige `ir_version: "1.1"`).
+
+### 1. `rich_text`
+
+- Géométrie et typographie : `x_um`, `y_um`, `width_um`, `height_um`, `font_family`, `font_size_um`, `auto_shrink_min_um` (optionnel), `align` (`"left"` \| `"center"` \| `"right"` \| `"justify"`), `rotation` (`0` \| `90` \| `180` \| `270`).
+- Contenu : `text_expr` (texte littéral ou formule `zetik-expr`).
+- EU INCO 1169/2011 : `inco_formatter` optionnel `{ "language": "fr"|"en"|"de"|"es"|"it"|"nl", "emphasis": "bold"|"underline"|"bold_underline"|"uppercase" }`.
+- Options visuelles : `reverse?: bool` (inversion blanc sur noir sur les calques précédents), `ink_channel?: "black"|"spot_red"`.
+
+### 2. `barcode_1d`
+
+- Géométrie : `x_um`, `y_um`, `width_um`, `height_um`, `rotation`.
+- Encodage : `symbology`, `target_module_um` (`i64`), `quiet_zone_modules` (`u32`), `show_human_readable` (`bool`, défaut `false`), `data_expr` optionnel et `gs1_elements: [{ "ai": "01", "expr": "gtin" }, ...]` optionnel.
+
+| `symbology` | `target_module_um` min. | `quiet_zone_modules` min. |
+| --- | --- | --- |
+| `"gs1_128"` | `250 µm` (0,250 mm) | `10` |
+| `"itf14"` | `495 µm` (0,495 mm) | `10` |
+| `"ean13"` | `249 µm` (0,249 mm) | `12` |
+| `"code128_raw"` | `190 µm` (0,190 mm) | `10` |
+| `"code128_b"` | `190 µm` (0,190 mm) | `10` |
+
+### 3. `barcode_2d`
+
+- Géométrie : `x_um`, `y_um`, `width_um`, `height_um`, `rotation`.
+- Encodage : `symbology`, `target_module_um` (`i64`), `quiet_zone_modules` (`u32`), `digital_link_domain` optionnel (par ex. `"https://id.gs1.org"`), `data_expr` optionnel et `gs1_elements` optionnel.
+
+| `symbology` | `target_module_um` min. | `quiet_zone_modules` min. |
+| --- | --- | --- |
+| `"gs1_datamatrix"` | `255 µm` (0,255 mm) | `1` |
+| `"gs1_digital_link_qr"` | `375 µm` (0,375 mm) | `4` |
+| `"qr_raw"` | `250 µm` (0,250 mm) | `4` |
+| `"datamatrix_raw"` | `250 µm` (0,250 mm) | `1` |
+
+### 4. `shape_box`, `line`, `monochrome_graphic`, `dynamic_table`, `polygon`
+
+| `type` de calque | Champs spécifiques |
+| --- | --- |
+| `shape_box` | `x_um`, `y_um`, `width_um`, `height_um`, `stroke_um`, `corner_radius_um` (défaut `0`), `filled` (défaut `false`), `ink_channel`. |
+| `line` | `x1_um`, `y1_um`, `x2_um`, `y2_um`, `stroke_um`, `ink_channel`. |
+| `monochrome_graphic` | `x_um`, `y_um`, `width_um`, `height_um`, `asset_ref`, `dither_mode` (`"threshold"` \| `"atkinson"` \| `"floyd_steinberg"`), `rotation`, `ink_channel`. |
+| `dynamic_table` | `x_um`, `y_um`, `width_um`, `height_um`, `source_var`, `row_height_um`, `header_height_um`, `stroke_um`, `columns: [{ header, field, width_um, align }]`. |
+| `polygon` *(IR 1.1)* | `points: [{ x_um, y_um }, ...]` (`>= 3` sommets), `stroke_um`, `filled` (défaut `false`), `ink_channel`. |
+
+---
+
+## Bloc d'encodage `rfid`
+
+```json
+{
+  "scheme": "sgtin_96",
+  "gs1_company_prefix": "0614141",
+  "serial_expr": "serial_no",
+  "verify_after_write": true,
+  "void_pattern_on_fail": true,
+  "filter_value": 1,
+  "lock_epc": false
+}
+```
+
+- `scheme` : `"sscc_96"`, `"sgtin_96"` ou `"raw_hex"`.
+- `filter_value` *(IR 1.1, défaut `0`)* : filtre EPC 3 bits GS1 TDS 2.3 (`0`–`7`).
+- `lock_epc` *(IR 1.1, défaut `false`)* : verrouille en écriture la banque EPC avec un mot de passe d'accès par puce dérivé de `--rfid-lock-key`.
+
+---
+
+## Enveloppe de transfert par fragment d'URL `#ir=` (zéro cloud)
+
+`@zetik/wasm-client` encode les modèles pour un transfert navigateur sans serveur (par exemple d'un vérificateur vers Zetik Studio) exclusivement dans le fragment d'ancre URL afin qu'aucune donnée d'étiquette ne transite dans une requête HTTP :
+
+```text
+https://studio.zetik.io/#ir=<base64url_nopad(deflate_raw(utf8_json))>
+```
+
+- **Compression** : Web Streams `CompressionStream("deflate-raw")` / `DecompressionStream("deflate-raw")`.
+- **Encodage** : RFC 4648 base64url sans remplissage `=` (`^[A-Za-z0-9_-]+$`).
+- **Charges JSON acceptées** : soit un `LabelDocument` nu, soit une enveloppe `IrHandoffEnvelope` :
+
+```json
+{
+  "document": { "...": "LabelDocument" },
+  "sampleData": { "lot": "LOT-2026-042" },
+  "name": "EU-INCO-Chocolate-100x150"
+}
+```
+
+- **Plafond de longueur** : `MAX_HANDOFF_FRAGMENT_LENGTH = 32768` caractères. Lorsque `exceedsLimit` vaut `true`, l'application bascule sur le téléchargement d'un fichier `.zetik.json`.

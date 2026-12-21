@@ -551,7 +551,7 @@ export function StationProfilesSection({
                     type="button"
                     aria-label={`Remove reason ${code}`}
                     onClick={() => handleRemoveReason(code)}
-                    className="text-[var(--text-muted)] hover:text-[var(--color-safety-red)]"
+                    className="text-[var(--text-muted)] hover:text-[#b91c1c] dark:hover:text-[#f87171]"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -586,7 +586,7 @@ export function StationProfilesSection({
           {error && (
             <div
               role="alert"
-              className="rounded border border-[#ef4444]/40 bg-[#ef4444]/10 px-2.5 py-1.5 text-xs text-[#f87171]"
+              className="rounded border border-[#ef4444]/40 bg-[#ef4444]/10 px-2.5 py-1.5 text-xs text-[var(--color-safety-red-text)]"
             >
               {error}
             </div>
@@ -671,7 +671,7 @@ export function StationProfilesSection({
                       target="_blank"
                       rel="noopener noreferrer"
                       data-testid={`station-launch-${profile.id}`}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-inner)] bg-[var(--color-thermal-orange)] px-2.5 text-xs font-semibold text-[#09090B] hover:bg-[#ea580c]"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-inner)] bg-[var(--color-thermal-orange)] px-2.5 text-xs font-semibold text-[var(--color-thermal-orange-ink)] hover:bg-[var(--color-thermal-orange-hover)]"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
                       Open Kiosk
@@ -684,7 +684,7 @@ export function StationProfilesSection({
                       title="Copy kiosk URL"
                     >
                       {copiedId === profile.id ? (
-                        <Check className="h-3.5 w-3.5 text-[#10b981]" />
+                        <Check className="h-3.5 w-3.5 text-[#047857] dark:text-[#10b981]" />
                       ) : (
                         <Copy className="h-3.5 w-3.5" />
                       )}
@@ -705,7 +705,7 @@ export function StationProfilesSection({
                       data-testid={`station-delete-${profile.id}`}
                       onClick={() => void onDelete(profile.id)}
                     >
-                      <Trash2 className="h-3.5 w-3.5 text-[#ef4444]" />
+                      <Trash2 className="h-3.5 w-3.5 text-[#b91c1c] dark:text-[#ef4444]" />
                     </Button>
                   </div>
                 </div>

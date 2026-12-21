@@ -1,0 +1,81 @@
+---
+title: "Administration de zetik-relay auto-hébergé"
+description: "Options de production, ZETIK_RELAY_NODE_TOKENS, prérequis TLS 1.3 DER, unité systemd, déploiement Docker Compose et limites protocolaires de zetik-relay auto-hébergé."
+sidebar:
+  order: 5
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+`zetik-relay` est le relais aveugle sans état HTTPS/TLS 1.3 dédié aux sessions de télémaintenance `zetik-assist` à la demande et aux tunnels sortants persistants ERP Cloud (aucun port entrant à ouvrir sur le pare-feu usine, zéro SSH). Il est publié dans le workspace Community `AGPL-3.0-only` (`relay/zetik-relay`) et s'auto-héberge pour les déploiements Community, Pro et Enterprise.
+
+## Syntaxe
+
+```bash
+zetik-relay [--bind <addr>] --cert-der <path> --key-der <path> [--node-token <node_id=token>]
+```
+
+**Codes de retour** : `0` en cas de succès (y compris `-h` / `--help`), `1` en cas d'argument invalide, de violation des garde-fous de production, d'erreur de chargement TLS, d'erreur d'enregistrement d'identifiant ou d'échec de bind.
+
+## Options destinées aux administrateurs
+
+Seules les options de production sont documentées sur le portail utilisateur. Les options réservées au développement sont exclues ; consultez [Contribuer](/fr/contribute/) pour la documentation contributeur.
+
+| Option | Valeur par défaut | Description |
+| --- | --- | --- |
+| `--bind <addr>` | `127.0.0.1:8443` | Adresse TCP d'écoute. Conservez loopback lorsqu'un proxy inverse termine le TLS public sur le même hôte, ou utilisez `0.0.0.0:8443` sur un réseau de conteneurs interne. |
+| `--cert-der <path>` | *(requis)* | Chemin du certificat X.509 TLS 1.3 encodé en DER. |
+| `--key-der <path>` | *(requis)* | Chemin de la clé privée PKCS#8 encodée en DER correspondant à `--cert-der`. |
+| `--node-token <id=token>` | `ZETIK_RELAY_NODE_TOKENS` | Enregistre un identifiant persistant de tunnel nœud ERP (`<node_id>=<token>`). Répétable ; fusionné après les entrées lues depuis `ZETIK_RELAY_NODE_TOKENS`. |
+
+Les options `--cert-der` et `--key-der` doivent toujours être fournies ensemble. `zetik-relay` construit une configuration TLS 1.3 pure Rust (`rustls-pure`) privilégiant l'échange post-quantique `X25519MLKEM768` sans authentification client mTLS.
+
+## Variables d'environnement et garde-fous de production
+
+| Variable | Sémantique |
+| --- | --- |
+| `ZETIK_RELAY_NODE_TOKENS` | Liste de paires `<node_id>=<token>` séparées par des virgules, enregistrées avant les options CLI `--node-token`. Les espaces sont ignorés et les entrées vides sont sautées. |
+| `ZETIK_ENV` | Mode d'exécution : `development` / `dev` (défaut), `test` ou `production` / `prod`. |
+
+Sous `ZETIK_ENV=production` :
+
+- Chaque jeton fourni via `ZETIK_RELAY_NODE_TOKENS` ou `--node-token` est validé par `validate_production_token` : il doit mesurer au moins **16 octets** et contenir au moins **4 valeurs d'octets distinctes** (par exemple `openssl rand -hex 24`).
+- Tout jeton invalide ou faible interrompt le démarrage (*fail-closed*) avec le code de sortie `1`.
+
+## Identifiants de tunnel nœud et limites protocolaires
+
+| Paramètre | Valeur / Règle |
+| --- | --- |
+| Format de `node_id` | Non vide, `128` octets max, ASCII `[A-Za-z0-9._-]`, interdit `.` et `..` |
+| En-tête d'auth du tunnel | `x-zetik-node-token` (comparé en temps constant après hachage `SHA-512` séparé par domaine) |
+| En-tête de prolongation | `x-zetik-extend-token` (pour `POST /v1/relay/extend/{code}`, requête max `8 KiB`) |
+| TTL d'appairage rendez-vous | `10` minutes (`PAIRING_TTL_MS = 600_000`) |
+| Durée max par défaut d'une session | `2` heures (`DEFAULT_MAX_SESSION_DURATION_MS = 7_200_000`) |
+| Limite par IP client | `3` tentatives par fenêtre glissante de `60` secondes |
+| Seuil de révocation | `5` tentatives d'appairage invalides révoquent les codes en attente |
+| Timeout de proxy nœud | `30` secondes (`DEFAULT_NODE_PROXY_TIMEOUT_MS = 30_000`) |
+| En-têtes HTTP relayés max | `64 KiB` |
+| Corps de requête relayé max | `16 MiB` |
+
+## Valeurs par défaut de packaging et de déploiement
+
+### Paquets Linux (`systemd`)
+
+Les paquets `.deb` et `.rpm` de `zetik-relay` installent `zetik-relay.service` sous l'utilisateur non privilégié `zetik:zetik` avec `ProtectSystem=strict`, `NoNewPrivileges=true`, `MemoryDenyWriteExecute=true`, un `CapabilityBoundingSet` vide et `EnvironmentFile=-/etc/zetik/zetik-relay.env` (fichier conffile préservé lors des mises à jour) :
+
+```ini
+ZETIK_ENV=production
+ZETIK_RELAY_BIND=127.0.0.1:8443
+ZETIK_RELAY_CERT_DER=/etc/zetik/relay-cert.der
+ZETIK_RELAY_KEY_DER=/etc/zetik/relay-key.der
+# ZETIK_RELAY_NODE_TOKENS=site-01=<48-hex-chars>
+ZETIK_RELAY_EXTRA_ARGS=
+```
+
+### Docker Compose
+
+`docker/compose/zetik-relay/docker-compose.yml` exécute `zetik-relay` (`user: "65532:65532"`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`) sur un réseau Docker interne derrière Caddy (`443` -> `https://zetik-relay:8443`), avec montage en lecture seule des fichiers DER sous `/run/secrets/`. Définissez `ZETIK_VERSION` (par ex. `1.2.0`), `ZETIK_RELAY_DOMAIN` et `ZETIK_RELAY_NODE_TOKENS` dans `.env` avant de lancer `docker compose up -d`.

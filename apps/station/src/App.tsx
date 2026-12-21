@@ -92,6 +92,7 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
   const [pickerOpen, setPickerOpen] = useState<boolean>(false);
   const [sseConnected, setSseConnected] = useState<boolean>(true);
   const [busy, setBusy] = useState<boolean>(false);
+  const [unlockBusy, setUnlockBusy] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [lastScannedPayload, setLastScannedPayload] = useState<string | null>(null);
@@ -101,6 +102,7 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
   const [nodeLicense, setNodeLicense] = useState<StationLicenseView | null>(null);
 
   const prevStableRef = useRef<boolean>(false);
+  const matchVerifyEpochRef = useRef<number>(0);
   const boundScaleIdRef = useRef<string | null>(null);
   boundScaleIdRef.current = stationState?.scale_id ?? null;
   const boundPoolIdRef = useRef<string | null>(null);
@@ -228,6 +230,8 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
       },
       onMatchVerifyLocked: (event) => {
         if (event.station_id === selectedStationId) {
+          matchVerifyEpochRef.current += 1;
+          setUnlockError(null);
           setLiveLockInfo({
             phase: event.phase,
             expected: event.expected,
@@ -438,6 +442,7 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
       setStationState(null);
       setPreview(null);
       setLastPrint(null);
+      matchVerifyEpochRef.current += 1;
       setBusy(false);
     }
   };
@@ -453,6 +458,7 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
     setBusy(true);
     setErrorMessage(null);
     try {
+      matchVerifyEpochRef.current += 1;
       const snapshot = await client.selectWorkOrder(selectedStationId, selector);
       setStationState(snapshot);
     } catch (err: unknown) {
@@ -647,6 +653,7 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
       if (!selectedStationId || !client.verifyMatchScan || busy) {
         return;
       }
+      matchVerifyEpochRef.current += 1;
       setBusy(true);
       setErrorMessage(null);
       try {
@@ -681,25 +688,32 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
 
   const handleSupervisorUnlock = useCallback(
     async (credentials: { badge?: string; pin?: string; note?: string }) => {
-      if (!selectedStationId || !client.unlockMatchVerify || busy) {
+      if (!selectedStationId || !client.unlockMatchVerify || unlockBusy) {
         return;
       }
-      setBusy(true);
+      const startEpoch = matchVerifyEpochRef.current;
+      setUnlockBusy(true);
       setUnlockError(null);
       try {
         const result = await client.unlockMatchVerify(selectedStationId, credentials);
-        setLiveLockInfo(null);
-        setStationState(result.station_state);
-        audio.playVerifySuccess();
+        // If SSE cleared the lock and a subsequent scan or work-order switch already
+        // advanced matchVerifyEpochRef, ignore this stale pre-scan snapshot.
+        if (matchVerifyEpochRef.current === startEpoch) {
+          setLiveLockInfo(null);
+          setStationState(result.station_state);
+          audio.playVerifySuccess();
+        }
       } catch (err: unknown) {
-        setUnlockError(
-          err instanceof Error ? err.message : "Supervisor unlock rejected",
-        );
+        if (matchVerifyEpochRef.current === startEpoch) {
+          setUnlockError(
+            err instanceof Error ? err.message : "Supervisor unlock rejected",
+          );
+        }
       } finally {
-        setBusy(false);
+        setUnlockBusy(false);
       }
     },
-    [audio, busy, client, selectedStationId],
+    [audio, client, selectedStationId, unlockBusy],
   );
 
   const matchVerifyStatus = stationState?.match_verify;
@@ -785,7 +799,7 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
               <button
                 type="button"
                 onClick={openActivation}
-                className="station-btn-touch border border-[#262C38] bg-[#0D0F13] px-5 text-sm font-bold text-[#CBD5E1] hover:border-[#F97316]"
+                className="station-btn-touch border border-[var(--border-subtle)] bg-[var(--surface-0)] px-5 text-sm font-bold text-[var(--text-secondary)] hover:border-[var(--color-thermal-orange)]"
               >
                 Activate node license
               </button>
@@ -823,10 +837,10 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
           <section className="station-card flex flex-col justify-between gap-4 p-5 lg:col-span-4">
             <div className="space-y-4">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
+                <span className="text-xs font-bold tracking-wider text-[var(--text-muted)] uppercase">
                   Active Work Order
                 </span>
-                <span className="font-mono text-xs text-[#CBD5E1]">
+                <span className="font-mono text-xs text-[var(--text-secondary)]">
                   {activeWorkOrder ? activeWorkOrder.of_number : "NONE"}
                 </span>
               </div>
@@ -841,7 +855,7 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
                         className="h-44 w-full rounded-[6px] object-cover"
                       />
                     ) : (
-                      <div className="flex h-44 w-full flex-col items-center justify-center gap-2 text-[#64748B]">
+                      <div className="flex h-44 w-full flex-col items-center justify-center gap-2 text-[var(--text-muted)]">
                         <ImageOff className="h-8 w-8" aria-hidden="true" />
                         <span className="text-xs">No local reference photo</span>
                       </div>
@@ -849,10 +863,10 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
                   </div>
 
                   <div>
-                    <h2 className="text-xl font-bold text-[#F1F5F9]">
+                    <h2 className="text-xl font-bold text-[var(--text-primary)]">
                       {activeWorkOrder.product.name}
                     </h2>
-                    <div className="mt-1 font-mono text-sm text-[#94A3B8]">
+                    <div className="mt-1 font-mono text-sm text-[var(--text-muted)]">
                       SKU {activeWorkOrder.product.sku}
                       {activeWorkOrder.product.gtin ? ` · GTIN ${activeWorkOrder.product.gtin}` : ""}
                     </div>
@@ -860,26 +874,26 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
 
                   <div className="grid grid-cols-2 gap-3">
                     <div className="station-well p-3">
-                      <div className="text-[11px] font-semibold tracking-wider text-[#94A3B8] uppercase">
+                      <div className="text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
                         Locked Lot
                       </div>
-                      <div className="mt-1 font-mono text-lg font-bold text-[#F1F5F9]">
+                      <div className="mt-1 font-mono text-lg font-bold text-[var(--text-primary)]">
                         {activeWorkOrder.locked_lot}
                       </div>
                     </div>
                     <div className="station-well p-3">
-                      <div className="text-[11px] font-semibold tracking-wider text-[#94A3B8] uppercase">
+                      <div className="text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
                         Printed / Target
                       </div>
-                      <div className="mt-1 font-mono text-lg font-bold text-[#F1F5F9]">
+                      <div className="mt-1 font-mono text-lg font-bold text-[var(--text-primary)]">
                         {activeWorkOrder.printed_quantity} / {activeWorkOrder.target_quantity}
                       </div>
                     </div>
                   </div>
                 </>
               ) : (
-                <div className="station-well flex h-56 flex-col items-center justify-center gap-2 p-6 text-center text-[#94A3B8]">
-                  <Layers className="h-8 w-8 text-[#64748B]" aria-hidden="true" />
+                <div className="station-well flex h-56 flex-col items-center justify-center gap-2 p-6 text-center text-[var(--text-muted)]">
+                  <Layers className="h-8 w-8 text-[var(--text-muted)]" aria-hidden="true" />
                   <p className="text-sm font-semibold">No Work Order selected</p>
                   <p className="text-xs">Scan an OF barcode or pick a product below.</p>
                 </div>
@@ -887,12 +901,12 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
 
               {editableFields.length > 0 && (
                 <div data-testid="station-visible-fields" className="space-y-3 pt-1">
-                  <div className="text-[11px] font-semibold tracking-wider text-[#94A3B8] uppercase">
+                  <div className="text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
                     Operator Fields
                   </div>
                   {editableFields.map((field) => (
                     <label key={field} className="block space-y-1">
-                      <span className="font-mono text-xs font-semibold text-[#CBD5E1]">
+                      <span className="font-mono text-xs font-semibold text-[var(--text-secondary)]">
                         {field}
                       </span>
                       <input
@@ -905,7 +919,7 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
                             [field]: e.target.value,
                           }))
                         }
-                        className="min-h-[64px] w-full rounded-[8px] border border-[#374151] bg-[#0D0F13] px-4 font-mono text-base text-[#F1F5F9] focus:border-[#F97316] focus:outline-none"
+                        className="min-h-[64px] w-full rounded-[8px] border border-[var(--border-strong)] bg-[var(--surface-0)] px-4 font-mono text-base text-[var(--text-primary)] focus:border-[var(--color-thermal-orange)] focus:outline-none"
                       />
                     </label>
                   ))}
@@ -916,7 +930,7 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
             <button
               type="button"
               onClick={() => setPickerOpen(true)}
-              className="station-btn-touch w-full border border-[#374151] bg-[#0D0F13] px-5 text-base font-bold text-[#F1F5F9] hover:border-[#F97316]"
+              className="station-btn-touch w-full border border-[var(--border-strong)] bg-[var(--surface-0)] px-5 text-base font-bold text-[var(--text-primary)] hover:border-[var(--color-thermal-orange)]"
             >
               Change OF / Product
             </button>
@@ -944,7 +958,7 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
           <section className="station-card flex flex-col justify-between gap-4 p-5 lg:col-span-4">
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
+                <span className="text-xs font-bold tracking-wider text-[var(--text-muted)] uppercase">
                   Thermal Preview (1-Bit)
                 </span>
                 <button
@@ -953,14 +967,14 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
                     void refreshPreview();
                   }}
                   aria-label="Refresh preview"
-                  className="station-btn-touch flex items-center gap-2 border border-[#262C38] bg-[#0D0F13] px-4 text-xs font-semibold text-[#CBD5E1] hover:border-[#F97316]"
+                  className="station-btn-touch flex items-center gap-2 border border-[var(--border-subtle)] bg-[var(--surface-0)] px-4 text-xs font-semibold text-[var(--text-secondary)] hover:border-[var(--color-thermal-orange)]"
                 >
                   <RefreshCw className="h-4 w-4" aria-hidden="true" />
                   <span>Refresh</span>
                 </button>
               </div>
 
-              <div className="antigravity-canvas-paper flex min-h-[210px] items-center justify-center rounded-[8px] border border-[#374151] p-3">
+              <div className="antigravity-canvas-paper flex min-h-[210px] items-center justify-center rounded-[8px] border border-[var(--border-strong)] p-3">
                 {preview?.png_base64 ? (
                   <img
                     src={`data:image/png;base64,${preview.png_base64}`}
@@ -982,7 +996,7 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
               />
 
               <div className="flex items-center justify-between gap-3">
-                <span className="text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
+                <span className="text-xs font-bold tracking-wider text-[var(--text-muted)] uppercase">
                   Quantity
                 </span>
                 <div className="flex items-center gap-2">
@@ -990,18 +1004,18 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
                     type="button"
                     aria-label="Decrease quantity"
                     onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                    className="station-btn-touch flex items-center justify-center border border-[#374151] bg-[#0D0F13] text-[#F1F5F9]"
+                    className="station-btn-touch flex items-center justify-center border border-[var(--border-strong)] bg-[var(--surface-0)] text-[var(--text-primary)]"
                   >
                     <Minus className="h-6 w-6" aria-hidden="true" />
                   </button>
-                  <span className="station-well flex min-h-[64px] min-w-[76px] items-center justify-center font-mono text-2xl font-bold text-[#F1F5F9]">
+                  <span className="station-well flex min-h-[64px] min-w-[76px] items-center justify-center font-mono text-2xl font-bold text-[var(--text-primary)]">
                     {quantity}
                   </span>
                   <button
                     type="button"
                     aria-label="Increase quantity"
                     onClick={() => setQuantity((q) => Math.min(99, q + 1))}
-                    className="station-btn-touch flex items-center justify-center border border-[#374151] bg-[#0D0F13] text-[#F1F5F9]"
+                    className="station-btn-touch flex items-center justify-center border border-[var(--border-strong)] bg-[var(--surface-0)] text-[var(--text-primary)]"
                   >
                     <Plus className="h-6 w-6" aria-hidden="true" />
                   </button>
@@ -1026,9 +1040,9 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
                 onClick={() => {
                   void handleOpenReprintModal();
                 }}
-                className="station-btn-touch flex min-h-[64px] w-full items-center justify-center gap-2.5 border border-[#374151] bg-[#0D0F13] px-5 text-base font-bold text-[#F1F5F9] hover:border-[#F97316]"
+                className="station-btn-touch flex min-h-[64px] w-full items-center justify-center gap-2.5 border border-[var(--border-strong)] bg-[var(--surface-0)] px-5 text-base font-bold text-[var(--text-primary)] hover:border-[var(--color-thermal-orange)]"
               >
-                <RotateCcw className="h-5 w-5 text-[#F97316]" aria-hidden="true" />
+                <RotateCcw className="h-5 w-5 text-[var(--color-thermal-orange)]" aria-hidden="true" />
                 <span>Controlled Reprint</span>
               </button>
             </div>
@@ -1065,7 +1079,7 @@ export function StationApp({ apiClient, audioFeedback }: StationAppProps) {
         <MatchVerifyLockOverlay
           lockInfo={liveLockInfo ?? matchVerifyStatus?.lock_info ?? null}
           errorMessage={unlockError}
-          busy={busy}
+          busy={unlockBusy}
           onUnlock={handleSupervisorUnlock}
         />
       )}

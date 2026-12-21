@@ -1,0 +1,35 @@
+---
+title: Connect a printer
+description: Register a thermal printer or virtual test simulator with zetik-edge and run a test print before designing labels.
+sidebar:
+  order: 0
+  label: Overview
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+Connect a thermal printer or virtual simulator to `zetik-edge` and verify it with one test print before you design labels.
+
+## Prerequisites
+
+Before you start this section, make sure you have:
+
+- [Installed and started `zetik-edge`](/install/) on Linux, Docker, or the Zetik OS appliance.
+- An administrator login for the Edge dashboard at `http://127.0.0.1:4175`.
+- A network thermal printer reachable on TCP port `9100` (same network or printer VLAN), or the `zetik-printer-sim` simulator.
+- `curl` and `jq` installed on your workstation.
+
+Supported printer languages are `ZPL`, `TSPL`, `SBPL`, and `DPL`.
+
+## Pages in this section
+
+1. [Add a printer or simulator](/connect-a-printer/add-a-printer/) — start a simulator if needed, create a printer pool, and register your printer.
+2. [Run a test print](/connect-a-printer/run-a-test-print/) — send one test label and confirm your printer receives it.
+
+## Next step
+
+After your test label prints, continue to [Design a label](/design-a-label/).

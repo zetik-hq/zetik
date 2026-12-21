@@ -1,0 +1,128 @@
+---
+title: Install on an air-gapped site
+description: Transfer Zetik v1.2.0 offline, verify release signatures, activate a .zlic license, and exchange .zdiag and .zfix support files.
+kind: how-to
+sidebar:
+  order: 4
+---
+
+import { Aside, Tabs, TabItem } from "@astrojs/starlight/components";
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+  <EditionBadge edition="pro" />
+  <EditionBadge edition="enterprise" />
+</div>
+
+This guide shows you how to install Zetik offline, activate a `.zlic` license, and handle support files without internet access.
+
+## What you need
+
+- Read-only transfer media with the `v1.2.0` bundle, `SHA512SUMS`, `SHA512SUMS.sig`, `zetik-cold-root-2026-v2.pub`, and `zetik-image`.
+- Your out-of-band `SHA-512` fingerprint record for `zetik-cold-root-2026-v2.pub`.
+- A running `zetik-edge` node (or Zetik OS appliance) and an administrator login.
+- For Pro and Enterprise sites: a `.zlic` license file or QR frame sequence from the customer portal.
+
+## Steps
+
+1. Download the `v1.2.0` files (`.deb`, `.rpm`, `.tar.zst`, or Zetik OS images) on an online computer. Copy them to read-only transfer media.
+
+2. Inside the offline site, check the `zetik-cold-root-2026-v2.pub` fingerprint and verify the whole release folder.
+
+   ```bash
+   sha512sum /media/transfer/zetik-v1.2.0/zetik-cold-root-2026-v2.pub
+
+   zetik-image verify-release \
+     --release-dir /media/transfer/zetik-v1.2.0 \
+     --trust-root /media/transfer/zetik-v1.2.0/zetik-cold-root-2026-v2.pub
+   ```
+
+   For Zetik OS `.zos` update files, also verify the target architecture and edition before copying to `/var/lib/zetik/inbox`:
+
+   ```bash
+   zetik-image verify-zos \
+     --trust-root /usr/lib/zetik/trust-root.pub \
+     --arch x86_64 \
+     --edition enterprise \
+     --zos /media/transfer/zetik-os-enterprise-1.2.0-x86_64.zos
+   ```
+
+3. Install the package from your transfer media. Run `sudo apt-get install ./zetik-edge_*.deb`, `sudo dnf install ./zetik-edge-*.rpm`, or extract the static `.tar.zst` archive.
+
+4. Activate your offline license if your site uses Pro or Enterprise.
+
+   <div class="zetik-edition-row">
+     <EditionBadge edition="pro" />
+     <EditionBadge edition="enterprise" />
+   </div>
+
+   Open the **Air-Gap** tab in the Edge dashboard (or call `GET /api/v1/license`) to read your `NODE-XXXX-XXXX-XXXX` Hardware Fingerprint. Issue the matching `.zlic` file from the customer portal on an online computer.
+
+   Then import the license using either a USB file or QR frames.
+
+   ![Edge dashboard License card on the Air-Gap tab with the Import .zlic button outlined in orange](/screenshots/install-edge-airgap-license-en.png)
+
+   <Tabs>
+     <TabItem label="Optical QR frames">
+     Scan each QR frame in the sequence and paste or send it to the node. The node recovers missed frames automatically.
+
+     ![Edge dashboard Optical activation card with the Fountain Code Frames text box outlined in orange](/screenshots/install-edge-airgap-fountain-en.png)
+
+     ```bash
+     curl -fsS -X POST -H "Authorization: $ZETIK_AUTH" \
+       -H "Content-Type: application/json" \
+       -d '{"frame":"<base45-fountain-frame>"}' \
+       "$NODE/api/v1/license/fountain/frames" | jq .
+     ```
+     </TabItem>
+     <TabItem label="USB / file upload (.zlic)">
+     Click **Import .zlic** in the Edge dashboard, or upload the file directly over HTTP:
+
+     ```bash
+     curl -fsS -X POST -H "Authorization: $ZETIK_AUTH" \
+       -H "Content-Type: application/octet-stream" \
+       --data-binary @site-lyon.zlic \
+       "$NODE/api/v1/license/zlic" | jq .
+     ```
+     </TabItem>
+   </Tabs>
+
+   <Aside type="note">
+   Every `.zlic` includes a 30-day `Grace` period. Production printing never stops even if a license expires.
+   </Aside>
+
+5. Exchange offline support files when troubleshooting without outbound internet access. Click **Export .zdiag** on the **Air-Gap** tab to save a redacted diagnostic archive. Always preview a `.zfix` patch and confirm its digest before applying it.
+
+   ![Edge dashboard Diagnostics and Field patch cards with the Export .zdiag button outlined in orange](/screenshots/install-edge-airgap-support-en.png)
+
+   ```bash
+   # Export diagnostic archive (.zdiag)
+   curl -fsS -X POST -H "Authorization: $ZETIK_AUTH" \
+     "$EDGE/api/v1/assist/zdiag/export" \
+     -o plant-line4.zdiag
+
+   # Preview the signed configuration diff (.zfix) before applying
+   curl -fsS -X POST -H "Authorization: $ZETIK_AUTH" \
+     -H "Content-Type: application/octet-stream" \
+     --data-binary @patch-2026-12.zfix \
+     "$EDGE/api/v1/airgap/zfix/preview" | jq .
+
+   # Apply only after reviewing the diff
+   curl -fsS -X POST -H "Authorization: $ZETIK_AUTH" \
+     -H "Content-Type: application/octet-stream" \
+     --data-binary @patch-2026-12.zfix \
+     "$EDGE/api/v1/airgap/zfix/apply" | jq .
+   ```
+
+## Check that it worked
+
+- `zetik-image verify-release` finishes with no errors.
+- For Pro and Enterprise sites, `GET /api/v1/license` (or the **Air-Gap** tab) reports your active license.
+- No `.zfix` patch changes settings until you preview and confirm it.
+
+## Next step
+
+Continue to [Connect a printer](/connect-a-printer/) to add your first thermal printer.
+
+For signing chains, diagnostic redaction, and `.zfix` limits, see the [Security and cryptography reference](/reference/security-and-cryptography/#cold-root--air-gap-artifacts).

@@ -1,0 +1,98 @@
+---
+title: Installer avec Docker Compose et binaires statiques
+description: Exécutez zetik-edge depuis une archive statique musl .tar.zst ou déployez zetik-relay avec Docker Compose.
+kind: how-to
+sidebar:
+  order: 3
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+Ce guide vous montre comment lancer `zetik-edge` depuis un binaire statique `.tar.zst` ou déployer `zetik-relay` avec Docker Compose.
+
+## Ce dont vous avez besoin
+
+- Un hôte Linux `x86_64` ou `aarch64` (par exemple Alpine, NixOS ou un hôte de conteneurs).
+- Pour les binaires statiques : l'archive `.tar.zst` `v1.2.0` et `SHA512SUMS`.
+- Pour `zetik-relay` : Docker avec Compose, un nom de domaine et les fichiers TLS (`cert.der`, `key.der`, `ca.pem`).
+- `curl` et un navigateur web pour vérifier le tableau de bord.
+
+## Étapes
+
+Les archives statiques `v1.2.0` existent pour `x86_64` et `aarch64` :
+
+| Binaire | Archive `x86_64` | Archive `aarch64` |
+| --- | --- | --- |
+| `zetik-edge` | `zetik-edge-1.2.0-x86_64-unknown-linux-musl.tar.zst` | `zetik-edge-1.2.0-aarch64-unknown-linux-musl.tar.zst` |
+| `zetik-relay` | `zetik-relay-1.2.0-x86_64-unknown-linux-musl.tar.zst` | `zetik-relay-1.2.0-aarch64-unknown-linux-musl.tar.zst` |
+| `zetik-image` | `zetik-image-1.2.0-x86_64-unknown-linux-musl.tar.zst` | `zetik-image-1.2.0-aarch64-unknown-linux-musl.tar.zst` |
+| `zetik-dr` | `zetik-dr-1.2.0-x86_64-unknown-linux-musl.tar.zst` | `zetik-dr-1.2.0-aarch64-unknown-linux-musl.tar.zst` |
+
+1. Vérifiez la somme de contrôle de l'archive avec `SHA512SUMS`. Sur un site hors ligne, lancez aussi `zetik-image verify-release`.
+
+   ```bash
+   sha512sum -c SHA512SUMS --ignore-missing
+   ```
+
+   <Aside type="tip">
+   En ligne, contrôlez l'origine du binaire avec `gh attestation verify ./zetik-edge-1.2.0-x86_64-unknown-linux-musl.tar.zst --repo zetik-hq/zetik`.
+   </Aside>
+
+2. Extrayez `zetik-edge` et installez-le dans `/usr/local/bin`.
+
+   ```bash
+   tar --zstd -xf zetik-edge-1.2.0-x86_64-unknown-linux-musl.tar.zst
+   sudo install -m 0755 zetik-edge /usr/local/bin/zetik-edge
+   ```
+
+3. Créez `/var/lib/zetik` et démarrez `zetik-edge`.
+
+   ```bash
+   sudo mkdir -p /var/lib/zetik
+   zetik-edge serve \
+     --bind 127.0.0.1:4175 \
+     --db /var/lib/zetik/zetik-edge.db
+   ```
+
+4. Ouvrez `http://127.0.0.1:4175` dans votre navigateur. Créez le compte administrateur, puis connectez-vous au tableau de bord Edge (en anglais).
+
+   ![Carte Local Administrator Sign In du tableau de bord Edge avec le bouton Sign In entouré en orange](/screenshots/install-edge-login-en.png)
+
+5. Optionnel : déployez `zetik-relay` avec Docker Compose pour le support à distance sans SSH ni port entrant. Placez `cert.der`, `key.der` et `ca.pem` dans `./tls/relay/`. Copiez `docker/compose/zetik-relay/env.example` vers `.env` et générez vos jetons avec `openssl rand -hex 24`.
+
+   ```dotenv
+   ZETIK_VERSION=1.2.0
+   ZETIK_RELAY_DOMAIN=relay.example.com
+   ZETIK_RELAY_NODE_TOKENS=plant-lyon-01=<48-hex-chars>
+   ```
+
+   Sous `ZETIK_ENV=production`, `zetik-relay` refuse les jetons faibles au démarrage. Validez et démarrez la pile Compose :
+
+   ```bash
+   cd docker/compose/zetik-relay
+   docker compose --env-file .env config -q
+   docker compose up -d
+   ```
+
+   Caddy gère le TLS sur le port `443` et relaie le trafic vers `zetik-relay` sur le port `8443`.
+
+## Vérifier que cela fonctionne
+
+- `curl -fsS http://127.0.0.1:4175/healthz` renvoie une réponse saine.
+- Après connexion, l'en-tête du tableau de bord Edge affiche `SSE Live`.
+
+![En-tête du tableau de bord Edge affichant Zetik Edge Cockpit avec le badge SSE Live entouré en orange](/screenshots/install-edge-status-en.png)
+
+- Si vous avez lancé `zetik-relay`, `docker compose ps` montre `zetik-relay` et Caddy actifs.
+
+## Étape suivante
+
+Poursuivez vers [Connecter une imprimante](/fr/connect-a-printer/) pour ajouter votre première imprimante thermique.
+
+Pour le durcissement des conteneurs, les images et les options de `zetik-relay`, consultez la [référence Packaging et images OCI](/fr/reference/architecture-and-storage/#dépôts-de-paquets-binaires-musl-statiques-et-images-oci).

@@ -1,0 +1,91 @@
+---
+title: "Architecture, stockage et cycle de vie appliance"
+description: "Référence sur le stockage SQLite WAL, le spooler Tokio, la géométrie entière Wasm, les slots racine A/B immuables de Zetik OS, le packaging et le plan de contrôle Zetik Hub."
+sidebar:
+  order: 6
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+  <EditionBadge edition="pro" locale="fr" />
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+Cette page regroupe les détails d'architecture relatifs au stockage, à l'exécution, au packaging, à l'appliance et au plan de contrôle multi-sites cités dans le guide utilisateur.
+
+## Démon Edge et stockage SQLite WAL
+
+`zetik-edge` est un démon d'impression Linux autonome en binaire unique intégrant :
+
+- **Base SQLite en mode WAL** : stockée sous `/var/lib/zetik/zetik-edge.db` dans les paquets système (`zetik-edge.db` en exécution autonome). Le mode WAL autorise les lectures concurrentes en parallèle de la réservation atomique des travaux et des écritures dans le registre.
+- **Spooler d'impression Tokio déterministe** : enregistre l'intention d'impression (clé d'idempotence et empreinte canonique dans `print_jobs`) dans SQLite WAL avant tout envoi d'octets sur TCP `9100`, empêchant la duplication de numéros de série après coupure réseau ou redémarrage.
+- **Backends thermiques natifs** : `ZPL` / `ZPL2`, `TSPL` / `TSPL2`, `SBPL`, `DPL` et `PDF/A`.
+- **Cockpit `edge-ui` embarqué** : servi par le même processus sur le loopback `127.0.0.1:4175` par défaut.
+- **Durcissement systemd (`.deb` / `.rpm`)** : s'exécute sous `zetik:zetik` non privilégié avec `ProtectSystem=strict`, `NoNewPrivileges=true`, `MemoryDenyWriteExecute=true`, `StateDirectory=zetik` et le fichier conffile `/etc/zetik/zetik-edge.env` (`ZETIK_EDGE_BIND`, `ZETIK_EDGE_DB`, `ZETIK_EDGE_EXTRA_ARGS`).
+- **Garde-fou d'exposition en production** : une écoute hors loopback sous `ZETIK_ENV=production` requiert TLS natif ou `ZETIK_TRUSTED_PROXY=true` derrière un proxy inverse terminant TLS ; `ZETIK_EDGE_COOKIE_SECURE` doit être `true`.
+
+## Moteur Wasm Studio et géométrie entière
+
+Zetik Studio fonctionne 100 % côté client dans le navigateur grâce au moteur WebAssembly `zetik-wasm`, sans appel cloud à l'exécution :
+
+- **Géométrie Rust partagée** : micromètres entiers `i64` dans `zetik-ir` (`1 mm = 1 000 µm`) et nanomètres entiers `i64` dans `zetik-render`, garantissant des aperçus thermiques 1-bit identiques au bit près entre Studio et `zetik-edge`.
+- **Hachage déterministe** : chaque objet sérialisé utilise l'ordre des clés `BTreeMap`. L'empreinte `SHA-512` `commit_id` calculée dans le navigateur via Web Crypto (`crypto.subtle`) correspond octet pour octet à celle de `zetik-edge`.
+- **Passage sans cloud (`#ir=`)** : encode `LabelDocument` (ainsi que `sampleData` et `name` optionnels) en `deflate-raw` et `base64url` sans remplissage dans le fragment d'URL (jamais transmis en requête HTTP), plafonné à `32 768` caractères avant bascule vers `.zetik.json`. Voir [Format JSON Zetik IR](/fr/reference/zetik-ir/#enveloppe-de-transfert-par-fragment-durl-ir-zéro-cloud).
+- **Catalogue de modèles pré-certifiés** : 25 modèles `LabelDocument` v1.0 répartis en quatre familles (`logistics/`, `agrifood/`, `manufacturing/`, `chemicals-healthcare/`), tous validés **ISO Grade A** sur `zpl2`, `tspl2` et `pdf_a2b`.
+
+## Appliance Zetik OS et slots racine A/B
+
+L'**Appliance Zetik OS** est livrée comme un hôte Linux immuable A/B **sans démon SSH ni shell interactif** (ADR 0012). L'administration locale passe exclusivement par `zetik-tui` sur `tty1`.
+
+### Prérequis matériels et virtualisation
+
+| Paramètre | Spécification |
+| --- | --- |
+| Architectures | `x86_64` (UEFI) et `aarch64` (Arm EBBR UEFI via U-Boot EFI ou EDK2 ; cartes non-EBBR non prises en charge) |
+| Partitionnement disque | `< 2 GB` (`1900 MiB` par défaut) ; ESP de `256 MiB` avec UKI ; deux slots en lecture seule protégés par `dm-verity` (`Slot A`, `Slot B` : `512 MiB` erofs + `32 MiB` d'arbre de hachage chacun) ; `/var` s'étend automatiquement sur le reste du disque au premier démarrage via `zetik-var-setup.service` |
+| Mémoire (RAM) | `>= 512 MiB` minimum (`1024 MiB` recommandé / défaut OVF) |
+| TPM 2.0 optionnel | Si `/dev/tpmrm0` est présent au premier démarrage, `/var` est chiffré en LUKS2 lié au PCR 7 TPM2 ; sinon `/var` utilise ext4 et les secrets applicatifs restent chiffrés au repos |
+
+### Formats d'images pris en charge
+
+| Format | Plateforme cible | Notes |
+| --- | --- | --- |
+| `.ova` | VMware vSphere/ESXi, XCP-ng / Xen Orchestra, VirtualBox | Format officiel pour XCP-ng, VMware et VirtualBox (aucun paquet `.xva` natif n'est produit). Archive DMTF DSP0243 vérifiée via `zetik-image verify-ova`. |
+| `.qcow2` | KVM / Proxmox VE | Activez UEFI (`ovmf`) et éventuellement un disque EFI + vTPM 2.0 (`--tpmstate0`). |
+| `.vhdx` | Hyper-V Génération 2 (UEFI) | Disque `.vhdx` dynamique (`1900 MiB` par défaut). Désactivez Secure Boot : les UKI livrés sont construits avec `UnifiedKernelImages=unsigned` (sans signature Microsoft UEFI CA ni shim ; voir Microsoft Learn, *Should I create a generation 1 or 2 virtual machine in Hyper-V?*). L'intégrité est assurée par `dm-verity` et les signatures Cold Root `.zos`. Le démarrage direct sur hôte Windows Hyper-V n'est **pas mesuré** en CI ; la validation vérifie chaque `.vhdx` avec `qemu-img info` / `qemu-img check` et démarre les disques UEFI équivalents sous QEMU/OVMF (`x86_64`) et QEMU/AAVMF (`aarch64`). |
+| `.img.zst` | Bare-metal rail DIN (`x86_64` / `aarch64`) | Image disque compressée Zstandard à écrire sur NVMe/eMMC/SATA en mode UEFI. |
+
+### Fenêtre d'évaluation de démarrage de 5 secondes
+
+Les **OS Update Bundles** (`.zos`) hors ligne sont écrits uniquement dans le slot passif pendant que le slot actif continue d'imprimer. Au redémarrage, l'espace utilisateur exécute la fenêtre d'évaluation de 5 secondes (ADR 0010, mesurée depuis `zetik-boot-assess.service`, hors POST firmware) :
+
+1. Le hook interne de préparation conserve la base SQLite ou restaure l'instantané pré-mise à jour en cas de démarrage de secours.
+2. `zetik-boot-assess.service` vérifie `/healthz` en loopback sur `zetik-edge`, l'auto-test du spooler et l'intégrité SQLite sous 5 secondes.
+3. **Succès** : `systemd-bless-boot.service` valide le nouveau slot et ajoute `SYSTEM_UPDATE_BLESSED` à `print_ledger`.
+4. **Échec ou expiration** : déclenche `reboot.target` sans validation ; `systemd-boot` revient au slot précédent, restaure l'instantané et ajoute `SYSTEM_UPDATE_ROLLBACK` à `print_ledger`.
+
+## Dépôts de paquets, binaires musl statiques et images OCI
+
+- **Debian / Ubuntu (`apt`)** : `https://packages.zetik.io/community/apt stable main` (Debian 12+, Ubuntu 22.04+, `amd64`, `arm64` ; paquets : `zetik-edge`, `zetik-relay`).
+- **RHEL / Rocky / AlmaLinux (`dnf`)** : `https://packages.zetik.io/community/rpm/$basearch` (RHEL/Rocky/AlmaLinux 9+, `x86_64`, `aarch64` ; `repo_gpgcheck=1` vérifie `repomd.xml.asc`).
+- **Clé GPG partagée** : `https://packages.zetik.io/community/gpg.asc`.
+- **Archives musl statiques (`.tar.zst`)** : zéro dépendance glibc ou OpenSSL pour `x86_64` et `aarch64` (`zetik-edge`, `zetik-relay`, `zetik-os`, `zetik-tui`, `zetik-dr` et `zetik-image`).
+- **Images OCI multi-architectures** : `linux/amd64` + `linux/arm64`, non-root `user: "65532:65532"`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true` — Community `ghcr.io/zetik-hq/zetik-relay` ; Enterprise `ghcr.io/zetik-hq/zetik-hub` et `ghcr.io/zetik-hq/zetik-portal`.
+- **Provenance SLSA** : vérifiez en ligne les artefacts Community publics avec `gh attestation verify <fichier> --repo zetik-hq/zetik`.
+
+## Plan de contrôle Zetik Hub
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+`zetik-hub` est le plan de contrôle centralisé multi-sites des déploiements Enterprise. Selon le principe **Zero Factory Stoppage** (ADR 0008), les nœuds Edge d'usine ne dépendent jamais d'une liaison WAN continue vers `zetik-hub` et poursuivent l'impression depuis leur SQLite WAL local, leurs modèles en cache et leurs baux actifs.
+
+- **Ports réseau** : HTTP/UI sur `:8080` (derrière Caddy `:443`), synchronisation gRPC via `ZETIK_HUB_GRPC_BIND_ADDR` (défaut `0.0.0.0:50051`) et mTLS 1.3 post-quantique via `ZETIK_HUB_MTLS_BIND_ADDR` (défaut `0.0.0.0:8443`).
+- **Stockage et garde-fous fail-closed** : exige PostgreSQL 19 (`ZETIK_HUB_DATABASE_URL`) avec TLS actif en production (`ZETIK_HUB_PG_TLS_MODE=disable` est interdit), `ZETIK_HUB_CA_MASTER_KEY` (`64` caractères hex / clé 256 bits avec au moins `8` octets distincts) et `ZETIK_LICENSE_COLD_ROOT`.
+- **Archivage WORM S3 Object Lock** : réplique les lots `print_ledger` et événements de gouvernance dans S3 Object Lock (`ZETIK_HUB_S3_ENDPOINT`, `ZETIK_HUB_S3_BUCKET`, `ZETIK_HUB_S3_REGION`, `ZETIK_HUB_S3_ACCESS_KEY_ID`, `ZETIK_HUB_S3_SECRET_ACCESS_KEY`, `ZETIK_HUB_S3_LOCK_MODE=compliance` ou `governance`, `ZETIK_HUB_S3_CA_PEM_PATH` optionnel).
+- **Bootstrap de secours** : `zetik-hub bootstrap --username ... --name ... --password-stdin` impose le TOTP RFC 6238 et refuse les mots de passe en clair sur la ligne de commande.
+- **Baux de plages sans collision (`serial_leases`)** : gère des pools disjoints pour `SSCC_18` (Modulo-10 GS1), `SGTIN_96` (espace série EPC 38 bits), `GENERIC_NUMERIC` et `DPP_NUMERIC`. La tranche par défaut est de `1 000` numéros ; la tranche de secours est pré-récupérée à `watermark_pct = 70`. Les baux ne sont jamais réémis automatiquement après le TTL indicatif de 30 jours.
+- **Endpoints de supervision** : `GET /healthz`, `GET /api/v1/license`, `GET /api/v1/audit/outbox` et `GET /api/v1/ledger/edge-nodes/{edge_node_id}/verify`.

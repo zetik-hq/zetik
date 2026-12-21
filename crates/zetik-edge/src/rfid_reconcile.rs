@@ -302,15 +302,20 @@ impl RfidReconciler {
         Ok(())
     }
 
-    /// Compares fresh `~RV` counters with the book after a lost read-back.
+    /// Compares fresh `~RV` counters with the book for `count` missing read-backs.
+    ///
+    /// When all `count` labels either succeeded (`valid +count, void +0`) or
+    /// voided (`valid +0, void +count`), the baseline advances and that outcome
+    /// applies to the whole batch. Mixed or unexpected deltas stay unexplained.
     ///
     /// # Errors
     ///
     /// Returns [`EdgeError`] if persisting a reconciled baseline update fails.
-    pub(crate) async fn reconcile_missing(
+    pub(crate) async fn reconcile_missing_batch(
         &self,
         spooler: &PrinterPoolSpooler,
         printer_id: Option<&str>,
+        count: usize,
     ) -> Result<Reconciliation, EdgeError> {
         let Some(printer_id) = printer_id else {
             return Ok(Reconciliation::Unexplained {
@@ -318,12 +323,13 @@ impl RfidReconciler {
                 observed: None,
             });
         };
+        let count_u64 = u64::try_from(count).unwrap_or(u64::MAX);
         let observed = spooler.read_rfid_counters(printer_id).await.ok();
         let (expected, outcome) = {
             let book = self.book();
             let expected = book.get(printer_id).copied();
             let outcome = match (expected, observed) {
-                (Some(before), Some(after)) => classify(before, after),
+                (Some(before), Some(after)) => classify_batch(before, after, count_u64),
                 _ => None,
             };
             (expected, outcome)
@@ -574,15 +580,23 @@ impl Drop for PendingGuard<'_> {
     }
 }
 
-/// Maps a counter difference to a confirmed or voided tag, if it is exactly one.
-fn classify(before: RfidCounters, after: RfidCounters) -> Option<Reconciliation> {
+/// Maps a counter difference to a confirmed or voided batch when unanimous.
+fn classify_batch(before: RfidCounters, after: RfidCounters, count: u64) -> Option<Reconciliation> {
+    if count == 0 {
+        return None;
+    }
     let valid = after.valid.checked_sub(before.valid)?;
     let void = after.void.checked_sub(before.void)?;
     match (valid, void) {
-        (1, 0) => Some(Reconciliation::Confirmed),
-        (0, 1) => Some(Reconciliation::Voided),
+        (v, 0) if v == count => Some(Reconciliation::Confirmed),
+        (0, w) if w == count => Some(Reconciliation::Voided),
         _ => None,
     }
+}
+
+#[cfg(test)]
+fn classify(before: RfidCounters, after: RfidCounters) -> Option<Reconciliation> {
+    classify_batch(before, after, 1)
 }
 
 #[cfg(test)]
@@ -615,6 +629,20 @@ mod tests {
         assert_eq!(classify(counters(3, 0), counters(3, 0)), None);
         assert_eq!(classify(counters(3, 0), counters(4, 1)), None);
         assert_eq!(classify(counters(3, 0), counters(0, 0)), None);
+    }
+
+    #[test]
+    fn batch_classification_requires_unanimous_delta() {
+        assert_eq!(
+            classify_batch(counters(2, 1), counters(5, 1), 3),
+            Some(Reconciliation::Confirmed)
+        );
+        assert_eq!(
+            classify_batch(counters(2, 1), counters(2, 4), 3),
+            Some(Reconciliation::Voided)
+        );
+        assert_eq!(classify_batch(counters(2, 1), counters(4, 2), 3), None);
+        assert_eq!(classify_batch(counters(2, 1), counters(2, 1), 0), None);
     }
 
     // An unknown decision answering 404 is public behavior, covered over HTTP

@@ -1,5 +1,6 @@
 import { useEffect, useState, type DragEvent, type ReactNode } from "react";
-import { cn, useI18n } from "@zetik/ui";
+import { ArrowLeft, ShieldCheck } from "lucide-react";
+import { Button, useI18n } from "@zetik/ui";
 import type { LabelDocument, WasmClient } from "@zetik/wasm-client";
 import { useStudioPersistence } from "../hooks/use-studio-persistence.js";
 import { GOVERNANCE_DICTIONARY } from "../i18n/governance-dictionary.js";
@@ -9,9 +10,10 @@ import type { BinaryDownloader } from "../lib/exporters.js";
 import type { StudioPersistenceAdapter } from "../lib/indexeddb.js";
 import { readFileAsText } from "../lib/zetik-file.js";
 import { useStudioStoreApi } from "../store/StudioStoreProvider.js";
-import { DiagnosticsDrawer } from "./DiagnosticsDrawer.js";
 import { StudioLeftPanel } from "./left-panel/StudioLeftPanel.js";
 import { RightInspectorPanel } from "./right-inspector/RightInspectorPanel.js";
+import { StudioStatusBar } from "./StudioStatusBar.js";
+import { StudioToolbar } from "./StudioToolbar.js";
 import { StudioTopBar } from "./StudioTopBar.js";
 import { ThermalCanvasViewport } from "./ThermalCanvasViewport.js";
 import { StudioFileDropOverlay } from "./persistence/StudioFileDropOverlay.js";
@@ -23,6 +25,8 @@ export interface StudioWorkspaceProps {
   persistence?: StudioPersistenceAdapter;
   /** Optional binary download hook override for testing. */
   binaryDownloader?: BinaryDownloader;
+  /** Optional documentation site origin from `VITE_DOCS_URL` (hidden when unset). */
+  docsUrl?: string;
   /** Optional top-bar action slot override (defaults to #41 persistence & export controls). */
   topBarActions?: ReactNode;
   /** Optional left panel replacement for #39 (Component library & 25-template gallery). */
@@ -56,14 +60,15 @@ export function StudioWorkspace({
   client,
   persistence,
   binaryDownloader,
+  docsUrl,
   topBarActions,
   leftPanel,
   rightPanel,
   createGovernanceClient,
 }: StudioWorkspaceProps) {
   useStudioWasm(client);
-  const { t } = useI18n(GOVERNANCE_DICTIONARY);
-  const persistenceController = useStudioPersistence(persistence, binaryDownloader);
+  const { locale, t } = useI18n(GOVERNANCE_DICTIONARY);
+  const persistenceController = useStudioPersistence(persistence, binaryDownloader, locale);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [activeScreen, setActiveScreen] = useState<StudioScreen>("design");
   const [baseline, setBaseline] = useState<LabelDocument | null>(null);
@@ -75,7 +80,7 @@ export function StudioWorkspace({
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (isEditableTarget(event.target)) {
+      if (event.defaultPrevented || isEditableTarget(event.target)) {
         return;
       }
 
@@ -107,9 +112,7 @@ export function StudioWorkspace({
       }
 
       if (event.key === "Escape") {
-        if (state.diagnosticsOpen) {
-          state.setDiagnosticsOpen(false);
-        } else if (state.selectedLayerIds.length > 0) {
+        if (state.selectedLayerIds.length > 0) {
           state.clearSelection();
         }
         return;
@@ -154,10 +157,7 @@ export function StudioWorkspace({
     };
   }, [storeApi, activeScreen]);
 
-  const screens: [StudioScreen, string][] = [
-    ["design", t("screenDesign")],
-    ["governance", t("screenGovernance")],
-  ];
+  const isGovernance = activeScreen === "governance";
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
     const types = event.dataTransfer?.types;
@@ -185,10 +185,34 @@ export function StudioWorkspace({
     );
   };
 
-  const resolvedTopBarActions = topBarActions ?? (
+  const governanceButton = (
+    <Button
+      type="button"
+      size="sm"
+      variant={isGovernance ? "outline" : "secondary"}
+      data-testid="studio-governance-button"
+      onClick={() => setActiveScreen(isGovernance ? "design" : "governance")}
+      className={
+        isGovernance
+          ? "zetik-transition-fast zetik-press h-7 border-[var(--color-thermal-orange)] px-2.5 text-[var(--text-primary)]"
+          : "zetik-transition-fast zetik-press h-7 px-2.5"
+      }
+    >
+      {isGovernance ? (
+        <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
+      ) : (
+        <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
+      )}
+      <span>{isGovernance ? t("backToDesignButton") : t("openGovernanceButton")}</span>
+    </Button>
+  );
+
+  const toolbarActions = (
     <StudioPersistenceActions
       client={client}
       controller={persistenceController}
+      compact
+      governanceAction={governanceButton}
       {...(binaryDownloader !== undefined ? { binaryDownloader } : {})}
     />
   );
@@ -200,44 +224,29 @@ export function StudioWorkspace({
       onDrop={handleDrop}
       className="flex h-screen flex-col overflow-hidden bg-[var(--surface-0)] text-[var(--text-primary)]"
     >
-      <StudioTopBar extraActions={resolvedTopBarActions} />
+      <StudioTopBar
+        isGovernance={isGovernance}
+        onOpenAudit={() => {
+          setActiveScreen("design");
+          storeApi.getState().setRightPanelTab("audit");
+        }}
+        {...(topBarActions !== undefined ? { extraActions: topBarActions } : {})}
+        {...(docsUrl !== undefined ? { docsUrl } : {})}
+      />
+      <StudioToolbar isGovernance={isGovernance} actions={toolbarActions} />
       <StudioFileDropOverlay
         isDraggingFile={isDraggingFile}
         notice={persistenceController.notice}
         error={persistenceController.error}
+        templateWarning={persistenceController.templateWarning}
         onDismissNotice={persistenceController.dismissNotice}
         onDismissError={persistenceController.dismissError}
+        onDismissTemplateWarning={persistenceController.dismissTemplateWarning}
       />
-      <nav
-        role="tablist"
-        aria-label={t("screenNav")}
-        className="flex gap-1 border-b border-[var(--border-subtle)] bg-[var(--surface-1)] px-4"
-      >
-        {screens.map(([screenId, label]) => (
-          <button
-            key={screenId}
-            type="button"
-            role="tab"
-            id={`studio-tab-${screenId}`}
-            aria-selected={activeScreen === screenId}
-            aria-controls={`studio-screen-${screenId}`}
-            onClick={() => setActiveScreen(screenId)}
-            className={cn(
-              "-mb-px cursor-pointer border-b-2 px-3 py-2 text-xs font-medium transition-colors focus-visible:outline-2",
-              activeScreen === screenId
-                ? "border-[var(--color-thermal-orange)] text-[var(--text-primary)]"
-                : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
-            )}
-          >
-            {label}
-          </button>
-        ))}
-      </nav>
-      {activeScreen === "design" ? (
+      {!isGovernance ? (
         <main
           id="studio-screen-design"
-          role="tabpanel"
-          aria-labelledby="studio-tab-design"
+          aria-label={t("screenDesign")}
           className="flex min-h-0 flex-1 overflow-hidden"
         >
           {leftPanel ?? <StudioLeftPanel />}
@@ -247,8 +256,7 @@ export function StudioWorkspace({
       ) : (
         <main
           id="studio-screen-governance"
-          role="tabpanel"
-          aria-labelledby="studio-tab-governance"
+          aria-labelledby="governance-title"
           className="flex min-h-0 flex-1 overflow-hidden"
         >
           <GovernanceScreen
@@ -259,7 +267,7 @@ export function StudioWorkspace({
           />
         </main>
       )}
-      <DiagnosticsDrawer />
+      <StudioStatusBar />
     </div>
   );
 }

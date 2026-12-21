@@ -51,9 +51,9 @@ export function MatchVerifyLockOverlay({
       data-testid="match-verify-lock-overlay"
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#7F1D1D]/95 p-6 backdrop-blur-sm"
     >
-      <div className="w-full max-w-3xl rounded-[12px] border-2 border-[#EF4444] bg-[#111318] p-6 shadow-2xl">
+      <div className="w-full max-w-3xl rounded-[12px] border-2 border-[#EF4444] bg-[var(--surface-0)] p-6 shadow-2xl">
         {/* Safety Red Blocking Header */}
-        <div className="flex items-center gap-4 rounded-[8px] border border-[#EF4444] bg-[#EF4444] px-5 py-4 text-[#09090B]">
+        <div className="flex items-center gap-4 rounded-[8px] border border-[#EF4444] bg-[#EF4444] px-5 py-4 text-[var(--color-thermal-orange-ink)]">
           <ShieldAlert className="h-10 w-10 shrink-0" aria-hidden="true" />
           <div>
             <h2
@@ -78,14 +78,14 @@ export function MatchVerifyLockOverlay({
             </div>
             <div
               data-testid="lock-expected-payload"
-              className="mt-1.5 break-all font-mono text-lg font-bold text-[#F1F5F9]"
+              className="mt-1.5 break-all font-mono text-lg font-bold text-[var(--text-primary)]"
             >
               {lockInfo?.expected ?? "—"}
             </div>
           </div>
 
           <div className="station-well border-[#EF4444] p-4">
-            <div className="text-xs font-bold tracking-wider text-[#EF4444] uppercase">
+            <div className="text-xs font-bold tracking-wider text-[#f87171] uppercase">
               Scanned Payload
             </div>
             <div
@@ -113,9 +113,9 @@ export function MatchVerifyLockOverlay({
         )}
 
         {/* Supervisor Unlock Controls */}
-        <div className="mt-5 border-t border-[#262C38] pt-5">
+        <div className="mt-5 border-t border-[var(--border-subtle)] pt-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="text-sm font-bold tracking-wider text-[#F1F5F9] uppercase">
+            <div className="text-sm font-bold tracking-wider text-[var(--text-primary)] uppercase">
               Supervisor Authorization Required
             </div>
             <div className="flex gap-2">
@@ -124,8 +124,8 @@ export function MatchVerifyLockOverlay({
                 onClick={() => setMode("badge")}
                 className={`station-btn-touch flex items-center gap-2 border px-4 text-sm font-bold ${
                   mode === "badge"
-                    ? "border-[#F97316] bg-[#F97316]/15 text-[#F97316]"
-                    : "border-[#374151] bg-[#0D0F13] text-[#CBD5E1]"
+                    ? "border-[var(--color-thermal-orange)] bg-[var(--color-thermal-orange)]/15 text-[var(--color-thermal-orange)]"
+                    : "border-[var(--border-strong)] bg-[var(--surface-0)] text-[var(--text-secondary)]"
                 }`}
               >
                 <ScanBarcode className="h-5 w-5" aria-hidden="true" />
@@ -136,8 +136,8 @@ export function MatchVerifyLockOverlay({
                 onClick={() => setMode("pin")}
                 className={`station-btn-touch flex items-center gap-2 border px-4 text-sm font-bold ${
                   mode === "pin"
-                    ? "border-[#F97316] bg-[#F97316]/15 text-[#F97316]"
-                    : "border-[#374151] bg-[#0D0F13] text-[#CBD5E1]"
+                    ? "border-[var(--color-thermal-orange)] bg-[var(--color-thermal-orange)]/15 text-[var(--color-thermal-orange)]"
+                    : "border-[var(--border-strong)] bg-[var(--surface-0)] text-[var(--text-secondary)]"
                 }`}
               >
                 <KeyRound className="h-5 w-5" aria-hidden="true" />
@@ -149,7 +149,7 @@ export function MatchVerifyLockOverlay({
           <div className="mt-3">
             <label
               htmlFor="supervisor-unlock-note"
-              className="block text-xs font-semibold tracking-wider text-[#94A3B8] uppercase"
+              className="block text-xs font-semibold tracking-wider text-[var(--text-muted)] uppercase"
             >
               Corrective Action Note (optional)
             </label>
@@ -159,7 +159,7 @@ export function MatchVerifyLockOverlay({
               value={noteInput}
               onChange={(e) => setNoteInput(e.target.value)}
               placeholder="e.g. Quarantined wrong tote and verified batch"
-              className="station-well mt-1.5 w-full px-4 py-3 text-sm text-[#F1F5F9] placeholder-[#64748B]"
+              className="station-well mt-1.5 w-full px-4 py-3 text-sm text-[var(--text-primary)] placeholder-[var(--text-muted)]"
             />
           </div>
 
@@ -175,7 +175,7 @@ export function MatchVerifyLockOverlay({
                 onChange={(e) => setBadgeInput(e.target.value)}
                 placeholder="Scan SUPERVISOR badge..."
                 disabled={busy}
-                className="station-well min-h-[64px] flex-1 px-4 font-mono text-lg text-[#F1F5F9] placeholder-[#64748B]"
+                className="station-well min-h-[64px] flex-1 px-4 font-mono text-lg text-[var(--text-primary)] placeholder-[var(--text-muted)]"
               />
               <button
                 type="submit"
@@ -189,14 +189,14 @@ export function MatchVerifyLockOverlay({
           ) : (
             <div className="mt-4 space-y-3">
               <div className="station-well flex min-h-[64px] items-center justify-between px-4">
-                <span className="font-mono text-2xl tracking-[0.4em] text-[#F1F5F9]">
+                <span className="font-mono text-2xl tracking-[0.4em] text-[var(--text-primary)]">
                   {"•".repeat(pinInput.length) || "ENTER PIN"}
                 </span>
                 <button
                   type="button"
                   aria-label="Clear supervisor PIN"
                   onClick={() => setPinInput((p) => p.slice(0, -1))}
-                  className="station-btn-touch flex items-center justify-center border border-[#374151] bg-[#181C24] px-4 text-[#CBD5E1]"
+                  className="station-btn-touch flex items-center justify-center border border-[var(--border-strong)] bg-[var(--surface-1)] px-4 text-[var(--text-secondary)]"
                 >
                   <Delete className="h-6 w-6" aria-hidden="true" />
                 </button>
@@ -209,7 +209,7 @@ export function MatchVerifyLockOverlay({
                     aria-label={`Supervisor PIN ${digit}`}
                     disabled={busy}
                     onClick={() => setPinInput((p) => (p.length < 12 ? `${p}${digit}` : p))}
-                    className="station-btn-touch border border-[#374151] bg-[#181C24] font-mono text-2xl font-bold text-[#F1F5F9] hover:border-[#F97316]"
+                    className="station-btn-touch border border-[var(--border-strong)] bg-[var(--surface-1)] font-mono text-2xl font-bold text-[var(--text-primary)] hover:border-[var(--color-thermal-orange)]"
                   >
                     {digit}
                   </button>

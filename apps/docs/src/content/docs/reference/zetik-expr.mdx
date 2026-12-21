@@ -1,0 +1,150 @@
+---
+title: "zetik-expr Formula Reference"
+description: "Code-verified syntax, operators, sandbox limits, deterministic date/DLC arithmetic, European holiday calendars, and EU INCO 1169/2011 14-allergen formatting in zetik-expr."
+sidebar:
+  order: 4
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+`zetik-expr` (`crates/zetik-expr`) is Zetik's pure, sandboxed, deterministic expression language used in `LabelDocument.computed`, `RichTextLayer.text_expr`, `Gs1Element.expr`, and `RfidConfig.serial_expr`.
+
+## Sandbox Guarantees & Bounds
+
+- **Zero floating-point arithmetic**: numbers are signed 64-bit integers (`i64`) or exact `FixedDecimal` values.
+- **Zero ambient I/O**: no OS wall-clock access, no filesystem, no network, no randomness. Current date (`today()`) is injected explicitly via `EvalContext::reference_date`.
+- **Bounded parsing & evaluation**:
+  - `DEFAULT_MAX_DEPTH = 32` AST nesting levels.
+  - `DEFAULT_MAX_FUEL = 10_000` evaluation steps per expression.
+  - `MAX_ROLL_STEPS = 366` consecutive non-working days when rolling business days.
+- **Canonical formatting**: `Expression::to_canonical_dsl()` normalizes whitespace and redundant parentheses deterministically.
+
+---
+
+## Types, Operators & Conditionals
+
+### Value Types
+
+| Type | Examples | Notes |
+| --- | --- | --- |
+| `bool` | `true`, `false` | Required by `if`, `!`, `&&`, `\|\|`. |
+| `int` | `0`, `42`, `-7` | Checked `i64` arithmetic; overflow returns `ArithmeticOverflow`. |
+| `decimal` | `12.50`, `0.250` | Exact `FixedDecimal`; mixed `int`/`decimal` operations promote to `decimal`. |
+| `string` | `"LOT-42"`, `"A\nB"` | Supports `\"`, `\\`, `\n`, `\r`, `\t` escapes. |
+| `date` | `date("2026-12-19")` | Proleptic Gregorian `CivilDate` (`YYYY-MM-DD`). |
+
+### Operator Precedence (lowest to highest)
+
+| Precedence | Operators | Semantics |
+| --- | --- | --- |
+| `0` | `if <cond> then <expr1> else <expr2>` | Conditional branch (evaluates only the taken branch). |
+| `1` | `\|\|` | Short-circuit logical OR (`bool`). |
+| `2` | `&&` | Short-circuit logical AND (`bool`). |
+| `3` | `==`, `!=` | Equality across matching types (with `int`/`decimal` promotion). |
+| `4` | `<`, `<=`, `>`, `>=` | Ordering on `int`, `decimal`, `date`, or `string`. |
+| `5` | `+`, `-` | Numeric add/sub; `string + string` concatenation; `date - date` returns integer day difference (`i64`). |
+| `6` | `*`, `/` | Numeric multiply/divide. Integer `/` truncates; `FixedDecimal` `/` uses scale `>= 6` with `half_even` rounding and normalizes trailing zeros. |
+| `7` | `-x`, `!x` | Unary negation (`int`/`decimal`) and logical NOT (`bool`). |
+
+---
+
+## Built-in Functions
+
+### String Functions
+
+| Signature | Description |
+| --- | --- |
+| `concat(v1, v2, ...)` | Concatenates 1 or more values of any type into a `string`. |
+| `upper(s)` | Converts a `string` to uppercase (Unicode-aware). |
+| `lower(s)` | Converts a `string` to lowercase (Unicode-aware). |
+| `trim(s)` | Trims leading and trailing whitespace. |
+| `len(s)` | Returns Unicode scalar character count (`int`). |
+
+### Numeric & Rounding Functions
+
+| Signature | Description |
+| --- | --- |
+| `round(x, scale[, mode])` | Rounds `int` or `decimal` to `scale` fractional digits. `mode` is `"half_up"` (default) or `"half_even"`. |
+| `div(a, b, scale[, mode])` | Checked decimal division with explicit `scale` and `mode` (`"half_up"` default, or `"half_even"`). |
+| `abs(x)` | Absolute value of `int` or `decimal` (checked against overflow). |
+| `min(a, b)` / `max(a, b)` | Returns the smaller or larger of two comparable values (`int`, `decimal`, `date`, `string`). |
+
+### Date & DLC / Best-Before Arithmetic
+
+| Signature | Description |
+| --- | --- |
+| `date("YYYY-MM-DD")` or `date(y, m, d)` | Constructs a validated `CivilDate`. |
+| `today()` | Returns the deterministic `reference_date` injected into `EvalContext`. Fails if unconfigured. |
+| `date_add(d, n, unit)` | Adds `n` (`int`) units to `d`. `unit` accepts `"day"` \| `"days"`, `"month"` \| `"months"`, `"year"` \| `"years"`. Month/year additions clamp end-of-month cleanly (e.g. Jan 31 + 1 month → Feb 28/29). |
+| `date_sub(d, n, unit)` | Subtracts `n` units (`"day(s)"`, `"month(s)"`, `"year(s)"`) from `d`. |
+| `date_diff(end, start)` | Returns signed integer days from `start` to `end` (`end - start`). |
+| `end_of_month(d)` | Returns the last calendar day of `d`'s month (leap-year aware). |
+| `weekday(d)` | Returns ISO-8601 weekday number (`1` = Monday … `7` = Sunday). |
+
+### Sunday & European Holiday Calendar Rolling
+
+| Signature | Description |
+| --- | --- |
+| `roll_business_day(d[, country[, direction]])` | If `d` falls on a Sunday or public holiday, rolls to the nearest working day. `country` defaults to `EvalContext`'s configured country (pass `""` to use context default). `direction` accepts `"previous"` \| `"previous_business_day"` (default — conservative food/pharma DLC rule) or `"next"` \| `"next_business_day"` (logistics/shipping opt-in). |
+| `is_holiday(d[, country])` | Returns `true` if `d` is a statutory public holiday or plant closure override for `country`. |
+
+**Embedded algorithmic holiday calendars** (fixed holidays + Gauss-Butcher Easter movable feasts, zero external data):
+
+`FR`, `DE`, `ES`, `IT`, `NL`, `BE`, `CH`, `LU`.
+
+Sites can layer plant-level `HolidayOverrides` (custom regional closures added or statutory holidays removed) onto `EvalContext` without modifying templates.
+
+```text
+// Conservative French agrifood DLC: production date + 21 days, rolled back off Sundays & FR holidays
+roll_business_day(date_add(prod_date, 21, "days"), "FR", "previous")
+
+// End-of-month BBD: production date + 6 months, snapped to month end
+end_of_month(date_add(prod_date, 6, "months"))
+```
+
+### Anti-Counterfeit Tagging
+
+| Signature | Description |
+| --- | --- |
+| `kmac_tag(payload[, purpose])` | Delegates to the injected `AntiCounterfeitTagProvider` (KMAC256) to produce a deterministic anti-counterfeit tag (for example GS1 AI `91`). Fails if no provider is configured on `EvalContext`. |
+
+---
+
+## EU INCO 1169/2011 14-Allergen Formatter
+
+EU Regulation 1169/2011 (Annex II) requires the 14 regulated allergen families to be visually emphasized inside ingredient lists. In Zetik, this runs via `format_eu_inco_allergens(input, language, ctx)` in `zetik-expr` and is activated automatically on any `rich_text` layer carrying an `inco_formatter` block:
+
+```json
+{
+  "type": "rich_text",
+  "layer_id": "ingredients",
+  "x_um": 5000,
+  "y_um": 40000,
+  "width_um": 90000,
+  "height_um": 35000,
+  "font_family": "Inter",
+  "font_size_um": 1400,
+  "auto_shrink_min_um": 1200,
+  "text_expr": "ingredients_list",
+  "inco_formatter": {
+    "language": "fr",
+    "emphasis": "bold_underline"
+  }
+}
+```
+
+### Supported Languages & Emphasis Modes
+
+- **Languages (`AllergenLanguage`)**: `FR`, `EN`, `DE`, `ES`, `IT`, `NL` (case-insensitive).
+- **Emphasis modes (`AllergenEmphasis`)**: `"bold"`, `"underline"`, `"bold_underline"`, `"uppercase"`.
+
+### Detection & Accuracy Semantics
+
+- **Byte-exact preservation**: emits an ordered `Vec<StyledSpan>` (`SpanStyle::Normal` or `SpanStyle::AllergenEmphasis`) whose concatenated `text` reproduces the original ingredient string byte-for-byte, preserving original casing and punctuation.
+- **NFKD diacritic-insensitive matching**: recognizes accented and unaccented forms (e.g. `blé` / `ble`, `œufs` / `oeufs`, `céleri` / `celeri`).
+- **Compound stems & multi-word false-positive guards**: recognizes compound derivatives (e.g. `Milchpulver`, `tarwebloem`) while excluding known non-allergen culinary phrases (`cocoa butter`, `beurre de cacao`, `lait de coco`, `crème de tartre`, etc.).
+- **Plant-level overrides**: `EvalContext` supports per-language `allergen_overrides` (`additions` and `exclusions`) for proprietary or regional ingredient terminology.

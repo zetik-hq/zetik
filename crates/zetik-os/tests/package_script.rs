@@ -122,6 +122,24 @@ fn package_script_writes_ova_qcow2_img_zst_and_zos() {
 
     let qcow2 = fs::read(out.join(format!("{base}.qcow2"))).expect("qcow2");
     assert_eq!(&qcow2[..4], b"QFI\xfb");
+    let vhdx_path = out.join(format!("{base}.vhdx"));
+    let vhdx = fs::read(&vhdx_path).expect("vhdx");
+    assert_eq!(&vhdx[..8], b"vhdxfile");
+    let vhdx_info = Command::new("qemu-img")
+        .args(["info", "--output=json"])
+        .arg(&vhdx_path)
+        .output()
+        .expect("qemu-img info vhdx");
+    assert!(vhdx_info.status.success(), "{vhdx_info:?}");
+    let vhdx_info_json = String::from_utf8(vhdx_info.stdout).expect("utf8 vhdx info");
+    assert!(vhdx_info_json.contains("\"format\": \"vhdx\""));
+    assert!(vhdx_info_json.contains(&format!("\"virtual-size\": {DISK_BYTES},")));
+    let vhdx_check = Command::new("qemu-img")
+        .args(["check", "-f", "vhdx"])
+        .arg(&vhdx_path)
+        .output()
+        .expect("qemu-img check vhdx");
+    assert!(vhdx_check.status.success(), "{vhdx_check:?}");
     let zst = fs::read(out.join(format!("{base}.img.zst"))).expect("img.zst");
     assert_eq!(&zst[..4], [0x28, 0xB5, 0x2F, 0xFD]);
 
@@ -150,6 +168,7 @@ fn package_script_writes_ova_qcow2_img_zst_and_zos() {
         [
             format!("{base}.ova"),
             format!("{base}.qcow2"),
+            format!("{base}.vhdx"),
             format!("{base}.img.zst"),
             format!("{base}.zos"),
         ]
@@ -237,6 +256,32 @@ fn package_and_check_scripts_support_enterprise_edition_and_reject_mismatches() 
         .output()
         .expect("run check-artifacts.sh mismatch");
     assert!(!mismatch.status.success(), "{mismatch:?}");
+
+    // A corrupt .vhdx fails check-artifacts.sh even if SHA256SUMS is updated.
+    let vhdx_path = out.join(format!("{base}.vhdx"));
+    let mut vhdx_bytes = fs::read(&vhdx_path).expect("read vhdx");
+    vhdx_bytes[..4].copy_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+    fs::write(&vhdx_path, vhdx_bytes).expect("write corrupt vhdx");
+    let recomputed = Command::new("bash")
+        .args([
+            "-c",
+            "cd \"$1\" && sha256sum \"$2.ova\" \"$2.qcow2\" \"$2.vhdx\" \"$2.img.zst\" \"$2.zos\" >SHA256SUMS",
+            "--",
+        ])
+        .arg(&out)
+        .arg(base)
+        .output()
+        .expect("recompute SHA256SUMS");
+    assert!(recomputed.status.success(), "{recomputed:?}");
+    let corrupt = Command::new("bash")
+        .arg(check_script())
+        .args(["--dir"])
+        .arg(&out)
+        .args(["--base", base, "--edition", "enterprise"])
+        .env("ZETIK_IMAGE", env!("CARGO_BIN_EXE_zetik-image"))
+        .output()
+        .expect("run check-artifacts.sh corrupt vhdx");
+    assert!(!corrupt.status.success(), "{corrupt:?}");
 }
 
 #[test]

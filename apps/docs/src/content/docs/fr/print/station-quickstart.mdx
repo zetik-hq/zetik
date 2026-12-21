@@ -1,0 +1,126 @@
+---
+title: Imprimer en atelier avec Zetik Station
+description: Ouvrez Zetik Station sur un écran tactile, raccordez une balance, imprimez sur poids stable, scannez les codes-barres et lancez une réimpression contrôlée.
+kind: how-to
+templateId: agrifood-fresh-weight-price-60x80
+sidebar:
+  order: 3
+---
+
+import { Aside, Tabs, TabItem } from "@astrojs/starlight/components";
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+Ce guide vous montre comment configurer Zetik Station sur un écran tactile, raccorder une balance et contrôler vos étiquettes sur la ligne.
+
+## Ce dont vous avez besoin
+
+- Un serveur `zetik-edge` actif avec un groupe d'imprimantes et un modèle enregistré (voir [Envoyer des travaux d'impression avec Zetik Edge](/fr/print/edge-quickstart/)).
+- Une clé API `admin` exportée dans `ZETIK_ADMIN_KEY`.
+- Un écran tactile ou un navigateur sur le réseau local (sans accès internet).
+- En option : un lecteur code-barres USB et une balance industrielle (`TCP` ou `SERIAL`).
+
+## Étapes
+
+1. Enregistrez une balance dans `zetik-edge`. Choisissez votre liaison ou utilisez `VIRTUAL` pour tester sans matériel.
+
+   <Tabs>
+     <TabItem label="Mettler Toledo SICS (TCP)">
+     ```bash
+     curl -fsS -X POST http://127.0.0.1:4175/api/v1/scales \
+       -H "Authorization: Bearer $ZETIK_ADMIN_KEY" \
+       -H "Content-Type: application/json" \
+       -d '{
+         "id": "scale-avf-1",
+         "name": "Line 1 MT-SICS",
+         "protocol": "METTLER_TOLEDO_SICS",
+         "transport_type": "TCP",
+         "host": "10.20.4.50",
+         "port": 4001
+       }' | jq .
+     ```
+     </TabItem>
+     <TabItem label="Sartorius (Série)">
+     ```bash
+     curl -fsS -X POST http://127.0.0.1:4175/api/v1/scales \
+       -H "Authorization: Bearer $ZETIK_ADMIN_KEY" \
+       -H "Content-Type: application/json" \
+       -d '{
+         "id": "scale-avf-1",
+         "name": "Line 1 Sartorius",
+         "protocol": "SARTORIUS",
+         "transport_type": "SERIAL",
+         "device_path": "/dev/ttyUSB0",
+         "baud_rate": 9600
+       }' | jq .
+     ```
+     </TabItem>
+     <TabItem label="Simulateur virtuel">
+     ```bash
+     curl -fsS -X POST http://127.0.0.1:4175/api/v1/scales \
+       -H "Authorization: Bearer $ZETIK_ADMIN_KEY" \
+       -H "Content-Type: application/json" \
+       -d '{
+         "id": "scale-avf-1",
+         "name": "Virtual Catch-Weight Scale",
+         "protocol": "VIRTUAL",
+         "transport_type": "VIRTUAL"
+       }' | jq .
+     ```
+     </TabItem>
+   </Tabs>
+
+   Lisez le poids en direct avec `GET /api/v1/scales/scale-avf-1/weight`. Les commandes `POST /api/v1/scales/scale-avf-1/tare` et `zero` sont aussi disponibles.
+
+2. Ajoutez un opérateur, un produit, un ordre de fabrication et un profil de poste dans `zetik-edge`. Passez par l'onglet **Stations** du tableau de bord Edge ou par l'API (`POST /api/v1/station-operators`, `POST /api/v1/station-products`, `POST /api/v1/station-work-orders`, `POST /api/v1/stations`).
+
+   ```bash
+   curl -fsS -X POST http://127.0.0.1:4175/api/v1/stations \
+     -H "Authorization: Bearer $ZETIK_ADMIN_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "id": "station-avf-line-1",
+       "name": "Line 1 — Fresh Deli",
+       "template_id": "tpl-avf-fresh-deli",
+       "pool_id": "pool-line-1",
+       "scale_id": "scale-avf-1",
+       "auto_print_config": { "enabled": true, "min_weight_mg": 50000, "zero_return_mg": 10000 },
+       "match_verify_config": { "pre_print_enabled": true, "require_lot_match": true }
+     }' | jq .
+   ```
+
+3. Ouvrez `http://127.0.0.1:4175/station/` en plein écran (interface en anglais). Scannez votre badge dans **Badge Scan (1-Second Login)** puis cliquez sur **Unlock with Badge**, ou tapez votre code sur **Gloved PIN Keypad**.
+
+   ![Écran de connexion Zetik Station avec le champ de badge entouré en orange](/screenshots/print-station-login-en.png)
+
+4. Cliquez sur **Change OF / Product** et choisissez `OF-2026-0412` (**QUICHE LORRAINE FRAICHE**, lot `AVF2649`). Posez une barquette sur la balance et vérifiez que **Auto: ON** est actif.
+
+   ![Espace de travail Zetik Station affichant 0.420 kg, l'aperçu thermique et le bouton Auto: ON entouré en orange](/screenshots/print-station-workspace-en.png)
+
+   <Aside type="caution">
+   Gardez l'état de la balance visible à l'écran. Zetik bloque l'impression automatique en cas de `MOTION`, `OVERLOAD`, `UNDERLOAD` ou mesure périmée. Le système attend le retour à zéro avant d'imprimer la barquette suivante.
+   </Aside>
+
+5. Scannez le code-barres du bac avec votre lecteur USB avant d'imprimer. Un scan conforme arme **Match & Verify**. Un mauvais code-barres verrouille l'écran en rouge jusqu'au déblocage par un superviseur.
+
+   ![Écran de blocage rouge Match and Verify de Zetik Station avec le code-barres scanné entouré en orange](/screenshots/print-station-match-lock-en.png)
+
+6. Si une étiquette est abîmée, cliquez sur **Controlled Reprint**. Sélectionnez le travail d'origine, choisissez un motif comme `DAMAGED_LABEL`, puis cliquez sur **Confirm Reprint**.
+
+   ![Fenêtre Controlled Reprint de Zetik Station avec DAMAGED_LABEL sélectionné et le bouton Confirm Reprint entouré en orange](/screenshots/print-station-reprint-en.png)
+
+## Vérifier que cela fonctionne
+
+- Le poids affiché indique `0.420 kg` (ou le poids de votre barquette) avec le bandeau `POIDS STABLE — Impression Auto`.
+- **Auto: ON** imprime une seule étiquette par barquette et attend le retour à zéro avant de se réarmer.
+- Un mauvais code-barres ouvre l'écran de verrouillage rouge **Match & Verify**.
+- **Controlled Reprint** imprime une étiquette de remplacement et enregistre votre motif dans le journal d'impression.
+
+## Étape suivante
+
+Poursuivez avec [Superviser](/fr/supervise/) pour suivre vos groupes d'imprimantes, journaux et alertes multi-sites.
+
+Pour les commandes de balances, paramètres série et endpoints Station, consultez la [référence des balances industrielles et de Zetik Station](/fr/reference/protocols-and-hardware/#balances-industrielles-et-zetik-station).

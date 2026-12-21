@@ -1,0 +1,135 @@
+---
+title: Import old labels into Zetik Studio
+description: Convert legacy .zpl, .tspl, or .prn print streams into Zetik IR templates, open them in Studio, and verify parity before cutover.
+kind: how-to
+sidebar:
+  order: 1
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+  <EditionBadge edition="pro" />
+  <EditionBadge edition="enterprise" />
+</div>
+
+This guide shows you how to convert an old **Alderbrook Valley Foods** label file and review it inside Zetik Studio.
+
+## What you need
+
+- Sample `.zpl`, `.tspl`, or `.prn` files printed to disk from BarTender, NiceLabel, or your ERP.
+- Your old printer resolution (`203`, `300`, or `600` DPI).
+- A local `zetik-edge` binary, or a running `zetik-edge` server with an `admin` API key.
+- A desktop browser with [Zetik Studio](https://studio.zetik.io) open.
+
+## Steps
+
+1. Print a sample label to disk from your old tool. Save a real **Fraîcheur & Co** carton job as `alderbrook-carton.zpl`.
+
+   Write down the old printer resolution (`203`, `300`, or `600` DPI). That setting controls dot sizes during conversion.
+
+2. Convert one file from the command line. Every edition includes single-file import.
+
+   ```bash
+   zetik-edge import ./alderbrook-carton.zpl \
+     --dpi 203 \
+     --out-ir structure-1.ir.json \
+     --out-report structure-1.report.json
+   ```
+
+   Zetik writes `structure-1.ir.json` and `structure-1.report.json`. It saves any embedded bitmaps as `.pbm` files beside the template.
+
+   Prefer HTTP? Call `POST /api/v1/migrate/import` with an `admin` API key and wrap your file inside `stream`:
+
+   ```bash
+   export EDGE="http://127.0.0.1:4175"
+   export ZETIK_API_KEY="ztk_paste_your_admin_key"
+   curl -fsS -X POST "$EDGE/api/v1/migrate/import" \
+     -H "Authorization: Bearer $ZETIK_API_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "stream": {
+         "name": "alderbrook-carton.zpl",
+         "language": "zpl",
+         "text": "^XA^PW800^LL480^FO40,40^A0N,40,40^FDALDERBROOK VALLEY FOODS^FS^XZ"
+       },
+       "dpi": 203,
+       "strict": false
+     }'
+   ```
+
+   Omit `language` to let Zetik detect `zpl` or `tspl`. Use `base64url` instead of `text` when the file holds binary image bytes.
+
+   Check `structure-1.report.json` for unsupported commands or raster fallbacks. See the [Legacy Import Support Matrix](/migrate/support-matrix/) for command-by-command status.
+
+3. (Optional, **Pro** or **Enterprise**) Convert a folder of captured jobs in one pass to group identical layouts and detect changing fields.
+
+   ```bash
+   zetik-edge import-batch ./captured-streams --dpi 203 --out ./zetik-import
+   ```
+
+   Zetik writes `structure-<n>.ir.json`, `structure-<n>.report.json`, any `.pbm` images, and `batch.report.json`. Changing fields become string variables named `field_<n>`.
+
+   Zetik doesn't guess field types, so review static text and variable rules yourself. Check the [Legacy Import Batch Guide](/migrate/batch-import/) for limits and report fields.
+
+4. Open Zetik Studio and click **Import** in the secondary toolbar. You can also drop `structure-1.ir.json` directly onto the canvas.
+
+   ![Zetik Studio secondary toolbar with the Import button outlined in orange](/screenshots/migrate-studio-import-en.png)
+
+   Studio parses the file locally in your browser. It never uploads your label to a cloud server.
+
+5. Confirm the converted label loads on the canvas. Studio sets the toolbar name to `structure-1` and displays a green confirmation bar.
+
+   ![Zetik Studio showing the imported structure-1 carton label for Alderbrook Valley Foods with the document name outlined in orange](/screenshots/migrate-studio-imported-en.png)
+
+6. Open **Variables** in the left panel. Inspect each `field_<n>` variable and enter test values to preview the label.
+
+   ![Zetik Studio Variables tab showing field_1 outlined in orange with its string badge and sample value](/screenshots/migrate-studio-variables-en.png)
+
+   Tighten any variable that needs a specific type, length limit, or counter. Click the grade badge in the top bar to review barcode checks.
+
+   When you finish, click `.zetik.json` in the toolbar to save your reviewed template.
+
+7. (Optional, **Enterprise**) Run a passive Shadow Mode campaign before cutting over a live line. It compares copies of real traffic without printing anything.
+
+   ```bash
+   CAMPAIGN_ID=$(curl -fsS -X POST "$EDGE/api/v1/shadow/campaigns" \
+     -H "Authorization: Bearer $ZETIK_API_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{"name": "Line 1 homologation", "site_id": "site-avf-lyon"}' | jq -r '.id')
+
+   curl -fsS -X POST "$EDGE/api/v1/shadow/campaigns/$CAMPAIGN_ID/sinks" \
+     -H "Authorization: Bearer $ZETIK_API_KEY" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "name": "legacy-line-1",
+       "tcp_port": 9101,
+       "language": "ZPL",
+       "dpi": 203,
+       "reply_mode": "READY_STATUS"
+     }'
+
+   # After traffic runs, close the campaign and download the PDF certificate
+   curl -fsS -X POST "$EDGE/api/v1/shadow/campaigns/$CAMPAIGN_ID/close" \
+     -H "Authorization: Bearer $ZETIK_API_KEY" > /dev/null
+   curl -fsS "$EDGE/api/v1/shadow/campaigns/$CAMPAIGN_ID/certificate.pdf" \
+     -H "Authorization: Bearer $ZETIK_API_KEY" -o shadow-certificate.pdf
+   ```
+
+   Send a mirror copy of your old print queue to port `9101` on the Edge host. The sink never connects to a physical printer.
+
+   Archive `shadow-certificate.pdf` for QA sign-off. For retention limits, watched folders, and sender replies, read the [Shadow Mode Homologation Runbook](https://github.com/zetik-hq/zetik/blob/main/docs/ops/shadow-mode-homologation.md).
+
+## Check that it worked
+
+- `structure-1.report.json` lists no unexpected unsupported commands.
+- Studio displays `structure-1` with native text, box, and barcode layers.
+- Each `field_<n>` variable appears under **Variables** and updates the preview when changed.
+- If you ran Shadow Mode, `shadow-certificate.pdf` downloads cleanly and summarizes every compared layout.
+
+## Next step
+
+Run [Check barcode quality](/design-a-label/check-barcode-quality/) before going live, or continue to [Use cases](/use-cases/) for industry label rules.
+
+For command classification, batch limits, and Shadow Mode endpoints, see [Legacy Migration & Shadow Mode](/reference/protocols-and-hardware/#legacy-migration--shadow-mode).

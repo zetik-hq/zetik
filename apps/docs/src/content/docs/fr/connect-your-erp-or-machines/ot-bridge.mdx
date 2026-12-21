@@ -1,0 +1,68 @@
+---
+title: Connecter vos machines avec l'OT Bridge
+description: Configurez les échanges automates PLC, les caméras de vision, l'escalade et les codeurs en ligne sur Zetik Edge Enterprise.
+kind: how-to
+sidebar:
+  order: 5
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+Connectez automates PLC, caméras de vision et codeurs en ligne à un nœud `zetik-edge` Enterprise pour imprimer et contrôler à cadence de ligne.
+
+## Ce dont vous avez besoin
+
+- Une licence `zetik-edge` Enterprise avec `OtPlcConnectors`, `VisionClosedLoop` ou `InlineCoders` (non bloquante en grâce ou expiration).
+- Un compte administrateur Edge et `pool-line-1` avec `avf-prt-01`.
+- Les adresses IP accessibles de vos automates, caméras ou codeurs sur le réseau atelier.
+
+Sur une édition Community, les routes OT renvoient `403 Forbidden`. En cluster haute disponibilité, seul le leader actif ouvre les ports automates et pilote les échanges.
+
+## Étapes
+
+1. **Activez l'OT Bridge.** Ouvrez le tableau de bord Edge et cliquez sur l'onglet **OT Lines**. Vérifiez que le statut indique un OT Bridge Enterprise actif.
+
+2. **Créez vos identifiants API.** Ouvrez **API Keys** et créez une clé `admin` pour vos scripts ou codeurs. Copiez le secret une seule fois.
+
+   ![Formulaire Scoped API Keys du tableau de bord Edge avec la portée admin encadrée en orange](/screenshots/printer-api-key-admin-en.png)
+
+3. **Mappez tags PLC, caméra et pool cible.** Revenez sur **OT Lines** et remplissez **PLC Handshake Profiles**. Choisissez `OPC_UA`, `MODBUS`, `MODBUS_SERVER` ou `SPARKPLUG_B`, indiquez l'endpoint et `pool-line-1`, puis mappez `trigger_seq`, `ack_seq`, `reject_code`, `line_stop` et vos variables. Cliquez sur **Save Profile**.
+
+   ![Formulaire PLC Handshake Profiles du tableau de bord Edge rempli pour line-1-fresh-deli avec le bouton Save Profile encadré en orange](/screenshots/erp-ot-plc-profile-en.png)
+
+   En CI, OPC-UA est testé uniquement contre notre simulateur intégré. Validez l'interopérabilité avec les serveurs Siemens, Schneider ou Rockwell lors de la mise en service site.
+
+   Ajoutez ensuite une caméra (`COGNEX`, `KEYENCE`, `SICK_COLA_A`, `SICK_COLA_B` ou `DATALOGIC`) dans **Vision Camera Endpoints**, puis cliquez sur **Add Camera**.
+
+   ![Formulaire Vision Camera Endpoints du tableau de bord Edge rempli pour Line 1 Vision Cam avec le bouton Add Camera encadré en orange](/screenshots/erp-ot-camera-en.png)
+
+   Réglez la **Vision Escalation Policy** de `line-1-fresh-deli`. Choisissez l'action sur note C et indiquez si un éjecteur est présent. Fixez le seuil d'échecs `D`/`F` avant bascule (`3` par défaut, ou **Apply Strict Pharma (threshold = 1)**). Cliquez sur **Save Policy**.
+
+   ![Formulaire Vision Escalation Policy du tableau de bord Edge pour line-1-fresh-deli avec le bouton Save Policy encadré en orange](/screenshots/erp-ot-escalation-en.png)
+
+   Enregistrez les codeurs Domino, Markem-Imaje ou Videojet via `POST /api/v1/ot/coders` (les routes d'imprimantes classiques refusent `CODER_*`).
+
+4. **Lancez un déclenchement de test.** Incrémentez `trigger_seq` sur l'automate ou le simulateur pour un carton **Fraîcheur & Co** sur `line-1-fresh-deli`. Edge imprime, attend la note caméra (`ISO_15415` ou `ISO_15416`), puis écrit `ack_seq` (A/B) ou `reject_code` (D/F).
+
+5. **Vérifiez l'état et les relances.** Consultez **Live OT Lines** (ou `GET /api/v1/ot/status`) et **Fleet Pools** pour confirmer l'impression sur **Line 1 Printer A**.
+
+   ![Carte Fleet Pools du tableau de bord Edge montrant Line 1 Printer A encadré en orange avec 1 étiquette imprimée](/screenshots/printer-test-print-done-en.png)
+
+   Edge mémorise chaque couple `(session_epoch, trigger_seq)` dans sa base locale afin qu'un redémarrage ou une bascule ne réimprime jamais un carton acquitté.
+
+## Vérifier que cela fonctionne
+
+- **Live OT Lines** affiche `PLC connected` et un badge `ISO A` ou `ISO B` sur `line-1-fresh-deli`.
+- `GET /api/v1/ot/events` émet `VISION_GRADED` (ou `VISION_REJECTED`, `PLC_LINE_STOP` et `CODER_DISPATCHED`).
+- Le compteur **Line 1 Printer A** augmente de `1` dans **Fleet Pools**.
+- En multi-sites, Zetik Hub agrège l'état des lignes sur `GET /api/v1/sites/{site_id}/ot-line-rollups`.
+
+## Étape suivante
+
+Passez à [Migrer vos anciennes étiquettes](/fr/move-from-your-old-labels/) pour importer vos anciens modèles dans Zetik.
+
+Pour les limites filaires, dixièmes de note ISO, règles d'escalade et codeurs, consultez la [référence OT Bridge](/fr/reference/protocols-and-hardware/#ot-bridge-automates-plc-vision-et-codeurs-en-ligne).

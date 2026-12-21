@@ -158,7 +158,7 @@ export function WeighingZone({
         ? "border-[#EF4444] bg-[#EF4444]/15 text-[#FCA5A5]"
         : banner.tone === "amber"
           ? "border-[#F59E0B] bg-[#F59E0B]/15 text-[#FDE68A]"
-          : "border-[#374151] bg-[#0D0F13] text-[#CBD5E1]";
+          : "border-[var(--border-strong)] bg-[var(--surface-0)] text-[var(--text-secondary)]";
 
   return (
     <section
@@ -167,7 +167,7 @@ export function WeighingZone({
     >
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
+          <span className="text-xs font-bold tracking-wider text-[var(--text-muted)] uppercase">
             Live Weighing
           </span>
           <div className="flex items-center gap-2">
@@ -183,8 +183,8 @@ export function WeighingZone({
                 onClick={() => onToggleAutoPrint(!stationState.auto_print_enabled)}
                 className={`min-h-[64px] rounded-[6px] border px-4 text-xs font-bold uppercase transition-colors ${
                   stationState.auto_print_enabled
-                    ? "border-[#F97316] bg-[#14171D] text-[#F1F5F9]"
-                    : "border-[#374151] bg-[#0D0F13] text-[#94A3B8]"
+                    ? "border-[var(--color-thermal-orange)] bg-[var(--surface-2)] text-[var(--text-primary)]"
+                    : "border-[var(--border-strong)] bg-[var(--surface-0)] text-[var(--text-muted)]"
                 }`}
               >
                 {stationState.auto_print_enabled ? "Auto: ON" : "Auto: OFF"}
@@ -224,7 +224,7 @@ export function WeighingZone({
 
         {/* Giant 1.5 m readable JetBrains Mono tabular-nums net weight readout */}
         <div className="station-well flex flex-col items-center justify-center gap-3 px-4 py-7 text-center">
-          <div className="text-xs font-semibold tracking-widest text-[#94A3B8] uppercase">
+          <div className="text-xs font-semibold tracking-widest text-[var(--text-muted)] uppercase">
             {hasScale ? "Poids Net (Net Weight)" : "Net Weight Target"}
           </div>
 
@@ -232,36 +232,36 @@ export function WeighingZone({
             <>
               <div
                 data-testid="live-net-weight"
-                className="font-mono text-5xl font-black tracking-tight text-[#F1F5F9] tabular-nums xl:text-6xl"
+                className="font-mono text-5xl font-black tracking-tight text-[var(--text-primary)] tabular-nums xl:text-6xl"
               >
                 {weight && weight.status !== "DISCONNECTED"
                   ? formatMgAsKgDisplay(weight.net_mg)
                   : "—.——— kg"}
               </div>
-              <div className="flex w-full items-center justify-center gap-6 border-t border-[#262C38] pt-3 font-mono text-sm text-[#CBD5E1] tabular-nums">
+              <div className="flex w-full items-center justify-center gap-6 border-t border-[var(--border-subtle)] pt-3 font-mono text-sm text-[var(--text-secondary)] tabular-nums">
                 <span data-testid="tare-reminder">
                   Tare:{" "}
-                  <strong className="text-[#F1F5F9]">
+                  <strong className="text-[var(--text-primary)]">
                     {weight ? formatMgAsGramsDisplay(weight.tare_mg) : "0 g"}
                   </strong>
                 </span>
                 <span data-testid="gross-reminder">
                   Brut:{" "}
-                  <strong className="text-[#F1F5F9]">
+                  <strong className="text-[var(--text-primary)]">
                     {weight ? formatMgAsGramsDisplay(weight.gross_mg) : "0 g"}
                   </strong>
                 </span>
               </div>
               {activeWorkOrder?.product.min_target_mg != null &&
                 activeWorkOrder.product.max_target_mg != null && (
-                  <div className="font-mono text-xs text-[#94A3B8] tabular-nums">
+                  <div className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
                     Tolerance: {formatMgAsGramsDisplay(activeWorkOrder.product.min_target_mg)} –{" "}
                     {formatMgAsGramsDisplay(activeWorkOrder.product.max_target_mg)}
                   </div>
                 )}
             </>
           ) : (
-            <div className="font-mono text-4xl font-black tracking-tight text-[#F1F5F9] tabular-nums">
+            <div className="font-mono text-4xl font-black tracking-tight text-[var(--text-primary)] tabular-nums">
               {activeWorkOrder?.product.min_target_mg != null &&
               activeWorkOrder.product.max_target_mg != null
                 ? `${formatMgAsGramsDisplay(activeWorkOrder.product.min_target_mg)} – ${formatMgAsGramsDisplay(activeWorkOrder.product.max_target_mg)}`
@@ -269,8 +269,8 @@ export function WeighingZone({
             </div>
           )}
 
-          <div className="text-xs text-[#94A3B8]">
-            Pool <span className="font-mono text-[#CBD5E1]">{stationState.pool_id}</span>
+          <div className="text-xs text-[var(--text-muted)]">
+            Pool <span className="font-mono text-[var(--text-secondary)]">{stationState.pool_id}</span>
           </div>
         </div>
 
@@ -281,7 +281,7 @@ export function WeighingZone({
               type="button"
               disabled={busy}
               onClick={onTare}
-              className="station-btn-touch flex items-center justify-center gap-2 border border-[#374151] bg-[#0D0F13] px-4 text-base font-bold text-[#F1F5F9] hover:border-[#F97316]"
+              className="station-btn-touch flex items-center justify-center gap-2 border border-[var(--border-strong)] bg-[var(--surface-0)] px-4 text-base font-bold text-[var(--text-primary)] hover:border-[var(--color-thermal-orange)]"
             >
               <ArrowDownToLine className="h-5 w-5" aria-hidden="true" />
               <span>Tare (T)</span>
@@ -290,7 +290,7 @@ export function WeighingZone({
               type="button"
               disabled={busy}
               onClick={onZero}
-              className="station-btn-touch flex items-center justify-center gap-2 border border-[#374151] bg-[#0D0F13] px-4 text-base font-bold text-[#F1F5F9] hover:border-[#F97316]"
+              className="station-btn-touch flex items-center justify-center gap-2 border border-[var(--border-strong)] bg-[var(--surface-0)] px-4 text-base font-bold text-[var(--text-primary)] hover:border-[var(--color-thermal-orange)]"
             >
               <RotateCcw className="h-5 w-5" aria-hidden="true" />
               <span>Zero (Z)</span>
@@ -301,7 +301,7 @@ export function WeighingZone({
 
       {/* Last sealed print job confirmation */}
       <div className="station-well space-y-2 p-4">
-        <div className="text-[11px] font-semibold tracking-wider text-[#94A3B8] uppercase">
+        <div className="text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
           Last Sealed Print Job
         </div>
         {lastAutoPrint ? (
@@ -312,7 +312,7 @@ export function WeighingZone({
                 {lastAutoPrint.job_id} · ({lastAutoPrint.gs1_310n_ai}){lastAutoPrint.gs1_310n_value}
               </span>
             </div>
-            <div className="font-mono text-xs text-[#94A3B8] tabular-nums">
+            <div className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
               Auto-Print #{lastAutoPrint.cycle_id} · Net {formatMgAsKgDisplay(lastAutoPrint.weight_net_mg)}
             </div>
           </div>
@@ -324,7 +324,7 @@ export function WeighingZone({
             </span>
           </div>
         ) : (
-          <div className="font-mono text-sm text-[#64748B]">
+          <div className="font-mono text-sm text-[var(--text-muted)]">
             {stationState.last_job_id ?? "Ready for dispatch"}
           </div>
         )}

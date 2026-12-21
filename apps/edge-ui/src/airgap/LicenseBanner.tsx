@@ -32,8 +32,8 @@ export function LicenseBanner({ license, nowMs }: LicenseBannerProps) {
   const grace = license.status === "grace";
   const days = grace ? graceDaysLeft(license.grace_ends_at_unix_ms, nowMs ?? Date.now()) : null;
   const tone = grace
-    ? "border-[#f59e0b]/50 bg-[#f59e0b]/12 text-[#b45309] dark:text-[#fbbf24]"
-    : "border-[#ef4444]/50 bg-[#ef4444]/12 text-[#b91c1c] dark:text-[#f87171]";
+    ? "border-[#f59e0b]/50 bg-[#f59e0b]/12 text-[var(--color-amber-text)]"
+    : "border-[#ef4444]/50 bg-[#ef4444]/12 text-[var(--color-safety-red-text)]";
 
   return (
     <div

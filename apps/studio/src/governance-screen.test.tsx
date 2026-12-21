@@ -21,7 +21,7 @@ function overflowReport(): LabelAuditReport {
 }
 
 async function openGovernance(user: ReturnType<typeof userEvent.setup>, name: RegExp) {
-  await user.click(screen.getByRole("tab", { name }));
+  await user.click(screen.getByRole("button", { name }));
   return screen.findByTestId("governance-screen");
 }
 
@@ -36,7 +36,7 @@ describe("Studio Screen 2 — quality governance and Four-Eyes diff", () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     render(<StudioApp wasmClient={client} initialLocale="en" initialTheme="light" />);
 
-    const governance = await openGovernance(user, /Quality Governance & Four-Eyes Diff/);
+    const governance = await openGovernance(user, /Four-Eyes Validation/);
     expect(within(governance).getByRole("heading", { level: 2 })).toHaveTextContent(
       "Quality Governance & Four-Eyes Diff",
     );
@@ -67,7 +67,7 @@ describe("Studio Screen 2 — quality governance and Four-Eyes diff", () => {
     const user = userEvent.setup();
     const client = createFakeWasmClient();
     render(<StudioApp wasmClient={client} initialLocale="en" initialTheme="light" />);
-    await openGovernance(user, /Quality Governance & Four-Eyes Diff/);
+    await openGovernance(user, /Four-Eyes Validation/);
     await user.click(screen.getByRole("button", { name: "Capture current label as baseline" }));
     await waitFor(() => {
       expect(screen.getByTestId("comparator-status")).toHaveAttribute("data-state", "ready");
@@ -100,7 +100,7 @@ describe("Studio Screen 2 — quality governance and Four-Eyes diff", () => {
         initialTheme="light"
       />,
     );
-    await openGovernance(user, /Quality Governance & Four-Eyes Diff/);
+    await openGovernance(user, /Four-Eyes Validation/);
     await user.click(screen.getByRole("button", { name: "Capture current label as baseline" }));
     await waitFor(() => {
       expect(screen.getByTestId("comparator-status")).toHaveAttribute("data-state", "ready");
@@ -117,7 +117,7 @@ describe("Studio Screen 2 — quality governance and Four-Eyes diff", () => {
     expect(renderSpy.mock.calls[0]?.[2]).toMatchObject(calendar);
     expect(auditSpy.mock.calls[0]?.[2]).toMatchObject(calendar);
 
-    await user.click(screen.getByRole("tab", { name: /Design/ }));
+    await user.click(screen.getByRole("button", { name: /Back to Design/ }));
     expect(disposeSpy).toHaveBeenCalledTimes(1);
     view.unmount();
     shared.dispose();
@@ -127,7 +127,7 @@ describe("Studio Screen 2 — quality governance and Four-Eyes diff", () => {
     const user = userEvent.setup();
     const client = createFakeWasmClient();
     render(<StudioApp wasmClient={client} initialLocale="fr" initialTheme="light" />);
-    const governance = await openGovernance(user, /Gouvernance Qualité & Diff 4 Yeux/);
+    const governance = await openGovernance(user, /Validation 4 Yeux/);
     expect(within(governance).getByRole("heading", { level: 2 })).toHaveTextContent(
       "Gouvernance Qualité & Diff 4 Yeux",
     );

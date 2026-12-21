@@ -20,6 +20,8 @@ export interface StudioAppProps {
   initialState?: StudioInitialState;
   initialLocale?: Locale;
   initialTheme?: ThemeMode;
+  /** Optional documentation site origin (defaults to VITE_DOCS_URL when set). */
+  docsUrl?: string;
   topBarActions?: ReactNode;
   leftPanel?: ReactNode;
   rightPanel?: ReactNode;
@@ -30,6 +32,12 @@ export interface StudioAppProps {
    */
   createGovernanceClient?: () => WasmClient;
 }
+
+const DEFAULT_DOCS_URL = (
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.[
+    "VITE_DOCS_URL"
+  ] ?? ""
+).trim();
 
 const createDedicatedWorkerClient = (): WasmClient => createWorkerWasmClient();
 
@@ -42,6 +50,7 @@ export function StudioApp({
   initialState,
   initialLocale,
   initialTheme,
+  docsUrl = DEFAULT_DOCS_URL,
   topBarActions,
   leftPanel,
   rightPanel,
@@ -71,6 +80,7 @@ export function StudioApp({
         >
           <StudioWorkspace
             client={activeClient}
+            docsUrl={docsUrl}
             {...(persistence !== undefined ? { persistence } : {})}
             {...(binaryDownloader !== undefined ? { binaryDownloader } : {})}
             {...(topBarActions !== undefined ? { topBarActions } : {})}

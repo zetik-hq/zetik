@@ -206,7 +206,7 @@ export function Scenario3Station({
         <div className="flex flex-col gap-4 rounded-[var(--radius-inner)] border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4 lg:col-span-6">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-              <Scale className="h-4 w-4 text-[var(--color-thermal-orange)]" aria-hidden="true" />
+              <Scale className="h-4 w-4 text-[var(--color-thermal-orange-text)]" aria-hidden="true" />
               {t("s3ScalePanelTitle")}
             </span>
             <Badge
@@ -324,19 +324,22 @@ export function Scenario3Station({
             )}
           </div>
 
-          <div className="flex min-h-[210px] items-center justify-center rounded-[var(--radius-inner)] border border-[var(--border-strong)] bg-[var(--surface-0)] p-4">
+          <div className="flex min-h-[210px] flex-col items-center justify-center gap-2 rounded-[var(--radius-inner)] border border-[#25282d] bg-[#090a0b] p-4">
+            <div aria-hidden="true" className="zetik-ruler-h w-full opacity-75" />
             {renderingPreview ? (
-              <p className="font-mono text-xs text-[var(--text-muted)]">
+              <p className="font-mono text-xs text-[#9ca3af]">
                 {t("s3PreviewRendering")}
               </p>
             ) : previewFrame ? (
-              <ThermalCanvas
-                frame={previewFrame}
-                testId="station-thermal-canvas"
-                className="antigravity-canvas-paper max-h-[200px] max-w-full rounded-[var(--radius-control)] border border-[var(--border-strong)]"
-              />
+              <div className="zetik-crossfade max-w-full rounded-[var(--radius-control)] border border-[#363b42] bg-white p-1.5">
+                <ThermalCanvas
+                  frame={previewFrame}
+                  testId="station-thermal-canvas"
+                  className="antigravity-canvas-paper block max-h-[200px] max-w-full"
+                />
+              </div>
             ) : (
-              <p className="max-w-sm text-center text-xs leading-relaxed text-[var(--text-muted)]">
+              <p className="max-w-sm text-center text-xs leading-relaxed text-[#9ca3af]">
                 {t("s3PreviewEmpty")}
               </p>
             )}
@@ -364,7 +367,7 @@ export function Scenario3Station({
                     key={job.jobNumber}
                     className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1.5"
                   >
-                    <span className="text-[var(--color-thermal-orange)]">
+                    <span className="text-[var(--color-thermal-orange-text)]">
                       #{String(job.jobNumber).padStart(4, "0")}
                     </span>
                     <span className="text-[var(--text-primary)]">
@@ -397,6 +400,7 @@ export function Scenario3Station({
               size="sm"
               variant="primary"
               data-testid="station-scan-valid-button"
+              className="min-h-[44px] sm:min-h-[32px]"
               onClick={handleSimulateValidScan}
             >
               {t("s3ScanValidButton")}
@@ -460,12 +464,12 @@ export function Scenario3Station({
           ) : verifyOutcome.status === "NO_ACTIVE_JOB" ? (
             <span>{t("s3VerifyNoJob")}</span>
           ) : verifyOutcome.status === "MATCH" ? (
-            <div className="flex items-center gap-2 font-medium text-[var(--color-optical-green)]">
+            <div className="flex items-center gap-2 font-medium text-[#34d399]">
               <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>{t("s3VerifyMatch", { job: activeJob?.jobNumber ?? 0 })}</span>
             </div>
           ) : (
-            <div className="flex items-center gap-2 font-medium text-[var(--color-safety-red)]">
+            <div className="flex items-center gap-2 font-medium text-[#f87171]">
               <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>{t("s3VerifyMismatch", { job: activeJob?.jobNumber ?? 0 })}</span>
             </div>

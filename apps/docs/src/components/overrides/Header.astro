@@ -1,0 +1,571 @@
+---
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import Search from "@astrojs/starlight/components/Search.astro";
+import { isNotFoundRoute, toEnPath, toFrPath } from "./locale";
+
+const pkgPath = fileURLToPath(new URL("../../../package.json", import.meta.url));
+const pkgJson = JSON.parse(readFileSync(pkgPath, "utf-8")) as { version: string };
+const versionLabel = `v${pkgJson.version}`;
+
+const isFr = Astro.currentLocale === "fr";
+const pathname = Astro.url.pathname;
+const isNotFound = isNotFoundRoute(Astro.locals.starlightRoute.entry.id, pathname);
+
+const homeHref = isFr ? "/fr/" : "/";
+const siteHref = isFr ? "https://zetik.io/fr/" : "https://zetik.io";
+const enHref = toEnPath(pathname, isNotFound);
+const frHref = toFrPath(pathname, isNotFound);
+
+const isComplianceActive =
+  /\/(?:fr\/)?use-cases\/(?:gs1-sunrise-2027|eu-inco-agrifood|regulated-compliance)(?:\/|$)/.test(
+    pathname,
+  );
+const isApiActive =
+  /\/(?:fr\/)?(?:reference|connect-your-erp-or-machines|move-from-your-old-labels|migrate)(?:\/|$)/.test(
+    pathname,
+  );
+const isGuidesActive =
+  !isComplianceActive &&
+  /\/(?:fr\/)?(?:install|connect-a-printer|design-a-label|print|supervise|use-cases|contribute|ops|adr)(?:\/|$)/.test(
+    pathname,
+  );
+
+const labels = isFr
+  ? {
+      brandAria: "Documentation Zetik — Accueil",
+      navAria: "Navigation rapide documentation",
+      guides: "Guides",
+      api: "API & ZPL",
+      compliance: "Conformité",
+      switchLangAria: "Changer de langue",
+      themeToLight: "Passer au thème clair",
+      themeToDark: "Passer au thème sombre",
+      githubAria: "Zetik sur GitHub",
+      siteAria: "Ouvrir zetik.io dans un nouvel onglet",
+    }
+  : {
+      brandAria: "Zetik Documentation — Home",
+      navAria: "Documentation quick links",
+      guides: "Guides",
+      api: "API & ZPL",
+      compliance: "Compliance",
+      switchLangAria: "Switch language",
+      themeToLight: "Switch to light theme",
+      themeToDark: "Switch to dark theme",
+      githubAria: "Zetik on GitHub",
+      siteAria: "Open zetik.io in a new tab",
+    };
+
+const guidesHref = isFr
+  ? "/fr/move-from-your-old-labels/zetik-migrate/"
+  : "/move-from-your-old-labels/zetik-migrate/";
+const apiHref = isFr ? "/fr/reference/edge-rest-api/" : "/reference/edge-rest-api/";
+const complianceHref = isFr
+  ? "/fr/use-cases/regulated-compliance/"
+  : "/use-cases/regulated-compliance/";
+---
+
+<div class="zetik-header">
+  <div class="zetik-header-brand">
+    <a href={homeHref} class="zetik-brand-link" aria-label={labels.brandAria}>
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 32 32"
+        width="20"
+        height="20"
+        fill="none"
+        aria-hidden="true"
+        focusable="false"
+        class="zetik-brand-mark"
+      >
+        <path d="M4 5H28L23 10.5H4V5Z" fill="currentColor"></path>
+        <path d="M21 12.25H28L11 19.75H4L21 12.25Z" fill="#f97316"></path>
+        <path d="M9 21.5H28V27H4L9 21.5Z" fill="currentColor"></path>
+      </svg>
+      <span class="zetik-brand-wordmark">ZETIK</span>
+    </a>
+    <span class="zetik-header-pill zetik-header-pill--docs">DOCS</span>
+    <span class="zetik-header-pill zetik-header-pill--version" data-testid="docs-version-badge">
+      {versionLabel}
+    </span>
+  </div>
+
+  <div class="zetik-header-search print:hidden">
+    <Search />
+  </div>
+
+  <nav class="zetik-header-links print:hidden" aria-label={labels.navAria}>
+    <a
+      href={guidesHref}
+      class:list={["zetik-header-link", isGuidesActive && "zetik-header-link--active"]}
+      aria-current={isGuidesActive ? "page" : undefined}
+    >
+      {labels.guides}
+    </a>
+    <a
+      href={apiHref}
+      class:list={["zetik-header-link", isApiActive && "zetik-header-link--active"]}
+      aria-current={isApiActive ? "page" : undefined}
+    >
+      {labels.api}
+    </a>
+    <a
+      href={complianceHref}
+      class:list={["zetik-header-link", isComplianceActive && "zetik-header-link--active"]}
+      aria-current={isComplianceActive ? "page" : undefined}
+    >
+      {labels.compliance}
+    </a>
+    <a
+      href={siteHref}
+      target="_blank"
+      rel="noopener noreferrer"
+      class="zetik-header-link zetik-header-link--external"
+      aria-label={labels.siteAria}
+    >
+      zetik.io
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 16 16"
+        width="12"
+        height="12"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.75"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <path d="M5 11L11 5M6 5h5v5"></path>
+      </svg>
+    </a>
+  </nav>
+
+  <div class="zetik-header-controls print:hidden">
+    <div class="zetik-lang-switch" role="group" aria-label={labels.switchLangAria}>
+      <a
+        href={frHref}
+        class:list={["zetik-lang-option", isFr && "zetik-lang-option--active"]}
+        aria-current={isFr ? "true" : undefined}
+        aria-label="Français"
+        lang="fr"
+      >
+        FR
+      </a>
+      <a
+        href={enHref}
+        class:list={["zetik-lang-option", !isFr && "zetik-lang-option--active"]}
+        aria-current={!isFr ? "true" : undefined}
+        aria-label="English"
+        lang="en"
+      >
+        EN
+      </a>
+    </div>
+
+    <a
+      href={isFr ? enHref : frHref}
+      class="zetik-lang-mobile"
+      aria-label={isFr ? "English" : "Français"}
+      lang={isFr ? "en" : "fr"}
+    >
+      {isFr ? "EN" : "FR"}
+    </a>
+
+    <button
+      type="button"
+      class="zetik-icon-btn"
+      data-zetik-theme-toggle
+      data-label-to-light={labels.themeToLight}
+      data-label-to-dark={labels.themeToDark}
+      aria-label={labels.themeToLight}
+      aria-pressed="false"
+    >
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        width="16"
+        height="16"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.75"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+        focusable="false"
+        class="zetik-theme-icon-sun"
+      >
+        <circle cx="12" cy="12" r="4"></circle>
+        <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+      </svg>
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        width="16"
+        height="16"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.75"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+        focusable="false"
+        class="zetik-theme-icon-moon"
+      >
+        <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z"></path>
+      </svg>
+    </button>
+
+    <a
+      href="https://github.com/zetik-hq/zetik"
+      target="_blank"
+      rel="noopener noreferrer"
+      class="zetik-icon-btn zetik-github-btn"
+      aria-label={labels.githubAria}
+    >
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        width="16"
+        height="16"
+        fill="currentColor"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-1.05-.01-1.9-2.78.62-3.37-1.21-3.37-1.21-.45-1.19-1.11-1.5-1.11-1.5-.91-.64.07-.62.07-.62 1 .07 1.53 1.05 1.53 1.05.9 1.57 2.35 1.12 2.92.85.09-.66.35-1.12.63-1.37-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.72 0 0 .84-.27 2.75 1.05a9.35 9.35 0 0 1 5 0c1.91-1.32 2.75-1.05 2.75-1.05.55 1.41.2 2.46.1 2.72.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.47-.01 2.81 0 .27.18.6.69.49A10.22 10.22 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z"></path>
+      </svg>
+    </a>
+  </div>
+</div>
+
+<script>
+  const STORAGE_KEY = "starlight-theme";
+  const SHARED_KEY = "zetik.theme";
+
+  function currentTheme(): "dark" | "light" {
+    return document.documentElement.dataset.theme === "light" ? "light" : "dark";
+  }
+
+  function syncToggleButtons(): void {
+    const theme = currentTheme();
+    document
+      .querySelectorAll<HTMLButtonElement>("button[data-zetik-theme-toggle]")
+      .forEach((btn) => {
+        const nextLabel =
+          theme === "dark"
+            ? (btn.dataset.labelToLight ?? "Switch to light theme")
+            : (btn.dataset.labelToDark ?? "Switch to dark theme");
+        btn.setAttribute("aria-label", nextLabel);
+        btn.setAttribute("aria-pressed", theme === "light" ? "true" : "false");
+      });
+  }
+
+  function applyTheme(next: "dark" | "light"): void {
+    try {
+      localStorage.setItem(STORAGE_KEY, next);
+      localStorage.setItem(SHARED_KEY, next);
+    } catch {
+      // Ignore storage errors in restricted browsing modes.
+    }
+    document.documentElement.dataset.theme = next;
+    document.documentElement.classList.toggle("dark", next === "dark");
+    syncToggleButtons();
+  }
+
+  syncToggleButtons();
+  document
+    .querySelectorAll<HTMLButtonElement>("button[data-zetik-theme-toggle]")
+    .forEach((btn) => {
+      if (btn.dataset.zetikBound === "true") {
+        return;
+      }
+      btn.dataset.zetikBound = "true";
+      btn.addEventListener("click", () => {
+        applyTheme(currentTheme() === "dark" ? "light" : "dark");
+      });
+    });
+</script>
+
+<style>
+  .zetik-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+  }
+
+  .zetik-header-brand {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-shrink: 0;
+    min-width: 0;
+  }
+
+  .zetik-brand-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-height: 2.25rem;
+    color: var(--zetik-text-primary);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .zetik-brand-mark {
+    flex-shrink: 0;
+  }
+
+  .zetik-brand-wordmark {
+    font-size: 0.875rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    line-height: 1;
+    color: var(--zetik-text-primary);
+  }
+
+  .zetik-header-pill {
+    display: none;
+    align-items: center;
+    padding: 0.15rem 0.45rem;
+    border: 1px solid var(--zetik-border-subtle);
+    border-radius: 4px;
+    font-family: var(--sl-font-mono);
+    font-size: 0.6875rem;
+    line-height: 1.3;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+  }
+
+  .zetik-header-pill--docs {
+    background-color: var(--zetik-surface-2);
+    color: var(--zetik-text-primary);
+    font-weight: 600;
+  }
+
+  .zetik-header-pill--version {
+    background-color: var(--zetik-surface-1);
+    color: var(--zetik-text-muted);
+    font-weight: 500;
+  }
+
+  .zetik-header-search {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .zetik-header-search :global(button[data-open-modal]) {
+    min-width: 2.25rem;
+    min-height: 2.25rem;
+    height: 2.25rem;
+    justify-content: center;
+  }
+
+  .zetik-header-links {
+    display: none;
+    align-items: center;
+    gap: 1.15rem;
+    flex-shrink: 0;
+  }
+
+  .zetik-header-link {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    min-height: 2rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--zetik-text-secondary);
+    text-decoration: none;
+    white-space: nowrap;
+    transition: color var(--zetik-duration-fast) var(--zetik-ease-mechanical);
+  }
+
+  .zetik-header-link:hover {
+    color: var(--zetik-text-primary);
+  }
+
+  .zetik-header-link--active {
+    color: var(--zetik-text-primary);
+  }
+
+  .zetik-header-link--active::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    bottom: -0.35rem;
+    height: 2px;
+    background-color: var(--zetik-thermal-orange);
+    border-radius: 1px;
+  }
+
+  .zetik-header-controls {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-shrink: 0;
+  }
+
+  .zetik-lang-switch {
+    display: none;
+    align-items: center;
+    padding: 0.15rem;
+    border: 1px solid var(--zetik-border-subtle);
+    border-radius: 6px;
+    background-color: var(--zetik-surface-1);
+    gap: 0.15rem;
+  }
+
+  .zetik-lang-option {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.9rem;
+    min-height: 1.65rem;
+    padding: 0 0.45rem;
+    border-radius: 4px;
+    font-family: var(--sl-font-mono);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    color: var(--zetik-text-secondary);
+    text-decoration: none;
+    transition:
+      background-color var(--zetik-duration-fast) var(--zetik-ease-mechanical),
+      color var(--zetik-duration-fast) var(--zetik-ease-mechanical);
+  }
+
+  .zetik-lang-option:hover {
+    color: var(--zetik-text-primary);
+    background-color: var(--zetik-surface-2);
+  }
+
+  .zetik-lang-option--active,
+  .zetik-lang-option--active:hover {
+    background-color: var(--zetik-thermal-orange);
+    color: var(--zetik-thermal-orange-ink);
+  }
+
+  .zetik-lang-mobile {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 2.25rem;
+    min-height: 2.25rem;
+    padding: 0 0.45rem;
+    border: 1px solid var(--zetik-border-subtle);
+    border-radius: 6px;
+    background-color: var(--zetik-surface-1);
+    font-family: var(--sl-font-mono);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    color: var(--zetik-text-primary);
+    text-decoration: none;
+  }
+
+  .zetik-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    padding: 0;
+    border: 1px solid var(--zetik-border-subtle);
+    border-radius: 6px;
+    background-color: var(--zetik-surface-1);
+    color: var(--zetik-text-secondary);
+    cursor: pointer;
+    text-decoration: none;
+    transition:
+      background-color var(--zetik-duration-fast) var(--zetik-ease-mechanical),
+      border-color var(--zetik-duration-fast) var(--zetik-ease-mechanical),
+      color var(--zetik-duration-fast) var(--zetik-ease-mechanical);
+  }
+
+  .zetik-icon-btn:hover {
+    background-color: var(--zetik-surface-2);
+    border-color: var(--zetik-border-strong);
+    color: var(--zetik-text-primary);
+  }
+
+  .zetik-github-btn {
+    display: none;
+  }
+
+  /* Show sun icon when in dark mode (click switches to light), moon icon in light mode */
+  .zetik-theme-icon-moon {
+    display: none;
+  }
+
+  :global(:root[data-theme="light"]) .zetik-theme-icon-sun {
+    display: none;
+  }
+
+  :global(:root[data-theme="light"]) .zetik-theme-icon-moon {
+    display: block;
+  }
+
+  @media (min-width: 50rem) {
+    .zetik-header {
+      gap: 0.9rem;
+    }
+
+    .zetik-header-pill {
+      display: inline-flex;
+    }
+
+    .zetik-header-search {
+      justify-content: center;
+    }
+
+    .zetik-header-search :global(button[data-open-modal]) {
+      justify-content: flex-start;
+      max-width: 19rem;
+      height: 2.15rem;
+      min-height: 2.15rem;
+      border: 1px solid var(--zetik-border-subtle);
+      border-radius: 6px;
+      background-color: var(--zetik-surface-1);
+      color: var(--zetik-text-muted);
+      font-size: 0.8125rem;
+    }
+
+    .zetik-header-search :global(button[data-open-modal]:hover) {
+      border-color: var(--zetik-border-strong);
+      color: var(--zetik-text-primary);
+    }
+
+    .zetik-lang-switch {
+      display: inline-flex;
+    }
+
+    .zetik-lang-mobile {
+      display: none;
+    }
+
+    .zetik-github-btn {
+      display: inline-flex;
+    }
+
+    .zetik-icon-btn {
+      width: 2rem;
+      height: 2rem;
+    }
+  }
+
+  @media (min-width: 72rem) {
+    .zetik-header-links {
+      display: flex;
+    }
+
+    .zetik-header-search :global(button[data-open-modal]) {
+      max-width: 16.5rem;
+    }
+  }
+</style>

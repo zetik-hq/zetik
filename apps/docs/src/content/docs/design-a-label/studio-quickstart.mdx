@@ -1,0 +1,68 @@
+---
+title: Design a label in Zetik Studio
+description: Open a template in Zetik Studio, adjust dimensions in millimeters, save a .zetik.json file, and export a printer file.
+kind: how-to
+templateId: logistics-gs1-a5-pallet
+sidebar:
+  order: 1
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+This guide shows you how to open a template in Zetik Studio, resize it, save it locally, and export a printer file.
+
+## What you need
+
+- A modern desktop browser (Chromium, Firefox, or Safari).
+- Access to [Zetik Studio](https://studio.zetik.io) or the Studio page served by your local `zetik-edge` server.
+- Your target label size and printer format (`ZPL II`, `TSPL2`, `SBPL`, `DPL`, or `PDF/A-2b`).
+
+## Steps
+
+1. Open Zetik Studio and click **Templates (25)** in the left panel.
+
+   ![Zetik Studio left panel with the Templates (25) tab outlined in orange](/screenshots/studio-open-templates-en.png)
+
+2. Filter by family or search by name. Click **Open** on **GS1 A5 Pallet Label (SSCC-18)** (`148 × 210 mm`).
+
+   ![Zetik Studio Templates gallery showing the four family filters and the Open button on GS1 A5 Pallet Label outlined in orange](/screenshots/design-templates-gallery-en.png)
+
+   The catalog holds 25 ready-made templates in four families: **Logistics** (7), **Agri-Food** (6), **Manufacturing** (6), and **Chemicals** (6). The next steps show the **Alderbrook Valley Foods** sample label (`60 × 80 mm`, **Fraîcheur & Co**).
+
+3. Select a layer in the **Layers** tab or on the label. Update its position and size in millimeters inside **Inspector**.
+
+   ![Zetik Studio Inspector panel for the dm_fresh barcode layer with the Width (mm) input outlined in orange](/screenshots/design-inspector-geometry-en.png)
+
+   Click the empty canvas to change label width, height, corner radius, gap, or media type. Use the top toolbar icons to insert new barcodes, text, or shapes.
+
+4. Click the `.zetik.json` button in the toolbar to download an editable copy of your label.
+
+   ![Zetik Studio secondary toolbar with the .zetik.json save button outlined in orange](/screenshots/design-save-json-en.png)
+
+   Click **Drafts** to keep copies in your browser storage. To reopen a saved file later, click **Import** or drop the `.zetik.json` file onto the canvas. Studio also opens incoming `#ir=` links locally without sending label data to a server.
+
+5. Click **Print / Export** on the right side of the toolbar.
+
+   ![Zetik Studio toolbar with the Print / Export button outlined in orange](/screenshots/studio-print-export-en.png)
+
+6. Pick your printer language and resolution (`203 DPI`, `300 DPI`, or `600 DPI`). Click **Compile & Download**.
+
+   ![Export dialog in Zetik Studio with the Compile & Download button outlined in orange](/screenshots/studio-export-dialog-en.png)
+
+   Supported formats are `Zebra ZPL II (.zpl)`, `TSC TSPL2 (.tspl)`, `SATO SBPL (.sbpl)`, `Datamax-O'Neil DPL (.dpl)`, and `PDF/A-2b (.pdf)`.
+
+## Check that it worked
+
+- Your browser downloads both a `.zetik.json` file and your compiled printer or PDF file.
+- The bottom status bar reads `LOCAL ZETIK-WASM · 0 CLOUD BYTES`.
+- Reopening the `.zetik.json` file with **Import** restores the same layers and dimensions.
+
+## Next step
+
+Continue to [Check barcode quality](/design-a-label/check-barcode-quality/), or move straight to [Print your first label](/print/print-your-first-label/).
+
+For browser rendering, exact whole-number geometry, `#ir=` limits, and file hashes, see [Studio Wasm Engine & Integer Geometry](/reference/architecture-and-storage/#studio-wasm-engine--integer-geometry).

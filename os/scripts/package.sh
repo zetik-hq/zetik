@@ -5,9 +5,10 @@
 #   <base>.ova      DSP0243 OVA: OVF descriptor, SHA-256 manifest, and a
 #                   streamOptimized VMDK made by qemu-img
 #   <base>.qcow2    compressed qcow2 (qemu-img convert -c)
+#   <base>.vhdx     dynamic VHDX for Hyper-V Gen2 (qemu-img convert -O vhdx -o subformat=dynamic)
 #   <base>.img.zst  raw disk image, zstd-compressed
 #   <base>.zos      signed update bundle (slot rootfs, verity, UKI)
-#   SHA256SUMS      checksums of the four files above
+#   SHA256SUMS      checksums of the five files above
 #
 # Usage:
 #   os/scripts/package.sh --arch <x86_64|aarch64> [--edition <community|enterprise>] \
@@ -108,6 +109,9 @@ qemu-img convert -f raw -O vmdk -o subformat=streamOptimized "${disk}" "${work}/
 
 qemu-img convert -c -f raw -O qcow2 "${disk}" "${out_dir}/${base}.qcow2"
 
+qemu-img convert -f raw -O vhdx -o subformat=dynamic "${disk}" "${out_dir}/${base}.vhdx"
+qemu-img check -f vhdx "${out_dir}/${base}.vhdx" >/dev/null
+
 zstd -q -f -19 -T0 "${disk}" -o "${out_dir}/${base}.img.zst"
 
 "${zetik_image}" zos --version "${version}" --arch "${arch}" --edition "${edition}" \
@@ -117,6 +121,6 @@ zstd -q -f -19 -T0 "${disk}" -o "${out_dir}/${base}.img.zst"
 
 (
   cd "${out_dir}"
-  sha256sum "${base}.ova" "${base}.qcow2" "${base}.img.zst" "${base}.zos" >SHA256SUMS
+  sha256sum "${base}.ova" "${base}.qcow2" "${base}.vhdx" "${base}.img.zst" "${base}.zos" >SHA256SUMS
 )
 echo "packaged ${base} into ${out_dir}"

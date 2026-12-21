@@ -1,0 +1,37 @@
+---
+title: Documentation Style Guide
+description: Plain-language template, tone, screenshot rules, and banned jargon list for Zetik user guides.
+sidebar:
+  order: 10
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+import StyleGuideRules from "../../../components/StyleGuideRules.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+Use this guide when you write or review a Zetik how-to page. Add `kind: how-to` to the page frontmatter so the test suite checks it automatically.
+
+## Page structure
+
+- Open with one short sentence that states the goal. Do not add a heading above it.
+- Keep technical details (storage engines, signature schemes, protocol internals) on Reference pages. Link to the matching Reference page once at the end.
+- Put one screenshot on each key step. Do not add a screenshot to every minor action.
+
+## Tone and language
+
+- **English:** address the reader as "you" and use imperative verbs ("Click **Print / Export**").
+- **French:** address the reader as "vous" and use imperative verbs ("Cliquez sur **Imprimer / Exporter**").
+- Keep sentences short and direct. Prefer plain words over product or engineering jargon.
+- Wrap CLI flags, file formats, API field names, and product identifiers in backticks so the jargon check skips them.
+
+## Screenshots
+
+- Generate every screenshot with `pnpm capture:docs` from `e2e/docs-capture/manifest.json`. Do not commit manual screenshots.
+- Capture Studio in both EN and FR. Capture `edge-ui`, Hub, and Station in EN and reuse them on FR pages.
+- Crop to the relevant panel and outline the control to click. Never draw text on images.
+- Add descriptive alt text on every screenshot.
+
+<StyleGuideRules locale="en" />

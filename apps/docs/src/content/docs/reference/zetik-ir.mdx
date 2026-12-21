@@ -1,0 +1,193 @@
+---
+title: "Zetik IR JSON Format"
+description: "Code-verified schema for Zetik IR v1.0 and v1.1 LabelDocument JSON: integer-micrometer geometry, canonical SHA-512 commit_id, Master Fragments, all 8 layer types, RFID, and #ir= URL handoffs."
+sidebar:
+  order: 3
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+`Zetik IR` (`crates/zetik-ir`) is the open, versioned, strictly typed JSON intermediate representation for industrial label templates. Every coordinate and dimension is stored in signed 64-bit integer micrometers (`i64`, where `1 mm = 1000 µm`) with zero floating-point numbers, and every associative map uses Rust `BTreeMap` for bit-exact canonical serialization.
+
+## `LabelDocument` Root Schema
+
+All structs use `#[serde(deny_unknown_fields)]`: unknown keys are strictly rejected on parse.
+
+```json
+{
+  "ir_version": "1.1",
+  "id": "0194f1a2-7b3c-7def-8012-3456789abcde",
+  "canvas": {
+    "width_um": 100000,
+    "height_um": 150000,
+    "corner_radius_um": 2000,
+    "gap_um": 3000,
+    "media_type": "thermal_transfer",
+    "orientation": 0
+  },
+  "variables": {
+    "gtin": { "type": "gs1_gtin14" },
+    "lot": { "type": "string", "max_length": 20 },
+    "prod_date": { "type": "date" }
+  },
+  "computed": {
+    "expiry_date": "roll_business_day(date_add(prod_date, 30, \"days\"), \"FR\", \"previous\")"
+  },
+  "fragments": [],
+  "layers": []
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `ir_version` | `"1.0"` \| `"1.1"` | Yes | Schema version. `"1.1"` enables `polygon` layers, `ink_channel: "spot_red"`, and `rfid.filter_value` / `rfid.lock_epc`. |
+| `id` | `string` (UUID) | Yes | Immutable template identifier (`DocumentId`). |
+| `canvas` | `Canvas` | Yes | Physical media geometry, stock type, and base orientation. |
+| `variables` | `BTreeMap<String, VariableSpec>` | No | Typed ERP input variable contract. |
+| `computed` | `BTreeMap<String, String>` | No | Derived variables evaluated by [`zetik-expr`](/reference/zetik-expr/). |
+| `fragments` | `FragmentInclusion[]` | No | Ordered Master Fragment inclusions. |
+| `rfid` | `RfidConfig` | No | Optional UHF RFID/EPC encoding configuration (omitted when `null`). |
+| `translations` | `BTreeMap<String, BTreeMap<String, String>>` | No | Optional multilingual translation tables keyed by ISO language code (omitted when empty). |
+| `layers` | `Layer[]` | No | Ordered visual and data layers painted back-to-front. |
+
+### `Canvas`
+
+| Field | Type | Default | Values / Notes |
+| --- | --- | --- | --- |
+| `width_um` | `i64` | *(required)* | Physical label width in micrometers (`µm`). |
+| `height_um` | `i64` | *(required)* | Physical label height in micrometers (`µm`). |
+| `corner_radius_um` | `i64` | `0` | Corner radius in `µm` (`0` for square corners). |
+| `gap_um` | `i64` | `0` | Inter-label web gap in `µm` (`0` for continuous film). |
+| `media_type` | `string` | *(required)* | `"direct_thermal"`, `"thermal_transfer"`, `"continuous_film"`, or `"die_cut_bicolor_ghs"`. |
+| `orientation` | `u16` | `0` | Clockwise rotation in integer degrees: `0`, `90`, `180`, or `270`. |
+
+### `VariableSpec` (`tag = "type"`)
+
+| `type` | Optional / Required Fields |
+| --- | --- |
+| `"string"` | `regex?: string`, `max_length?: u32` |
+| `"int"` | `min?: i64`, `max?: i64` |
+| `"date"` | *(none)* — expects ISO `YYYY-MM-DD` |
+| `"gs1_gtin14"` | *(none)* — validated 14-digit GS1 GTIN-14 |
+| `"counter_ref"` | `pool_id: string` — draws from a named atomic counter lease pool |
+
+---
+
+## Canonical JSON & `SHA-512` `commit_id`
+
+`LabelDocument::to_canonical_json()` produces compact UTF-8 JSON with every object's keys sorted lexicographically at every nesting level (backed by `BTreeMap` and `serde_json::Value` map ordering). Default IR `1.1` fields (`ink_channel: "black"`, `rfid.filter_value: 0`, `rfid.lock_epc: false`, `reverse: false`) are omitted during serialization so IR `1.0` documents retain identical bytes and hashes.
+
+`LabelDocument::commit_id()` computes raw `SHA-512` over the canonical JSON bytes with **no binary domain-framing prefix**, yielding a 128-character lowercase hex digest that auditors can verify independently with `sha512sum`.
+
+---
+
+## Master Fragment Recursive Inclusion
+
+A `FragmentDocument` is a reusable, version-pinned sub-template (`ir_version`, `id`, `width_um`, `height_um`, `variables`, `computed`, `fragments`, `layers` — no `canvas` or `rfid`) hashed by the same canonical `SHA-512` rule.
+
+Each entry in `LabelDocument.fragments` is a `FragmentInclusion`:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `fragment` | `string` | Immutable reference in `<fragment_id>@<commit_id>` format. |
+| `alias` | `string` | Local prefix applied to flattened layer IDs (`<alias>/<layer_id>`). |
+| `x_um`, `y_um` | `i64` | Relative offset in micrometers added to every included layer using checked `i64` arithmetic. |
+| `bindings` | `BTreeMap<String, String>` | Optional map binding fragment variable names to parent DSL expressions. |
+
+Recursive resolution (`resolve_fragments`) enforces a strict maximum nesting depth of `MAX_FRAGMENT_DEPTH = 16`, detects direct and indirect cycles, rejects coordinate overflows, and rejects conflicting shared variables or duplicate resolved layer IDs.
+
+---
+
+## Layer Schemas (`tag = "type"`)
+
+All layers share a unique `layer_id: string`. Layers supporting `ink_channel` accept `"black"` (default, omitted in canonical JSON) or `"spot_red"` (requires `ir_version: "1.1"`).
+
+### 1. `rich_text`
+
+- Geometry & typography: `x_um`, `y_um`, `width_um`, `height_um`, `font_family`, `font_size_um`, optional `auto_shrink_min_um`, `align` (`"left"` \| `"center"` \| `"right"` \| `"justify"`), `rotation` (`0` \| `90` \| `180` \| `270`).
+- Content: `text_expr` (literal or `zetik-expr` formula).
+- EU INCO 1169/2011: optional `inco_formatter: { "language": "fr"|"en"|"de"|"es"|"it"|"nl", "emphasis": "bold"|"underline"|"bold_underline"|"uppercase" }`.
+- Visual flags: `reverse?: bool` (white-on-black inversion over prior layers), `ink_channel?: "black"|"spot_red"`.
+
+### 2. `barcode_1d`
+
+- Geometry: `x_um`, `y_um`, `width_um`, `height_um`, `rotation`.
+- Encoding: `symbology`, `target_module_um` (`i64`), `quiet_zone_modules` (`u32`), `show_human_readable` (`bool`, default `false`), optional `data_expr`, and optional `gs1_elements: [{ "ai": "01", "expr": "gtin" }, ...]`.
+
+| `symbology` | Min. `target_module_um` | Min. `quiet_zone_modules` |
+| --- | --- | --- |
+| `"gs1_128"` | `250 µm` (0.250 mm) | `10` |
+| `"itf14"` | `495 µm` (0.495 mm) | `10` |
+| `"ean13"` | `249 µm` (0.249 mm) | `12` |
+| `"code128_raw"` | `190 µm` (0.190 mm) | `10` |
+| `"code128_b"` | `190 µm` (0.190 mm) | `10` |
+
+### 3. `barcode_2d`
+
+- Geometry: `x_um`, `y_um`, `width_um`, `height_um`, `rotation`.
+- Encoding: `symbology`, `target_module_um` (`i64`), `quiet_zone_modules` (`u32`), optional `digital_link_domain` (e.g. `"https://id.gs1.org"`), optional `data_expr`, and optional `gs1_elements`.
+
+| `symbology` | Min. `target_module_um` | Min. `quiet_zone_modules` |
+| --- | --- | --- |
+| `"gs1_datamatrix"` | `255 µm` (0.255 mm) | `1` |
+| `"gs1_digital_link_qr"` | `375 µm` (0.375 mm) | `4` |
+| `"qr_raw"` | `250 µm` (0.250 mm) | `4` |
+| `"datamatrix_raw"` | `250 µm` (0.250 mm) | `1` |
+
+### 4. `shape_box`, `line`, `monochrome_graphic`, `dynamic_table`, `polygon`
+
+| Layer `type` | Specific Fields |
+| --- | --- |
+| `shape_box` | `x_um`, `y_um`, `width_um`, `height_um`, `stroke_um`, `corner_radius_um` (default `0`), `filled` (default `false`), `ink_channel`. |
+| `line` | `x1_um`, `y1_um`, `x2_um`, `y2_um`, `stroke_um`, `ink_channel`. |
+| `monochrome_graphic` | `x_um`, `y_um`, `width_um`, `height_um`, `asset_ref`, `dither_mode` (`"threshold"` \| `"atkinson"` \| `"floyd_steinberg"`), `rotation`, `ink_channel`. |
+| `dynamic_table` | `x_um`, `y_um`, `width_um`, `height_um`, `source_var`, `row_height_um`, `header_height_um`, `stroke_um`, `columns: [{ header, field, width_um, align }]`. |
+| `polygon` *(IR 1.1)* | `points: [{ x_um, y_um }, ...]` (`>= 3` vertices), `stroke_um`, `filled` (default `false`), `ink_channel`. |
+
+---
+
+## `rfid` Encoding Block
+
+```json
+{
+  "scheme": "sgtin_96",
+  "gs1_company_prefix": "0614141",
+  "serial_expr": "serial_no",
+  "verify_after_write": true,
+  "void_pattern_on_fail": true,
+  "filter_value": 1,
+  "lock_epc": false
+}
+```
+
+- `scheme`: `"sscc_96"`, `"sgtin_96"`, or `"raw_hex"`.
+- `filter_value` *(IR 1.1, default `0`)*: 3-bit GS1 TDS 2.3 EPC filter (`0`–`7`).
+- `lock_epc` *(IR 1.1, default `false`)*: write-locks the EPC bank using a per-tag access password derived from the edge's `--rfid-lock-key`.
+
+---
+
+## `#ir=` Zero-Cloud URL Fragment Handoff
+
+`@zetik/wasm-client` encodes templates for zero-cloud browser handoff (for example from a compliance checker into Zetik Studio) strictly inside the URL hash fragment so label data never crosses an HTTP request:
+
+```text
+https://studio.zetik.io/#ir=<base64url_nopad(deflate_raw(utf8_json))>
+```
+
+- **Compression**: Web Streams `CompressionStream("deflate-raw")` / `DecompressionStream("deflate-raw")`.
+- **Encoding**: RFC 4648 base64url without `=` padding (`^[A-Za-z0-9_-]+$`).
+- **Accepted JSON payloads**: either a bare `LabelDocument` or an `IrHandoffEnvelope`:
+
+```json
+{
+  "document": { "...": "LabelDocument" },
+  "sampleData": { "lot": "LOT-2026-042" },
+  "name": "EU-INCO-Chocolate-100x150"
+}
+```
+
+- **Length ceiling**: `MAX_HANDOFF_FRAGMENT_LENGTH = 32768` characters. When `exceedsLimit` is `true`, callers fall back to downloading a `.zetik.json` file.

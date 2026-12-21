@@ -5,6 +5,7 @@ export const PLAYGROUND_DICTIONARY = {
     pageSubtitle:
       "Test EU INCO 1169/2011 allergen typography, Zetik Migrate Live ZPL/TSPL decompilation, virtual weighing automation, and post-quantum 21 CFR Part 11 seals directly in your browser.",
     scenarioBadge: "Scenario {id}",
+    airGapBadge: "AIR-GAP LOCAL",
     tab1Title: "Agrifood EU INCO & Multi-DPI",
     tab1Summary: "14-allergen highlighting (FR/EN/DE/ES/IT/NL) + 203 vs 600 DPI Dot-Snapping",
     tab2Title: "Zetik Migrate Live",
@@ -165,6 +166,10 @@ export const PLAYGROUND_DICTIONARY = {
     s4TargetEd25519: "1-bit Ed25519 tamper",
     s4TargetMlDsa: "1-bit ML-DSA-65 tamper",
     s4TargetPayload: "1-bit Payload tamper",
+    bottomCtaTitle: "Deploy the same Rust engine in your plant in 5 minutes",
+    bottomCtaBody: "Static Linux musl binaries · Unlimited printers · 100% air-gap ready",
+    bottomCtaDownloads: "Download Zetik Community",
+    bottomCtaChecker: "Audit GS1 / ZPL files",
   },
   fr: {
     pageEyebrow: "Playground WebAssembly interactif sans inscription",
@@ -172,6 +177,7 @@ export const PLAYGROUND_DICTIONARY = {
     pageSubtitle:
       "Testez la typographie allergènes UE INCO 1169/2011, la décompilation Zetik Migrate Live ZPL/TSPL, l'automatisation balance SICS et le scellement post-quantique 21 CFR Part 11 directement dans votre navigateur.",
     scenarioBadge: "Scénario {id}",
+    airGapBadge: "LOCAL AIR-GAP",
     tab1Title: "Agroalimentaire UE INCO & Multi-DPI",
     tab1Summary: "Mise en évidence 14 allergènes (FR/EN/DE/ES/IT/NL) + Dot-Snapping 203 vs 600 DPI",
     tab2Title: "Zetik Migrate Live",
@@ -332,5 +338,9 @@ export const PLAYGROUND_DICTIONARY = {
     s4TargetEd25519: "altération 1 bit Ed25519",
     s4TargetMlDsa: "altération 1 bit ML-DSA-65",
     s4TargetPayload: "altération 1 bit charge utile",
+    bottomCtaTitle: "Déployez le même moteur Rust dans votre usine en 5 minutes",
+    bottomCtaBody: "Binaires Linux musl statiques · Imprimantes illimitées · 100 % prêt air-gap",
+    bottomCtaDownloads: "Télécharger Zetik Community",
+    bottomCtaChecker: "Auditer mes fichiers ZPL",
   },
 } as const;

@@ -4,10 +4,12 @@
 #   - the raw disk inside <base>.img.zst is under 2 GB (2147483648 bytes)
 #   - <base>.ova passes `zetik-image verify-ova`
 #   - <base>.qcow2 is a qcow2 image of the same virtual size
+#   - <base>.vhdx passes `qemu-img info` (format `vhdx`, matching virtual size,
+#     clean dirty flag) and `qemu-img check -f vhdx`
 #   - <base>.img.zst passes `zstd -t`
 #   - <base>.zos passes `zetik-image verify-zos` for the expected edition when
 #     <base>.trust-root.pub is present
-#   - SHA256SUMS matches all four files, <base>.zos included
+#   - SHA256SUMS matches all five files, <base>.zos included
 #
 # Usage:
 #   os/scripts/check-artifacts.sh --dir DIR --base NAME [--edition <community|enterprise>]
@@ -58,7 +60,7 @@ for tool in qemu-img zstd sha256sum "${zetik_image}"; do
   command -v "${tool}" >/dev/null || die "${tool} is not installed"
 done
 
-for ext in ova qcow2 img.zst zos; do
+for ext in ova qcow2 vhdx img.zst zos; do
   [ -f "${dir}/${base}.${ext}" ] || die "missing ${dir}/${base}.${ext}"
 done
 [ -f "${dir}/SHA256SUMS" ] || die "missing ${dir}/SHA256SUMS"
@@ -79,6 +81,16 @@ qcow2_info="$(qemu-img info --output=json "${dir}/${base}.qcow2")"
 grep -q '"format": "qcow2"' <<<"${qcow2_info}" || die "${base}.qcow2 is not a qcow2 image"
 grep -q "\"virtual-size\": ${disk_bytes}," <<<"${qcow2_info}" ||
   die "${base}.qcow2 virtual size differs from the raw disk (${disk_bytes} bytes)"
+
+vhdx_info="$(qemu-img info --output=json "${dir}/${base}.vhdx")"
+grep -q '"format": "vhdx"' <<<"${vhdx_info}" || die "${base}.vhdx is not a vhdx image"
+grep -q "\"virtual-size\": ${disk_bytes}," <<<"${vhdx_info}" ||
+  die "${base}.vhdx virtual size differs from the raw disk (${disk_bytes} bytes)"
+if grep -q '"dirty-flag": true' <<<"${vhdx_info}"; then
+  die "${base}.vhdx has dirty-flag set"
+fi
+qemu-img check -f vhdx "${dir}/${base}.vhdx" >/dev/null ||
+  die "${base}.vhdx failed qemu-img check"
 
 "${zetik_image}" verify-ova "${dir}/${base}.ova"
 

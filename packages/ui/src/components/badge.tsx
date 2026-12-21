@@ -10,13 +10,13 @@ const badgeVariants = cva(
         neutral:
           "border-[var(--border-subtle)] bg-[var(--surface-2)] text-[var(--text-secondary)]",
         optical:
-          "border-[#10b981]/40 bg-[#10b981]/12 text-[#047857] dark:text-[#34d399]",
+          "border-[#10b981]/40 bg-[#10b981]/12 text-[#065f46] dark:text-[#34d399]",
         amber:
-          "border-[#f59e0b]/40 bg-[#f59e0b]/12 text-[#b45309] dark:text-[#fbbf24]",
+          "border-[#f59e0b]/40 bg-[#f59e0b]/12 text-[#92400e] dark:text-[#fbbf24]",
         safety:
           "border-[#ef4444]/40 bg-[#ef4444]/12 text-[#b91c1c] dark:text-[#f87171]",
         thermal:
-          "border-[#f97316]/40 bg-[#f97316]/12 text-[#c2410c] dark:text-[#fb923c]",
+          "border-[#f97316]/40 bg-[#f97316]/12 text-[#9a3412] dark:text-[#fb923c]",
       },
     },
     defaultVariants: {

@@ -1,0 +1,85 @@
+---
+title: UHF Gen2 RAIN RFID encoding
+description: Calibrate an RFID printer, reserve unique serial ranges, encode one tag per job, and recover dead inlays without losing serials.
+kind: how-to
+sidebar:
+  order: 3
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+  <EditionBadge edition="pro" />
+</div>
+
+This guide shows **Alderbrook Valley Foods** how to enable UHF RFID tags on **Line 1 Printer A** and recover dead inlays without losing serials.
+
+## What you need
+
+- A running `zetik-edge` host with an RFID-capable thermal printer in `pool-line-1` (see [Install](/install/) and [Add a printer or simulator](/connect-a-printer/add-a-printer/)).
+- An RFID label template from [Design a label](/design-a-label/studio-quickstart/) that sends one tag per job (`copies: 1`).
+- A `station`, `supervise`, or `admin` API key exported as `ZETIK_AUTH`, plus `curl`.
+- Optional (Pro / Enterprise): Zetik Hub running for multi-site serial range leases (see [Supervise multiple sites with Zetik Hub](/supervise/hub-quickstart/)).
+
+## Steps
+
+1. Sign in to the Edge dashboard and open **Fleet Pools**. Check that **Line 1 Printer A** (`avf-prt-01`) is online inside `pool-line-1`.
+
+   ![Edge dashboard Fleet Pools card for Line 1 Fresh Deli with Line 1 Printer A outlined in orange](/screenshots/edge-ui-fleet-pools-en.png)
+
+   To add a second RFID-capable backup printer, follow [Add a printer or simulator](/connect-a-printer/add-a-printer/).
+
+2. Reserve non-overlapping `SSCC_18` or `SGTIN` serial numbers so two lines never encode the same EPC. On multi-site deployments, allocate a slice in Zetik Hub under **Serial Pools & Leases**.
+
+   ![Zetik Hub Offline Collision-Free Range Leases table showing slice 1 to 1000 assigned to Lyon Edge 01 with Allocate Range Lease outlined in orange](/screenshots/supervise-hub-leases-en.png)
+
+   On single-site setups, pass each unique serial directly from your ERP connector (see [Connect your ERP or machines](/connect-your-erp-or-machines/)).
+
+3. Click **RFID Calibration** on **Line 1 Printer A**. Turn on **RFID-capable**, set `Max Attempts` to `3`, set `Write Power` to `18`, set `Encode Position` to `F0`, set `Consecutive VOID Threshold` to `3`, and click **Save Calibration**.
+
+   ![Edge dashboard RFID Calibration panel for Line 1 Printer A with RFID-capable checked and Save Calibration outlined in orange](/screenshots/usecase-edge-rfid-calibration-en.png)
+
+   Keep `read_back` enabled (the default) so Edge checks both the written EPC and the factory tag ID after printing.
+
+4. Send one print-and-encode job per tag (`copies: 1`) through Edge. See [Send print jobs with Zetik Edge](/print/edge-quickstart/) for API key setup and repeat-safe requests.
+
+   If a chip fails after `max_attempts`, the printer marks the label `VOID`. Edge logs `VOID_RFID` in `print_ledger` and reprints the exact same serial on the next good tag.
+
+5. If a printer read-back reply is lost and counters don't match cleanly, Edge pauses the job instead of guessing. Inspect the physical label, decide whether it's good or void, and resume the job.
+
+   ```bash
+   # 1. List pending RFID decisions
+   curl -sS -H "Authorization: $ZETIK_AUTH" "$EDGE/api/v1/rfid/decisions"
+
+   # 2. Confirm a good tag ("confirm") or void a bad one ("void")
+   curl -sS -X POST -H "Authorization: $ZETIK_AUTH" \
+     -H "Content-Type: application/json" \
+     -d '{"decision": "void"}' \
+     "$EDGE/api/v1/rfid/decisions/$DECISION_ID"
+
+   # 3. Check paused RFID jobs (optional ?pool_id=pool-line-1)
+   curl -sS -H "Authorization: $ZETIK_AUTH" "$EDGE/api/v1/rfid/paused-jobs"
+
+   # 4. Resume once the printer is clear
+   curl -sS -X POST -H "Authorization: $ZETIK_AUTH" \
+     "$EDGE/api/v1/jobs/$JOB_ID/resume"
+   ```
+
+<Aside type="caution">
+When a template enables `rfid.lock_epc: true`, Edge locks each tag with a key stored in `<db>.rfid-lock.key`. Back it up next to `zetik-edge.db` and `zetik-edge.db.key`. For rotation and recovery steps, read the [RFID Lock Key Operations Runbook](https://github.com/zetik-hq/zetik/blob/main/docs/ops/rfid-lock-key.md).
+</Aside>
+
+## Check that it worked
+
+- **Line 1 Printer A** displays the `RFID-capable` badge in **Fleet Pools**.
+- Dead inlays print `VOID`, log `VOID_RFID` in `print_ledger`, and reuse the same serial on the next tag.
+- Ambiguous counter mismatches hold the job in `PAUSED` until an operator resolves them.
+- `GET /api/v1/rfid/paused-jobs` returns an empty list once the line clears.
+
+## Next step
+
+Continue to [Regulated compliance: 21 CFR Part 11 and GHS/CLP](/use-cases/regulated-compliance/) for chemical drums, approvals, and recall dossiers.
+
+For `SSCC-96`, `SGTIN-96`, NFC NDEF, `RfidEncodeJob` fields, `~RV` counter rules, and EPC lock keys, see [UHF Gen2 RAIN RFID & NFC Encoding](/reference/protocols-and-hardware/#uhf-gen2-rain-rfid--nfc-encoding).

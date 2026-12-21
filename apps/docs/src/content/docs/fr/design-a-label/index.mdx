@@ -1,0 +1,31 @@
+---
+title: Concevoir une étiquette
+description: Ouvrez un gabarit dans Zetik Studio, ajustez ses dimensions, vérifiez la qualité des codes-barres et exportez un fichier d'impression.
+sidebar:
+  order: 0
+  label: Présentation
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+Utilisez Zetik Studio pour ouvrir un gabarit, régler sa taille en millimètres, contrôler vos codes-barres et exporter un fichier d'impression. Studio fonctionne localement dans votre navigateur et ne téléverse jamais vos étiquettes.
+
+## Prérequis
+
+Avant d'envoyer une étiquette vers une imprimante d'atelier, vérifiez que vous avez :
+
+- [Installé `zetik-edge`](/fr/install/) (facultatif si vous créez et exportez uniquement dans votre navigateur).
+- [Connecté une imprimante](/fr/connect-a-printer/) et noté son langage (`ZPL II`, `TSPL2`, `SBPL` ou `DPL`) ainsi que sa résolution (`203`, `300` ou `600 DPI`).
+
+## Pages de cette section
+
+1. [Concevoir une étiquette dans Zetik Studio](/fr/design-a-label/studio-quickstart/) — ouvrez un gabarit, ajustez le format, enregistrez `.zetik.json` et exportez un fichier d'impression.
+2. [Vérifier la qualité d'un code-barres](/fr/design-a-label/check-barcode-quality/) — choisissez la résolution de votre imprimante et vérifiez le grade ISO A dans **Audit GS1**.
+
+## Étape suivante
+
+Lorsque votre étiquette passe **Audit GS1**, poursuivez vers [Imprimer](/fr/print/).

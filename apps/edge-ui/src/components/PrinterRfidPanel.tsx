@@ -291,7 +291,7 @@ export function PrinterRfidPanel({
                 <span
                   role="alert"
                   data-testid={`rfid-error-${printerId}`}
-                  className="text-xs text-[#b91c1c] dark:text-[#f87171]"
+                  className="text-xs text-[var(--color-safety-red-text)]"
                 >
                   {error}
                 </span>
@@ -324,7 +324,7 @@ export function PrinterRfidPanel({
               </Button>
             </div>
             {voidsError && (
-              <div role="alert" className="text-xs text-[#b91c1c] dark:text-[#f87171]">
+              <div role="alert" className="text-xs text-[var(--color-safety-red-text)]">
                 {voidsError}
               </div>
             )}

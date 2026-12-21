@@ -1,0 +1,281 @@
+---
+title: "API REST Zetik Edge et idempotence"
+description: "Points d'accès HTTP vérifiés dans le code, scopes d'authentification, clés d'appairage, sémantique Idempotency-Key, charges d'impression, Watched Folders, contrats MQTT UNS et vérification print_ledger."
+sidebar:
+  order: 2
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+  <EditionBadge edition="pro" locale="fr" />
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+`zetik-edge` expose une API REST JSON locale et un flux Server-Sent Events (SSE) sur `http://127.0.0.1:4175` par défaut. Chaque requête de mutation est protégée par la barrière de leadership et authentifiée par clé API Bearer scopée ou par cookie de session `HttpOnly`.
+
+## Authentification et appairage
+
+### Mécanismes et scopes
+
+| Mécanisme | En-tête / Cookie | Notes |
+| --- | --- | --- |
+| Clé API Bearer | `Authorization: Bearer ztk_<secret>` | Clé scopée générée via `POST /api/v1/auth/keys` ou par appairage en 1 clic. |
+| Cookie de session Admin | `Cookie: zetik_session=<token>` | Cookie `HttpOnly` émis par `POST /api/v1/auth/login` (TTL par défaut : 8 heures). Accorde le scope `admin`. |
+| Cookie de session Station | `Cookie: zetik_station_session=<token>` | Cookie `HttpOnly` pour les postes Zetik Station (TTL par défaut : 12 heures). Accorde le scope `station`. |
+
+**Scopes à moindre privilège (`ApiKeyScope`)** :
+
+| Scope | Opérations autorisées |
+| --- | --- |
+| `print` | Soumettre des tâches d'impression (`POST /api/v1/print`, `POST /api/v1/print/batch`) et consulter/annuler des tâches. |
+| `supervise` | Consulter les pools, modèles, configurations MQTT, vérifications/entrées `print_ledger` et flux SSE. |
+| `connector` | Scope connecteur ERP : inclut `print` ainsi que les aperçus et la découverte en lecture seule des pools/modèles. |
+| `station` | Points d'accès atelier pour l'interface kiosque Zetik Station. |
+| `admin` | Privilèges complets d'administration sur tous les points d'accès REST et SSE. |
+
+### Appairage ERP en 1 clic
+
+1. Un administrateur appelle `POST /api/v1/auth/pairing-keys` pour émettre une clé à usage unique `ztk_pair_<base64url>` (TTL par défaut : 15 minutes ; maximum : 1 heure). La charge JSON encodée en base64url contient `edge_url`, `relay_url` (optionnel), `node_id` et un `token` à usage unique.
+2. Le module ERP (Odoo, ERPNext, Dolibarr) échange la clé via `POST /api/v1/auth/pair` :
+
+```json
+{
+  "pairing_key": "ztk_pair_eyJlZGdlX3VybCI6Imh0dHA6Ly8xMjcuMC4wLjE6NDE3NSIsIm5vZGVfaWQiOiJsaW5lLTAxIiwidG9rZW4iOiIuLi4ifQ",
+  "connector_name": "odoo-prod-01"
+}
+```
+
+3. `zetik-edge` consomme atomiquement le jeton d'appairage et retourne une clé Bearer scopée `connector` (`ztk_...`) ainsi qu'un secret de signature webhook HMAC-SHA256 (`whsec_...`) :
+
+```json
+{
+  "node_id": "line-01",
+  "edge_url": "http://127.0.0.1:4175",
+  "api_key": "ztk_...",
+  "api_key_id": "key_01...",
+  "scope": "connector",
+  "webhook_secret": "whsec_..."
+}
+```
+
+### Points d'accès d'authentification et de santé
+
+| Méthode | Chemin | Scope min. | Rôle |
+| --- | --- | --- | --- |
+| `GET` | `/healthz` | Public | Sonde de disponibilité. |
+| `GET` | `/api/v1/auth/status` | Public | Indique si l'initialisation administrateur a été effectuée. |
+| `POST` | `/api/v1/auth/bootstrap` | Public (unique) | Crée le compte administrateur local initial. |
+| `POST` | `/api/v1/auth/login` | Public | Authentifie un administrateur et positionne `zetik_session`. |
+| `POST` | `/api/v1/auth/logout` | Session | Invalide la session administrateur active. |
+| `POST` / `GET` | `/api/v1/auth/keys` | `admin` | Crée ou liste les clés API scopées. |
+| `DELETE` | `/api/v1/auth/keys/{id}` | `admin` | Révoque une clé API. |
+| `POST` | `/api/v1/auth/keys/{id}/rotate` | `admin` | Fait tourner le secret d'une clé API. |
+| `POST` | `/api/v1/auth/pairing-keys` | `admin` | Émet une clé d'appairage connecteur à usage unique `ztk_pair_...`. |
+| `POST` | `/api/v1/auth/pair` | Jeton d'appairage | Échange une clé d'appairage contre une clé `connector` et un secret `whsec_...`. |
+
+---
+
+## Sémantique d'idempotence
+
+Chaque demande d'impression (`POST /api/v1/print` et `POST /api/v1/print/batch`) **exige** une clé d'idempotence transmise via :
+
+1. l'en-tête HTTP `Idempotency-Key: <clé>` (prioritaire), ou
+2. le champ JSON `"idempotency_key": "<clé>"`.
+
+L'absence des deux retourne `400 Bad Request` (`bad_request`).
+
+Avant qu'aucune trame thermique ne quitte le processus, `zetik-edge` réserve atomiquement la clé et l'empreinte canonique de la charge dans SQLite `print_jobs` :
+
+| Scénario | Statut HTTP | `deduplicated` | Comportement |
+| --- | --- | --- | --- |
+| Première requête avec nouvelle clé | `201 Created` | `false` | Envoie au pool d'imprimantes cible et scelle `print_ledger`. |
+| Réessai avec clé identique **et** charge identique | `200 OK` | `true` | Retourne la `PrintJobResponse` initiale sans réimprimer. |
+| Réutilisation de clé avec une empreinte de charge **différente** | `409 Conflict` | — | Rejette la requête (`code: "conflict"`) en citant `existing_job_id`. |
+
+---
+
+## Soumission d'impression et suivi des tâches
+
+### Points d'accès
+
+| Méthode | Chemin | Scope min. | Rôle |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/print` | `print` | Soumet une impression unitaire (modèle ou charge pré-rendue). |
+| `POST` | `/api/v1/print/batch` | `print` | Soumet un lot d'étiquettes partageant un pool, un format et un commit de modèle optionnel. |
+| `GET` | `/api/v1/jobs/{job_id}` | `print` ou `supervise` | Lit l'état persisté `PrintJobRecord`, les compteurs et `ledger_ref`. |
+| `DELETE` | `/api/v1/jobs/{job_id}` | `print` ou `admin` | Annule une tâche en attente ou en pause. |
+| `POST` | `/api/v1/preview` | `connector` / `print` | Rend un aperçu d'étiquette sans imprimer. |
+| `POST` | `/api/v1/sscc/allocate` | `connector` / `print` | Alloue un numéro de série GS1 SSCC-18 déterministe depuis un pool de baux. |
+| `GET` | `/api/v1/events` | `supervise` | Flux temps réel Server-Sent Events (SSE) des événements pools, imprimantes et tâches. |
+
+### Charge de requête `POST /api/v1/print`
+
+```json
+{
+  "pool_id": "pool-line-01",
+  "template_commit_id": "a3f1...128-hex-sha512",
+  "variables": {
+    "sku": "CHOC-DARK-70",
+    "lot": "LOT-2026-042",
+    "production_date": "2026-12-19"
+  },
+  "format": "ZPL2",
+  "quantity": 1,
+  "height_um": 100000,
+  "gap_um": 3000
+}
+```
+
+- `format` (`PayloadFormat`, `SCREAMING_SNAKE_CASE`, défaut `"ZPL2"`) : `"ZPL2"`, `"TSPL2"`, `"SBPL"`, `"DPL"` ou `"PDF"`.
+- `raw_payload` *(chaîne optionnelle)* : court-circuite le rendu de modèle et transmet directement les commandes natives imprimante.
+- `reprint_reason` et `reprint_operator` *(chaînes optionnelles)* : consignés dans la charge CBOR d'audit `print_ledger` lors des réimpressions contrôlées.
+- Pour `POST /api/v1/print/batch`, remplacez `variables`/`quantity` par `"items": [{ "variables": { ... }, "raw_payload": null }, ...]`.
+
+### Réponse `PrintJobResponse`
+
+```json
+{
+  "job_id": "job_019b...",
+  "status": "COMPLETED",
+  "deduplicated": false,
+  "total_labels": 1,
+  "printed_by_printer": {
+    "zebra-zt411-01": 1
+  },
+  "failovers": [],
+  "wear_alerts": [],
+  "ledger_ref": "sha512:9f82..."
+}
+```
+
+- `void_count` est omis du JSON lorsqu'il vaut `0` ; pour les tâches UHF RFID, `total_labels` compte uniquement les puces vérifiées tandis que `void_count` compte les puces défectueuses (`VOID_RFID`).
+- `GET /api/v1/jobs/{job_id}` retourne un `PrintJobRecord` dont `status` vaut `QUEUED`, `DISPATCHING`, `PAUSED`, `COMPLETED`, `FAILED` ou `CANCELLED`, et `source` vaut `REST`, `WATCHED_FOLDER`, `MQTT`, `CLI` ou `UI`.
+
+---
+
+## Pools, modèles et balances
+
+| Méthode | Chemin | Rôle |
+| --- | --- | --- |
+| `POST` / `GET` | `/api/v1/pools` | Crée ou liste les pools d'imprimantes. |
+| `GET` | `/api/v1/pools/{pool_id}` | Consulte la santé du pool, ses imprimantes et son usure tête. |
+| `POST` | `/api/v1/pools/{pool_id}/failover` | Déclenche une bascule manuelle d'imprimante. |
+| `POST` | `/api/v1/pools/{pool_id}/printers` | Enregistre une imprimante dans un pool. |
+| `POST` | `/api/v1/pools/{pool_id}/printers/{printer_id}/recover` | Marque une imprimante en défaut comme rétablie. |
+| `PUT` | `/api/v1/pools/{pool_id}/printers/{printer_id}/rfid` | Met à jour la calibration RFID d'une imprimante. |
+| `GET` | `/api/v1/pools/{pool_id}/printers/{printer_id}/rfid/voids` | Liste les entrées de puces annulées (`VOID_RFID`). |
+| `POST` / `GET` | `/api/v1/templates` | Crée ou liste les modèles d'étiquettes. |
+| `POST` | `/api/v1/templates/{template_id}/commits` | Enregistre une révision JSON `Zetik IR` immuable. |
+| `GET` | `/api/v1/templates/{template_id}/schema` | Retourne le schéma typé des variables pour les mappeurs ERP. |
+| `POST` / `GET` | `/api/v1/scales` | Enregistre ou liste les balances industrielles. |
+| `GET` / `PUT` / `DELETE` | `/api/v1/scales/{scale_id}` | Consulte, modifie ou supprime une balance. |
+| `GET` | `/api/v1/scales/{scale_id}/health` | Interroge l'état de connexion de la balance. |
+| `GET` | `/api/v1/scales/{scale_id}/weight` | Lit le poids stabilisé en milligrammes entiers. |
+| `POST` | `/api/v1/scales/{scale_id}/tare` et `.../zero` | Envoie une commande de tare ou de mise à zéro à la balance. |
+
+---
+
+## Dossiers surveillés transactionnels (Watched Folders CSV / XML / TXT)
+
+Les Watched Folders ingèrent les fichiers déposés par l'ERP via une machine à états à 4 sous-répertoires sous `directory_path` :
+
+`incoming/` → *(fenêtre de stabilité, 250 ms par défaut)* → `processing/` → `archive/` (en succès) ou `error/` (en échec, accompagné d'un fichier diagnostic `<fichier>.err.json` contenant `rule_id`, `file_sha512`, `stage` dans `parse`/`mapping`/`print`, `row_index`, `error_code` et `message`).
+
+Chaque ligne de données reçoit une clé d'idempotence déterministe :
+
+```text
+wf:<sha512_hex_du_fichier>:<index_ligne_base_zero>
+```
+
+Redéposer un fichier ou redémarrer le démon après une panne en milieu de fichier déduplique automatiquement les lignes déjà imprimées sans réimpression.
+
+### Points d'accès Watched Folders (scope `admin`)
+
+| Méthode | Chemin | Rôle |
+| --- | --- | --- |
+| `POST` / `GET` | `/api/v1/watched-folders` | Crée ou liste les règles de dossiers surveillés. |
+| `POST` | `/api/v1/watched-folders/preview` | Analyse jusqu'à 10 lignes d'exemple et retourne `detected_fields` pour le mappeur visuel. |
+| `GET` / `PUT` / `DELETE` | `/api/v1/watched-folders/{id}` | Consulte, met à jour ou supprime une règle (rechargement automatique). |
+
+**Champs d'une règle** : `name`, `directory_path`, `file_format` (`"CSV"`, `"XML"` ou `"TXT"`), `template_id`, `pool_id`, `enabled` (défaut `true`) et `field_mapping` (`mappings`, `delimiter`, `has_headers`, `xml_record_path`, `fixed_widths`, `quantity_field`, `height_um`, `gap_um`, `format`).
+
+---
+
+## Pont MQTT UNS
+
+`zetik-edge` embarque un client `rumqttc` pur Rust avec reconnexion exponentielle bornée (`250 ms` à `30 s`) et livraison `QoS 1` (au moins une fois) promue en exécution exactement-une-fois grâce à `idempotency_key`.
+
+### Points d'accès de configuration
+
+| Méthode | Chemin | Scope min. | Rôle |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/mqtt/configs` | `admin` | Crée ou met à jour une configuration de broker MQTT et recharge les ponts. |
+| `GET` | `/api/v1/mqtt/configs` | `supervise` | Liste les ponts MQTT configurés. |
+| `DELETE` | `/api/v1/mqtt/configs/{id}` | `admin` | Supprime une configuration MQTT et arrête son pont. |
+
+### Modèles de topics UNS par défaut
+
+| Usage | Modèle par défaut | Retain |
+| --- | --- | --- |
+| Abonnement aux demandes d'impression | `zetik/{site}/{pool}/print/request` | Non (`QoS 1`) |
+| Télémétrie de pool et usure tête | `zetik/{site}/{pool}/telemetry` | `true` |
+| Événements de bascule et de santé | `zetik/{site}/{pool}/events` | `false` |
+
+### Contrat JSON `MqttPrintRequest`
+
+```json
+{
+  "idempotency_key": "order-1001-1",
+  "pool_id": "pool-line-01",
+  "template_commit_id": "a3f1...",
+  "variables": { "lot": "LOT-2026-042" },
+  "format": "ZPL2",
+  "quantity": 1,
+  "height_um": 100000,
+  "gap_um": 3000
+}
+```
+
+Si `pool_id` est omis, `zetik-edge` extrait `{pool}` depuis le segment du topic MQTT.
+
+---
+
+## Vérification et scellement du registre `print_ledger`
+
+| Méthode | Chemin | Scope min. | Rôle |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/ledger/verify` | `supervise` | Vérifie chaque lien `SHA-512` et chaque sceau PQC composite (`Ed25519 + ML-DSA-65`). |
+| `GET` | `/api/v1/ledger/entries` | `supervise` | Liste paginée des entrées. Paramètres : `from_seq` (défaut `1`), `limit` (défaut `100`). |
+| `POST` | `/api/v1/ledger/seal` | `admin` | Force un scellement PQC composite immédiat (`SealReason::Manual`) sur la dernière entrée. |
+
+### Réponse `GET /api/v1/ledger/verify`
+
+```json
+{
+  "valid": true,
+  "total_entries": 1482,
+  "sealed_entries": 15,
+  "last_seq_no": 1482,
+  "last_entry_hash": "7c4e...",
+  "last_sealed_seq_no": 1482
+}
+```
+
+Si une ligne a été altérée ou supprimée, `GET /api/v1/ledger/verify` retourne `500 Internal Server Error` avec le code `ledger_integrity_violation`.
+
+---
+
+## Codes d'erreur HTTP standard
+
+| Statut HTTP | Code d'erreur | Cause typique |
+| --- | --- | --- |
+| `400 Bad Request` | `bad_request` | `Idempotency-Key` manquant, JSON invalide, scope inconnu ou paramètre invalide. |
+| `401 Unauthorized` | `unauthorized` | Clé Bearer absente/invalide, cookie expiré ou clé d'appairage destinée à un autre nœud. |
+| `403 Forbidden` | `forbidden` | Identifiant valide mais scope `ApiKeyScope` ou licence insuffisant. |
+| `404 Not Found` | `not_found` | `job_id`, `pool_id`, `template_id` ou règle introuvable. |
+| `409 Conflict` | `conflict` | `Idempotency-Key` réutilisé avec une empreinte de charge différente, ou collision d'unicité. |
+| `500 Internal Server Error` | `ledger_integrity_violation` / `internal_error` | Chaîne `print_ledger` altérée ou erreur interne stockage/crypto. |
+| `502 Bad Gateway` | `spool_error` / `assist_tunnel_error` | Erreur TCP/spool imprimante ou erreur du relais de télémaintenance. |
+| `503 Service Unavailable` | `service_unavailable` | Nœud HA de secours (standby) refusant une requête de mutation. |

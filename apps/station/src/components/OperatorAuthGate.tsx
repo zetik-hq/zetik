@@ -53,7 +53,7 @@ export function OperatorAuthGate({
     <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-center gap-6 p-6">
       {kiosks.length > 1 && (
         <section className="station-card flex flex-wrap items-center gap-3 p-4">
-          <span className="text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
+          <span className="text-xs font-bold tracking-wider text-[var(--text-muted)] uppercase">
             Select Line
           </span>
           {kiosks.map((kiosk) => (
@@ -63,8 +63,8 @@ export function OperatorAuthGate({
               onClick={() => onSelectStation(kiosk.id)}
               className={`station-btn-touch px-5 text-sm font-bold ${
                 kiosk.id === selectedStationId
-                  ? "border-2 border-[#F97316] bg-[#F97316]/15 text-[#F1F5F9]"
-                  : "border border-[#262C38] bg-[#0D0F13] text-[#CBD5E1]"
+                  ? "border-2 border-[var(--color-thermal-orange)] bg-[var(--color-thermal-orange)]/15 text-[var(--text-primary)]"
+                  : "border border-[var(--border-subtle)] bg-[var(--surface-0)] text-[var(--text-secondary)]"
               }`}
             >
               {kiosk.name}
@@ -86,17 +86,17 @@ export function OperatorAuthGate({
         {/* Left: 1-second RFID / Barcode Badge Scan */}
         <section className="station-card flex flex-col justify-between gap-6 p-6">
           <div className="space-y-3">
-            <div className="flex items-center gap-3 text-[#F97316]">
+            <div className="flex items-center gap-3 text-[var(--color-thermal-orange)]">
               <ScanLine className="h-7 w-7" aria-hidden="true" />
-              <h2 className="text-xl font-bold text-[#F1F5F9]">Badge Scan (1-Second Login)</h2>
+              <h2 className="text-xl font-bold text-[var(--text-primary)]">Badge Scan (1-Second Login)</h2>
             </div>
-            <p className="text-sm text-[#94A3B8]">
+            <p className="text-sm text-[var(--text-muted)]">
               Present your RFID or barcode operator badge to the USB scanner to unlock this station.
             </p>
           </div>
 
           <form onSubmit={handleBadgeSubmit} className="space-y-4">
-            <label htmlFor="station-badge-input" className="block text-xs font-bold tracking-wider text-[#94A3B8] uppercase">
+            <label htmlFor="station-badge-input" className="block text-xs font-bold tracking-wider text-[var(--text-muted)] uppercase">
               Badge scan
             </label>
             <input
@@ -107,7 +107,7 @@ export function OperatorAuthGate({
               value={badge}
               onChange={(e) => setBadge(e.target.value)}
               placeholder="Scan operator badge..."
-              className="station-well min-h-[64px] w-full px-4 font-mono text-lg text-[#F1F5F9] placeholder-[#64748B]"
+              className="station-well min-h-[64px] w-full px-4 font-mono text-lg text-[var(--text-primary)] placeholder-[var(--text-muted)]"
             />
             <button
               type="submit"
@@ -122,13 +122,13 @@ export function OperatorAuthGate({
         {/* Right: Gloved Numeric PIN Keypad */}
         <section className="station-card flex flex-col gap-4 p-6">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3 text-[#F97316]">
+            <div className="flex items-center gap-3 text-[var(--color-thermal-orange)]">
               <KeyRound className="h-6 w-6" aria-hidden="true" />
-              <h2 className="text-xl font-bold text-[#F1F5F9]">Gloved PIN Keypad</h2>
+              <h2 className="text-xl font-bold text-[var(--text-primary)]">Gloved PIN Keypad</h2>
             </div>
             <div
               aria-label="PIN progress"
-              className="station-well flex min-h-[48px] min-w-[140px] items-center justify-center px-4 font-mono text-2xl tracking-[0.35em] text-[#F1F5F9]"
+              className="station-well flex min-h-[48px] min-w-[140px] items-center justify-center px-4 font-mono text-2xl tracking-[0.35em] text-[var(--text-primary)]"
             >
               {pin.length > 0 ? "•".repeat(pin.length) : "----"}
             </div>
@@ -140,7 +140,7 @@ export function OperatorAuthGate({
                 key={digit}
                 type="button"
                 onClick={() => handlePinDigit(digit)}
-                className="station-btn-touch border border-[#262C38] bg-[#0D0F13] font-mono text-2xl font-bold text-[#F1F5F9] hover:border-[#F97316]"
+                className="station-btn-touch border border-[var(--border-subtle)] bg-[var(--surface-0)] font-mono text-2xl font-bold text-[var(--text-primary)] hover:border-[var(--color-thermal-orange)]"
               >
                 {digit}
               </button>
@@ -148,14 +148,14 @@ export function OperatorAuthGate({
             <button
               type="button"
               onClick={() => setPin("")}
-              className="station-btn-touch border border-[#262C38] bg-[#0D0F13] text-sm font-bold text-[#94A3B8] uppercase hover:border-[#EF4444] hover:text-[#F1F5F9]"
+              className="station-btn-touch border border-[var(--border-subtle)] bg-[var(--surface-0)] text-sm font-bold text-[var(--text-muted)] uppercase hover:border-[#EF4444] hover:text-[var(--text-primary)]"
             >
               Clear
             </button>
             <button
               type="button"
               onClick={() => handlePinDigit("0")}
-              className="station-btn-touch border border-[#262C38] bg-[#0D0F13] font-mono text-2xl font-bold text-[#F1F5F9] hover:border-[#F97316]"
+              className="station-btn-touch border border-[var(--border-subtle)] bg-[var(--surface-0)] font-mono text-2xl font-bold text-[var(--text-primary)] hover:border-[var(--color-thermal-orange)]"
             >
               0
             </button>
@@ -163,7 +163,7 @@ export function OperatorAuthGate({
               type="button"
               aria-label="Backspace"
               onClick={() => setPin((prev) => prev.slice(0, -1))}
-              className="station-btn-touch flex items-center justify-center border border-[#262C38] bg-[#0D0F13] text-[#CBD5E1] hover:border-[#F97316]"
+              className="station-btn-touch flex items-center justify-center border border-[var(--border-subtle)] bg-[var(--surface-0)] text-[var(--text-secondary)] hover:border-[var(--color-thermal-orange)]"
             >
               <Delete className="h-6 w-6" aria-hidden="true" />
             </button>

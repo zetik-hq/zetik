@@ -1,0 +1,98 @@
+---
+title: Install with Docker Compose and static binaries
+description: Run zetik-edge from a static musl .tar.zst archive or deploy zetik-relay with Docker Compose.
+kind: how-to
+sidebar:
+  order: 3
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+  <EditionBadge edition="enterprise" />
+</div>
+
+This guide shows you how to run `zetik-edge` from a static `.tar.zst` binary or deploy `zetik-relay` with Docker Compose.
+
+## What you need
+
+- An `x86_64` or `aarch64` Linux host (for example Alpine, NixOS, or a container host).
+- For static binaries: the `v1.2.0` `.tar.zst` archive and `SHA512SUMS`.
+- For `zetik-relay`: Docker with Compose, a domain name, and TLS files (`cert.der`, `key.der`, `ca.pem`).
+- `curl` and a web browser to check the dashboard.
+
+## Steps
+
+Static `v1.2.0` archives are available for `x86_64` and `aarch64`:
+
+| Binary | `x86_64` archive | `aarch64` archive |
+| --- | --- | --- |
+| `zetik-edge` | `zetik-edge-1.2.0-x86_64-unknown-linux-musl.tar.zst` | `zetik-edge-1.2.0-aarch64-unknown-linux-musl.tar.zst` |
+| `zetik-relay` | `zetik-relay-1.2.0-x86_64-unknown-linux-musl.tar.zst` | `zetik-relay-1.2.0-aarch64-unknown-linux-musl.tar.zst` |
+| `zetik-image` | `zetik-image-1.2.0-x86_64-unknown-linux-musl.tar.zst` | `zetik-image-1.2.0-aarch64-unknown-linux-musl.tar.zst` |
+| `zetik-dr` | `zetik-dr-1.2.0-x86_64-unknown-linux-musl.tar.zst` | `zetik-dr-1.2.0-aarch64-unknown-linux-musl.tar.zst` |
+
+1. Check the archive checksum against `SHA512SUMS`. For offline sites, also verify with `zetik-image verify-release`.
+
+   ```bash
+   sha512sum -c SHA512SUMS --ignore-missing
+   ```
+
+   <Aside type="tip">
+   When online, check build provenance with `gh attestation verify ./zetik-edge-1.2.0-x86_64-unknown-linux-musl.tar.zst --repo zetik-hq/zetik`.
+   </Aside>
+
+2. Extract `zetik-edge` and move it into `/usr/local/bin`.
+
+   ```bash
+   tar --zstd -xf zetik-edge-1.2.0-x86_64-unknown-linux-musl.tar.zst
+   sudo install -m 0755 zetik-edge /usr/local/bin/zetik-edge
+   ```
+
+3. Create `/var/lib/zetik` and start `zetik-edge`.
+
+   ```bash
+   sudo mkdir -p /var/lib/zetik
+   zetik-edge serve \
+     --bind 127.0.0.1:4175 \
+     --db /var/lib/zetik/zetik-edge.db
+   ```
+
+4. Open `http://127.0.0.1:4175` in your browser. Create the administrator account, or sign in to the Edge dashboard.
+
+   ![Edge dashboard Local Administrator Sign In card with the Sign In button outlined in orange](/screenshots/install-edge-login-en.png)
+
+5. Optional: deploy `zetik-relay` with Docker Compose for remote support sessions without SSH or open factory ports. Copy `cert.der`, `key.der`, and `ca.pem` into `./tls/relay/`. Copy `docker/compose/zetik-relay/env.example` to `.env` and fill in values generated with `openssl rand -hex 24`.
+
+   ```dotenv
+   ZETIK_VERSION=1.2.0
+   ZETIK_RELAY_DOMAIN=relay.example.com
+   ZETIK_RELAY_NODE_TOKENS=plant-lyon-01=<48-hex-chars>
+   ```
+
+   Under `ZETIK_ENV=production`, `zetik-relay` refuses weak tokens at startup. Validate and launch the Compose stack:
+
+   ```bash
+   cd docker/compose/zetik-relay
+   docker compose --env-file .env config -q
+   docker compose up -d
+   ```
+
+   Caddy handles TLS on port `443` and forwards traffic to `zetik-relay` on port `8443`.
+
+## Check that it worked
+
+- `curl -fsS http://127.0.0.1:4175/healthz` returns a healthy response.
+- After you sign in, the Edge dashboard header shows `SSE Live`.
+
+![Edge dashboard header showing Zetik Edge Cockpit with the SSE Live badge outlined in orange](/screenshots/install-edge-status-en.png)
+
+- If you started `zetik-relay`, `docker compose ps` shows both `zetik-relay` and Caddy running.
+
+## Next step
+
+Continue to [Connect a printer](/connect-a-printer/) to add your first thermal printer.
+
+For container settings, image names, and `zetik-relay` options, see [Architecture, Storage & Appliance Lifecycle](/reference/architecture-and-storage/#package-repositories-static-musl--oci-packaging).

@@ -1,0 +1,38 @@
+---
+title: Référence
+description: Consultez les commandes CLI, l'administration du relais, les endpoints REST, les schémas Zetik IR, zetik-expr, l'architecture, la cryptographie PQC, les protocoles et les normes optiques.
+sidebar:
+  order: 0
+  label: Présentation
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+  <EditionBadge edition="pro" locale="fr" />
+  <EditionBadge edition="enterprise" locale="fr" />
+</div>
+
+Utilisez ces références techniques pour configurer `zetik-edge` ou `zetik-relay`, intégrer les API, écrire des modèles, valider les protocoles matériels ou auditer les contrôles de sécurité et de conformité.
+
+## Prérequis
+
+Ces pages sont des références autonomes. Si vous découvrez Zetik pour la première fois, commencez plutôt par [Installer](/fr/install/) ou [Concevoir une étiquette](/fr/design-a-label/).
+
+## Pages de cette section
+
+- [Référence CLI (v1.2.0)](/fr/reference/cli/) — commandes utilisateur, options, variables d'environnement et codes de retour pour `zetik-edge`, `zetik-dr`, `zetik-os` et `zetik-printer-sim`.
+- [API REST Zetik Edge et idempotence](/fr/reference/edge-rest-api/) — routes HTTP, scopes d'authentification et sémantique d'idempotence.
+- [Format JSON Zetik IR](/fr/reference/zetik-ir/) — schéma canonique des étiquettes et définitions des calques.
+- [Référence des formules zetik-expr](/fr/reference/zetik-expr/) — syntaxe des expressions, calculs de dates et aides allergènes.
+- [Administration de `zetik-relay` auto-hébergé](/fr/reference/zetik-relay/) — options de production, `ZETIK_RELAY_NODE_TOKENS`, prérequis TLS 1.3 DER et limites de déploiement.
+- [Architecture, stockage et cycle de vie appliance](/fr/reference/architecture-and-storage/) — SQLite WAL, spooler Tokio, géométrie entière Wasm, slots racine A/B, packaging et plan de contrôle Zetik Hub.
+- [Sécurité, registre `print_ledger` et cryptographie post-quantique](/fr/reference/security-and-cryptography/) — `print_ledger`, identifiants de suites PQC, artefacts Cold Root (`.zlic`, `.zdiag`, `.zfix`, `.zdr`), cycle 21 CFR Part 11, dossiers `PDF/A-2b` et dérivation des clés RFID.
+- [Référence protocoles, matériel, ERP et OT](/fr/reference/protocols-and-hardware/) — balances industrielles, UHF RFID/NFC, migration legacy et Mode Shadow, addons ERP externes, connecteurs ERP Enterprise et protocoles OT Bridge.
+- [Référence normes et qualité optique](/fr/reference/standards-and-optical-quality/) — AI GS1, profils Digital Link, Dot-Snapping nanométrique, règles EU INCO 1169/2011 et mode bicolore GHS/CLP.
+- [Guide de rédaction](/fr/reference/style-guide/) — modèle de page pratique, ton, règles de captures d'écran et liste du jargon interdit pour la documentation Zetik.
+
+## Étape suivante
+
+Pour l'historique des décisions d'architecture et les ressources contributeurs, consultez [Contribuer](/fr/contribute/).

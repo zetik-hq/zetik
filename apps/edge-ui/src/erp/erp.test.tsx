@@ -247,7 +247,11 @@ describe("ErpPanel live status, SSE reconnect, and CRUD", () => {
 
     const x3Health = screen.getByTestId("erp-health-erp_x3_1");
     expect(x3Health).toHaveAttribute("data-tone", "safety");
-    expect(x3Health).toHaveStyle({ backgroundColor: SAFETY_RED_HEX });
+    expect(x3Health).toHaveStyle({
+      backgroundColor: SAFETY_RED_HEX,
+      color: "var(--color-thermal-orange-ink)",
+    });
+    expect(x3Health.querySelector("svg")).not.toBeNull();
 
     act(() => {
       pushEvent?.({

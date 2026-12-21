@@ -66,7 +66,7 @@ describe("@zetik/studio #41 persistence, .zetik.json import/export, printer/PDF 
     await user.click(screen.getByTestId("save-draft-button"));
 
     await waitFor(() => {
-      expect(screen.getByText("Cold Chain Pallet 203")).toBeInTheDocument();
+      expect(within(screen.getByTestId("drafts-list")).getByText("Cold Chain Pallet 203")).toBeInTheDocument();
     });
 
     // Save current layers as a Master Fragment and check Datasets tab.
@@ -358,13 +358,13 @@ describe("@zetik/studio #41 persistence, .zetik.json import/export, printer/PDF 
     const varRow = await screen.findByTestId("erp-variable-batch_note");
     expect(varRow).not.toHaveTextContent("*");
 
-    // Switch away to Components tab and back to Variables -> optional flag persists.
-    await user.click(screen.getByRole("tab", { name: /Components/i }));
+    // Switch away to Layers tab and back to Variables -> optional flag persists.
+    await user.click(screen.getByRole("tab", { name: /Layers/i }));
     await user.click(screen.getByRole("tab", { name: /Variables/i }));
     expect(screen.getByTestId("erp-variable-batch_note")).not.toHaveTextContent("*");
 
-    // 4. Import a CSV dataset in the Right Inspector Data/SKUs tab.
-    await user.click(screen.getByRole("tab", { name: /Data \/ SKUs/i }));
+    // 4. Import a CSV dataset in the Right Inspector Data/SKUs collapsible section.
+    await user.click(screen.getByTestId("inspector-toggle-data"));
     await user.click(screen.getByRole("button", { name: /Sample Batch/i }));
     await waitFor(() => {
       expect(screen.getByTestId("sku-position-readout")).toHaveTextContent("1 / ");
@@ -422,8 +422,8 @@ describe("@zetik/studio #41 persistence, .zetik.json import/export, printer/PDF 
     const restoredVar = await screen.findByTestId("erp-variable-batch_note");
     expect(restoredVar).not.toHaveTextContent("*");
 
-    // Imported CSV dataset restored in Data/SKUs tab and loadable from DraftsDialog.
-    await user.click(screen.getByRole("tab", { name: /Data \/ SKUs/i }));
+    // Imported CSV dataset restored in Data/SKUs collapsible section and loadable from DraftsDialog.
+    await user.click(screen.getByTestId("inspector-toggle-data"));
     await waitFor(() => {
       expect(screen.getByTestId("sku-position-readout")).toHaveTextContent("1 / ");
     });

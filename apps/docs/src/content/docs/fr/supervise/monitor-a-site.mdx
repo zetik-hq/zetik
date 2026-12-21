@@ -1,0 +1,83 @@
+---
+title: Surveiller un site dans Edge
+description: Suivez la santé des imprimantes, l'usure des têtes, la bascule manuelle et le journal d'un site dans le tableau de bord Edge.
+kind: how-to
+sidebar:
+  order: 1
+---
+
+import { Aside, Tabs, TabItem } from "@astrojs/starlight/components";
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+Ce guide vous montre comment suivre vos imprimantes, tester la bascule de secours et vérifier le journal d'impression d'un site dans `edge-ui`.
+
+## Ce dont vous avez besoin
+
+- Un serveur `zetik-edge` actif sur `http://127.0.0.1:4175` (voir [Installer](/fr/install/)).
+- Deux imprimantes ou simulateurs dans `pool-line-1` pour **Alderbrook Valley Foods** (voir [Ajouter une imprimante ou un simulateur](/fr/connect-a-printer/add-a-printer/)).
+- Un compte administrateur sur le tableau de bord Edge.
+- En option : une clé API `supervise` ou `admin` pour la vérification HTTP, avec `curl` et `jq`.
+
+## Étapes
+
+1. Connectez-vous au tableau de bord Edge (en anglais) et vérifiez l'en-tête. Confirmez que le badge `SSE Live` est vert.
+
+   ![En-tête du tableau de bord Edge avec le badge SSE Live entouré en orange](/screenshots/install-edge-status-en.png)
+
+   Si le badge affiche `SSE Reconnecting`, vérifiez la liaison réseau vers `zetik-edge`.
+
+2. Ouvrez **Fleet Pools** et consultez chaque carte dans `pool-line-1`. Vérifiez la barre **Thermal Printhead Wear** avant la prise de poste.
+
+   ![Carte Fleet Pools du tableau de bord Edge pour Line 1 Fresh Deli avec Line 1 Printer A entourée en orange](/screenshots/edge-ui-fleet-pools-en.png)
+
+   La barre passe en ambre à 80 % d'usure et en rouge à 95 %. Planifiez un remplacement dès le seuil ambre.
+
+3. Testez la bascule sur **Line 1 Printer A** en cliquant sur **Failover**. Zetik place l'imprimante principale en défaut et redirige le trafic vers **Line 1 Printer B**.
+
+   ![Carte Fleet Pools du tableau de bord Edge affichant Failover Active sur Line 1 Printer A avec le bouton Recover entouré en orange](/screenshots/supervise-edge-failover-en.png)
+
+   L'en-tête affiche **Failover Active** et **Line 1 Printer B** passe en `STANDBY ACTIVE`. Le panneau situé sous les cartes enregistre l'heure de bascule.
+
+4. Une fois le défaut corrigé sur **Line 1 Printer A**, cliquez sur **Recover**. Le groupe repasse en **Nominal** et **Line 1 Printer A** reprend le service principal.
+
+   <Aside type="tip">
+   Cliquez sur **zetik-assist** dans la barre supérieure si le support demande une session de diagnostic temporaire sur une imprimante.
+   </Aside>
+
+5. Vérifiez le badge `Ledger #` dans l'en-tête et contrôlez le journal d'impression infalsifiable. Utilisez une clé API `supervise` ou `admin` pour l'appel HTTP.
+
+   <Tabs>
+     <TabItem label="API HTTP">
+     ```bash
+     export ZETIK_SUPERVISE_KEY="ztk_collez_votre_cle_supervise_ou_admin"
+     curl -fsS -H "Authorization: Bearer $ZETIK_SUPERVISE_KEY" \
+       http://127.0.0.1:4175/api/v1/ledger/verify | jq .
+     ```
+     </TabItem>
+     <TabItem label="CLI hors ligne">
+     ```bash
+     zetik-edge verify-ledger \
+       --db /var/lib/zetik/zetik-edge.db \
+       --signing-key /var/lib/zetik/zetik-edge.db.key
+     ```
+     </TabItem>
+   </Tabs>
+
+   ![En-tête du tableau de bord Edge avec le badge Ledger entouré en orange](/screenshots/print-edge-ledger-status-en.png)
+
+## Vérifier que cela fonctionne
+
+- L'en-tête affiche `SSE Live` et un compteur `Ledger #` à jour.
+- **Line 1 Printer B** affiche `STANDBY ACTIVE` tant que **Line 1 Printer A** est en défaut.
+- **Line 1 — Fresh Deli** repasse en **Nominal** après un clic sur **Recover**.
+- `GET /api/v1/ledger/verify` ou `zetik-edge verify-ledger` renvoie `"valid": true`.
+
+## Étape suivante
+
+Pour piloter plusieurs usines depuis un seul écran, passez à [Superviser plusieurs sites avec Zetik Hub](/fr/supervise/hub-quickstart/).
+
+Pour le stockage local et le service en arrière-plan, consultez la [référence sur le stockage et le service Edge](/fr/reference/architecture-and-storage/#démon-edge-et-stockage-sqlite-wal).

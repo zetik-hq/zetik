@@ -1,0 +1,53 @@
+---
+title: Vérifier la qualité d'un code-barres
+description: Réglez la résolution de votre imprimante dans Zetik Studio, contrôlez les marges du code-barres et validez le grade ISO A dans Audit GS1.
+kind: how-to
+templateId: agrifood-fresh-weight-price-60x80
+sidebar:
+  order: 2
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+Ce guide vous montre comment vérifier la netteté, les marges blanches et le grade d'un code-barres dans Zetik Studio avant impression.
+
+## Ce dont vous avez besoin
+
+- Zetik Studio ouvert avec une étiquette contenant au moins un code-barres.
+- La résolution de votre imprimante thermique (`203 DPI`, `300 DPI` ou `600 DPI`).
+
+## Étapes
+
+1. Cliquez sur la résolution de votre imprimante (`203 DPI`, `300 DPI` ou `600 DPI`) dans la barre supérieure.
+
+   ![Barre supérieure de Zetik Studio avec le groupe de résolution 203 DPI, 300 DPI et 600 DPI entouré en orange](/screenshots/design-dpi-selector-fr.png)
+
+   `203 DPI` imprime 8 points par mm, `300 DPI` imprime 12 points par mm et `600 DPI` imprime 24 points par mm.
+
+2. Sélectionnez un calque code-barres dans l'onglet **Calques** ou sur l'étiquette. Vérifiez **Largeur module (mm)** et **Quiet Zone (modules)** dans **Inspecteur**.
+
+   ![Panneau Inspecteur de Zetik Studio pour le calque dm_fresh avec le champ Largeur module (mm) entouré en orange](/screenshots/design-barcode-module-fr.png)
+
+   Gardez la zone hachurée libre de tout texte, trait ou bord d'étiquette.
+
+3. Cliquez sur **Audit GS1** dans le panneau droit pour afficher les contrôles. Vous pouvez aussi cliquer sur le badge **GS1 Grade A** en haut.
+
+   ![Panneau Audit GS1 de Zetik Studio affichant CONFORME, 300 DPI Grade A et l'onglet Audit GS1 entouré en orange](/screenshots/design-gs1-audit-fr.png)
+
+   Contrôlez les quatre blocs : **Validation Zetik IR**, **Syntaxe & profils GS1**, **Dot-Snapping & rendu thermique** et **Quiet Zones codes-barres**. Réduisez **Largeur module (mm)** à `203 DPI` pour voir l'alerte avant d'imprimer.
+
+## Vérifier que cela fonctionne
+
+- Le badge en haut affiche **GS1 Grade A** en vert, et **Audit GS1** affiche **CONFORME**.
+- Chaque code-barres sous **Dot-Snapping & rendu thermique** indique un nombre entier de points et le grade **A**.
+- Chaque code-barres sous **Quiet Zones codes-barres** affiche **Quiet Zone conforme**.
+
+## Étape suivante
+
+Poursuivez avec [Imprimer votre première étiquette](/fr/print/print-your-first-label/) pour envoyer l'étiquette contrôlée vers une imprimante.
+
+Pour les formules de pas thermique et les largeurs minimales par code-barres, consultez [Dot-Snapping nanométrique et seuils normatifs](/fr/reference/standards-and-optical-quality/#dot-snapping-nanométrique-et-seuils-normatifs).
