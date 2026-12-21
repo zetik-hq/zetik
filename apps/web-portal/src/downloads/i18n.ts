@@ -13,7 +13,7 @@ export const DOWNLOADS_DICTIONARY = {
     copied: "Copied!",
     verifyHint:
       "Verify offline after transfer to your air-gapped VLAN using sha512sum and zetik-os verify:",
-    catApplianceTitle: "1. Zetik OS Appliance Images (.ova, .qcow2, .img.zst — x86_64 & ARM64)",
+    catApplianceTitle: "1. Zetik OS Appliance Images (.ova, .qcow2, .vhdx, .img.zst — x86_64 & ARM64)",
     catApplianceDesc:
       "Pre-hardened, read-only SquashFS Linux appliances with A/B atomic updates and signed CycloneDX SBOM.",
     catEdgeTitle: "2. zetik-edge Static Linux Binaries (x86_64 & ARM64 musl)",
@@ -67,7 +67,7 @@ export const DOWNLOADS_DICTIONARY = {
     copied: "Copié !",
     verifyHint:
       "Vérifiez hors-ligne après transfert sur votre VLAN air-gap avec sha512sum et zetik-os verify :",
-    catApplianceTitle: "1. Images Zetik OS Appliance (.ova, .qcow2, .img.zst — x86_64 & ARM64)",
+    catApplianceTitle: "1. Images Zetik OS Appliance (.ova, .qcow2, .vhdx, .img.zst — x86_64 & ARM64)",
     catApplianceDesc:
       "Appliances Linux durcies en SquashFS lecture seule avec mises à jour atomiques A/B et SBOM CycloneDX signé.",
     catEdgeTitle: "2. Binaires Linux statiques zetik-edge (x86_64 & ARM64 musl)",

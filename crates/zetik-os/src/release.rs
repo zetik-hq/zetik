@@ -861,12 +861,12 @@ fn classify_appliance(file_name: &str, channel: OsEdition) -> Option<ArtifactMet
             id: format!("zetik-os-img-zst-{arch_slug}"),
             category: "appliance",
             name: format!("Zetik OS Appliance — Bare-Metal / DIN-Rail Box ({arch})"),
-            name_fr: format!("Appliance Zetik OS — Bare-Metal / Boitier Rail DIN ({arch})"),
+            name_fr: format!("Appliance Zetik OS — Bare-Metal / Boîtier Rail DIN ({arch})"),
             format: ".img.zst",
             arch,
             license: core_license,
             target_summary: "Zstandard-compressed raw disk image for fanless industrial gateways",
-            target_summary_fr: "Image disque brute compressee Zstandard pour passerelles industrielles fanless",
+            target_summary_fr: "Image disque brute compressée Zstandard pour passerelles industrielles fanless",
         });
     }
     if has_ext(file_name, "zos") {
@@ -875,12 +875,12 @@ fn classify_appliance(file_name: &str, channel: OsEdition) -> Option<ArtifactMet
             id: format!("zetik-os-zos-{arch_slug}"),
             category: "appliance",
             name: format!("Zetik OS Atomic Update Bundle ({arch})"),
-            name_fr: format!("Bundle de mise a jour atomique Zetik OS ({arch})"),
+            name_fr: format!("Bundle de mise à jour atomique Zetik OS ({arch})"),
             format: ".zos",
             arch,
             license: core_license,
             target_summary: "Cold Root signed A/B slot update bundle (dm-verity + UKI)",
-            target_summary_fr: "Bundle de mise a jour A/B signe Cold Root (dm-verity + UKI)",
+            target_summary_fr: "Bundle de mise à jour A/B signé Cold Root (dm-verity + UKI)",
         });
     }
     None
@@ -900,7 +900,7 @@ fn classify_musl_binary(file_name: &str) -> Option<ArtifactMeta> {
             arch,
             license: "Commercial",
             target_summary: "Zero-dependency static Rust musl enterprise edge daemon",
-            target_summary_fr: "Demon Rust musl statique enterprise sans dependance",
+            target_summary_fr: "Démon Rust musl statique enterprise sans dépendance",
         });
     }
     if file_name.starts_with("zetik-edge-") {
@@ -914,7 +914,7 @@ fn classify_musl_binary(file_name: &str) -> Option<ArtifactMeta> {
             arch,
             license: "AGPL-3.0-only",
             target_summary: "Zero-dependency static Rust musl daemon (includes REST API, spooler & Studio)",
-            target_summary_fr: "Demon Rust musl statique sans dependance (API REST, spooler & Studio inclus)",
+            target_summary_fr: "Démon Rust musl statique sans dépendance (API REST, spooler & Studio inclus)",
         });
     }
     let (bin_name, is_enterprise, rank_base) = match_other_musl_bin(file_name)?;
@@ -932,7 +932,7 @@ fn classify_musl_binary(file_name: &str) -> Option<ArtifactMeta> {
             "AGPL-3.0-only"
         },
         target_summary: "Zero-dependency static Rust musl binary",
-        target_summary_fr: "Binaire Rust musl statique sans dependance",
+        target_summary_fr: "Binaire Rust musl statique sans dépendance",
     })
 }
 
@@ -1264,36 +1264,36 @@ fn default_nis2_matrix() -> Value {
         (
             "vendor-access",
             "Vendor & subcontractor access control",
-            "Controle des acces prestataires et editeur",
+            "Contrôle des accès prestataires et éditeur",
             "zetik-assist inactive by default, outbound HTTPS 443 only, zero SSH, 3 isolated roles, client Kill Switch.",
-            "zetik-assist inactif par defaut, HTTPS 443 sortant uniquement, zero SSH, 3 niveaux de droits, Kill Switch client.",
+            "zetik-assist inactif par défaut, HTTPS 443 sortant uniquement, zéro SSH, 3 niveaux de droits, Kill Switch client.",
             "Immutable local audit log of every support session with duration and accessed resources.",
-            "Journalisation locale immuable de chaque session avec duree et ressources consultees.",
+            "Journalisation locale immuable de chaque session avec durée et ressources consultées.",
         ),
         (
             "pqc-transition",
             "Post-Quantum Cryptography transition (ANSSI / CNSA 2.0)",
             "Transition cryptographie post-quantique (ANSSI / CNSA 2.0)",
             "Hybrid TLS 1.3 (ML-KEM), composite signatures (Ed25519 + ML-DSA-65), and cold-root updates (Ed25519 + SLH-DSA-SHA2-256s).",
-            "Hybridation TLS 1.3 (ML-KEM), signatures composites (Ed25519 + ML-DSA-65) et mises a jour (Ed25519 + SLH-DSA-SHA2-256s).",
+            "Hybridation TLS 1.3 (ML-KEM), signatures composites (Ed25519 + ML-DSA-65) et mises à jour (Ed25519 + SLH-DSA-SHA2-256s).",
             "Auditable cryptographic suite headers and automated 30-second IQ verification report.",
-            "En-tetes de suites cryptographiques auditables et rapport automatique IQ en 30 secondes.",
+            "En-têtes de suites cryptographiques auditables et rapport automatique IQ en 30 secondes.",
         ),
         (
             "wan-continuity",
             "Business continuity during cyber incident / WAN outage",
-            "Continuite d'activite en cas d'incident cyber / coupure WAN",
+            "Continuité d'activité en cas d'incident cyber / coupure WAN",
             "100% offline-autonomous zetik-edge nodes with local serial leases and Active/Passive HA cluster (< 500 ms failover).",
-            "Noeuds zetik-edge 100 % autonomes hors-ligne avec baux de serialisation locaux et cluster HA (< 500 ms).",
+            "Nœuds zetik-edge 100 % autonomes hors-ligne avec baux de sérialisation locaux et cluster HA (< 500 ms).",
             "Physical WAN cable disconnection test with zero label loss on production lines.",
-            "Test physique de debranchement fibre WAN sans aucune perte d'etiquette sur ligne.",
+            "Test physique de débranchement fibre WAN sans aucune perte d'étiquette sur ligne.",
         ),
         (
             "it-ot-segmentation",
             "IT / OT network segmentation (IEC 62443)",
-            "Segmentation reseau IT / OT (IEC 62443)",
+            "Segmentation réseau IT / OT (IEC 62443)",
             "Deployed in a buffer zone between the ERP VLAN and the shop-floor printer / PLC VLAN.",
-            "Deploiement en zone tampon entre le VLAN ERP et le VLAN imprimantes / automates atelier.",
+            "Déploiement en zone tampon entre le VLAN ERP et le VLAN imprimantes / automates atelier.",
             "Zero direct network path required between the Internet, ERP, and thermal printers.",
             "Aucune communication directe requise entre Internet, ERP et imprimantes thermiques.",
         ),
@@ -1302,18 +1302,18 @@ fn default_nis2_matrix() -> Value {
             "Log traceability & cryptographic integrity",
             "Traçabilité et intégrité cryptographique des journaux",
             "Strict append-only SHA-512 chained print_ledger with real-time SIEM export (Syslog TLS / OpenTelemetry).",
-            "Registre print_ledger append-only chaine en SHA-512, exportable en temps reel vers le SIEM (Syslog TLS / OpenTelemetry).",
+            "Registre print_ledger append-only chaîné en SHA-512, exportable en temps réel vers le SIEM (Syslog TLS / OpenTelemetry).",
             "Built-in mathematical verifier proving zero deleted or altered rows.",
-            "Verificateur mathematique integre prouvant l'absence de suppression ou d'alteration.",
+            "Vérificateur mathématique intégré prouvant l'absence de suppression ou d'altération.",
         ),
         (
             "supply-chain",
             "Software supply chain transparency",
-            "Transparence de la chaine d'approvisionnement logicielle",
+            "Transparence de la chaîne d'approvisionnement logicielle",
             "Signed CycloneDX SBOM shipped with every release and auditable AGPL-3.0-only core.",
-            "Livraison systematique d'un SBOM CycloneDX signe a chaque version et coeur AGPL-3.0-only auditable.",
+            "Livraison systématique d'un SBOM CycloneDX signé à chaque version et cœur AGPL-3.0-only auditable.",
             "Full source auditability, zero hidden cloud binaries, and offline SHA-512 + Cold Root verification.",
-            "Auditabilite complete du code source, zero binaire cloud opaque et verification hors-ligne SHA-512 + Cold Root.",
+            "Auditabilité complète du code source, zéro binaire cloud opaque et vérification hors-ligne SHA-512 + Cold Root.",
         ),
     ];
 

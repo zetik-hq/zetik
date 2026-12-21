@@ -269,7 +269,7 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
       plainTitle: "Zetik Download Center — Air-Gap Appliances, Binaries & SHA-512 Checksums",
       title: "Zetik Download Center — Air-Gap Appliances, Binaries &amp; SHA-512 Checksums",
       description:
-        "Open, no-registration downloads for Zetik OS Appliance images (.ova, .qcow2, .img.zst), zetik-edge Linux binaries, ERP addons (Odoo, ERPNext, Dolibarr), NIS2/ANSSI matrix, and SHA-512 checksums.",
+        "Open, no-registration downloads for Zetik OS Appliance images (.ova, .qcow2, .vhdx, .img.zst), zetik-edge Linux binaries, ERP addons (Odoo, ERPNext, Dolibarr), NIS2/ANSSI matrix, and SHA-512 checksums.",
       ogTitle: "Zetik Air-Gap Download Center",
       ogDescription:
         "Verifiable SHA-512 checksums, Cold Root fingerprint, Zetik OS Appliance images, and static Linux binaries.",
@@ -277,7 +277,7 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
   <h1>Zetik Air-Gap Download Center</h1>
   <p>Open, zero-registration access to Zetik OS Appliance images, static Linux binaries, open-source External ERP Addons, and verifiable SHA-512 checksums.</p>
   <ul>
-    <li>Zetik OS Appliance images (.ova, .qcow2, .img.zst) for x86_64 and ARM64</li>
+    <li>Zetik OS Appliance images (.ova, .qcow2, .vhdx, .img.zst) for x86_64 and ARM64</li>
     <li>Static zetik-edge Linux binaries with one-click SHA-512 verification</li>
     <li>GPL-3.0-or-later External ERP Addons for Odoo, ERPNext, and Dolibarr</li>
     <li>NIS2 / ANSSI post-quantum compliance matrix and public Cold Root fingerprint</li>
@@ -288,7 +288,7 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
       plainTitle: "Centre de téléchargement Zetik — Appliances air-gap, binaires & SHA-512",
       title: "Centre de téléchargement Zetik — Appliances air-gap, binaires &amp; SHA-512",
       description:
-        "Téléchargement libre sans inscription : images Zetik OS Appliance (.ova, .qcow2, .img.zst), binaires Linux zetik-edge, addons ERP (Odoo, ERPNext, Dolibarr), matrice NIS2/ANSSI et empreintes SHA-512.",
+        "Téléchargement libre sans inscription : images Zetik OS Appliance (.ova, .qcow2, .vhdx, .img.zst), binaires Linux zetik-edge, addons ERP (Odoo, ERPNext, Dolibarr), matrice NIS2/ANSSI et empreintes SHA-512.",
       ogTitle: "Centre de téléchargement air-gap — Zetik",
       ogDescription:
         "Empreintes SHA-512 vérifiables, clé Cold Root publique, images Zetik OS Appliance et binaires Linux statiques.",
@@ -296,7 +296,7 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
   <h1>Centre de téléchargement air-gap Zetik</h1>
   <p>Accès libre sans inscription aux images Zetik OS Appliance, binaires Linux statiques, addons ERP open-source et empreintes SHA-512 vérifiables.</p>
   <ul>
-    <li>Images Zetik OS Appliance (.ova, .qcow2, .img.zst) pour x86_64 et ARM64</li>
+    <li>Images Zetik OS Appliance (.ova, .qcow2, .vhdx, .img.zst) pour x86_64 et ARM64</li>
     <li>Binaires Linux statiques zetik-edge avec vérification SHA-512 en un clic</li>
     <li>Addons ERP externes GPL-3.0-or-later pour Odoo, ERPNext et Dolibarr</li>
     <li>Matrice de conformité post-quantique NIS2 / ANSSI et empreinte Cold Root publique</li>

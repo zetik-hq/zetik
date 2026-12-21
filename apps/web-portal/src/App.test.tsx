@@ -9,6 +9,7 @@ import {
 } from "@zetik/wasm-client";
 import { createFakeWasmClient } from "@zetik/wasm-client/testing";
 import { WebPortalApp } from "./App.js";
+import { RELEASE_MANIFEST } from "./downloads/release-manifest.js";
 
 describe("@zetik/web-portal 6-route bilingual shell & Home Zetik Studio Live", () => {
   beforeEach(() => {
@@ -361,7 +362,7 @@ describe("@zetik/web-portal 6-route bilingual shell & Home Zetik Studio Live", (
 
     // Bottom CTA card referencing the sealed release manifest version.
     const bottomCta = screen.getByTestId("home-bottom-cta");
-    expect(bottomCta).toHaveTextContent(/v1\.1\.0/);
+    expect(bottomCta).toHaveTextContent(`v${RELEASE_MANIFEST.releaseVersion}`);
     expect(within(bottomCta).getByTestId("home-bottom-cta-download")).toHaveAttribute(
       "href",
       "/downloads",

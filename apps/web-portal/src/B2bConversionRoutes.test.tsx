@@ -505,7 +505,7 @@ describe("@zetik/web-portal B2B conversion routes (/tco, /pricing, /downloads)",
 
     const page = screen.getByTestId("downloads-page");
     expect(page).not.toHaveTextContent(/\.xva\b/i);
-    expect(page).not.toHaveTextContent(/\.vhdx\b/i);
+    expect(screen.getByTestId("downloads-section-appliance")).toHaveTextContent(/\.vhdx\b/i);
     expect(screen.getByTestId("nis2-compliance-matrix")).not.toHaveClass("zetik-hero-grid");
 
     // Primary appliance card download link uses carbon-dark ink on orange.
@@ -537,7 +537,7 @@ describe("@zetik/web-portal B2B conversion routes (/tco, /pricing, /downloads)",
     wasmClient.dispose();
   });
 
-  it("renders the documentation category in EN and FR when present in the manifest and omits an empty section on v1.1.0", async () => {
+  it("renders the documentation category in EN and FR when present in the manifest and omits an empty section", async () => {
     const user = userEvent.setup();
     const wasmClient = createFakeWasmClient();
     const fetchSpy = vi.spyOn(globalThis, "fetch");
@@ -547,44 +547,31 @@ describe("@zetik/web-portal B2B conversion routes (/tco, /pricing, /downloads)",
       configurable: true,
     });
 
-    // Live v1.1.0 manifest has no documentation artifact yet -> no empty section, NIS2 stays #5.
+    const manifestWithoutDocs: ReleaseManifest = {
+      ...RELEASE_MANIFEST,
+      artifacts: RELEASE_MANIFEST.artifacts.filter((a) => a.category !== "documentation"),
+    };
+
+    // Manifest without documentation artifacts -> no empty section, NIS2 stays #5.
     const { unmount } = render(
       <WebPortalApp
         wasmClient={wasmClient}
         initialPath="/downloads"
         initialLocale="en"
         referenceDate="2026-04-01"
+        pages={{ downloads: () => <DownloadsPage manifest={manifestWithoutDocs} /> }}
       />,
     );
     expect(screen.queryByTestId("downloads-section-documentation")).not.toBeInTheDocument();
     expect(screen.getByTestId("nis2-compliance-matrix")).toHaveTextContent(/^5\./);
     unmount();
 
-    const docsSha512 = "c".repeat(128);
-    const manifestWithDocs: ReleaseManifest = {
-      ...RELEASE_MANIFEST,
-      releaseVersion: "1.2.0",
-      artifacts: [
-        ...RELEASE_MANIFEST.artifacts,
-        {
-          id: "zetik-docs-offline",
-          category: "documentation",
-          name: "Zetik Offline Documentation (EN / FR + Pagefind)",
-          nameFr: "Documentation hors-ligne Zetik (EN / FR + Pagefind)",
-          fileName: "zetik-docs-1.2.0.tar.gz",
-          format: ".tar.gz",
-          arch: "noarch",
-          sizeLabel: "4.2 MiB",
-          license: "AGPL-3.0-only",
-          targetSummary:
-            "Self-contained bilingual EN/FR documentation with offline Pagefind search and local fonts",
-          targetSummaryFr:
-            "Documentation bilingue EN/FR autonome avec recherche Pagefind hors-ligne et polices locales",
-          downloadPath: "/releases/v1.2.0/zetik-docs-1.2.0.tar.gz",
-          sha512: docsSha512,
-        },
-      ],
-    };
+    const liveDocs = RELEASE_MANIFEST.artifacts.find((a) => a.category === "documentation");
+    expect(liveDocs).toBeDefined();
+    if (!liveDocs) {
+      wasmClient.dispose();
+      return;
+    }
 
     const enRender = render(
       <WebPortalApp
@@ -592,7 +579,6 @@ describe("@zetik/web-portal B2B conversion routes (/tco, /pricing, /downloads)",
         initialPath="/downloads"
         initialLocale="en"
         referenceDate="2026-04-01"
-        pages={{ downloads: () => <DownloadsPage manifest={manifestWithDocs} /> }}
       />,
     );
     expect(screen.getByTestId("downloads-section-documentation")).toHaveTextContent(
@@ -603,27 +589,28 @@ describe("@zetik/web-portal B2B conversion routes (/tco, /pricing, /downloads)",
     expect(docsRow).toHaveTextContent("Zetik Offline Documentation (EN / FR + Pagefind)");
     expect(screen.getByTestId("artifact-link-zetik-docs-offline")).toHaveAttribute(
       "href",
-      "/releases/v1.2.0/zetik-docs-1.2.0.tar.gz",
+      liveDocs.downloadPath,
     );
     expect(screen.getByTestId("artifact-link-zetik-docs-offline")).toHaveAttribute(
       "download",
-      "zetik-docs-1.2.0.tar.gz",
+      liveDocs.fileName,
     );
-    expect(screen.getByTestId("artifact-sha512-zetik-docs-offline")).toHaveTextContent(docsSha512);
+    expect(screen.getByTestId("artifact-sha512-zetik-docs-offline")).toHaveTextContent(
+      liveDocs.sha512,
+    );
     const copyDocsBtn = screen.getByTestId("copy-sha512-zetik-docs-offline");
     await user.click(copyDocsBtn);
-    expect(writeTextMock).toHaveBeenCalledWith(docsSha512);
+    expect(writeTextMock).toHaveBeenCalledWith(liveDocs.sha512);
     expect(copyDocsBtn.querySelector(".zetik-icon-swap")).toBeInTheDocument();
     enRender.unmount();
 
-    // French localization.
+    // French localization against live sealed v1.2.0 manifest.
     render(
       <WebPortalApp
         wasmClient={wasmClient}
         initialPath="/fr/downloads"
         initialLocale="fr"
         referenceDate="2026-04-01"
-        pages={{ downloads: () => <DownloadsPage manifest={manifestWithDocs} /> }}
       />,
     );
     expect(screen.getByTestId("downloads-section-documentation")).toHaveTextContent(

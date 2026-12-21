@@ -1065,10 +1065,20 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
         ctaSelector:
           '[data-testid="artifact-link-zetik-os-ova-x86_64"], [data-testid="copy-cold-root-fingerprint"]',
         prepare: async () => {
+          const manifestJson = JSON.parse(
+            fs.readFileSync("apps/web-portal/src/downloads/release-manifest.json", "utf8"),
+          ) as {
+            releaseVersion: string;
+            artifacts: Array<{ format: string }>;
+          };
           const text = await page.getByTestId("downloads-page").innerText();
           expect(text).not.toMatch(/\.xva\b/i);
-          expect(text).not.toMatch(/\.vhdx\b/i);
-          expect(text).toContain("v1.1.0");
+          if (manifestJson.artifacts.some((a) => a.format === ".vhdx")) {
+            expect(text).toMatch(/\.vhdx\b/i);
+          } else {
+            expect(text).not.toMatch(/\.vhdx\b/i);
+          }
+          expect(text).toContain(`v${manifestJson.releaseVersion}`);
         },
       },
     ];
