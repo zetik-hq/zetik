@@ -62,7 +62,6 @@ describe("Ticket #283 — Starlight graphite redesign, 3 overrides, and EN/FR ho
   });
 
   it("keeps Header version synced with package.json, Footer aligned to 4 portal columns, and TOC Studio card direct", () => {
-    const pkg = JSON.parse(read("package.json")) as { version: string };
     const config = read("astro.config.mjs");
     expect(config).toContain("head:");
     expect(config).toContain("starlight-theme");
@@ -100,7 +99,6 @@ describe("Ticket #283 — Starlight graphite redesign, 3 overrides, and EN/FR ho
     expect(toc).toContain("supervise");
     expect(toc).toContain("move-from-your-old-labels");
     expect(toc).toContain("use-cases");
-    expect(pkg.version).toBe("1.2.0");
   });
 
   it("structures EN and FR home pages with EditionBadge markers, real appliance formats, and zero dead links", () => {

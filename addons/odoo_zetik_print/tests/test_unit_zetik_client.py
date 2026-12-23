@@ -4,6 +4,7 @@
 import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 import threading
 import unittest
 
@@ -15,6 +16,12 @@ from addons.odoo_zetik_print.core.zetik_client import (
     ZetikEdgeClient,
     ZetikTransportError,
 )
+
+with open(
+    os.path.join(os.path.dirname(__file__), "fixtures", "edge_pools_response.json"),
+    encoding="utf-8",
+) as _pools_file:
+    EDGE_POOLS_RESPONSE = json.load(_pools_file)
 
 
 def _encode_pairing_key(payload: dict) -> str:
@@ -66,20 +73,7 @@ def _make_handler(state: _StubEdgeState):
                 return
 
             if self.path in ("/api/v1/pools", "/nodes/edge-cloud-1/api/v1/pools"):
-                self._send_json(
-                    200,
-                    [
-                        {
-                            "pool": {
-                                "id": "pool-dock-a",
-                                "name": "Dock A Thermal",
-                                "failover_policy": "ACTIVE_STANDBY",
-                            },
-                            "endpoints": [{"id": "zebra-01", "role": "PRIMARY"}],
-                            "live_printers": [{"printer_id": "zebra-01", "status": "READY"}],
-                        }
-                    ],
-                )
+                self._send_json(200, EDGE_POOLS_RESPONSE)
                 return
 
             if self.path == "/api/v1/templates":

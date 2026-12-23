@@ -3,19 +3,26 @@ import { buildPortalPath } from "../router.js";
 import {
   DEFAULT_COMPETITOR_ASSUMPTIONS,
   SCENARIO_A_PRESET,
+  TCO_DEFAULT_SEASONAL_MONTHS,
   TCO_MAX_ESCALATION_PERCENT,
   TCO_MAX_IT_MAINT_ANNUAL_EUR,
   TCO_MAX_PART11_ANNUAL_EUR,
   TCO_MAX_PER_PRINTER_ANNUAL_EUR,
   TCO_MAX_PRINTERS,
+  TCO_MAX_SEASONAL_MONTHS,
+  TCO_MAX_SEASONAL_PRINTERS,
   TCO_MAX_SITES,
   TCO_MAX_WIN_SQL_PER_SITE_36M_EUR,
   TCO_MIN_ESCALATION_PERCENT,
   TCO_MIN_EUR_ASSUMPTION,
   TCO_MIN_PRINTERS,
+  TCO_MIN_SEASONAL_MONTHS,
+  TCO_MIN_SEASONAL_PRINTERS,
   TCO_MIN_SITES,
   ZETIK_TCO_TIER_SELECTIONS,
+  clampSeasonalSurge,
   type CompetitorAssumptions,
+  type SeasonalSurge,
   type ZetikTcoTierSelection,
 } from "./tco-model.js";
 
@@ -32,10 +39,13 @@ export const TCO_SHARE_QUERY_KEYS = {
   windowsSqlPerSite36mEur: "infra",
   annualItMaintenanceEur: "maint",
   part11GovernanceAnnualEur: "gov",
+  // Written only when there is a surge, so URLs without one stay identical to v1.2.0.
+  seasonalPrinters: "seasonal",
+  seasonalMonths: "months",
 } as const;
 
 /** Serializable TCO simulator input state stored in query parameters. */
-export interface TcoShareState {
+export interface TcoShareState extends SeasonalSurge {
   sites: number;
   printers: number;
   hasDedicatedWindowsSql: boolean;
@@ -49,6 +59,8 @@ export interface TcoShareState {
 export const DEFAULT_TCO_SHARE_STATE: Readonly<TcoShareState> = {
   sites: SCENARIO_A_PRESET.sites,
   printers: SCENARIO_A_PRESET.printers,
+  seasonalPrinters: TCO_MIN_SEASONAL_PRINTERS,
+  seasonalMonths: TCO_DEFAULT_SEASONAL_MONTHS,
   hasDedicatedWindowsSql: SCENARIO_A_PRESET.hasDedicatedWindowsSql,
   requiresPart11: SCENARIO_A_PRESET.requiresPart11,
   tierOverride: "auto",
@@ -142,6 +154,7 @@ export function clampTcoShareState(state: TcoShareState): TcoShareState {
       TCO_MAX_PRINTERS,
       DEFAULT_TCO_SHARE_STATE.printers,
     ),
+    ...clampSeasonalSurge(state.seasonalPrinters, state.seasonalMonths),
     hasDedicatedWindowsSql: Boolean(state.hasDedicatedWindowsSql),
     requiresPart11: Boolean(state.requiresPart11),
     tierOverride,
@@ -235,6 +248,22 @@ export function parseTcoShareSearch(search: string): TcoShareState {
       TCO_MAX_PRINTERS,
       defaults.printers,
     ),
+    ...clampSeasonalSurge(
+      parseBoundedIntParam(
+        params,
+        TCO_SHARE_QUERY_KEYS.seasonalPrinters,
+        TCO_MIN_SEASONAL_PRINTERS,
+        TCO_MAX_SEASONAL_PRINTERS,
+        defaults.seasonalPrinters,
+      ),
+      parseBoundedIntParam(
+        params,
+        TCO_SHARE_QUERY_KEYS.seasonalMonths,
+        TCO_MIN_SEASONAL_MONTHS,
+        TCO_MAX_SEASONAL_MONTHS,
+        defaults.seasonalMonths,
+      ),
+    ),
     hasDedicatedWindowsSql: parseBooleanParam(
       params,
       TCO_SHARE_QUERY_KEYS.windowsSql,
@@ -295,6 +324,13 @@ function writeTcoParams(params: URLSearchParams, state: TcoShareState): void {
     TCO_SHARE_QUERY_KEYS.part11GovernanceAnnualEur,
     String(Math.trunc(safe.assumptions.part11GovernanceAnnualPerSiteCents / 100)),
   );
+  if (safe.seasonalPrinters > 0) {
+    params.set(TCO_SHARE_QUERY_KEYS.seasonalPrinters, String(safe.seasonalPrinters));
+    params.set(TCO_SHARE_QUERY_KEYS.seasonalMonths, String(safe.seasonalMonths));
+  } else {
+    params.delete(TCO_SHARE_QUERY_KEYS.seasonalPrinters);
+    params.delete(TCO_SHARE_QUERY_KEYS.seasonalMonths);
+  }
 }
 
 /** Serializes bounded TCO simulator state into a canonical `?sites=...` query string. */

@@ -78,8 +78,8 @@ export const PRICING_MATRIX_ROWS: readonly PricingMatrixRow[] = [
     id: "api-erp",
     capabilityEn: "REST API & ERP Connectors",
     capabilityFr: "API REST & Connecteurs ERP",
-    communityEn: "Included + Open-Source Odoo/ERPNext/Dolibarr",
-    communityFr: "Inclus + Odoo/ERPNext/Dolibarr open source",
+    communityEn: "Included + Open-Source Odoo, ERPNext, Dolibarr",
+    communityFr: "Inclus + Odoo, ERPNext, Dolibarr open source",
     proEn: "Included + Idempotency & Webhooks",
     proFr: "Inclus + Idempotence & Webhooks",
     enterpriseEn: "Included + SAP BC-XOM/IDoc, Dynamics, Sage X3",
@@ -206,7 +206,7 @@ export const PRICING_DICTIONARY = {
     colEnterprise: "Enterprise (€490–890/mo/site)",
     annualDiscountNote: "Optional 15% discount on annual upfront billing for Pro and Enterprise.",
     tierCommunityHighlights:
-      "Unlimited printers & users|Offline Zetik Studio Web|ZPL II, TSPL2, SBPL, DPL & PDF|Native GS1 Sunrise 2027 & INCO|REST API & Odoo/ERPNext/Dolibarr",
+      "Unlimited printers & users|Offline Zetik Studio Web|ZPL II, TSPL2, SBPL, DPL & PDF|Native GS1 Sunrise 2027 & INCO|REST API & Odoo/ERPNext addons",
     tierProHighlights:
       "Everything in Community + Master Fragments|Supported Zetik OS Appliance & A/B updates|Watched Folders (CSV/XML) & MQTT|Multi-station Zetik Station & SICS scales|Auto-failover & printhead odometer|Business-hours SLA (zetik-assist)",
     tierEnterpriseHighlights:
@@ -259,7 +259,7 @@ export const PRICING_DICTIONARY = {
     colEnterprise: "Enterprise (490–890 €/mois/site)",
     annualDiscountNote: "Remise optionnelle de 15 % sur la facturation annuelle pour Pro et Enterprise.",
     tierCommunityHighlights:
-      "Imprimantes & utilisateurs illimités|Zetik Studio Web hors-ligne|ZPL II, TSPL2, SBPL, DPL & PDF|GS1 Sunrise 2027 & INCO natifs|API REST & Odoo/ERPNext/Dolibarr",
+      "Imprimantes & utilisateurs illimités|Zetik Studio Web hors-ligne|ZPL II, TSPL2, SBPL, DPL & PDF|GS1 Sunrise 2027 & INCO natifs|API REST & addons Odoo/ERPNext",
     tierProHighlights:
       "Tout Community + Fragments maîtres|Appliance Zetik OS & mises à jour A/B|Dossiers surveillés (CSV/XML) & MQTT|Zetik Station multi-postes & Balances SICS|Failover auto & odomètre têtes|SLA jours ouvrés (zetik-assist)",
     tierEnterpriseHighlights:

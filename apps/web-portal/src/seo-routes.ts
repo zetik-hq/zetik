@@ -184,37 +184,39 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
     enPath: "/tco",
     frPath: "/fr/tco",
     en: {
-      plainTitle: "Zetik 36-Month TCO & ROI Simulator — Loftware & BarTender Cost Comparison",
-      title: "Zetik 36-Month TCO &amp; ROI Simulator — Loftware &amp; BarTender Cost Comparison",
+      plainTitle: "Zetik 36-Month TCO & ROI Simulator — Per-Site vs. Per-Printer Licensing",
+      title: "Zetik 36-Month TCO &amp; ROI Simulator — Per-Site vs. Per-Printer Licensing",
       description:
-        "Calculate 36-month total cost of ownership comparing Zetik flat site pricing against per-printer Loftware and BarTender licenses plus Windows Server/SQL overhead. Export a CFO-ready PDF locally.",
+        "Calculate 36-month total cost of ownership comparing Zetik flat site pricing against per-printer legacy licenses plus Windows Server/SQL overhead. Export a CFO-ready PDF locally.",
       ogTitle: "Zetik 36-Month TCO &amp; ROI Simulator",
       ogDescription:
-        "Transparent 36-month industrial labeling ROI calculator with editable competitor assumptions and client-side Budget Executive Summary PDF.",
+        "Transparent 36-month industrial labeling ROI calculator with editable legacy suite assumptions and client-side Budget Executive Summary PDF.",
       bodyHtml: `<main data-prerendered="en" data-route="tco">
   <h1>36-Month TCO &amp; ROI Simulator</h1>
-  <p>100% Local &amp; Air-Gap Safe — Quantify 36-month savings switching from per-printer Loftware or BarTender licensing to Zetik flat per-site pricing.</p>
+  <p>100% Local &amp; Air-Gap Safe — Quantify 36-month savings switching from per-printer legacy licensing to Zetik flat per-site pricing.</p>
   <ul>
-    <li>Interactive sliders for sites, printers, Windows Server/SQL infrastructure, and 21 CFR Part 11 validation</li>
-    <li>Editable Advanced Competitor Assumptions drawer with documented baselines</li>
+    <li>Three example fleets: single-site SME, seasonal peak logistics fleet, and multi-site regulated mid-size company</li>
+    <li>Interactive sliders for sites, permanent and seasonal printers, Windows Server/SQL infrastructure, and 21 CFR Part 11 validation</li>
+    <li>Editable legacy suite assumptions with a dated methodology that explains each default figure</li>
     <li>One-click client-side Budget Executive Summary PDF export</li>
   </ul>
 </main>`,
     },
     fr: {
-      plainTitle: "Simulateur TCO & ROI 36 mois Zetik — Comparatif Loftware & BarTender",
-      title: "Simulateur TCO &amp; ROI 36 mois Zetik — Comparatif Loftware &amp; BarTender",
+      plainTitle: "Simulateur TCO & ROI 36 mois Zetik — Licence par site ou par imprimante",
+      title: "Simulateur TCO &amp; ROI 36 mois Zetik — Licence par site ou par imprimante",
       description:
-        "Calculez votre coût total de possession sur 36 mois entre la tarification par site Zetik et les licences par imprimante Loftware ou BarTender avec Windows Server/SQL. Export PDF local.",
+        "Calculez votre coût total de possession sur 36 mois entre la tarification par site Zetik et des licences historiques par imprimante avec Windows Server/SQL. Export PDF local.",
       ogTitle: "Simulateur TCO &amp; ROI 36 mois — Zetik",
       ogDescription:
-        "Calculateur transparent de ROI sur 36 mois avec hypothèses concurrents éditables et synthèse budgétaire PDF côté client.",
+        "Calculateur transparent de ROI sur 36 mois avec hypothèses modifiables sur la suite historique et synthèse budgétaire PDF côté client.",
       bodyHtml: `<main data-prerendered="fr" data-route="tco">
   <h1>Simulateur TCO &amp; ROI 36 mois</h1>
-  <p>100 % local &amp; compatible air-gap — Quantifiez vos économies sur 36 mois face aux licences par imprimante Loftware ou BarTender.</p>
+  <p>100 % local &amp; compatible air-gap — Quantifiez vos économies sur 36 mois face à des licences historiques par imprimante.</p>
   <ul>
-    <li>Curseurs interactifs : sites industriels, imprimantes, serveurs Windows/SQL et validation 21 CFR Part 11</li>
-    <li>Tiroir d'hypothèses concurrents éditables basé sur nos références documentées</li>
+    <li>Trois parcs types : PME mono-site, flotte logistique à pic saisonnier et ETI multi-sites réglementée</li>
+    <li>Curseurs interactifs : sites industriels, imprimantes permanentes et saisonnières, serveurs Windows/SQL et validation 21 CFR Part 11</li>
+    <li>Hypothèses modifiables sur la suite historique, avec une méthodologie datée qui explique chaque valeur par défaut</li>
     <li>Export PDF Synthèse Budgétaire en un clic côté client</li>
   </ul>
 </main>`,
@@ -279,7 +281,7 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
   <ul>
     <li>Zetik OS Appliance images (.ova, .qcow2, .vhdx, .img.zst) for x86_64 and ARM64</li>
     <li>Static zetik-edge Linux binaries with one-click SHA-512 verification</li>
-    <li>GPL-3.0-or-later External ERP Addons for Odoo, ERPNext, and Dolibarr</li>
+    <li>Open-source External ERP Addons for Odoo (LGPL-3), and for ERPNext and Dolibarr (GPL-3.0-or-later)</li>
     <li>NIS2 / ANSSI post-quantum compliance matrix and public Cold Root fingerprint</li>
   </ul>
 </main>`,
@@ -298,7 +300,7 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
   <ul>
     <li>Images Zetik OS Appliance (.ova, .qcow2, .vhdx, .img.zst) pour x86_64 et ARM64</li>
     <li>Binaires Linux statiques zetik-edge avec vérification SHA-512 en un clic</li>
-    <li>Addons ERP externes GPL-3.0-or-later pour Odoo, ERPNext et Dolibarr</li>
+    <li>Addons ERP externes open source pour Odoo (LGPL-3), et pour ERPNext et Dolibarr (GPL-3.0-or-later)</li>
     <li>Matrice de conformité post-quantique NIS2 / ANSSI et empreinte Cold Root publique</li>
   </ul>
 </main>`,

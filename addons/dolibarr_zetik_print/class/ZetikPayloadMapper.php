@@ -55,10 +55,15 @@ final class ZetikPayloadMapper
      * Extract normalized template variables from a Dolibarr object for a supported trigger action.
      *
      * @param array<string, string> $fieldMap Optional template_var => dot.path overrides
+     * @param string $productRef Product of a stock movement or manufacturing order, which only hold its id
      * @return array<string, string|int|bool>
      */
-    public static function buildVariables(string $action, mixed $object, array $fieldMap = []): array
-    {
+    public static function buildVariables(
+        string $action,
+        mixed $object,
+        array $fieldMap = [],
+        string $productRef = ''
+    ): array {
         if (!self::isSupportedEvent($action)) {
             throw new InvalidArgumentException("Unsupported Dolibarr trigger event: {$action}");
         }
@@ -100,7 +105,7 @@ final class ZetikPayloadMapper
 
             case 'STOCK_MOVEMENT':
                 $vars['product_id'] = self::extractInt($object, 'product_id', 0);
-                $vars['product_ref'] = self::extractString($object, 'product_ref');
+                $vars['product_ref'] = $productRef;
                 $vars['warehouse_id'] = self::extractInt($object, 'warehouse_id', 0);
                 $vars['qty'] = self::extractString($object, 'qty');
                 $vars['batch'] = self::extractString($object, 'batch');
@@ -114,7 +119,7 @@ final class ZetikPayloadMapper
                 $vars['ref'] = self::extractString($object, 'ref');
                 $vars['label'] = self::extractString($object, 'label');
                 $vars['qty'] = self::extractString($object, 'qty');
-                $vars['product_ref'] = self::extractString($object, 'product_ref');
+                $vars['product_ref'] = $productRef;
                 $vars['status'] = self::extractString($object, 'status');
                 $vars['mrptype'] = self::extractString($object, 'mrptype');
                 break;
@@ -133,6 +138,12 @@ final class ZetikPayloadMapper
 
     private static function resolvePath(mixed $source, string $path): mixed
     {
+        // While core validates a document, `ref` still holds the provisional "(PROV12)"
+        // and `newref` the number the document is about to get.
+        if ($path === 'ref' && is_object($source) && isset($source->newref) && (string) $source->newref !== '') {
+            return $source->newref;
+        }
+
         $current = $source;
         foreach (explode('.', $path) as $segment) {
             if (is_object($current) && isset($current->{$segment})) {

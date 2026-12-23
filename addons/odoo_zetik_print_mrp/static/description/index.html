@@ -1,0 +1,28 @@
+<section class="container py-4">
+    <h1>Zetik Print for Odoo Manufacturing</h1>
+    <p style="font-size: 18px;">Weigh a finished unit and print its label from the work order.</p>
+    <p><strong>This module requires a running Zetik Edge node</strong> and the Zetik Industrial Thermal Printing module. Reading a scale also requires a scale connected to Zetik Edge. The module installs itself when both the core module and Manufacturing are present.</p>
+</section>
+
+<section class="container py-4">
+    <h2>Weigh and label</h2>
+    <p>The work order form reads the scale, shows whether the weight is stable, and prints the label. Without a scale, type the weight or use the theoretical one.</p>
+    <img class="img-fluid" src="weigh_and_label_screenshot.png" alt="Odoo work order with the Weigh and Label panel showing a stable scale reading"/>
+</section>
+
+<section class="container py-4">
+    <h2>One printer pool per work center</h2>
+    <p>Set the printer pool and the scale on the work center. Its work orders print there by default.</p>
+    <img class="img-fluid" src="work_center.png" alt="Odoo work center form with the Zetik Print and Scale tab"/>
+</section>
+
+<section class="container py-4">
+    <h2>Data sent to Zetik Edge</h2>
+    <p>Odoo sends the printer pool, the template, the values of the fields you mapped, the measured weight, and the output options to the Zetik Edge node you paired. It reads scale values from the same node.</p>
+</section>
+
+<section class="container py-4">
+    <h2>Support</h2>
+    <p>Write to <a href="mailto:oss@zetik.io">oss@zetik.io</a>. The module is licensed under LGPL-3.</p>
+    <p>Screenshots were taken on Odoo 18 with demonstration data and a simulated scale.</p>
+</section>

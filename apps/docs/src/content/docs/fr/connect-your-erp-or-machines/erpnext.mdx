@@ -25,10 +25,10 @@ Connectez ERPNext (Frappe v14 ou v15+) à `zetik-edge` pour imprimer vos étique
 
 ## Étapes
 
-1. **Installez l'application Frappe.** Ajoutez `erpnext_zetik_print` à votre Bench (ou générez une archive avec `scripts/package-erpnext-addon.py`) puis redémarrez :
+1. **Installez l'application Frappe.** Ajoutez `erpnext_zetik_print` à votre Bench depuis son propre dépôt, puis redémarrez. Tant que ce dépôt n'est pas en ligne, générez plutôt une archive avec `scripts/package-erpnext-addon.py`.
 
    ```bash
-   bench get-app erpnext_zetik_print https://github.com/zetik-hq/zetik.git
+   bench get-app https://github.com/zetik-hq/erpnext_zetik_print
    bench --site <votre-site> install-app erpnext_zetik_print
    bench --site <votre-site> migrate
    bench build --app erpnext_zetik_print

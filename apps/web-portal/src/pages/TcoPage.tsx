@@ -17,24 +17,39 @@ import {
   DEFAULT_COMPETITOR_ASSUMPTIONS,
   SCENARIO_A_PRESET,
   SCENARIO_B_PRESET,
+  SEASONAL_LOGISTICS_PRESET,
+  TCO_DEFAULT_SEASONAL_MONTHS,
   TCO_MAX_ESCALATION_PERCENT,
   TCO_MAX_IT_MAINT_ANNUAL_EUR,
   TCO_MAX_PART11_ANNUAL_EUR,
   TCO_MAX_PER_PRINTER_ANNUAL_EUR,
   TCO_MAX_PRINTERS,
+  TCO_MAX_SEASONAL_MONTHS,
+  TCO_MAX_SEASONAL_PRINTERS,
   TCO_MAX_SITES,
   TCO_MAX_WIN_SQL_PER_SITE_36M_EUR,
   TCO_MIN_ESCALATION_PERCENT,
   TCO_MIN_EUR_ASSUMPTION,
   TCO_MIN_PRINTERS,
+  TCO_MIN_SEASONAL_MONTHS,
+  TCO_MIN_SEASONAL_PRINTERS,
   TCO_MIN_SITES,
+  ZETIK_ANNUAL_DISCOUNT_PERCENT,
   calculateTco36Months,
   formatEuroCents,
   formatPercentBps,
   type CompetitorAssumptions,
-  type ZetikTcoTier,
   type ZetikTcoTierSelection,
 } from "../tco/tco-model.js";
+import {
+  TCO_METHODOLOGY_BASES,
+  TCO_METHODOLOGY_DATE,
+  buildTcoMethodology,
+  formatMonths,
+  formatWholePercent,
+  zetikTierLabel,
+  type TcoMethodologyBasis,
+} from "../tco/tco-methodology.js";
 import { generateTcoBudgetPdf } from "../tco/tco-pdf.js";
 import {
   buildTcoShareUrl,
@@ -61,11 +76,23 @@ function parseBoundedIntInput(raw: string, min: number, max: number, fallback: n
   return Math.min(max, Math.max(min, parsed));
 }
 
+const TCO_PRESETS = [
+  { testId: "tco-preset-scenario-a", labelKey: "presetSingleSite", preset: SCENARIO_A_PRESET },
+  { testId: "tco-preset-seasonal", labelKey: "presetSeasonal", preset: SEASONAL_LOGISTICS_PRESET },
+  { testId: "tco-preset-scenario-b", labelKey: "presetRegulated", preset: SCENARIO_B_PRESET },
+] as const;
+
+const METHODOLOGY_GROUP_KEYS = {
+  list_price: "methodGroupListPrice",
+  assumption: "methodGroupAssumption",
+  rule: "methodGroupRule",
+} as const satisfies Record<TcoMethodologyBasis, string>;
+
 /**
  * 36-Month TCO & ROI Simulator (`/tco`, `/fr/tco`).
- * Pure integer euro-cent financial model with horizontal comparison bars,
- * neutral Scenario A/B presets, editable assumptions, shareable query-parameter
- * URLs, and client-side PDF export.
+ * Pure integer euro-cent financial model with horizontal comparison bars, three
+ * neutral fleet presets, editable assumptions, a dated methodology disclosure,
+ * shareable query-parameter URLs, and client-side PDF export.
  */
 export function TcoPage({ referenceDate, onDownloadFile }: PortalPageProps) {
   const { locale, t } = useI18n(TCO_DICTIONARY);
@@ -75,6 +102,8 @@ export function TcoPage({ referenceDate, onDownloadFile }: PortalPageProps) {
 
   const [sites, setSites] = useState<number>(initialState.sites);
   const [printers, setPrinters] = useState<number>(initialState.printers);
+  const [seasonalPrinters, setSeasonalPrinters] = useState<number>(initialState.seasonalPrinters);
+  const [seasonalMonths, setSeasonalMonths] = useState<number>(initialState.seasonalMonths);
   const [hasDedicatedWindowsSql, setHasDedicatedWindowsSql] = useState<boolean>(
     initialState.hasDedicatedWindowsSql,
   );
@@ -126,6 +155,8 @@ export function TcoPage({ referenceDate, onDownloadFile }: PortalPageProps) {
       calculateTco36Months({
         sites,
         printers,
+        seasonalPrinters,
+        seasonalMonths,
         hasDedicatedWindowsSql,
         requiresPart11,
         tierOverride,
@@ -136,6 +167,8 @@ export function TcoPage({ referenceDate, onDownloadFile }: PortalPageProps) {
     [
       sites,
       printers,
+      seasonalPrinters,
+      seasonalMonths,
       hasDedicatedWindowsSql,
       requiresPart11,
       tierOverride,
@@ -149,6 +182,8 @@ export function TcoPage({ referenceDate, onDownloadFile }: PortalPageProps) {
     () => ({
       sites: result.input.sites,
       printers: result.input.printers,
+      seasonalPrinters: result.input.seasonalPrinters,
+      seasonalMonths: result.input.seasonalMonths,
       hasDedicatedWindowsSql: result.input.hasDedicatedWindowsSql,
       requiresPart11: result.input.requiresPart11,
       tierOverride: result.input.tierOverride,
@@ -172,6 +207,8 @@ export function TcoPage({ referenceDate, onDownloadFile }: PortalPageProps) {
     const parsed = parseTcoShareSearch(location.search);
     setSites(parsed.sites);
     setPrinters(parsed.printers);
+    setSeasonalPrinters(parsed.seasonalPrinters);
+    setSeasonalMonths(parsed.seasonalMonths);
     setHasDedicatedWindowsSql(parsed.hasDedicatedWindowsSql);
     setRequiresPart11(parsed.requiresPart11);
     setTierOverride(parsed.tierOverride);
@@ -202,17 +239,18 @@ export function TcoPage({ referenceDate, onDownloadFile }: PortalPageProps) {
     });
   }, [canonicalSearchKey, canonicalShareState, location.route, navigate]);
 
-  const tierLabelMap: Record<ZetikTcoTier, string> = {
-    pro: t("tierPro"),
-    enterprise_490: t("tierEnt490"),
-    enterprise_590: t("tierEnt590"),
-    enterprise_890: t("tierEnt890"),
-  };
+  const annualDiscountPercent = formatWholePercent(ZETIK_ANNUAL_DISCOUNT_PERCENT, locale);
+  const methodology = buildTcoMethodology(locale, {
+    assumptions: result.assumptions,
+    surge: result.input,
+  });
 
   const applyPreset = (preset: typeof SCENARIO_A_PRESET) => {
     markEdited();
     setSites(preset.sites);
     setPrinters(preset.printers);
+    setSeasonalPrinters(preset.seasonalPrinters ?? TCO_MIN_SEASONAL_PRINTERS);
+    setSeasonalMonths(preset.seasonalMonths ?? TCO_DEFAULT_SEASONAL_MONTHS);
     setHasDedicatedWindowsSql(preset.hasDedicatedWindowsSql);
     setRequiresPart11(preset.requiresPart11);
     setTierOverride("auto");
@@ -268,25 +306,34 @@ export function TcoPage({ referenceDate, onDownloadFile }: PortalPageProps) {
           <span className="font-mono text-xs text-[var(--text-muted)]">{result.referenceDate}</span>
         }
       >
-        <span className="mr-1 font-mono text-[11px] font-semibold uppercase text-[var(--text-muted)]">
-          {t("presetsLabel")}:
-        </span>
-        <button
-          type="button"
-          data-testid="tco-preset-scenario-a"
-          onClick={() => applyPreset(SCENARIO_A_PRESET)}
-          className="zetik-transition-fast zetik-press min-h-[44px] max-w-full cursor-pointer rounded-[var(--radius-inner)] border border-[var(--border-strong)] bg-[var(--surface-0)] px-3.5 py-2 text-center text-xs font-medium leading-tight text-[var(--text-primary)] hover:border-[var(--color-thermal-orange)] sm:min-h-[34px] sm:py-1.5"
+        <div
+          role="group"
+          aria-labelledby="tco-presets-label"
+          className="flex w-full flex-wrap items-center justify-center gap-2"
         >
-          {t("presetScenarioA")}
-        </button>
-        <button
-          type="button"
-          data-testid="tco-preset-scenario-b"
-          onClick={() => applyPreset(SCENARIO_B_PRESET)}
-          className="zetik-transition-fast zetik-press min-h-[44px] max-w-full cursor-pointer rounded-[var(--radius-inner)] border border-[var(--border-strong)] bg-[var(--surface-0)] px-3.5 py-2 text-center text-xs font-medium leading-tight text-[var(--text-primary)] hover:border-[var(--color-thermal-orange)] sm:min-h-[34px] sm:py-1.5"
-        >
-          {t("presetScenarioB")}
-        </button>
+          <span
+            id="tco-presets-label"
+            className="mr-1 font-mono text-[11px] font-semibold uppercase text-[var(--text-muted)]"
+          >
+            {t("presetsLabel")}
+          </span>
+          {TCO_PRESETS.map(({ testId, labelKey, preset }) => (
+            <button
+              key={testId}
+              type="button"
+              data-testid={testId}
+              onClick={() => applyPreset(preset)}
+              className="zetik-transition-fast zetik-press min-h-[44px] max-w-full cursor-pointer rounded-[var(--radius-inner)] border border-[var(--border-strong)] bg-[var(--surface-0)] px-3.5 py-2 text-center text-xs font-medium leading-tight text-[var(--text-primary)] hover:border-[var(--color-thermal-orange)] sm:min-h-[34px] sm:py-1.5"
+            >
+              {t(labelKey, {
+                sites: preset.sites,
+                printers: preset.printers,
+                seasonal: preset.seasonalPrinters ?? 0,
+                months: preset.seasonalMonths ?? TCO_DEFAULT_SEASONAL_MONTHS,
+              })}
+            </button>
+          ))}
+        </div>
       </RouteHero>
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,400px)_minmax(0,1fr)]">
@@ -363,6 +410,84 @@ export function TcoPage({ referenceDate, onDownloadFile }: PortalPageProps) {
               />
             </label>
 
+            {/* Seasonal surge: extra printers (0..500), then the length of the peak (1..12 months) */}
+            <div className="flex flex-col gap-1.5">
+              <label className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-[var(--text-primary)]">
+                    {t("seasonalPrintersLabel")}
+                  </span>
+                  <span
+                    data-testid="tco-seasonal-printers-value"
+                    className="font-mono font-semibold text-[var(--color-thermal-orange-text)]"
+                  >
+                    {result.input.seasonalPrinters}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  data-testid="tco-seasonal-printers-slider"
+                  aria-describedby="tco-seasonal-help"
+                  min={TCO_MIN_SEASONAL_PRINTERS}
+                  max={TCO_MAX_SEASONAL_PRINTERS}
+                  step={1}
+                  value={seasonalPrinters}
+                  onChange={(e) => {
+                    markEdited();
+                    setSeasonalPrinters(
+                      parseBoundedIntInput(
+                        e.target.value,
+                        TCO_MIN_SEASONAL_PRINTERS,
+                        TCO_MAX_SEASONAL_PRINTERS,
+                        TCO_MIN_SEASONAL_PRINTERS,
+                      ),
+                    );
+                  }}
+                  className="min-h-[32px] w-full cursor-pointer accent-[var(--color-thermal-orange)]"
+                />
+              </label>
+              <span id="tco-seasonal-help" className="text-[11px] text-[var(--text-muted)]">
+                {t("seasonalHelp")}
+              </span>
+            </div>
+
+            {result.input.seasonalPrinters > 0 && (
+              <label className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-[var(--text-primary)]">
+                    {t("seasonalMonthsLabel")}
+                  </span>
+                  <span
+                    data-testid="tco-seasonal-months-value"
+                    className="font-mono font-semibold text-[var(--color-thermal-orange-text)]"
+                  >
+                    {formatMonths(result.input.seasonalMonths, locale)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  data-testid="tco-seasonal-months-slider"
+                  aria-valuetext={formatMonths(result.input.seasonalMonths, locale)}
+                  min={TCO_MIN_SEASONAL_MONTHS}
+                  max={TCO_MAX_SEASONAL_MONTHS}
+                  step={1}
+                  value={seasonalMonths}
+                  onChange={(e) => {
+                    markEdited();
+                    setSeasonalMonths(
+                      parseBoundedIntInput(
+                        e.target.value,
+                        TCO_MIN_SEASONAL_MONTHS,
+                        TCO_MAX_SEASONAL_MONTHS,
+                        TCO_DEFAULT_SEASONAL_MONTHS,
+                      ),
+                    );
+                  }}
+                  className="min-h-[32px] w-full cursor-pointer accent-[var(--color-thermal-orange)]"
+                />
+              </label>
+            )}
+
             {/* Toggle 3: Dedicated Windows Server / SQL */}
             <label className="flex cursor-pointer items-start gap-2.5 rounded-[var(--radius-inner)] border border-[var(--border-subtle)] bg-[var(--surface-0)] p-3">
               <input
@@ -420,12 +545,12 @@ export function TcoPage({ referenceDate, onDownloadFile }: PortalPageProps) {
                 className="h-10 w-full min-w-0 max-w-full rounded-[var(--radius-inner)] border border-[var(--border-strong)] bg-[var(--surface-0)] px-3 text-xs text-[var(--text-primary)] focus:border-[var(--focus-ring)] sm:h-9"
               >
                 <option value="auto">
-                  {t("tierAuto", { tier: tierLabelMap[result.autoSelectedTier] })}
+                  {t("tierAuto", { tier: zetikTierLabel(result.autoSelectedTier, locale) })}
                 </option>
-                <option value="pro">{t("tierPro")}</option>
-                <option value="enterprise_490">{t("tierEnt490")}</option>
-                <option value="enterprise_590">{t("tierEnt590")}</option>
-                <option value="enterprise_890">{t("tierEnt890")}</option>
+                <option value="pro">{zetikTierLabel("pro", locale)}</option>
+                <option value="enterprise_490">{zetikTierLabel("enterprise_490", locale)}</option>
+                <option value="enterprise_590">{zetikTierLabel("enterprise_590", locale)}</option>
+                <option value="enterprise_890">{zetikTierLabel("enterprise_890", locale)}</option>
               </select>
             </label>
 
@@ -443,16 +568,16 @@ export function TcoPage({ referenceDate, onDownloadFile }: PortalPageProps) {
               />
               <span className="flex flex-col gap-0.5">
                 <span className="text-xs font-semibold text-[var(--text-primary)]">
-                  {t("annualDiscountLabel")}
+                  {t("annualDiscountLabel", { percent: annualDiscountPercent })}
                 </span>
                 <span className="text-[11px] text-[var(--text-muted)]">
-                  {t("annualDiscountHelp")}
+                  {t("annualDiscountHelp", { percent: annualDiscountPercent })}
                 </span>
               </span>
             </label>
           </SurfaceCard>
 
-          {/* Collapsed-by-Default Editable Competitor Assumptions Drawer */}
+          {/* Collapsed-by-Default Editable Legacy Suite Assumptions Drawer */}
           <SurfaceCard elevation={1} className="flex flex-col gap-3">
             <button
               type="button"
@@ -646,6 +771,9 @@ export function TcoPage({ referenceDate, onDownloadFile }: PortalPageProps) {
                 {formatPercentBps(result.savingsPercentBps, locale)}
               </Badge>
             </div>
+            <p data-testid="tco-savings-note" className="text-xs text-[var(--text-secondary)]">
+              {t("summaryAssumptionsNote")}
+            </p>
             <div className="mt-1 flex flex-wrap gap-2">
               <Badge variant="neutral" className="max-w-full whitespace-normal text-left">
                 {t("summaryAnnualAvg", {
@@ -684,6 +812,8 @@ export function TcoPage({ referenceDate, onDownloadFile }: PortalPageProps) {
               <span className="font-mono text-[11px] text-[var(--text-muted)]">
                 {result.input.printers} ×{" "}
                 {formatEuroCents(result.assumptions.perPrinterAnnualLicenseCents, locale)}
+                {result.input.seasonalPrinters > 0 &&
+                  ` + ${result.input.seasonalPrinters} × ${formatMonths(result.input.seasonalMonths, locale)}`}
               </span>
             </div>
 
@@ -816,6 +946,20 @@ export function TcoPage({ referenceDate, onDownloadFile }: PortalPageProps) {
               </tr>
               <tr>
                 <td className="py-3 pr-3 font-medium text-[var(--text-primary)]">
+                  {t("rowSeasonal")}
+                </td>
+                <td
+                  data-testid="tco-seasonal-legacy"
+                  className="py-3 pr-3 font-mono text-[var(--text-secondary)]"
+                >
+                  {formatEuroCents(result.competitorSeasonalYearlyCents, locale)}
+                </td>
+                <td className="py-3 font-mono font-semibold text-[var(--color-optical-text)]">
+                  {t("rowSeasonalZetik")}
+                </td>
+              </tr>
+              <tr>
+                <td className="py-3 pr-3 font-medium text-[var(--text-primary)]">
                   {t("rowWinSql")}
                 </td>
                 <td className="py-3 pr-3 font-mono text-[var(--text-secondary)]">
@@ -836,17 +980,6 @@ export function TcoPage({ referenceDate, onDownloadFile }: PortalPageProps) {
                   {formatEuroCents(0, locale)}
                 </td>
               </tr>
-              <tr>
-                <td className="py-3 pr-3 font-medium text-[var(--text-primary)]">
-                  {t("rowSeasonal")}
-                </td>
-                <td className="py-3 pr-3 text-[var(--text-secondary)]">
-                  {t("rowSeasonalLegacy")}
-                </td>
-                <td className="py-3 font-mono font-semibold text-[var(--color-optical-text)]">
-                  {t("rowSeasonalZetik")}
-                </td>
-              </tr>
               <tr className="border-t-2 border-[var(--border-strong)] bg-[var(--surface-0)] font-semibold">
                 <td className="py-3 pr-3 text-[var(--text-primary)]">{t("rowTotal")}</td>
                 <td className="py-3 pr-3 font-mono text-[var(--text-primary)]">
@@ -859,6 +992,61 @@ export function TcoPage({ referenceDate, onDownloadFile }: PortalPageProps) {
             </tbody>
           </table>
         </div>
+      </SurfaceCard>
+
+      {/* Dated Methodology & Assumptions Disclosure (same entries as the PDF export) */}
+      <SurfaceCard
+        elevation={1}
+        data-testid="tco-methodology"
+        role="region"
+        aria-labelledby="tco-methodology-title"
+        className="flex flex-col gap-5"
+      >
+        <div className="flex flex-col gap-1.5">
+          <h2
+            id="tco-methodology-title"
+            className="text-sm font-semibold text-[var(--text-primary)]"
+          >
+            {t("methodTitle")}
+          </h2>
+          <p className="font-mono text-[11px] text-[var(--text-muted)]">
+            {t("methodDateLabel")}{" "}
+            <time dateTime={TCO_METHODOLOGY_DATE}>{TCO_METHODOLOGY_DATE}</time>
+          </p>
+          <p className="max-w-3xl text-xs leading-relaxed text-[var(--text-secondary)]">
+            {t("methodIntro")}
+          </p>
+        </div>
+
+        {TCO_METHODOLOGY_BASES.map((basis) => (
+          <div key={basis} className="flex flex-col gap-2">
+            <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+              {t(METHODOLOGY_GROUP_KEYS[basis])}
+            </h3>
+            <dl className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+              {methodology
+                .filter((entry) => entry.basis === basis)
+                .map((entry) => (
+                  <div
+                    key={entry.id}
+                    data-testid={`tco-method-${entry.id}`}
+                    className="grid gap-x-5 gap-y-1 py-3 text-xs md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,3fr)]"
+                  >
+                    <dt className="font-medium text-[var(--text-primary)]">{entry.label}</dt>
+                    <dd className="font-mono font-semibold text-[var(--text-primary)]">
+                      {entry.value}
+                      {entry.valueInUse !== null && (
+                        <span className="block text-[var(--color-thermal-orange-text)]">
+                          {t("methodInUse", { value: entry.valueInUse })}
+                        </span>
+                      )}
+                    </dd>
+                    <dd className="leading-relaxed text-[var(--text-secondary)]">{entry.detail}</dd>
+                  </div>
+                ))}
+            </dl>
+          </div>
+        ))}
       </SurfaceCard>
 
       {/* Bottom Shadow Mode / Checker CTA */}

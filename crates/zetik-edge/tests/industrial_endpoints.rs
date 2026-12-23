@@ -25,13 +25,13 @@ use zetik_crypto::{CompositeSigningKey, Ed25519TlsKey, SuiteId, verify_hmac_sha2
 use zetik_edge::{
     ApiKeyScope, EdgeEvent, EdgeServer, EdgeServerConfig, EdgeStore, EdgeStoreConfig,
     IssuedPairingKey, ManualClock, OdooWebhookConfigResponse, OdooWebhookPayload,
-    PairExchangeResponse, RfidTagRecord, ScaleWeightSnapshot, SsccAllocateRequest,
+    PairExchangeResponse, PoolOverview, RfidTagRecord, ScaleWeightSnapshot, SsccAllocateRequest,
     SsccAllocateResponse, SystemClock, UpsertOdooWebhookRequest, VirtualScaleReading,
     WEBHOOK_EVENT_HEADER, WEBHOOK_SIGNATURE_HEADER, WEBHOOK_TIMESTAMP_HEADER,
 };
 use zetik_gs1::validate_sscc;
 use zetik_spool::{
-    FailoverRecord, VirtualPrinter, VirtualPrinterConfig, WearAlert, WearAlertLevel,
+    FailoverRecord, PrinterHealth, VirtualPrinter, VirtualPrinterConfig, WearAlert, WearAlertLevel,
 };
 
 fn assert_send_sync<T: Send + Sync>() {}
@@ -1258,4 +1258,36 @@ fn edge_event_contract_fixtures_match_odoo_consumer() {
             "Rust EdgeEvent::{key} serialization drifted from shared Odoo contract fixture"
         );
     }
+}
+
+#[test]
+fn pools_response_fixture_matches_odoo_consumer() {
+    let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../addons/odoo_zetik_print/tests/fixtures/edge_pools_response.json");
+    let raw = std::fs::read_to_string(&fixture_path).expect("read shared pools fixture");
+    let expected: serde_json::Value = serde_json::from_str(&raw).expect("parse shared fixture");
+
+    // The round trip fails on any field or value that the edge does not emit.
+    let pools: Vec<PoolOverview> =
+        serde_json::from_value(expected.clone()).expect("fixture is a valid pools response");
+    let actual = serde_json::to_value(&pools).expect("serialize pools response");
+    assert_eq!(
+        actual, expected,
+        "Rust PoolOverview serialization drifted from shared Odoo pools fixture"
+    );
+
+    // Exhaustive on purpose: a new state must reach `core/pool_health.py` and the fixture.
+    let states: BTreeSet<&str> = pools
+        .iter()
+        .flat_map(|overview| &overview.live_printers)
+        .map(|printer| match &printer.health {
+            PrinterHealth::Online => "online",
+            PrinterHealth::Faulted { .. } => "faulted",
+        })
+        .collect();
+    assert_eq!(
+        states,
+        BTreeSet::from(["faulted", "online"]),
+        "shared Odoo pools fixture must cover every printer state"
+    );
 }

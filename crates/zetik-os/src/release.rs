@@ -946,7 +946,7 @@ fn classify_erp_addon(file_name: &str) -> Option<ArtifactMeta> {
             name_fr: "Addon ERP externe Odoo (Odoo 16 / 17 / 18 / 19)".to_owned(),
             format: ".zip",
             arch: "noarch",
-            license: "GPL-3.0-or-later",
+            license: "LGPL-3",
             target_summary: "Contextual delivery, MRP, and barcode printing with Chatter audit trail",
             target_summary_fr: "Impression contextuelle expéditions, MRP et codes-barres avec journal Chatter",
         });
@@ -965,7 +965,7 @@ fn classify_erp_addon(file_name: &str) -> Option<ArtifactMeta> {
             target_summary_fr: "Application Frappe native pour Stock Entry, Delivery Note et Work Order",
         });
     }
-    if file_name.starts_with("dolibarr_zetik_print-") && has_ext(file_name, "zip") {
+    if file_name.starts_with("module_zetikprint-") && has_ext(file_name, "zip") {
         return Some(ArtifactMeta {
             sort_rank: 220,
             id: "erp-addon-dolibarr".to_owned(),
@@ -975,8 +975,8 @@ fn classify_erp_addon(file_name: &str) -> Option<ArtifactMeta> {
             format: ".zip",
             arch: "noarch",
             license: "GPL-3.0-or-later",
-            target_summary: "Idempotent shipment, product, and batch printing triggers for Dolibarr ERP/CRM",
-            target_summary_fr: "Déclencheurs idempotents expéditions, produits et lots pour Dolibarr ERP/CRM",
+            target_summary: "Label printing from shipments, orders, products, and manufacturing orders in Dolibarr ERP/CRM",
+            target_summary_fr: "Impression d'étiquettes depuis les expéditions, commandes, produits et ordres de fabrication de Dolibarr ERP/CRM",
         });
     }
     None

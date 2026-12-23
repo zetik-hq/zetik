@@ -28,12 +28,12 @@ pub const DEFAULT_SHADOW_SINK_MAX_SESSIONS: usize = 32;
 /// Default silence after which a shadow sink ends a session.
 ///
 /// The value is 5 minutes.
-pub const DEFAULT_SHADOW_SINK_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+pub const DEFAULT_SHADOW_SINK_IDLE_TIMEOUT: Duration = Duration::from_mins(5);
 
 /// Default delay between closing a campaign and purging its raw streams.
 ///
 /// The value is 30 days.
-pub const DEFAULT_SHADOW_PURGE_DELAY: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+pub const DEFAULT_SHADOW_PURGE_DELAY: Duration = Duration::from_hours(30 * 24);
 
 /// Default interval between two watched folder scans and purge checks.
 pub const DEFAULT_SHADOW_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(60);

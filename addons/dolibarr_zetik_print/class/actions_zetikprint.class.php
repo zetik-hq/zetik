@@ -3,16 +3,19 @@
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Dolibarr UI hook class rendering "Print Label" actions on shipment, order, product, and MO cards.
+ * Dolibarr hook class: the "Print Zetik Label" button of the shipment, order, product and MO cards.
  */
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/ZetikAdminGuard.php';
 require_once __DIR__ . '/ZetikConfig.php';
+require_once __DIR__ . '/ZetikPrintDispatcher.php';
+require_once __DIR__ . '/ZetikPrintNotice.php';
 
 class ActionsZetikPrint
 {
-    /** @var array<string, string> */
+    /** @var array<string, string> card context => event whose print rule the button uses */
     public const SUPPORTED_CONTEXT_EVENTS = [
         'expeditioncard' => 'SHIPPING_VALIDATE',
         'ordercard' => 'ORDER_VALIDATE',
@@ -20,104 +23,180 @@ class ActionsZetikPrint
         'mocard' => 'MO_MODIFY',
     ];
 
+    private const PRINT_ACTION = 'zetik_print_label';
+    private const STATUS_VALIDATED = 1;
+    private const MO_STATUS_CANCELLED = 9;
+
     public mixed $db;
-    public string $resprints = '';
     public string $error = '';
     /** @var array<int, string> */
     public array $errors = [];
 
-    public function __construct(mixed $db)
+    // Untyped: after each call, core unsets these two (Dolibarr 18) or sets `resprints` to null (20).
+    /** @var array<mixed> */
+    public $results = [];
+    /** @var string|null */
+    public $resprints = null;
+
+    public function __construct(mixed $db, private readonly ?ZetikHttpTransportInterface $transport = null)
     {
         $this->db = $db;
     }
 
     /**
-     * Render the "Print Zetik Label" button on supported Dolibarr object cards.
+     * Show the print button on a card.
+     *
+     * The form is printed here because the document cards ignore `resprints` for this hook.
      *
      * @param array<string, mixed> $parameters
-     * @return int 0 to keep standard Dolibarr actions intact
+     * @return int 0 to keep the standard buttons
      */
-    public function addMoreActionsButtons(
-        array $parameters,
-        mixed &$object,
-        string &$action,
-        mixed $hookmanager,
-        mixed $confOverride = null
-    ): int {
-        $matchedContext = $this->resolveSupportedContext($parameters);
-        if ($matchedContext === null) {
+    public function addMoreActionsButtons(array $parameters, mixed &$object, mixed &$action, mixed $hookmanager): int
+    {
+        global $conf, $langs, $user;
+
+        $context = self::supportedContext($parameters);
+        if ($context === null || !is_object($object)) {
+            return 0;
+        }
+        if (!self::mayPrint($context, $object, $user, ZetikConfig::fromDolibarrConf($conf))) {
             return 0;
         }
 
-        $conf = $confOverride ?? ($GLOBALS['conf'] ?? null);
-        $config = ZetikConfig::fromDolibarrConf($conf);
-        if (!$config->isConfigured()) {
-            return 0;
-        }
+        $langs->load('zetikprint@zetikprint');
+        $page = is_string($_SERVER['PHP_SELF'] ?? null) ? $_SERVER['PHP_SELF'] : '';
+        $fields = [
+            'token' => (string) newToken(),
+            'action' => self::PRINT_ACTION,
+            // Submitting the same page twice sends the same number, so it prints once.
+            'zetik_print_number' => (string) random_int(1, PHP_INT_MAX),
+        ];
 
-        $objectId = (is_object($object) && isset($object->id) && is_numeric($object->id))
-            ? (int) $object->id
-            : 0;
-        if ($objectId <= 0) {
-            return 0;
-        }
-
-        $eventName = self::SUPPORTED_CONTEXT_EVENTS[$matchedContext];
-        $ref = (is_object($object) && isset($object->ref) && is_scalar($object->ref))
-            ? (string) $object->ref
-            : '';
-
-        $basePath = (isset($_SERVER['PHP_SELF']) && is_string($_SERVER['PHP_SELF']) && $_SERVER['PHP_SELF'] !== '')
-            ? $_SERVER['PHP_SELF']
-            : 'card.php';
-
-        $token = function_exists('newToken') ? (string) newToken() : '';
-        $query = http_build_query([
-            'id' => $objectId,
-            'action' => 'zetik_print_label',
-            'zetik_event' => $eventName,
-            'token' => $token,
-        ]);
-
-        $href = htmlspecialchars($basePath . '?' . $query, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-        $title = htmlspecialchars(
-            $ref !== '' ? "Print Zetik label for {$ref}" : 'Print Zetik label',
-            ENT_QUOTES | ENT_SUBSTITUTE,
-            'UTF-8'
+        printf(
+            '<form method="POST" action="%s" class="inline-block">',
+            self::escape($page . '?id=' . ZetikPrintDispatcher::idOf($object))
         );
-        $label = 'Print Zetik Label';
-
-        $this->resprints .= sprintf(
-            '<a class="butAction" href="%s" title="%s">%s</a>',
-            $href,
-            $title,
-            $label
+        foreach ($fields as $name => $value) {
+            printf('<input type="hidden" name="%s" value="%s">', self::escape($name), self::escape($value));
+        }
+        printf(
+            '<button type="submit" class="butAction">%s</button></form>',
+            self::escape($langs->transnoentitiesnoconv('ZetikPrintLabel'))
         );
 
         return 0;
     }
 
     /**
+     * Print the label when the button is clicked.
+     *
+     * @param array<string, mixed> $parameters
+     * @return int 0 to keep the standard actions
+     */
+    public function doActions(array $parameters, mixed &$object, mixed &$action, mixed $hookmanager): int
+    {
+        global $conf, $langs, $user;
+
+        $context = self::supportedContext($parameters);
+        if ($action !== self::PRINT_ACTION || $context === null || !is_object($object)) {
+            return 0;
+        }
+
+        $langs->load('zetikprint@zetikprint');
+        $config = ZetikConfig::fromDolibarrConf($conf);
+        $number = self::postedPrintNumber();
+        if ($number === null || !self::isGenuinePost() || !self::mayPrint($context, $object, $user, $config)) {
+            setEventMessages($langs->transnoentitiesnoconv('ZetikPrintRefused'), null, 'errors');
+            return 0;
+        }
+
+        $event = self::SUPPORTED_CONTEXT_EVENTS[$context];
+        $dispatcher = new ZetikPrintDispatcher($config, $this->transport);
+        $outcome = $dispatcher->printOnRequest($event, $object, $number, (string) $user->login);
+        if ($outcome->status === ZetikPrintStatus::Printed) {
+            setEventMessages($langs->transnoentitiesnoconv('ZetikLabelPrinted'), null, 'mesgs');
+        } else {
+            ZetikPrintNotice::warn($outcome, $event, $object, $langs);
+        }
+
+        return 0;
+    }
+
+    private static function mayPrint(string $context, object $object, object $user, ZetikConfig $config): bool
+    {
+        return $config->isConfigured()
+            && ZetikPrintDispatcher::idOf($object) > 0
+            && self::isPrintableStatus($context, $object)
+            && self::mayChange($context, $object, $user)
+            && (new ZetikPrintDispatcher($config))->poolIdFor(self::SUPPORTED_CONTEXT_EVENTS[$context]) !== '';
+    }
+
+    private static function isPrintableStatus(string $context, object $object): bool
+    {
+        if ($context === 'productcard') {
+            return true;
+        }
+
+        // Dolibarr 18 orders use `statut`; later versions use `status`.
+        $status = (int) ($object->status ?? $object->statut ?? 0);
+        if ($context === 'mocard' && $status === self::MO_STATUS_CANCELLED) {
+            return false;
+        }
+        return $status >= self::STATUS_VALIDATED;
+    }
+
+    /** Dolibarr's own create/modify right on the document of this card. */
+    private static function mayChange(string $context, object $object, object $user): bool
+    {
+        [$module, $permission] = match ($context) {
+            'expeditioncard' => ['expedition', 'creer'],
+            'ordercard' => ['commande', 'creer'],
+            'productcard' => [(int) ($object->type ?? 0) === 1 ? 'service' : 'produit', 'creer'],
+            'mocard' => ['mrp', 'write'],
+        };
+        return (bool) $user->hasRight($module, $permission);
+    }
+
+    private static function isGenuinePost(): bool
+    {
+        $method = $_SERVER['REQUEST_METHOD'] ?? '';
+        $token = $_POST['token'] ?? '';
+        try {
+            ZetikAdminGuard::verifyPostAndCsrf(
+                is_string($method) ? $method : '',
+                is_string($token) ? $token : '',
+                (string) currentToken()
+            );
+        } catch (ZetikCsrfException) {
+            return false;
+        }
+        return true;
+    }
+
+    private static function postedPrintNumber(): ?int
+    {
+        $number = filter_var($_POST['zetik_print_number'] ?? null, FILTER_VALIDATE_INT, [
+            'options' => ['min_range' => 1],
+        ]);
+        return is_int($number) ? $number : null;
+    }
+
+    /**
      * @param array<string, mixed> $parameters
      */
-    private function resolveSupportedContext(array $parameters): ?string
+    private static function supportedContext(array $parameters): ?string
     {
-        $candidates = [];
-        if (isset($parameters['currentcontext']) && is_string($parameters['currentcontext'])) {
-            $candidates[] = $parameters['currentcontext'];
-        }
-        if (isset($parameters['context']) && is_string($parameters['context'])) {
-            foreach (explode(':', $parameters['context']) as $part) {
-                $candidates[] = trim($part);
+        $contexts = explode(':', (string) ($parameters['currentcontext'] ?? $parameters['context'] ?? ''));
+        foreach ($contexts as $context) {
+            if (isset(self::SUPPORTED_CONTEXT_EVENTS[$context])) {
+                return $context;
             }
         }
-
-        foreach ($candidates as $ctx) {
-            if (isset(self::SUPPORTED_CONTEXT_EVENTS[$ctx])) {
-                return $ctx;
-            }
-        }
-
         return null;
+    }
+
+    private static function escape(string $text): string
+    {
+        return htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
     }
 }

@@ -23,6 +23,7 @@ from .mapping_engine import (
     resolve_field_path,
 )
 from .pairing import PAIRING_KEY_PREFIX, PairingKeyError, PairingPayload, decode_pairing_key
+from .pool_health import derive_pool_health, has_wear_alert
 from .reprint import (
     REPRINT_REASON_CHOICES,
     REPRINT_REASON_LABELS,
@@ -81,8 +82,10 @@ __all__ = [
     "build_initial_idempotency_key",
     "build_reprint_idempotency_key",
     "decode_pairing_key",
+    "derive_pool_health",
     "evaluate_mapping_rule",
     "format_value",
+    "has_wear_alert",
     "render_failed_badge",
     "render_failover_badge",
     "render_printed_badge",

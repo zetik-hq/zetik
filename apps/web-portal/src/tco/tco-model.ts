@@ -29,10 +29,21 @@ export const ZETIK_ANNUAL_DISCOUNT_PERCENT = 15;
 /** Fixed TCO projection horizon in months (3 years). */
 export const TCO_HORIZON_MONTHS = 36;
 
+const MONTHS_PER_YEAR = 12;
+
+/** Projection horizon in whole years, for annual cost lines. */
+export const TCO_HORIZON_YEARS = TCO_HORIZON_MONTHS / MONTHS_PER_YEAR;
+
 export const TCO_MIN_SITES = 1;
 export const TCO_MAX_SITES = 50;
 export const TCO_MIN_PRINTERS = 1;
 export const TCO_MAX_PRINTERS = 500;
+export const TCO_MIN_SEASONAL_PRINTERS = 0;
+export const TCO_MAX_SEASONAL_PRINTERS = 500;
+export const TCO_MIN_SEASONAL_MONTHS = 1;
+export const TCO_MAX_SEASONAL_MONTHS = MONTHS_PER_YEAR;
+/** Surge duration used when none is given, and whenever there is no seasonal printer. */
+export const TCO_DEFAULT_SEASONAL_MONTHS = 3;
 export const TCO_MIN_ESCALATION_PERCENT = 0;
 export const TCO_MAX_ESCALATION_PERCENT = 50;
 export const TCO_MIN_EUR_ASSUMPTION = 0;
@@ -58,7 +69,10 @@ export interface CompetitorAssumptions {
   part11GovernanceAnnualPerSiteCents: number;
 }
 
-/** PRD 09 seeded competitor assumptions matching Scenarios A and B. */
+/**
+ * Default legacy-suite assumptions. They have no public per-product price citation,
+ * so every surface must present them as editable assumptions, not as sourced prices.
+ */
 export const DEFAULT_COMPETITOR_ASSUMPTIONS: Readonly<CompetitorAssumptions> = {
   perPrinterAnnualLicenseCents: 28_000,
   annualEscalationPercent: 10,
@@ -73,6 +87,10 @@ export interface TcoSimulationInput {
   sites: number;
   /** Total number of thermal printers across sites (clamped to 1..500). */
   printers: number;
+  /** Extra printers added on top of `printers` during the yearly peak (clamped to 0..500, default 0). */
+  seasonalPrinters?: number;
+  /** Months per year the extra printers are licensed (clamped to 1..12, default 3). */
+  seasonalMonths?: number;
   /** Whether the site runs dedicated Windows Server / SQL infrastructure. */
   hasDedicatedWindowsSql: boolean;
   /** Whether FDA 21 CFR Part 11 / Annex 11 four-eyes validation is required. */
@@ -81,13 +99,13 @@ export interface TcoSimulationInput {
   tierOverride?: ZetikTcoTierSelection;
   /** Whether the optional 15% annual billing discount is applied. */
   annualBillingDiscount?: boolean;
-  /** Optional custom competitor assumptions (defaults to PRD 09 baseline). */
+  /** Optional custom legacy-suite assumptions (defaults to `DEFAULT_COMPETITOR_ASSUMPTIONS`). */
   assumptions?: CompetitorAssumptions;
   /** Deterministic ISO YYYY-MM-DD reference date for reports and exports. */
   referenceDate: string;
 }
 
-/** PRD 09 Scenario A preset: SME Logistics / Agrifood (1 site, 15 printers). */
+/** Single-Site SME archetype (1 site, 15 printers). Figures are frozen since v1.2.0. */
 export const SCENARIO_A_PRESET: Readonly<Omit<TcoSimulationInput, "referenceDate">> = {
   sites: 1,
   printers: 15,
@@ -97,7 +115,22 @@ export const SCENARIO_A_PRESET: Readonly<Omit<TcoSimulationInput, "referenceDate
   annualBillingDiscount: false,
 };
 
-/** PRD 09 Scenario B preset: Mid-Market Multi-Site Pharma/Industry (3 sites, 80 printers, 21 CFR Part 11). */
+/**
+ * Seasonal Peak Logistics Fleet archetype: 2 warehouses, 40 permanent printers,
+ * 20 more for a 3-month peak. The fleet size is illustrative.
+ */
+export const SEASONAL_LOGISTICS_PRESET: Readonly<Omit<TcoSimulationInput, "referenceDate">> = {
+  sites: 2,
+  printers: 40,
+  seasonalPrinters: 20,
+  seasonalMonths: TCO_DEFAULT_SEASONAL_MONTHS,
+  hasDedicatedWindowsSql: true,
+  requiresPart11: false,
+  tierOverride: "auto",
+  annualBillingDiscount: false,
+};
+
+/** Multi-Site Regulated archetype (3 sites, 80 printers, 21 CFR Part 11). Figures are frozen since v1.2.0. */
 export const SCENARIO_B_PRESET: Readonly<Omit<TcoSimulationInput, "referenceDate">> = {
   sites: 3,
   printers: 80,
@@ -107,10 +140,16 @@ export const SCENARIO_B_PRESET: Readonly<Omit<TcoSimulationInput, "referenceDate
   annualBillingDiscount: false,
 };
 
+/** Extra printers added to the permanent fleet for part of each year. */
+export interface SeasonalSurge {
+  seasonalPrinters: number;
+  seasonalMonths: number;
+}
+
 /** Deterministic 36-month TCO/ROI output strictly in integer euro cents & basis points. */
 export interface TcoSimulationResult {
   referenceDate: string;
-  input: {
+  input: SeasonalSurge & {
     sites: number;
     printers: number;
     hasDedicatedWindowsSql: boolean;
@@ -137,6 +176,8 @@ export interface TcoSimulationResult {
   zetikItMaintenance36mCents: 0;
   /** Competitor software subscription per year [Year 1, Year 2, Year 3] in euro cents. */
   competitorSoftwareYearlyCents: readonly [number, number, number];
+  /** Year 1 share of the software line caused by seasonal printers, in euro cents. */
+  competitorSeasonalYearlyCents: number;
   /** Competitor 36-month software subscription (+ Part 11 governance if required) in euro cents. */
   competitorSoftware36mCents: number;
   /** Competitor 36-month Windows Server + CAL + SQL infrastructure cost in euro cents. */
@@ -158,7 +199,32 @@ function clampInt(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, safe));
 }
 
-/** Integer half-up division with zero floating-point rounding drift. */
+/**
+ * Bounds a seasonal surge. A fleet with no seasonal printer has a single form
+ * (`0` printers, default months), so equal figures always share the same URL.
+ */
+export function clampSeasonalSurge(
+  seasonalPrinters: number,
+  seasonalMonths: number,
+): SeasonalSurge {
+  const printers = clampInt(
+    seasonalPrinters,
+    TCO_MIN_SEASONAL_PRINTERS,
+    TCO_MAX_SEASONAL_PRINTERS,
+  );
+  const months =
+    printers > 0 && Number.isFinite(seasonalMonths) ? seasonalMonths : TCO_DEFAULT_SEASONAL_MONTHS;
+  return {
+    seasonalPrinters: printers,
+    seasonalMonths: clampInt(months, TCO_MIN_SEASONAL_MONTHS, TCO_MAX_SEASONAL_MONTHS),
+  };
+}
+
+/**
+ * The model's only rounding rule: nearest integer, halves away from zero, computed on
+ * integers. It runs once per computed amount, never per printer or month. Year 3 compounds on
+ * the rounded Year 2 amount.
+ */
 function divRoundInt(numerator: number, denominator: number): number {
   if (denominator <= 0) {
     return 0;
@@ -179,6 +245,10 @@ export function resolveAutoZetikTier(sites: number, requiresPart11: boolean): Ze
 export function calculateTco36Months(rawInput: TcoSimulationInput): TcoSimulationResult {
   const sites = clampInt(rawInput.sites, TCO_MIN_SITES, TCO_MAX_SITES);
   const printers = clampInt(rawInput.printers, TCO_MIN_PRINTERS, TCO_MAX_PRINTERS);
+  const { seasonalPrinters, seasonalMonths } = clampSeasonalSurge(
+    rawInput.seasonalPrinters ?? TCO_MIN_SEASONAL_PRINTERS,
+    rawInput.seasonalMonths ?? TCO_DEFAULT_SEASONAL_MONTHS,
+  );
   const hasDedicatedWindowsSql = Boolean(rawInput.hasDedicatedWindowsSql);
   const requiresPart11 = Boolean(rawInput.requiresPart11);
   const tierOverride: ZetikTcoTierSelection = rawInput.tierOverride ?? "auto";
@@ -226,8 +296,14 @@ export function calculateTco36Months(rawInput: TcoSimulationInput): TcoSimulatio
   const zetikAnnualDiscountSavings36mCents = zetikListTotal36mCents - zetikTotal36mCents;
 
   // Competitor software subscription compounded annually across 3 years.
+  // Seasonal printers are licensed pro rata: printers x annual license x months / 12.
+  const competitorSeasonalYearlyCents = divRoundInt(
+    seasonalPrinters * assumptions.perPrinterAnnualLicenseCents * seasonalMonths,
+    MONTHS_PER_YEAR,
+  );
   const year1SoftwareBase =
     printers * assumptions.perPrinterAnnualLicenseCents +
+    competitorSeasonalYearlyCents +
     (requiresPart11 ? sites * assumptions.part11GovernanceAnnualPerSiteCents : 0);
   const escalationFactor = 100 + assumptions.annualEscalationPercent;
   const year2Software = divRoundInt(year1SoftwareBase * escalationFactor, 100);
@@ -243,14 +319,14 @@ export function calculateTco36Months(rawInput: TcoSimulationInput): TcoSimulatio
     ? sites * assumptions.windowsSqlInfraPerSite36mCents
     : 0;
   const competitorItMaintenance36mCents = hasDedicatedWindowsSql
-    ? sites * assumptions.annualItMaintenancePerSiteCents * 3
+    ? sites * assumptions.annualItMaintenancePerSiteCents * TCO_HORIZON_YEARS
     : 0;
 
   const competitorTotal36mCents =
     competitorSoftware36mCents + competitorWindowsSql36mCents + competitorItMaintenance36mCents;
 
   const netSavings36mCents = competitorTotal36mCents - zetikTotal36mCents;
-  const annualAverageSavingsCents = divRoundInt(netSavings36mCents, 3);
+  const annualAverageSavingsCents = divRoundInt(netSavings36mCents, TCO_HORIZON_YEARS);
   const savingsPercentBps =
     competitorTotal36mCents > 0
       ? divRoundInt(netSavings36mCents * 10_000, competitorTotal36mCents)
@@ -261,6 +337,8 @@ export function calculateTco36Months(rawInput: TcoSimulationInput): TcoSimulatio
     input: {
       sites,
       printers,
+      seasonalPrinters,
+      seasonalMonths,
       hasDedicatedWindowsSql,
       requiresPart11,
       tierOverride,
@@ -277,6 +355,7 @@ export function calculateTco36Months(rawInput: TcoSimulationInput): TcoSimulatio
     zetikWindowsSql36mCents: 0,
     zetikItMaintenance36mCents: 0,
     competitorSoftwareYearlyCents,
+    competitorSeasonalYearlyCents,
     competitorSoftware36mCents,
     competitorWindowsSql36mCents,
     competitorItMaintenance36mCents,

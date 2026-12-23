@@ -11,6 +11,7 @@ from odoo.exceptions import UserError
 
 from ..core.chatter import render_hardware_alert_badge
 from ..core.pairing import PairingKeyError
+from ..core.pool_health import derive_pool_health, has_wear_alert
 from ..core.webhooks import build_bus_notification_payload
 from ..core.zetik_client import ZetikClientError, ZetikEdgeClient
 
@@ -202,8 +203,8 @@ class ZetikEdgeNode(models.Model):
                     for ep in endpoints
                     if str(ep.get("role", "")).upper() != "PRIMARY" and ep.get("id")
                 ]
-                health = _derive_pool_health(live_printers)
-                wear_alert = any(bool(p.get("wear_alert")) for p in live_printers)
+                health = derive_pool_health(live_printers)
+                wear_alert = has_wear_alert(live_printers)
 
                 vals = {
                     "name": pool_meta.get("name") or remote_id,
@@ -410,14 +411,3 @@ class ZetikEdgeNode(models.Model):
 
         node_sudo._broadcast_bus_event(bus_payload)
         return {"pool_updated": updated_pool, "job_updated": updated_job}
-
-
-def _derive_pool_health(live_printers):
-    if not live_printers:
-        return "unknown"
-    statuses = [str(p.get("status", "")).upper() for p in live_printers]
-    if all(s in ("READY", "IDLE", "ONLINE") for s in statuses):
-        return "ready"
-    if any(s in ("READY", "IDLE", "ONLINE") for s in statuses):
-        return "degraded"
-    return "offline"

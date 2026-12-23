@@ -30,10 +30,39 @@ describe("runReadinessAudit", () => {
     expect(result.sunrise2027.digitalLinkUri).toContain("https://id.gs1.org/01/03456789012340");
     expect(result.sunrise2027.dataMatrixPreview).not.toBeNull();
     expect(result.sunrise2027.digitalLinkQrPreview).not.toBeNull();
+    expect(result.sunrise2027.readiness).toEqual({
+      ready: false,
+      violations: [
+        "Sunrise 2027 requires an uncompressed HTTPS GS1 Digital Link URI (got parenthesized HRI)",
+      ],
+    });
 
-    expect(result.regulatory.batteryPassport.compliant).toBe(true);
+    expect(result.regulatory.batteryPassport).toMatchObject({
+      compliant: false,
+      violations: [
+        "EU Battery Passport 2027 requires an uncompressed HTTPS GS1 Digital Link URI (got parenthesized HRI)",
+      ],
+      hasGtin: true,
+      hasSerial: true,
+    });
     expect(result.regulatory.inco1169.hasIncoLayers).toBe(false);
 
+    client.dispose();
+  });
+
+  it("reports a GS1 Digital Link as ready for Sunrise 2027", async () => {
+    const client = createFakeWasmClient();
+    const parsed = parseCheckerInput("https://id.gs1.org/01/03456789012340/10/LOT2026A");
+    const result = await runReadinessAudit(client, parsed, FIXED_REFERENCE_DATE);
+    expect(result.sunrise2027.readiness).toEqual({ ready: true, violations: [] });
+    client.dispose();
+  });
+
+  it("reports a serialized GS1 Digital Link as compliant with the EU Battery Passport", async () => {
+    const client = createFakeWasmClient();
+    const parsed = parseCheckerInput("https://id.gs1.org/01/03456789012340/21/SN998877");
+    const result = await runReadinessAudit(client, parsed, FIXED_REFERENCE_DATE);
+    expect(result.regulatory.batteryPassport).toMatchObject({ compliant: true, violations: [] });
     client.dispose();
   });
 
@@ -51,6 +80,42 @@ describe("runReadinessAudit", () => {
     expect(result.regulatory.inco1169.hasIncoLayers).toBe(true);
     expect(result.regulatory.inco1169.compliant).toBe(false);
     expect(result.regulatory.inco1169.violations.length).toBeGreaterThan(0);
+
+    client.dispose();
+  });
+
+  it.each(["4006381333931", "96385074", "3017620422003", "5901234123457", "036000291452"])(
+    "accepts the typed retail number %s",
+    async (typed) => {
+      const client = createFakeWasmClient();
+
+      const result = await runReadinessAudit(
+        client,
+        parseCheckerInput(typed),
+        FIXED_REFERENCE_DATE,
+      );
+
+      expect(result.gs1Report?.syntax_errors).toEqual([]);
+      expect(result.gs1Report?.elements).toEqual([
+        expect.objectContaining({ ai: "01", value: typed.padStart(14, "0") }),
+      ]);
+
+      client.dispose();
+    },
+  );
+
+  it("reports the wrong check digit of a typed EAN-13", async () => {
+    const client = createFakeWasmClient();
+
+    const result = await runReadinessAudit(
+      client,
+      parseCheckerInput("4006381333932"),
+      FIXED_REFERENCE_DATE,
+    );
+
+    expect(result.gs1Report?.syntax_errors).toEqual([
+      expect.objectContaining({ ai: "01", message: expect.stringMatching(/check digit/i) }),
+    ]);
 
     client.dispose();
   });

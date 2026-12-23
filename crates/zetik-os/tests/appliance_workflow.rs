@@ -63,31 +63,38 @@ fn has_enterprise_overlay() -> bool {
 #[test]
 fn both_architectures_and_editions_build_on_native_runners() {
     let text = workflow();
-    let expected_runner = if has_enterprise_overlay() {
-        "runner: [self-hosted, linux, x64, zetik]"
+    let (runner, editions, edges) = if has_enterprise_overlay() {
+        (
+            "runs-on: [self-hosted, linux, x64, zetik]",
+            "edition: [community, enterprise]",
+            &[
+                "-p zetik-edge --bin zetik-edge ",
+                "-p zetik-edge-enterprise --bin zetik-edge-enterprise\n",
+            ][..],
+        )
     } else {
-        "runner: ubuntu-latest"
+        (
+            "runs-on: ubuntu-latest",
+            "edition: [community]",
+            &["-p zetik-edge --bin zetik-edge "][..],
+        )
     };
     for needle in [
-        "edition: community",
-        "edge_pkg: zetik-edge",
-        "arch: x86_64",
-        expected_runner,
-        "target: x86_64-unknown-linux-musl",
+        editions,
+        "'[\"x86_64\",\"aarch64\"]'",
+        "TARGET: ${{ matrix.arch }}-unknown-linux-musl",
         "ovmf",
-        "arch: aarch64",
-        "target: aarch64-unknown-linux-musl",
         "qemu-efi-aarch64",
         "--edition \"${EDITION}\"",
         "zetik-os-${EDITION}-${IMAGE_VERSION}-${ARCH}",
-    ] {
+    ]
+    .iter()
+    .chain(edges)
+    {
         assert!(text.contains(needle), "workflow lacks `{needle}`");
     }
-    if has_enterprise_overlay() {
-        for needle in ["edition: enterprise", "edge_pkg: zetik-edge-enterprise"] {
-            assert!(text.contains(needle), "workflow lacks `{needle}`");
-        }
-    }
+    assert_eq!(text.matches("runs-on:").count(), 2);
+    assert_eq!(text.matches(runner).count(), 2, "every job uses `{runner}`");
 }
 
 #[test]
@@ -212,9 +219,8 @@ fn the_local_smoke_builds_the_same_binaries_and_boots_through_the_ci_scripts() {
         );
     }
     assert!(
-        local.contains("-p \"${edge_pkg}\" --bin \"${edge_bin}\"")
-            && ci.contains("-p \"${EDGE_PKG}\" --bin \"${EDGE_BIN}\""),
-        "both local-smoke.sh and CI must parameterize the edition edge binary"
+        local.contains("-p \"${edge_pkg}\" --bin \"${edge_bin}\""),
+        "local-smoke.sh must parameterize the edition edge binary"
     );
     assert!(
         read("os/scripts/package.sh").contains("disk_size=\"1900M\"")

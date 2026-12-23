@@ -19,9 +19,10 @@ export const DOWNLOADS_DICTIONARY = {
     catEdgeTitle: "2. zetik-edge Static Linux Binaries (x86_64 & ARM64 musl)",
     catEdgeDesc:
       "Single ~25 MiB zero-dependency static Rust musl daemon embedding REST API, thermal spooler, and local UI.",
-    catErpTitle: "3. Open-Source External ERP Addons (GPL-3.0-or-later)",
+    catErpTitle:
+      "3. Open-Source External ERP Addons (Odoo: LGPL-3, ERPNext and Dolibarr: GPL-3.0-or-later)",
     catErpDesc:
-      "Native connectors for Odoo, ERPNext, and Dolibarr with idempotent print dispatch and audit logging.",
+      "Native Odoo, ERPNext, and Dolibarr connectors with idempotent print dispatch and audit logging.",
     catPkgRepoTitle: "4. Native Linux Packages (Signed Community apt & dnf Repository)",
     catPkgRepoDesc:
       "Install and update zetik-edge (and zetik-relay) via native Debian/Ubuntu or RHEL/Rocky/AlmaLinux package managers with GPG-verified repository metadata.",
@@ -73,9 +74,10 @@ export const DOWNLOADS_DICTIONARY = {
     catEdgeTitle: "2. Binaires Linux statiques zetik-edge (x86_64 & ARM64 musl)",
     catEdgeDesc:
       "Démon Rust musl statique unique (~25 Mio) sans dépendance embarquant API REST, spooler thermique et interface locale.",
-    catErpTitle: "3. Addons ERP externes Open Source (GPL-3.0-or-later)",
+    catErpTitle:
+      "3. Addons ERP externes Open Source (Odoo : LGPL-3, ERPNext et Dolibarr : GPL-3.0-or-later)",
     catErpDesc:
-      "Connecteurs natifs pour Odoo, ERPNext et Dolibarr avec envoi idempotent et journalisation d'audit.",
+      "Connecteurs natifs Odoo, ERPNext et Dolibarr avec envoi idempotent et journalisation d'audit.",
     catPkgRepoTitle: "4. Paquets Linux natifs (Dépôt Community signé apt & dnf)",
     catPkgRepoDesc:
       "Installez et mettez à jour zetik-edge (et zetik-relay) via les gestionnaires de paquets natifs Debian/Ubuntu ou RHEL/Rocky/AlmaLinux avec métadonnées vérifiées par GPG.",

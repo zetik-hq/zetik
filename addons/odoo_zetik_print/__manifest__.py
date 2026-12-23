@@ -9,6 +9,13 @@
     "author": "Zetik",
     "website": "https://github.com/zetik-hq/zetik",
     "license": "LGPL-3",
+    "images": [
+        "static/description/banner.png",
+        "static/description/label_mapper_screenshot.png",
+        "static/description/pallet_chatter.png",
+        "static/description/print_jobs.png",
+        "static/description/edge_node.png",
+    ],
     "depends": [
         "base",
         "mail",

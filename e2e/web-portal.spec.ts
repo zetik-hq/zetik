@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { expect, test } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { checkTapTargets, runA11yAudit } from "./a11y-helper.js";
 import {
   STUDIO_ORIGIN,
@@ -102,6 +102,28 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
     airGap.assertZeroExternalRequests();
   });
 
+  test("audits a typed EAN-13 on /checker and reports a wrong check digit", async ({
+    context,
+    page,
+  }) => {
+    const airGap = await installAirGapGuard(context);
+    await page.goto(`${WEB_PORTAL_ORIGIN}/checker`);
+    await expect(page.getByTestId("portal-gs1-status")).toBeVisible();
+
+    const textarea = page.getByTestId("checker-input-textarea");
+    await textarea.fill("5901234123457");
+    await page.getByTestId("checker-run-button").click();
+    await expect(page.getByTestId("detected-format-badge")).toContainText("GTIN");
+    await expect(page.getByTestId("portal-gs1-status")).toHaveText("Compliant");
+    await expect(page.getByTestId("typed-gtin-note")).toContainText("audited as AI (01)");
+
+    await textarea.fill("4006381333932");
+    await page.getByTestId("checker-run-button").click();
+    await expect(page.getByTestId("portal-gs1-status")).toHaveText("Non-Compliant");
+
+    airGap.assertZeroExternalRequests();
+  });
+
   test("audits a raw GS1 string and a dropped .zpl file on /checker, then downloads a real pdf-lib PDF audit report", async ({
     context,
     page,
@@ -110,7 +132,7 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
 
     await page.goto(`${WEB_PORTAL_ORIGIN}/checker`);
 
-    // Initial audit completes with compliant GS1 status and non-empty thermal canvas.
+    // Initial audit completes and shows a GS1 status.
     await expect(page.getByTestId("portal-gs1-status")).toBeVisible();
     await expect(page.getByTestId("zero-cloud-banner")).toContainText("AIR-GAP SAFE");
 
@@ -120,7 +142,11 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
     await page.getByTestId("checker-run-button").click();
 
     await expect(page.getByTestId("detected-format-badge")).toContainText("RAW_GS1");
-    await expect(page.getByTestId("portal-gs1-status")).toContainText(/Compliant/i);
+    await expect(page.getByTestId("portal-gs1-status")).toHaveText("Compliant");
+    await expect(page.getByTestId("sunrise-status")).toHaveText("Not ready for 2D");
+    await expect(page.getByTestId("sunrise-violations")).toContainText(
+      "Sunrise 2027 requires an uncompressed HTTPS GS1 Digital Link URI",
+    );
 
     // Verify real thermal RGBA pixels are rendered in the Checker preview canvas.
     const portalCanvas = page.locator("canvas").first();
@@ -140,7 +166,7 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
 
     await expect(page.getByTestId("detected-format-badge")).toContainText("ZPL");
     await expect(page.getByTestId("partial-extraction-notice")).toBeVisible();
-    await expect(page.getByTestId("portal-gs1-status")).toContainText(/Compliant/i);
+    await expect(page.getByTestId("portal-gs1-status")).toHaveText("Compliant");
 
     // 3. Download real client-side PDF audit report via lazy-loaded pdf-lib.
     const [pdfDownload] = await Promise.all([
@@ -465,7 +491,7 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
     airGap.assertZeroExternalRequests();
   });
 
-  test("simulates 36-month TCO/ROI on /tco, edits competitor assumptions, and downloads a valid %PDF- Budget Executive Summary", async ({
+  test("simulates 36-month TCO/ROI on /tco, edits legacy suite assumptions, and downloads a valid %PDF- Budget Executive Summary", async ({
     context,
     page,
   }) => {
@@ -484,7 +510,7 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
     await expect(page.getByTestId("tco-printers-value")).toContainText("60");
     await expect(page.getByTestId("tco-net-savings")).not.toHaveText(initialSavings ?? "");
 
-    // Apply Scenario B preset and edit competitor assumptions in the drawer.
+    // Apply the regulated multi-site preset and edit legacy suite assumptions in the drawer.
     await page.getByTestId("tco-preset-scenario-b").click();
     await expect(page.getByTestId("tco-sites-value")).toContainText("3");
     await expect(page.getByTestId("tco-printers-value")).toContainText("80");
@@ -568,7 +594,19 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
     await page.emulateMedia({ reducedMotion: null });
 
     const copiedUrl = await page.evaluate(() => navigator.clipboard.readText());
-    expect(copiedUrl).not.toMatch(/\b(bartender|loftware|teklynx)\b/i);
+    expect([...new URL(copiedUrl).searchParams.keys()].sort()).toEqual([
+      "annual",
+      "escalation",
+      "gov",
+      "infra",
+      "license",
+      "maint",
+      "part11",
+      "printers",
+      "sites",
+      "tier",
+      "winsql",
+    ]);
     expect(copiedUrl).not.toContain("utm=");
     expect(copiedUrl).not.toContain("#breakdown");
     expect(copiedUrl.startsWith(`${WEB_PORTAL_ORIGIN}/tco?`)).toBe(true);
@@ -614,6 +652,53 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
     await expect(page.getByTestId("tco-printers-value")).toHaveText("15");
     await expect(page.getByTestId("tco-assumption-per-printer")).toHaveValue("280");
     await expect(page.getByTestId("tco-assumption-escalation")).toHaveValue("50");
+    expect(await page.getByTestId("tco-page").innerText()).not.toContain("NaN");
+
+    airGap.assertZeroExternalRequests();
+  });
+
+  test("shares the seasonal fleet preset by URL and discloses the dated methodology in EN and FR without network access", async ({
+    context,
+    page,
+  }) => {
+    const airGap = await installAirGapGuard(context);
+
+    for (const { path, months, date, download } of [
+      { path: "/tco", months: "3 months", date: "2026-12-22", download: /-en\.pdf$/ },
+      { path: "/fr/tco/", months: "3 mois", date: "2026-12-22", download: /-fr\.pdf$/ },
+    ]) {
+      await page.goto(`${WEB_PORTAL_ORIGIN}${path}`);
+      await page.getByTestId("tco-preset-seasonal").click();
+      await expect(page.getByTestId("tco-sites-value")).toHaveText("2");
+      await expect(page.getByTestId("tco-printers-value")).toHaveText("40");
+      await expect(page.getByTestId("tco-seasonal-printers-value")).toHaveText("20");
+      await expect(page.getByTestId("tco-seasonal-months-value")).toHaveText(months);
+      await expect(page.getByTestId("tco-legacy-total")).toHaveText(/55\D?706/);
+      await expect(page.getByTestId("tco-zetik-total")).toHaveText(/42\D?480/);
+
+      // The address bar carries the whole scenario: a reload restores the same figures.
+      const shared = new URL(page.url());
+      expect(shared.searchParams.get("seasonal")).toBe("20");
+      expect(shared.searchParams.get("months")).toBe("3");
+      await page.goto(shared.href);
+      await expect(page.getByTestId("tco-seasonal-months-value")).toHaveText(months);
+      await expect(page.getByTestId("tco-legacy-total")).toHaveText(/55\D?706/);
+
+      const methodology = page.getByTestId("tco-methodology");
+      await expect(methodology.locator("time")).toHaveAttribute("datetime", date);
+      await expect(methodology.locator('[data-testid^="tco-method-"]')).toHaveCount(11);
+
+      const [pdfDownload] = await Promise.all([
+        page.waitForEvent("download"),
+        page.getByTestId("tco-download-pdf-button").click(),
+      ]);
+      expect(pdfDownload.suggestedFilename()).toMatch(download);
+    }
+
+    // A surge outside the bounds is clamped, not rejected.
+    await page.goto(`${WEB_PORTAL_ORIGIN}/tco?sites=2&printers=40&seasonal=9999&months=99`);
+    await expect(page.getByTestId("tco-seasonal-printers-value")).toHaveText("500");
+    await expect(page.getByTestId("tco-seasonal-months-value")).toHaveText("12 months");
     expect(await page.getByTestId("tco-page").innerText()).not.toContain("NaN");
 
     airGap.assertZeroExternalRequests();
@@ -747,7 +832,8 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
       .toBeGreaterThan(0);
 
     await page.goto(`${WEB_PORTAL_ORIGIN}/fr/checker/`);
-    await expect(page.getByTestId("portal-gs1-status")).toContainText(/Conforme/i);
+    await expect(page.getByTestId("portal-gs1-status")).toHaveText("Conforme");
+    await expect(page.getByTestId("sunrise-status")).toHaveText("Non prêt pour le 2D");
     await expect
       .poll(async () => {
         const stats = await readThermalCanvasStats(page, "canvas >> nth=0");
@@ -757,7 +843,7 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
 
     await page.getByRole("button", { name: "EN", exact: true }).click();
     await expect(page).toHaveURL(`${WEB_PORTAL_ORIGIN}/checker`);
-    await expect(page.getByTestId("portal-gs1-status")).toContainText(/Compliant/i);
+    await expect(page.getByTestId("portal-gs1-status")).toHaveText("Compliant");
 
     expect(consoleErrors, `Console errors on /fr/* routes: ${consoleErrors.join("; ")}`).toEqual(
       [],
@@ -1017,7 +1103,7 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
               return stats.darkPixels;
             })
             .toBeGreaterThan(0);
-          await expect(page.getByRole("tab", { name: /image/i })).toHaveCount(0);
+          await expect(page.getByRole("tab")).toHaveCount(3);
         },
       },
       {
@@ -1039,12 +1125,16 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
         frPath: "/fr/tco/",
         readyTestId: "tco-page",
         ctaSelector:
-          '[data-testid="tco-download-pdf-button"], [data-testid="tco-copy-link-button"], [data-testid="tco-link-pricing"]',
+          '[data-testid="tco-download-pdf-button"], [data-testid="tco-copy-link-button"], [data-testid="tco-link-pricing"], [data-testid^="tco-preset-"]',
         prepare: async () => {
           await expect(page.getByTestId("tco-bar-legacy")).toBeVisible();
           await expect(page.getByTestId("tco-bar-zetik")).toBeVisible();
           await expect(page.getByTestId("tco-copy-link-button")).toBeVisible();
-          await expect(page.getByRole("button", { name: /teklynx/i })).toHaveCount(0);
+          await expect(page.getByTestId(/^tco-preset-/)).toHaveCount(3);
+          // The seasonal preset renders every control, so the audit covers all of them.
+          await page.getByTestId("tco-preset-seasonal").click();
+          await expect(page.getByTestId("tco-seasonal-months-slider")).toBeVisible();
+          await expect(page.getByTestId("tco-methodology")).toBeVisible();
         },
       },
       {
@@ -1141,5 +1231,468 @@ test.describe("Web Portal 6-Route Bilingual Shell, Home Studio Live & /checker E
     expect(consoleErrors, `Console errors: ${consoleErrors.join("; ")}`).toEqual([]);
     expect(pageErrors, `Page errors: ${pageErrors.join("; ")}`).toEqual([]);
     airGap.assertZeroExternalRequests();
+  });
+});
+
+type ImageMimeType = "image/png" | "image/jpeg" | "image/webp";
+
+interface ImageOptions {
+  type?: ImageMimeType;
+  rotation?: 0 | 90 | 180 | 270;
+  /** Gray levels that replace black and white, to imitate a pale photo. */
+  grayRange?: [dark: number, light: number];
+}
+
+const SHIPPING_LABEL = {
+  document: {
+    ir_version: "1.0",
+    id: "018f3a5c-0000-7000-8000-000000000329",
+    canvas: { width_um: 120_000, height_um: 90_000, media_type: "direct_thermal" },
+    variables: {
+      gtin: { type: "gs1_gtin14" },
+      lot: { type: "string" },
+      serial: { type: "string" },
+      retail: { type: "string" },
+      website: { type: "string" },
+    },
+    computed: {},
+    fragments: [],
+    translations: {},
+    layers: [
+      {
+        type: "barcode_2d",
+        layer_id: "website",
+        x_um: 45_000,
+        y_um: 4_000,
+        width_um: 24_000,
+        height_um: 24_000,
+        symbology: "qr_raw",
+        target_module_um: 500,
+        quiet_zone_modules: 4,
+        data_expr: "website",
+      },
+      {
+        type: "barcode_1d",
+        layer_id: "retail",
+        x_um: 30_000,
+        y_um: 32_000,
+        width_um: 60_000,
+        height_um: 18_000,
+        symbology: "ean13",
+        target_module_um: 330,
+        quiet_zone_modules: 12,
+        data_expr: "retail",
+      },
+      {
+        type: "barcode_1d",
+        layer_id: "logistics",
+        x_um: 5_000,
+        y_um: 58_000,
+        width_um: 110_000,
+        height_um: 22_000,
+        symbology: "gs1_128",
+        target_module_um: 330,
+        quiet_zone_modules: 10,
+        gs1_elements: [
+          { ai: "01", expr: "gtin" },
+          { ai: "10", expr: "lot" },
+          { ai: "21", expr: "serial" },
+        ],
+      },
+    ],
+  },
+  data: {
+    gtin: "09506000134352",
+    lot: "LOT42",
+    serial: "SER7",
+    retail: "5901234123457",
+    website: "https://example.com/",
+  },
+};
+
+/** Renders a label with the real `zetik-wasm` engine and encodes it as an image file. */
+async function renderLabelImage(page: Page, options: ImageOptions = {}): Promise<Buffer> {
+  await page.goto(`${WEB_PORTAL_ORIGIN}/checker`);
+  await page.getByTestId("checker-mode-gs1").click();
+  await page.getByTestId("checker-input-textarea").fill(JSON.stringify(SHIPPING_LABEL));
+  await page.getByTestId("checker-run-button").click();
+  await expect(page.getByTestId("detected-format-badge")).toContainText("ZETIK_IR");
+  const canvas = page.getByTestId("portal-preview-canvas");
+  // 120 mm at 300 DPI, wider than the 100 mm sample label that the page shows first.
+  await expect.poll(() => canvas.evaluate((node: HTMLCanvasElement) => node.width)).toBe(1417);
+
+  const base64 = await canvas.evaluate(
+    (source: HTMLCanvasElement, { type = "image/png", rotation = 0, grayRange }: ImageOptions) => {
+      const sideways = rotation % 180 !== 0;
+      const target = document.createElement("canvas");
+      target.width = sideways ? source.height : source.width;
+      target.height = sideways ? source.width : source.height;
+      const context = target.getContext("2d");
+      if (!context) {
+        throw new Error("2D canvas context is not available");
+      }
+      context.translate(target.width / 2, target.height / 2);
+      context.rotate((rotation * Math.PI) / 180);
+      context.drawImage(source, -source.width / 2, -source.height / 2);
+      if (grayRange) {
+        const [dark, light] = grayRange;
+        const pixels = context.getImageData(0, 0, target.width, target.height);
+        pixels.data.forEach((value, index) => {
+          if (index % 4 !== 3) {
+            pixels.data[index] = dark + ((light - dark) * value) / 255;
+          }
+        });
+        context.putImageData(pixels, 0, 0);
+      }
+      return target.toDataURL(type, 0.9).split(",")[1] ?? "";
+    },
+    options,
+  );
+  return Buffer.from(base64, "base64");
+}
+
+/** Adds an EXIF block with only the orientation tag right after the JPEG start marker. */
+function withExifOrientation(jpeg: Buffer, orientation: number): Buffer {
+  const exif = Buffer.from(
+    "ffe100224578696600004d4d002a00000008000101120003000000010000000000000000",
+    "hex",
+  );
+  exif.writeUInt16BE(orientation, 28);
+  return Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)]);
+}
+
+/** Dispatches a drop or a paste that carries one image file. */
+async function deliverImage(
+  page: Page,
+  event: "drop" | "paste",
+  image: { name: string; mimeType: ImageMimeType; buffer: Buffer },
+): Promise<void> {
+  await page.getByTestId("checker-mode-gs1").evaluate(
+    (_tab, { eventName, name, mimeType, base64 }) => {
+      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([bytes], name, { type: mimeType }));
+      if (eventName === "drop") {
+        document
+          .getElementById("checker-input-panel")
+          ?.dispatchEvent(new DragEvent("drop", { bubbles: true, dataTransfer: transfer }));
+      } else {
+        document.body.dispatchEvent(
+          new ClipboardEvent("paste", { bubbles: true, clipboardData: transfer }),
+        );
+      }
+    },
+    {
+      eventName: event,
+      name: image.name,
+      mimeType: image.mimeType,
+      base64: image.buffer.toString("base64"),
+    },
+  );
+}
+
+/** Headers that the hosted portal sends and that limit what the Image tab may do. */
+const PRODUCTION_HEADERS = {
+  "Content-Security-Policy":
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "X-Content-Type-Options": "nosniff",
+  "Permissions-Policy":
+    "accelerometer=(), autoplay=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()",
+};
+
+/** Not part of the Community source tree, which has no hosted deployment. */
+const HOSTED_HEADERS_FILE = "deploy/cloudflare/web-portal/_headers";
+
+/** Serves the portal with the production headers, which `vite preview` does not send. */
+async function applyProductionHeaders(context: BrowserContext): Promise<void> {
+  if (fs.existsSync(HOSTED_HEADERS_FILE)) {
+    const rules = fs.readFileSync(HOSTED_HEADERS_FILE, "utf8").split("\n");
+    for (const [name, value] of Object.entries(PRODUCTION_HEADERS)) {
+      expect(rules).toContain(`  ${name}: ${value}`);
+    }
+  }
+  await context.route(`${WEB_PORTAL_ORIGIN}/**`, async (route) => {
+    const response = await route.fetch();
+    const headers = Object.fromEntries(
+      Object.entries(PRODUCTION_HEADERS).map(([name, value]) => [name.toLowerCase(), value]),
+    );
+    await route.fulfill({ response, headers: { ...response.headers(), ...headers } });
+  });
+}
+
+test.describe("/checker Image tab with the real decoder", () => {
+  test("fetches the decoder only when an image is read", async ({ context, page }) => {
+    const decoderRequests: string[] = [];
+    context.on("request", (request) => {
+      if (/decode/i.test(new URL(request.url()).pathname)) {
+        decoderRequests.push(new URL(request.url()).pathname);
+      }
+    });
+
+    const image = await renderLabelImage(page);
+    await page.getByTestId("checker-file-input").setInputFiles({
+      name: "legacy-pallet.zpl",
+      mimeType: "text/plain",
+      buffer: Buffer.from(SAMPLE_ZPL_PAYLOAD, "utf8"),
+    });
+    await expect(page.getByTestId("detected-format-badge")).toContainText("ZPL");
+    for (const path of ["/", "/fr/", "/playground", "/tco", "/pricing", "/downloads", "/checker"]) {
+      await page.goto(`${WEB_PORTAL_ORIGIN}${path}`, { waitUntil: "networkidle" });
+    }
+    expect(decoderRequests).toEqual([]);
+
+    await page.getByRole("tab", { name: "Image" }).click();
+    await page
+      .getByTestId("checker-image-input")
+      .setInputFiles({ name: "label.png", mimeType: "image/png", buffer: image });
+    await expect(page.getByTestId("checker-symbol-picker")).toBeVisible();
+    expect(decoderRequests).toEqual([
+      expect.stringMatching(/^\/assets\/decode-worker-[\w-]+\.js$/),
+      expect.stringMatching(/^\/assets\/zetik_decode_wasm_bg-[\w-]+\.wasm$/),
+    ]);
+  });
+
+  test("audits uploaded, dropped, and pasted images under the production headers without any upload", async ({
+    context,
+    page,
+  }) => {
+    const airGap = await installAirGapGuard(context);
+    await applyProductionHeaders(context);
+    const problems: string[] = [];
+    page.on("pageerror", (error) => problems.push(error.message));
+    page.on("console", (message) => {
+      if (message.type() === "error") {
+        problems.push(message.text());
+      }
+    });
+    const png = await renderLabelImage(page);
+    const jpeg = await renderLabelImage(page, { type: "image/jpeg" });
+    const webp = await renderLabelImage(page, { type: "image/webp" });
+    expect(jpeg.subarray(0, 3).toString("hex")).toBe("ffd8ff");
+    expect(webp.subarray(8, 12).toString("ascii")).toBe("WEBP");
+
+    const uploads: string[] = [];
+    context.on("request", (request) => {
+      if (request.method() !== "GET" || request.postDataBuffer() !== null) {
+        uploads.push(`${request.method()} ${request.url()}`);
+      }
+    });
+
+    // Upload: the GS1 symbol comes last in reading order, but it is audited first.
+    await page.getByRole("tab", { name: "Image" }).click();
+    await page
+      .getByTestId("checker-image-input")
+      .setInputFiles({ name: "upload.png", mimeType: "image/png", buffer: png });
+    const picker = page.getByRole("group", { name: "Barcode to audit" });
+    await expect(picker.getByRole("radio")).toHaveCount(3);
+    const logistics = picker.getByRole("radio", { name: /GS1-128/ });
+    await expect(logistics).toBeChecked();
+    await expect(picker).toContainText("010950600013435210LOT42<GS>21SER7");
+    await expect(picker).toContainText("https://example.com/");
+    await expect(page.getByTestId("detected-format-badge")).toContainText("IMAGE");
+    await expect(page.getByRole("cell", { name: "LOT42", exact: true })).toBeVisible();
+    await expect(page.getByRole("cell", { name: "SER7", exact: true })).toBeVisible();
+    await expect(page.getByTestId("portal-gs1-status")).toHaveText("Compliant");
+    await expect(page.getByTestId("sunrise-status")).toHaveText("Not ready for 2D");
+
+    // The keyboard moves to the EAN-13 above it, and the audit follows.
+    await logistics.focus();
+    await page.keyboard.press("ArrowUp");
+    await expect(picker.getByRole("radio", { name: /EAN-13/ })).toBeChecked();
+    await expect(page.getByRole("cell", { name: "05901234123457", exact: true })).toBeVisible();
+    await expect(page.getByTestId("portal-gs1-status")).toHaveText("Compliant");
+    await expect(page.getByTestId("sunrise-status")).toHaveText("Not ready for 2D");
+    await expect(
+      page.getByText("All Application Identifiers & Modulo-10 check digits verified"),
+    ).toBeVisible();
+
+    const [pdf] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByTestId("download-pdf-button").click(),
+    ]);
+    const pdfBytes = fs.readFileSync(await pdf.path());
+    expect(pdfBytes.subarray(0, 5).toString("ascii")).toBe("%PDF-");
+
+    // A symbol without GS1 data still renders and reaches Studio with its own content.
+    await picker.getByRole("radio", { name: /EAN-13/ }).focus();
+    await page.keyboard.press("ArrowUp");
+    await expect(picker.getByRole("radio", { name: /QR Code/ })).toBeChecked();
+    await expect(page.getByText(/does not contain GS1 data/)).toBeVisible();
+    await expect
+      .poll(async () => {
+        const selector = '[data-testid="portal-preview-canvas"]';
+        return (await readThermalCanvasStats(page, selector)).darkPixels;
+      })
+      .toBeGreaterThan(0);
+    const [studioPage] = await Promise.all([
+      context.waitForEvent("page"),
+      page.getByTestId("studio-handoff-button").click(),
+    ]);
+    await expect(studioPage.getByTestId("studio-persistence-notice")).toContainText("#ir= handoff");
+    await studioPage.close();
+
+    const status = page.getByTestId("checker-image-status");
+    await page.getByRole("tab", { name: /GS1/ }).click();
+    await deliverImage(page, "drop", {
+      name: "dropped.jpg",
+      mimeType: "image/jpeg",
+      buffer: jpeg,
+    });
+    await expect(status).toHaveText("3 barcode(s) read in dropped.jpg");
+    await expect(page.getByRole("tab", { name: "Image" })).toHaveAttribute("aria-selected", "true");
+
+    await deliverImage(page, "paste", {
+      name: "pasted.webp",
+      mimeType: "image/webp",
+      buffer: webp,
+    });
+    await expect(status).toHaveText("3 barcode(s) read in pasted.webp");
+
+    expect(uploads).toEqual([]);
+    expect(problems).toEqual([]);
+    airGap.assertZeroExternalRequests();
+  });
+
+  test("reads turned, pale, and EXIF-oriented images", async ({ page }) => {
+    const variants: ImageOptions[] = [
+      { rotation: 90 },
+      { rotation: 180 },
+      { rotation: 270 },
+      { grayRange: [110, 170] },
+    ];
+    const images: Buffer[] = [];
+    for (const variant of variants) {
+      images.push(await renderLabelImage(page, variant));
+    }
+    const upsideDown = await renderLabelImage(page, { type: "image/jpeg", rotation: 180 });
+
+    await page.getByRole("tab", { name: "Image" }).click();
+    const picker = page.getByTestId("checker-symbol-picker");
+    const status = page.getByTestId("checker-image-status");
+    const read = async (name: string, mimeType: ImageMimeType, buffer: Buffer): Promise<void> => {
+      await page.getByTestId("checker-image-input").setInputFiles({ name, mimeType, buffer });
+      await expect(status).toContainText(`read in ${name}`);
+      await expect(picker).toContainText("010950600013435210LOT42<GS>21SER7");
+    };
+    for (const [index, buffer] of images.entries()) {
+      await read(`variant-${index}.png`, "image/png", buffer);
+    }
+
+    // Reading order shows the orientation: the QR Code is the top symbol of the label.
+    await read("stored.jpg", "image/jpeg", upsideDown);
+    await expect(picker.locator("label").first()).toContainText("GS1-128");
+    await read("oriented.jpg", "image/jpeg", withExifOrientation(upsideDown, 3));
+    await expect(picker.locator("label").first()).toContainText("QR Code");
+  });
+
+  test("says that the decoder did not load, then reads the image once it does", async ({
+    context,
+    page,
+  }) => {
+    const image = await renderLabelImage(page);
+    await page.getByRole("tab", { name: "Image" }).click();
+    const input = page.getByTestId("checker-image-input");
+    const status = page.getByTestId("checker-image-status");
+
+    // The worker script and the WebAssembly module fail in two different places.
+    for (const [index, blocked] of [
+      /\/assets\/decode-worker-[\w-]+\.js$/,
+      /\/assets\/zetik_decode_wasm_bg-[\w-]+\.wasm$/,
+    ].entries()) {
+      await context.route(blocked, (route) => route.abort());
+      await input.setInputFiles({
+        name: `offline-${index}.png`,
+        mimeType: "image/png",
+        buffer: image,
+      });
+      await expect(status).toContainText("The barcode reader could not be loaded.");
+      await expect(status).not.toContainText("sharp, straight photo");
+      await context.unroute(blocked);
+
+      const name = `online-${index}.png`;
+      await input.setInputFiles({ name, mimeType: "image/png", buffer: image });
+      await expect(status).toContainText(`read in ${name}`);
+    }
+  });
+
+  test("explains refused and empty images and passes the WCAG 2.2 AA audit in EN and FR", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const label = await renderLabelImage(page);
+    const blank = Buffer.from(
+      await page.evaluate(() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 400;
+        canvas.height = 300;
+        return canvas.toDataURL("image/png").split(",")[1] ?? "";
+      }),
+      "base64",
+    );
+    const audit = async (): Promise<void> => {
+      // Enough Tab stops to reach the file input and the symbol radios, which the default
+      // sample and the default tap target selector leave out.
+      await runA11yAudit(page, {
+        focusRings: { sampleLimit: 40 },
+        tapTargets: {
+          selector:
+            'button, label:has([data-testid="checker-image-input"]), [data-testid="checker-symbol-picker"] label',
+        },
+      });
+    };
+    const locales = [
+      {
+        path: "/checker",
+        otherTheme: "Switch to light theme",
+        nothingFound: "No barcode could be read in this image.",
+        tooLarge: "This file is larger than 10 MiB.",
+        wrongType: "This file is not a PNG, JPEG, or WebP image.",
+      },
+      {
+        path: "/fr/checker/",
+        otherTheme: "Switch to dark theme",
+        nothingFound: "Aucun code-barres n'a pu être lu dans cette image.",
+        tooLarge: "Ce fichier dépasse 10 Mio.",
+        wrongType: "Ce fichier n'est pas une image PNG, JPEG ou WebP.",
+      },
+    ];
+
+    for (const locale of locales) {
+      await page.goto(`${WEB_PORTAL_ORIGIN}${locale.path}`);
+      const imageTab = page.getByRole("tab", { name: "Image" });
+      await imageTab.focus();
+      await page.keyboard.press("Enter");
+      await expect(imageTab).toHaveAttribute("aria-selected", "true");
+      const input = page.getByTestId("checker-image-input");
+      // The input itself is visually hidden, so its label must show the focus.
+      await page.keyboard.press("Tab");
+      await expect(input).toBeFocused();
+      await expect(page.locator("label", { has: input })).toHaveCSS("outline-style", "solid");
+      const status = page.getByRole("status").and(page.getByTestId("checker-image-status"));
+
+      await input.setInputFiles({ name: "label.png", mimeType: "image/png", buffer: label });
+      await expect(page.getByTestId("checker-symbol-picker")).toBeVisible();
+      await expect(page.getByTestId("portal-gs1-status")).toBeVisible();
+      await audit();
+      await page.getByRole("button", { name: locale.otherTheme }).click();
+      await audit();
+
+      await input.setInputFiles({
+        name: "huge.png",
+        mimeType: "image/png",
+        buffer: Buffer.alloc(10 * 1024 * 1024 + 1),
+      });
+      await expect(status).toContainText(locale.tooLarge);
+      await input.setInputFiles({
+        name: "note.png",
+        mimeType: "image/png",
+        buffer: Buffer.from("plain text"),
+      });
+      await expect(status).toContainText(locale.wrongType);
+      await input.setInputFiles({ name: "blank.png", mimeType: "image/png", buffer: blank });
+      await expect(status).toContainText(locale.nothingFound);
+      await audit();
+    }
   });
 });

@@ -5,6 +5,7 @@ import {
   createWorkerWasmClient,
   type WasmClient,
 } from "@zetik/wasm-client";
+import type { ImageDecodeClient } from "@zetik/wasm-client/decode";
 import { PortalLayout } from "./components/PortalLayout.js";
 import { DEFAULT_PORTAL_PAGES } from "./pages/registry.js";
 import type { PortalPageProps } from "./pages/types.js";
@@ -35,6 +36,8 @@ const DEFAULT_DOCS_URL = (
 
 export interface WebPortalAppProps {
   wasmClient?: WasmClient;
+  /** Optional barcode image decoder for deterministic `/checker` tests. */
+  imageDecoder?: ImageDecodeClient;
   /** Optional initial path for deterministic routing tests (e.g. "/checker", "/fr/"). */
   initialPath?: string;
   initialLocale?: Locale;
@@ -84,6 +87,7 @@ function PortalRouteOutlet({ pages, docsUrl, ...pageProps }: PortalRouteOutletPr
 /** Root 6-route bilingual Web Portal application with injectable WasmClient & handoff hooks. */
 export function WebPortalApp({
   wasmClient,
+  imageDecoder,
   initialPath,
   initialLocale,
   initialTheme,
@@ -129,6 +133,7 @@ export function WebPortalApp({
             pages={pages}
             docsUrl={docsUrl}
             client={activeClient}
+            {...(imageDecoder !== undefined ? { imageDecoder } : {})}
             studioUrl={studioUrl}
             portalUrl={portalUrl}
             maxHandoffFragmentLength={maxHandoffFragmentLength}

@@ -9,7 +9,7 @@
 # Usage:
 #   os/scripts/build-in-container.sh --arch <x86_64|aarch64> \
 #       [--edition <community|enterprise>] --bin-dir DIR \
-#       --trust-root FILE --out DIR
+#       --trust-root FILE --out DIR [--package-cache DIR]
 #
 # The arguments are those of build.sh; paths must sit inside the repository.
 # Set ZETIK_BUILD_IMAGE to override the container image.
@@ -36,6 +36,7 @@ edition="community"
 bin_dir=""
 trust_root=""
 out_dir=""
+package_cache=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --arch) arch="${2:-}"; shift 2 ;;
@@ -43,6 +44,7 @@ while [ "$#" -gt 0 ]; do
     --bin-dir) bin_dir="${2:-}"; shift 2 ;;
     --trust-root) trust_root="${2:-}"; shift 2 ;;
     --out) out_dir="${2:-}"; shift 2 ;;
+    --package-cache) package_cache="${2:-}"; shift 2 ;;
     -h | --help) usage ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -56,6 +58,7 @@ command -v docker >/dev/null || die "docker is not installed"
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 mkdir -p "${repo}/${out_dir}"
+[ -z "${package_cache}" ] || mkdir -p "${repo}/${package_cache}"
 uid="$(id -u)"
 gid="$(id -g)"
 
@@ -63,6 +66,7 @@ docker run --rm --privileged \
   --volume "${repo}:/src" --workdir /src \
   --env ARCH="${arch}" --env EDITION="${edition}" --env BIN_DIR="${bin_dir}" \
   --env TRUST_ROOT="${trust_root}" --env OUT_DIR="${out_dir}" \
+  --env PACKAGE_CACHE="${package_cache}" \
   --env HOST_UID="${uid}" --env HOST_GID="${gid}" \
   --env MKOSI_COMMIT="${MKOSI_COMMIT}" \
   "${ZETIK_BUILD_IMAGE:-${DEFAULT_IMAGE}}" \
@@ -86,5 +90,6 @@ docker run --rm --privileged \
     echo "builder:100000:65536" >>/etc/subuid
     echo "builder:100000:65536" >>/etc/subgid
     runuser -u builder -- os/scripts/build.sh --arch "${ARCH}" --edition "${EDITION}" \
-      --bin-dir "${BIN_DIR}" --trust-root "${TRUST_ROOT}" --out "${OUT_DIR}"
+      --bin-dir "${BIN_DIR}" --trust-root "${TRUST_ROOT}" --out "${OUT_DIR}" \
+      ${PACKAGE_CACHE:+--package-cache "${PACKAGE_CACHE}"}
   '

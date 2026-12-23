@@ -1,6 +1,7 @@
 import type { Locale } from "@zetik/ui";
-import { toWinAnsiSafe, truncateLine } from "../shared/pdf-utils.js";
+import { toWinAnsiSafe, truncateLine, wrapText } from "../shared/pdf-utils.js";
 import type { ReadinessAuditResult } from "./audit-engine.js";
+import { CHECKER_DICTIONARY } from "./i18n.js";
 import { encodeRgbaToPng } from "./rgba-to-png.js";
 
 const PDF_LABELS = {
@@ -11,34 +12,36 @@ const PDF_LABELS = {
     section2: "2. Multi-DPI Thermal Dot-Snapping & Quiet Zone Audit (203 / 300 / 600 DPI)",
     section3: "3. GS1 Sunrise 2027 Conversion (DataMatrix & Digital Link QR)",
     section4: "4. Regulatory Pre-Checks (EU Battery DPP Feb 2027 & EU INCO 1169/2011)",
-    inputFormat: "Detected input format",
+    inputFormat: "Detected input format:",
+    imageSymbol: "Barcode read in the image:",
     statusPass: "PASS",
     statusFail: "FAIL",
     noGs1: "No GS1 element string detected in input.",
-    digitalLink: "Digital Link URI",
-    canonicalRaw: "Canonical GS1 with FNC1",
-    batteryLabel: "EU Battery Digital Product Passport (Feb 2027)",
-    incoLabel: "EU INCO 1169/2011 (14 Allergens & 1.2 mm Floor)",
+    digitalLink: "Digital Link URI:",
+    canonicalRaw: "Canonical GS1 with FNC1:",
+    batteryLabel: "EU Battery Digital Product Passport (Feb 2027):",
+    incoLabel: "EU INCO 1169/2011 (14 Allergens & 1.2 mm Floor):",
     incoNotPresent: "No INCO text layer in starter label (add in Zetik Studio).",
     footer: "Generated 100% locally in your browser by Zetik Community (zetik-wasm + pdf-lib).",
   },
   fr: {
     title: "Rapport d'audit GS1 & Sunrise 2027 — Zetik",
-    subtitle: "Verification 100 % locale dans le navigateur (0 octet transmis sur le reseau)",
-    section1: "1. Syntaxe GS1, cle Modulo-10 et separateur FNC1 (0x1D)",
+    subtitle: "Vérification 100 % locale dans le navigateur (0 octet transmis sur le réseau)",
+    section1: "1. Syntaxe GS1, clé Modulo-10 et séparateur FNC1 (0x1D)",
     section2: "2. Quantification thermique multi-DPI & Quiet Zone (203 / 300 / 600 DPI)",
     section3: "3. Conversion GS1 Sunrise 2027 (DataMatrix & QR Digital Link)",
-    section4: "4. Pre-controles reglementaires (Passeport Batterie UE & INCO 1169/2011)",
-    inputFormat: "Format d'entree detecte",
+    section4: "4. Pré-contrôles réglementaires (Passeport Batterie UE & INCO 1169/2011)",
+    inputFormat: "Format d'entrée détecté :",
+    imageSymbol: "Code-barres lu dans l'image :",
     statusPass: "CONFORME",
     statusFail: "NON CONFORME",
-    noGs1: "Aucune chaine GS1 detectee dans l'entree.",
-    digitalLink: "URI Digital Link",
-    canonicalRaw: "Chaine GS1 canonique avec FNC1",
-    batteryLabel: "Passeport Numerique Batterie UE (fev. 2027)",
-    incoLabel: "UE INCO 1169/2011 (14 allergenes & plancher 1,2 mm)",
-    incoNotPresent: "Aucune couche INCO dans cette etiquette (configurable dans Zetik Studio).",
-    footer: "Genere 100 % localement dans votre navigateur par Zetik Community (zetik-wasm + pdf-lib).",
+    noGs1: "Aucune chaîne GS1 détectée dans l'entrée.",
+    digitalLink: "URI Digital Link :",
+    canonicalRaw: "Chaîne GS1 canonique avec FNC1 :",
+    batteryLabel: "Passeport Numérique Batterie UE (fév. 2027) :",
+    incoLabel: "UE INCO 1169/2011 (14 allergènes & plancher 1,2 mm) :",
+    incoNotPresent: "Aucune couche INCO dans cette étiquette (configurable dans Zetik Studio).",
+    footer: "Généré 100 % localement dans votre navigateur par Zetik Community (zetik-wasm + pdf-lib).",
   },
 } as const;
 
@@ -88,11 +91,33 @@ export async function generateAuditReportPdf(
   drawText(copy.title, { size: 15, bold: true, color: rgb(0.05, 0.07, 0.1) });
   drawText(copy.subtitle, { size: 9, color: rgb(0.02, 0.47, 0.34) });
   drawText(
-    `${copy.inputFormat}: ${result.parsed.kind.toUpperCase()}${
+    `${copy.inputFormat} ${result.parsed.kind.toUpperCase()}${
       result.parsed.sourceName ? ` (${result.parsed.sourceName})` : ""
     }`,
     { size: 9, mono: true, color: rgb(0.35, 0.38, 0.44) },
   );
+  const drawWrapped = (texts: string[], color: ReturnType<typeof rgb>) => {
+    const size = 8;
+    for (const line of texts.flatMap((text) =>
+      wrapText(text, fontRegular, size, page.getWidth() - 2 * margin),
+    )) {
+      page.drawText(line, { x: margin, y, size, font: fontRegular, color });
+      y -= size + 3;
+    }
+  };
+
+  const { imageSymbol } = result.parsed;
+  if (imageSymbol) {
+    const notes = [...imageSymbol.notes, "imageScopeNote" as const];
+    const limits = [
+      `${copy.imageSymbol} ${imageSymbol.label}`,
+      ...notes.map((note) => CHECKER_DICTIONARY[locale][note]),
+    ];
+    drawWrapped(limits, rgb(0.35, 0.38, 0.44));
+  }
+  if (result.parsed.kind === "gtin") {
+    drawWrapped([CHECKER_DICTIONARY[locale].typedGtinNote], rgb(0.35, 0.38, 0.44));
+  }
   y -= 8;
 
   // Section 1: GS1 Syntax
@@ -145,14 +170,23 @@ export async function generateAuditReportPdf(
 
   // Section 3: Sunrise 2027 Conversion + embedded Wasm thermal previews
   drawText(copy.section3, { size: 11, bold: true });
+  const { readiness } = result.sunrise2027;
+  if (readiness) {
+    const strings = CHECKER_DICTIONARY[locale];
+    const color = readiness.ready ? rgb(0.02, 0.47, 0.34) : rgb(0.7, 0.35, 0.05);
+    drawText(readiness.ready ? strings.sunriseReady : strings.sunriseNotReady, { size: 9, color });
+    if (!readiness.ready) {
+      drawWrapped([strings.sunriseNotReadyHint, ...readiness.violations], color);
+    }
+  }
   if (result.sunrise2027.digitalLinkUri) {
-    drawText(`${copy.digitalLink}: ${result.sunrise2027.digitalLinkUri}`, {
+    drawText(`${copy.digitalLink} ${result.sunrise2027.digitalLinkUri}`, {
       size: 8.5,
       mono: true,
     });
   }
   if (result.sunrise2027.canonicalRawWithFnc1) {
-    drawText(`${copy.canonicalRaw}: ${result.sunrise2027.canonicalRawWithFnc1}`, {
+    drawText(`${copy.canonicalRaw} ${result.sunrise2027.canonicalRawWithFnc1}`, {
       size: 8.5,
       mono: true,
     });
@@ -231,7 +265,7 @@ export async function generateAuditReportPdf(
   drawText(copy.section4, { size: 11, bold: true });
   const batOk = result.regulatory.batteryPassport.compliant;
   drawText(
-    `  ${copy.batteryLabel}: ${batOk ? copy.statusPass : copy.statusFail}`,
+    `  ${copy.batteryLabel} ${batOk ? copy.statusPass : copy.statusFail}`,
     {
       size: 9,
       bold: true,
@@ -245,7 +279,7 @@ export async function generateAuditReportPdf(
   const inco = result.regulatory.inco1169;
   if (inco.hasIncoLayers) {
     drawText(
-      `  ${copy.incoLabel}: ${inco.compliant ? copy.statusPass : copy.statusFail}`,
+      `  ${copy.incoLabel} ${inco.compliant ? copy.statusPass : copy.statusFail}`,
       {
         size: 9,
         bold: true,
@@ -256,7 +290,7 @@ export async function generateAuditReportPdf(
       drawText(`    - ${v}`, { size: 8.5, color: rgb(0.75, 0.12, 0.12) });
     }
   } else {
-    drawText(`  ${copy.incoLabel}: ${copy.incoNotPresent}`, {
+    drawText(`  ${copy.incoLabel} ${copy.incoNotPresent}`, {
       size: 8.5,
       color: rgb(0.35, 0.38, 0.44),
     });

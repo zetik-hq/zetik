@@ -19,6 +19,11 @@ class ZetikTransportException extends ZetikClientException
 {
 }
 
+/** The request left but no complete reply came back: the Edge may have printed. */
+final class ZetikUnconfirmedException extends ZetikTransportException
+{
+}
+
 class ZetikAuthException extends ZetikClientException
 {
 }
@@ -306,6 +311,8 @@ final class ZetikEdgeClient
             );
         } catch (ZetikTransportException $err) {
             throw $err;
+        } catch (ZetikHttpNoReplyException $err) {
+            throw new ZetikUnconfirmedException($err->getMessage(), 0, $err);
         } catch (Throwable $err) {
             throw new ZetikTransportException($err->getMessage(), 0, $err);
         }

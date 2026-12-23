@@ -93,14 +93,8 @@ fn populate_synthetic_release_dir(dir: &Path, version: &str) {
             vec![0x21; 7_800],
         ),
         ("odoo_zetik_print-18.0.1.0.0.zip", vec![0x30; 4_200]),
-        (
-            &format!("erpnext_zetik_print-{version}.tar.gz"),
-            vec![0x31; 3_100],
-        ),
-        (
-            &format!("dolibarr_zetik_print-{version}.zip"),
-            vec![0x32; 2_900],
-        ),
+        ("erpnext_zetik_print-1.0.0.tar.gz", vec![0x31; 3_100]),
+        ("module_zetikprint-2.0.0.zip", vec![0x32; 2_900]),
         (&format!("zetik-docs-{version}.tar.gz"), vec![0x40; 5_500]),
         (
             "zetik.cdx.json",
@@ -214,6 +208,7 @@ fn seal_and_verify_release_round_trip_and_reject_every_one_bit_tamper() {
 
     assert_community_vhdx_entries(&manifest_json);
     assert_community_docs_entry(&manifest_json);
+    assert_erp_addon_entries(&manifest_json);
 
     // Full offline verification succeeds cleanly.
     let verify_opts = ReleaseVerifyOptions {
@@ -336,6 +331,40 @@ fn assert_community_docs_entry(manifest_json: &Value) {
     assert_eq!(
         docs["targetSummaryFr"],
         "Documentation bilingue EN/FR autonome avec recherche Pagefind hors-ligne et polices locales"
+    );
+}
+
+/// Addon files keep their own version, and each entry carries the license its addon declares.
+fn assert_erp_addon_entries(manifest_json: &Value) {
+    let artifacts = manifest_json["artifacts"]
+        .as_array()
+        .expect("artifacts array");
+    let addon = |id: &str| {
+        artifacts
+            .iter()
+            .find(|a| a["id"] == id)
+            .unwrap_or_else(|| panic!("missing {id} entry"))
+    };
+
+    let odoo = addon("erp-addon-odoo");
+    assert_eq!(odoo["fileName"], "odoo_zetik_print-18.0.1.0.0.zip");
+    assert_eq!(odoo["license"], "LGPL-3");
+
+    let erpnext = addon("erp-addon-erpnext");
+    assert_eq!(erpnext["fileName"], "erpnext_zetik_print-1.0.0.tar.gz");
+    assert_eq!(erpnext["license"], "GPL-3.0-or-later");
+
+    // Dolistore requires the `module_<directory>-<version>.zip` name.
+    let dolibarr = addon("erp-addon-dolibarr");
+    assert_eq!(dolibarr["fileName"], "module_zetikprint-2.0.0.zip");
+    assert_eq!(dolibarr["license"], "GPL-3.0-or-later");
+    assert_eq!(
+        dolibarr["targetSummary"],
+        "Label printing from shipments, orders, products, and manufacturing orders in Dolibarr ERP/CRM"
+    );
+    assert_eq!(
+        dolibarr["targetSummaryFr"],
+        "Impression d'étiquettes depuis les expéditions, commandes, produits et ordres de fabrication de Dolibarr ERP/CRM"
     );
 }
 

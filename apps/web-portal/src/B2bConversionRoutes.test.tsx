@@ -1,11 +1,12 @@
 import "@testing-library/jest-dom/vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeWasmClient } from "@zetik/wasm-client/testing";
 import { WebPortalApp } from "./App.js";
 import { RELEASE_MANIFEST, type ReleaseManifest } from "./downloads/release-manifest.js";
 import { DownloadsPage } from "./pages/DownloadsPage.js";
+import { PORTAL_SEO_ROUTES } from "./seo-routes.js";
 
 function readBlobBytes(blob: Blob): Promise<Uint8Array> {
   return new Promise<Uint8Array>((resolve, reject) => {
@@ -48,7 +49,7 @@ describe("@zetik/web-portal B2B conversion routes (/tco, /pricing, /downloads)",
     expect(screen.getByTestId("tco-legacy-total")).toHaveTextContent("€20,902");
     expect(screen.getByTestId("tco-net-savings")).toHaveTextContent("€14,062");
 
-    // Advanced Competitor Assumptions drawer is collapsed by default.
+    // Editable legacy assumptions drawer is collapsed by default.
     expect(screen.queryByTestId("tco-assumptions-drawer")).not.toBeInTheDocument();
     await user.click(screen.getByTestId("tco-assumptions-toggle"));
     expect(screen.getByTestId("tco-assumptions-drawer")).toBeInTheDocument();
@@ -273,7 +274,55 @@ describe("@zetik/web-portal B2B conversion routes (/tco, /pricing, /downloads)",
     wasmClient.dispose();
   });
 
-  it("frames /tco with a hero band, proportional comparison bars, working copy-link control, and zero fake competitor brand presets", () => {
+  it.each([
+    { locale: "en", path: "/downloads", connectors: "Native Odoo, ERPNext, and Dolibarr connectors" },
+    { locale: "fr", path: "/fr/downloads", connectors: "Connecteurs natifs Odoo, ERPNext et Dolibarr" },
+  ] as const)("gives each ERP addon its own license and lists the three connectors as equals ($locale)", ({ locale, path, connectors }) => {
+    const wasmClient = createFakeWasmClient();
+    render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath={path}
+        initialLocale={locale}
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    const heading = within(screen.getByTestId("downloads-section-erp")).getByRole("heading", { level: 2 });
+    expect(heading).toHaveTextContent("LGPL-3");
+    expect(heading).toHaveTextContent("GPL-3.0-or-later");
+    expect(screen.getByTestId("downloads-section-erp")).toHaveTextContent(connectors);
+
+    const prerendered = PORTAL_SEO_ROUTES.downloads[locale].bodyHtml;
+    expect(prerendered).toMatch(/Odoo \(LGPL-3\)/);
+    expect(prerendered).toMatch(/ERPNext (?:and|et) Dolibarr \(GPL-3\.0-or-later\)/);
+
+    wasmClient.dispose();
+  });
+
+  it.each([
+    { locale: "en", path: "/pricing" },
+    { locale: "fr", path: "/fr/pricing" },
+  ] as const)("lists the Dolibarr addon on the pricing page without a limit ($locale)", ({ locale, path }) => {
+    const wasmClient = createFakeWasmClient();
+    render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath={path}
+        initialLocale={locale}
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    const page = document.body.textContent ?? "";
+    const mentions = page.match(/Dolibarr(?: \([^)]*\))?/g) ?? [];
+    expect(mentions.length).toBeGreaterThan(0);
+    expect([...new Set(mentions)]).toEqual(["Dolibarr"]);
+
+    wasmClient.dispose();
+  });
+
+  it("frames /tco with a hero band, proportional comparison bars, working copy-link control, and exactly three presets", () => {
     const wasmClient = createFakeWasmClient();
 
     render(
@@ -297,7 +346,7 @@ describe("@zetik/web-portal B2B conversion routes (/tco, /pricing, /downloads)",
     expect(tcoCopyBtn).toHaveTextContent(/Copy share link/i);
     expect(tcoCopyBtn.className).toContain("min-h-[44px]");
     expect(tcoCopyBtn.className).not.toContain("sm:min-h-[34px]");
-    expect(screen.queryByRole("button", { name: /teklynx/i })).not.toBeInTheDocument();
+    expect(screen.getAllByTestId(/^tco-preset-/)).toHaveLength(3);
     expect(screen.getByTestId("tco-download-pdf-button").className).not.toContain("text-white");
 
     wasmClient.dispose();
@@ -431,6 +480,192 @@ describe("@zetik/web-portal B2B conversion routes (/tco, /pricing, /downloads)",
     expect(screen.getByTestId("tco-assumption-per-printer")).toHaveValue(280);
     expect(screen.getByTestId("tco-assumption-escalation")).toHaveValue(50);
     expect(screen.getByTestId("tco-page").textContent).not.toContain("NaN");
+
+    wasmClient.dispose();
+  });
+
+  it("offers three example fleets on /tco and /fr/tco with counts taken from the presets", async () => {
+    const user = userEvent.setup();
+    const wasmClient = createFakeWasmClient();
+
+    render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/tco"
+        initialLocale="en"
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    expect(screen.getByTestId("tco-preset-scenario-a")).toHaveTextContent(
+      "Single-Site SME (1 site, 15 printers)",
+    );
+    expect(screen.getByTestId("tco-preset-seasonal")).toHaveTextContent(
+      "Seasonal Peak Logistics Fleet (2 sites, 40 printers + 20 for 3 months)",
+    );
+    expect(screen.getByTestId("tco-preset-scenario-b")).toHaveTextContent(
+      "Multi-Site Regulated Mid-Size Company (3 sites, 80 printers, Part 11)",
+    );
+
+    // Same row order as the PDF: the seasonal share sits under the software line it belongs to.
+    const rowTitles = within(screen.getByTestId("tco-breakdown-card"))
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByRole("cell")[0]?.textContent ?? "");
+    expect(rowTitles[0]).toContain("Software subscription");
+    expect(rowTitles[1]).toBe("Of which seasonal printers, Year 1 (included above)");
+    expect(
+      within(screen.getByRole("group", { name: "Example fleets:" })).getAllByRole("button"),
+    ).toHaveLength(3);
+
+    await user.click(screen.getByTestId("tco-preset-seasonal"));
+    expect(screen.getByTestId("tco-sites-value")).toHaveTextContent("2");
+    expect(screen.getByTestId("tco-printers-value")).toHaveTextContent("40");
+    expect(screen.getByTestId("tco-seasonal-printers-value")).toHaveTextContent("20");
+    expect(screen.getByTestId("tco-seasonal-months-value")).toHaveTextContent("3 months");
+    expect(screen.getByTestId("tco-legacy-total")).toHaveTextContent("€55,706");
+    expect(screen.getByTestId("tco-zetik-total")).toHaveTextContent("€42,480");
+    expect(screen.getByTestId("tco-net-savings")).toHaveTextContent("€13,226");
+    expect(screen.getByTestId("tco-seasonal-legacy")).toHaveTextContent("€1,400");
+    expect(window.location.search).toContain("seasonal=20");
+    expect(window.location.search).toContain("months=3");
+
+    // The surge belongs to its preset: the two other fleets clear it.
+    await user.click(screen.getByTestId("tco-preset-scenario-b"));
+    expect(screen.getByTestId("tco-seasonal-printers-value")).toHaveTextContent("0");
+    expect(screen.queryByTestId("tco-seasonal-months-slider")).not.toBeInTheDocument();
+    expect(window.location.search).not.toContain("seasonal=");
+    expect(window.location.search).not.toContain("months=");
+
+    await user.click(screen.getByRole("button", { name: "FR" }));
+    expect(screen.getByTestId("tco-preset-scenario-a")).toHaveTextContent(
+      "PME mono-site (1 site, 15 imprimantes)",
+    );
+    expect(screen.getByTestId("tco-preset-seasonal")).toHaveTextContent(
+      "Flotte logistique à pic saisonnier (2 sites, 40 imprimantes + 20 pendant 3 mois)",
+    );
+    expect(screen.getByTestId("tco-preset-scenario-b")).toHaveTextContent(
+      "ETI multi-sites réglementée (3 sites, 80 imprimantes, Part 11)",
+    );
+
+    wasmClient.dispose();
+  });
+
+  it("edits the seasonal surge with labelled sliders and restores it from a shared URL", async () => {
+    const user = userEvent.setup();
+    const wasmClient = createFakeWasmClient();
+
+    const { unmount } = render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/tco"
+        initialLocale="en"
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    fireEvent.change(screen.getByRole("slider", { name: /Extra seasonal printers/ }), {
+      target: { value: "12" },
+    });
+    const months = screen.getByRole("slider", { name: /Length of the yearly peak/ });
+    expect(months).toHaveAttribute("aria-valuetext", "3 months");
+    fireEvent.change(months, { target: { value: "1" } });
+    expect(months).toHaveAttribute("aria-valuetext", "1 month");
+    expect(screen.getByTestId("tco-seasonal-months-value")).toHaveTextContent("1 month");
+    // 12 printers x 280 EUR x 1/12 = 280 EUR.
+    expect(screen.getByTestId("tco-seasonal-legacy")).toHaveTextContent("€280");
+    const sharedSearch = window.location.search;
+    unmount();
+
+    render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath={`/fr/tco${sharedSearch}`}
+        initialLocale="fr"
+        referenceDate="2026-04-01"
+      />,
+    );
+    expect(screen.getByTestId("tco-seasonal-printers-value")).toHaveTextContent("12");
+    expect(screen.getByTestId("tco-seasonal-months-value")).toHaveTextContent("1 mois");
+
+    await user.click(screen.getByTestId("tco-preset-scenario-a"));
+    expect(screen.getByTestId("tco-seasonal-printers-value")).toHaveTextContent("0");
+
+    wasmClient.dispose();
+  });
+
+  it.each([
+    [
+      "/tco",
+      "en",
+      "Based on editable assumptions, not quotes. See Methodology & Assumptions.",
+      "Methodology & Assumptions",
+    ],
+    [
+      "/fr/tco",
+      "fr",
+      "Calcul fondé sur des hypothèses modifiables, pas sur des devis. Voir Méthodologie et hypothèses.",
+      "Méthodologie et hypothèses",
+    ],
+  ] as const)("puts the assumption note right under the savings figure on %s", (path, locale, note, section) => {
+    const wasmClient = createFakeWasmClient();
+    render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath={path}
+        initialLocale={locale}
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    const noteElement = screen.getByText(note);
+    expect(noteElement).toBeVisible();
+    expect(noteElement.previousElementSibling).toContainElement(screen.getByTestId("tco-net-savings"));
+    // The section named by the note exists on the page.
+    expect(screen.getByRole("region", { name: section })).toBeInTheDocument();
+
+    wasmClient.dispose();
+  });
+
+  it("discloses a dated methodology whose figures follow the current assumptions", async () => {
+    const user = userEvent.setup();
+    const wasmClient = createFakeWasmClient();
+
+    render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/tco"
+        initialLocale="en"
+        referenceDate="2031-01-01"
+      />,
+    );
+
+    const methodology = screen.getByRole("region", { name: "Methodology & Assumptions" });
+    expect(methodology).toHaveAttribute("data-testid", "tco-methodology");
+    // A fixed date from the source: the visitor's 2031 reference date does not move it.
+    expect(methodology.querySelector("time")).toHaveAttribute("datetime", "2026-12-22");
+    for (const heading of ["Zetik list prices", "Editable assumptions", "Calculation rules"]) {
+      expect(within(methodology).getByRole("heading", { level: 3, name: heading })).toBeVisible();
+    }
+    for (const figure of ["€190", "€490", "€590", "€890", "15%", "€280", "10%", "€4,000", "€1,000", "€1,500"]) {
+      expect(methodology).toHaveTextContent(figure);
+    }
+    expect(methodology).not.toHaveTextContent("In use:");
+
+    await user.click(screen.getByTestId("tco-assumptions-toggle"));
+    fireEvent.change(screen.getByTestId("tco-assumption-per-printer"), {
+      target: { value: "300" },
+    });
+    expect(screen.getByTestId("tco-method-legacyLicense")).toHaveTextContent("€280");
+    expect(screen.getByTestId("tco-method-legacyLicense")).toHaveTextContent("In use: €300");
+
+    await user.click(screen.getByRole("button", { name: "FR" }));
+    const french = screen.getByRole("region", { name: "Méthodologie et hypothèses" });
+    expect(french.querySelector("time")).toHaveAttribute("datetime", "2026-12-22");
+    expect(french).toHaveTextContent("Hypothèses modifiables");
+    expect(screen.getByTestId("tco-method-legacyLicense")).toHaveTextContent(
+      /Valeur utilisée : 300\s€/,
+    );
 
     wasmClient.dispose();
   });

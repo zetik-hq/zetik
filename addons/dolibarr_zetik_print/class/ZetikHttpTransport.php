@@ -21,6 +21,11 @@ final class ZetikHttpResponse
     }
 }
 
+/** The request left but no complete reply came back: the server may have acted on it. */
+final class ZetikHttpNoReplyException extends RuntimeException
+{
+}
+
 interface ZetikHttpTransportInterface
 {
     /**
@@ -115,13 +120,16 @@ final class ZetikNativeHttpTransport implements ZetikHttpTransportInterface
         $ok = curl_exec($ch);
         $statusCode = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         $errorMsg = curl_error($ch);
+        // Stays at 0 until the connection, TLS included, is ready to carry the request.
+        $requestSent = (float) curl_getinfo($ch, CURLINFO_PRETRANSFER_TIME) > 0.0;
         curl_close($ch);
 
         if ($overflow) {
             throw new RuntimeException('Response body exceeded maximum allowed size (' . self::MAX_RESPONSE_BYTES . ' bytes)');
         }
         if ($ok === false) {
-            throw new RuntimeException($errorMsg !== '' ? $errorMsg : 'cURL request failed');
+            $errorMsg = $errorMsg !== '' ? $errorMsg : 'cURL request failed';
+            throw $requestSent ? new ZetikHttpNoReplyException($errorMsg) : new RuntimeException($errorMsg);
         }
 
         return new ZetikHttpResponse($statusCode, $responseBody, $responseHeaders);
@@ -163,16 +171,19 @@ final class ZetikNativeHttpTransport implements ZetikHttpTransportInterface
 
         $stream = @fopen($url, 'rb', false, $context);
         if ($stream === false) {
-            $err = error_get_last();
-            throw new RuntimeException($err['message'] ?? 'HTTP stream request failed');
+            $message = error_get_last()['message'] ?? 'HTTP stream request failed';
+            // PHP words it this way only once connected, when no status line came back.
+            throw str_contains($message, 'HTTP request failed')
+                ? new ZetikHttpNoReplyException($message)
+                : new RuntimeException($message);
         }
 
         $raw = stream_get_contents($stream, self::MAX_RESPONSE_BYTES + 1);
         $meta = stream_get_meta_data($stream);
         fclose($stream);
 
-        if ($raw === false) {
-            throw new RuntimeException('Failed to read HTTP response body');
+        if ($raw === false || $meta['timed_out']) {
+            throw new ZetikHttpNoReplyException('Failed to read the whole HTTP response body');
         }
         if (strlen($raw) > self::MAX_RESPONSE_BYTES) {
             throw new RuntimeException('Response body exceeded maximum allowed size (' . self::MAX_RESPONSE_BYTES . ' bytes)');

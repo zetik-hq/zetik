@@ -25,10 +25,10 @@ Connect ERPNext (Frappe v14 or v15+) to `zetik-edge` so deliveries, stock entrie
 
 ## Steps
 
-1. **Install the Frappe app.** Add `erpnext_zetik_print` to your Bench (or build an archive with `scripts/package-erpnext-addon.py`) and restart workers:
+1. **Install the Frappe app.** Add `erpnext_zetik_print` to your Bench from its own repository, then restart workers. Until that repository is online, build an archive with `scripts/package-erpnext-addon.py` instead.
 
    ```bash
-   bench get-app erpnext_zetik_print https://github.com/zetik-hq/zetik.git
+   bench get-app https://github.com/zetik-hq/erpnext_zetik_print
    bench --site <your-site> install-app erpnext_zetik_print
    bench --site <your-site> migrate
    bench build --app erpnext_zetik_print

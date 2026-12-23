@@ -21,7 +21,14 @@ export interface DpiAuditSnapshot {
   preview: PreviewFrameResult | null;
 }
 
+export interface Sunrise2027Readiness {
+  ready: boolean;
+  violations: string[];
+}
+
 export interface Sunrise2027Conversion {
+  /** Verdict on the audited data itself, `null` without GS1 data. Independent of its syntax. */
+  readiness: Sunrise2027Readiness | null;
   canonicalHri: string | null;
   canonicalRawWithFnc1: string | null;
   digitalLinkUri: string | null;
@@ -306,6 +313,12 @@ export async function runReadinessAudit(
     },
     multiDpi,
     sunrise2027: {
+      readiness: gs1Report?.profile_result
+        ? {
+            ready: gs1Report.profile_result.compliant,
+            violations: gs1Report.profile_result.violations,
+          }
+        : null,
       canonicalHri: buildCanonicalHri(elements),
       canonicalRawWithFnc1: buildCanonicalRawWithFnc1(elements),
       digitalLinkUri,

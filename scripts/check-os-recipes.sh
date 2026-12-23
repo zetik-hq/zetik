@@ -15,6 +15,7 @@ cd "$(dirname "$0")/.."
 
 SCRIPTS=(
   os/scripts/build.sh
+  os/scripts/elf-arch.sh
   os/scripts/package.sh
   os/scripts/build-in-container.sh
   os/scripts/check-artifacts.sh

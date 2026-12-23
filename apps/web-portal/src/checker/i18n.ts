@@ -21,11 +21,11 @@ export const CHECKER_DICTIONARY = {
     compliant: "Compliant",
     nonCompliant: "Non-Compliant",
     syntaxPass: "All Application Identifiers & Modulo-10 check digits verified",
-    syntaxPassProfileAlert:
-      "Syntax & Modulo-10 check digits verified, but regulatory profile checks flagged issues below (see section 4).",
     fnc1Detected: "FNC1 (0x1D) separators detected: {count}",
     fnc1NotRequired: "No FNC1 separator required or HRI/Digital Link input",
     noGs1Found: "No GS1 barcode string detected in this input.",
+    typedGtinNote:
+      "This number is read as a GTIN (EAN-8, UPC-A or EAN-13) and audited as AI (01) with its 14-digit form. To audit an element string of the same length, type it with parentheses, such as (17)271231.",
     aiColumn: "AI",
     valueColumn: "Value",
     section2Title: "2. Multi-DPI Thermal Dot-Snapping & Quiet Zone (203 / 300 / 600 DPI)",
@@ -41,6 +41,10 @@ export const CHECKER_DICTIONARY = {
     digitalLinkQrLabel: "GS1 Digital Link QR (300 DPI)",
     digitalLinkUriLabel: "Canonical GS1 Digital Link URI",
     canonicalFnc1Label: "Canonical GS1 Element String (with FNC1 <GS>)",
+    sunriseReady: "Ready for 2D",
+    sunriseNotReady: "Not ready for 2D",
+    sunriseNotReadyHint:
+      "The checked data is not a GS1 Digital Link that meets Sunrise 2027. This result is separate from the syntax check in section 1.",
     sunriseUnavailable: "Fix GS1 syntax errors or provide AI (01) GTIN to generate Sunrise 2027 2D symbols.",
     section4Title: "4. Regulatory Pre-Checks (EU Battery DPP & EU INCO 1169/2011)",
     batteryTitle: "EU Battery Digital Product Passport (Feb 2027)",
@@ -66,6 +70,35 @@ export const CHECKER_DICTIONARY = {
     heroEyebrow: "100% Local Wasm · 0 Bytes Sent · Offline",
     modeFileTab: ".ZPL / .TSPL File",
     modeGs1Tab: "GS1 / Digital Link / IR",
+    modeImageTab: "Image",
+    imageDropLabel: "Drop a label photo here, paste it with Ctrl+V, or choose a file",
+    imageDropHint:
+      "PNG, JPEG, or WebP, up to 10 MiB. The image is decoded in this browser and is not uploaded.",
+    imageReading: "Reading the barcodes in the image...",
+    imageFound: "{count} barcode(s) read in {name}",
+    imagePickerLegend: "Barcode to audit",
+    imageScopeNote:
+      "The audit checks the decoded data on a label rebuilt from it. It does not measure the print quality of the photographed label.",
+    imageRetryAdvice:
+      "Take a sharp, straight photo that fills the frame with the barcode and its white margins. You can also drop the .zpl file or type the GS1 string in the other tabs.",
+    imageNoticeTitle: "Image not audited",
+    imageNothingFound: "No barcode could be read in this image.",
+    imageUnsupportedType: "This file is not a PNG, JPEG, or WebP image.",
+    imageFileTooLarge: "This file is larger than 10 MiB.",
+    imageTooManyPixels: "This image has more than 64 megapixels.",
+    imageUnreadable: "This image file is damaged or incomplete.",
+    imageDecoderFailed: "The barcode reader could not run on this image.",
+    imageDecoderUnavailable:
+      "The barcode reader could not be loaded. Check your connection, then choose the image again.",
+    noteUpcAOrEan13:
+      "UPC-A and an EAN-13 that starts with 0 have the same bars. An image cannot tell them apart.",
+    noteQrFnc1Unknown:
+      "The reader does not report whether this QR Code has the GS1 FNC1 marker. Only its content is audited.",
+    noteMissingFnc1:
+      "No GS1 FNC1 marker was read in this symbol, so scanners may not treat it as GS1. Only its content is audited.",
+    noteRetailGtin:
+      "This barcode holds a GTIN without an Application Identifier. It is audited as AI (01) with the 14-digit form of that GTIN.",
+    noteNoGs1Data: "This barcode does not contain GS1 data that the audit recognizes.",
     diagnosticTitle: "Normative Diagnostic · 5 points",
     diagnosticAlertCount: "{count} alert(s) detected",
     diagnosticAllClear: "All checks passed",
@@ -100,11 +133,11 @@ export const CHECKER_DICTIONARY = {
     compliant: "Conforme",
     nonCompliant: "Non conforme",
     syntaxPass: "Tous les identifiants AI et clés Modulo-10 sont valides",
-    syntaxPassProfileAlert:
-      "Syntaxe et clés Modulo-10 valides, mais des contrôles de profil réglementaire signalent des alertes ci-dessous (voir section 4).",
     fnc1Detected: "Séparateurs FNC1 (0x1D) détectés : {count}",
     fnc1NotRequired: "Aucun séparateur FNC1 requis ou entrée HRI / Digital Link",
     noGs1Found: "Aucune chaîne GS1 détectée dans cette entrée.",
+    typedGtinNote:
+      "Ce nombre est lu comme un GTIN (EAN-8, UPC-A ou EAN-13) et audité comme AI (01), avec sa forme à 14 chiffres. Pour auditer une chaîne GS1 de même longueur, saisissez-la avec des parenthèses, par exemple (17)271231.",
     aiColumn: "AI",
     valueColumn: "Valeur",
     section2Title: "2. Dot-Snapping thermique multi-DPI & Quiet Zone (203 / 300 / 600 DPI)",
@@ -120,6 +153,10 @@ export const CHECKER_DICTIONARY = {
     digitalLinkQrLabel: "QR GS1 Digital Link (300 DPI)",
     digitalLinkUriLabel: "URI GS1 Digital Link canonique",
     canonicalFnc1Label: "Chaîne GS1 canonique (avec FNC1 <GS>)",
+    sunriseReady: "Prêt pour le 2D",
+    sunriseNotReady: "Non prêt pour le 2D",
+    sunriseNotReadyHint:
+      "Les données contrôlées ne forment pas un GS1 Digital Link conforme à Sunrise 2027. Ce résultat est distinct du contrôle de syntaxe de la section 1.",
     sunriseUnavailable: "Corrigez les erreurs GS1 ou fournissez un GTIN AI (01) pour générer les symboles 2D Sunrise 2027.",
     section4Title: "4. Pré-contrôles réglementaires (Passeport Batterie UE & INCO 1169/2011)",
     batteryTitle: "Passeport Numérique Batterie UE (fév. 2027)",
@@ -145,6 +182,35 @@ export const CHECKER_DICTIONARY = {
     heroEyebrow: "100 % Wasm local · 0 octet transmis · Hors-ligne",
     modeFileTab: "Fichier .ZPL / .TSPL",
     modeGs1Tab: "Chaîne GS1 / Digital Link / IR",
+    modeImageTab: "Image",
+    imageDropLabel: "Déposez une photo d'étiquette ici, collez-la avec Ctrl+V ou choisissez un fichier",
+    imageDropHint:
+      "PNG, JPEG ou WebP, 10 Mio maximum. L'image est décodée dans ce navigateur et n'est pas envoyée.",
+    imageReading: "Lecture des codes-barres de l'image...",
+    imageFound: "{count} code(s)-barres lu(s) dans {name}",
+    imagePickerLegend: "Code-barres à auditer",
+    imageScopeNote:
+      "L'audit contrôle les données décodées sur une étiquette reconstruite à partir d'elles. Il ne mesure pas la qualité d'impression de l'étiquette photographiée.",
+    imageRetryAdvice:
+      "Prenez une photo nette et droite, cadrée sur le code-barres et ses marges blanches. Vous pouvez aussi déposer le fichier .zpl ou saisir la chaîne GS1 dans les autres onglets.",
+    imageNoticeTitle: "Image non auditée",
+    imageNothingFound: "Aucun code-barres n'a pu être lu dans cette image.",
+    imageUnsupportedType: "Ce fichier n'est pas une image PNG, JPEG ou WebP.",
+    imageFileTooLarge: "Ce fichier dépasse 10 Mio.",
+    imageTooManyPixels: "Cette image dépasse 64 mégapixels.",
+    imageUnreadable: "Ce fichier image est endommagé ou incomplet.",
+    imageDecoderFailed: "Le lecteur de codes-barres n'a pas pu traiter cette image.",
+    imageDecoderUnavailable:
+      "Le lecteur de codes-barres n'a pas pu être chargé. Vérifiez votre connexion, puis choisissez à nouveau l'image.",
+    noteUpcAOrEan13:
+      "Un UPC-A et un EAN-13 qui commence par 0 ont les mêmes barres. Une image ne permet pas de les distinguer.",
+    noteQrFnc1Unknown:
+      "Le lecteur n'indique pas si ce QR Code porte le marqueur FNC1 de GS1. Seul son contenu est audité.",
+    noteMissingFnc1:
+      "Aucun marqueur FNC1 de GS1 n'a été lu dans ce symbole : un scanner peut ne pas le traiter comme GS1. Seul son contenu est audité.",
+    noteRetailGtin:
+      "Ce code-barres contient un GTIN sans identifiant AI. Il est audité comme AI (01), avec la forme à 14 chiffres de ce GTIN.",
+    noteNoGs1Data: "Ce code-barres ne contient pas de données GS1 reconnues par l'audit.",
     diagnosticTitle: "Diagnostic normatif · 5 points",
     diagnosticAlertCount: "{count} alerte(s) détectée(s)",
     diagnosticAllClear: "Tous les contrôles conformes",

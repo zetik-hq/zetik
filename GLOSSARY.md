@@ -111,7 +111,7 @@ The neutral Community trait in `zetik-edge` that composes the commercial ERP Bri
 _Avoid_: ERP interface, ERP hook
 
 **External ERP Addon**:
-An open-source `GPL-3.0-or-later` module installed inside an external ERP (Odoo, ERPNext, Dolibarr) that talks exclusively to Community `zetik-edge` pairing, REST print dispatch, and webhook contracts without requiring an Enterprise license.
+An open-source module (`LGPL-3` for Odoo, `GPL-3.0-or-later` for ERPNext and Dolibarr) installed inside an external ERP (Odoo, ERPNext, Dolibarr) that talks exclusively to Community `zetik-edge` pairing, REST print dispatch, and webhook contracts without requiring an Enterprise license.
 _Avoid_: Enterprise ERP Connector, ERP Bridge plugin
 
 **IDoc XML-HTTP**:

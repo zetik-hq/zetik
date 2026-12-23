@@ -2,8 +2,9 @@ name: Release (Community)
 
 # Public Zetik Community release workflow (ADR-0019).
 # Publishes strictly AGPL-3.0-only binaries, Community Zetik OS Appliance
-# images, GPL-3.0-or-later External ERP Addons, CycloneDX 1.6 SBOM, SHA512SUMS,
-# and GitHub SLSA Build Provenance Attestations on zetik-hq/zetik.
+# images, External ERP Addons (Odoo: LGPL-3; ERPNext and Dolibarr:
+# GPL-3.0-or-later), CycloneDX 1.6 SBOM, SHA512SUMS, and GitHub SLSA Build
+# Provenance Attestations on zetik-hq/zetik.
 
 on:
   push:
@@ -340,12 +341,10 @@ jobs:
           retention-days: 14
 
   erp-addons:
-    name: erp-addons (GPL-3.0-or-later)
+    name: erp-addons (LGPL-3 / GPL-3.0-or-later)
     needs: verify-boundary
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      RELEASE_VERSION: ${{ needs.verify-boundary.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -359,8 +358,9 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/package-odoo-addons.py --output dist/erp-addons/odoo --versions 16,17,18,19
-          python3 scripts/package-erpnext-addon.py --version "${RELEASE_VERSION}" --output dist/erp-addons
-          python3 scripts/package-dolibarr-addon.py --version "${RELEASE_VERSION}" --output dist/erp-addons
+          # ERPNext and Dolibarr addons keep their own version, independent of the product release.
+          python3 scripts/package-erpnext-addon.py --output dist/erp-addons
+          python3 scripts/package-dolibarr-addon.py --output dist/erp-addons
           find dist/erp-addons/odoo -name '*.zip' -exec mv -t dist/erp-addons {} +
           rm -rf dist/erp-addons/odoo
 

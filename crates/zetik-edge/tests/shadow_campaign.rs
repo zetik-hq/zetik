@@ -852,10 +852,7 @@ fn raw_streams_are_purged_once_the_delay_after_closing_has_elapsed() {
 
 #[test]
 fn purge_delay_is_configurable_and_defaults_to_30_days() {
-    assert_eq!(
-        DEFAULT_SHADOW_PURGE_DELAY,
-        Duration::from_secs(30 * 24 * 60 * 60)
-    );
+    assert_eq!(DEFAULT_SHADOW_PURGE_DELAY, Duration::from_hours(30 * 24));
     assert_eq!(
         EdgeServerConfig::default().shadow_purge_delay,
         DEFAULT_SHADOW_PURGE_DELAY

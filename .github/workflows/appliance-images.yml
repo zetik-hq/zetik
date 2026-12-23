@@ -32,69 +32,40 @@ env:
   IMAGE_VERSION: "0.0.0-ci.${{ github.run_number }}"
   MIN_SCHEMA: "1"
 
+# Pull requests cover x86_64; every other event covers both architectures. A
+# release tag builds and boots the same images in the release workflows.
 jobs:
-  image:
-    name: image (${{ matrix.edition }}, ${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+  binaries:
+    name: binaries (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - edition: community
-            edge_pkg: zetik-edge
-            edge_bin: zetik-edge
-            arch: x86_64
-            runner: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-            qemu_packages: qemu-system-x86 ovmf
-          - edition: community
-            edge_pkg: zetik-edge
-            edge_bin: zetik-edge
-            arch: aarch64
-            runner: ubuntu-latest
-            target: aarch64-unknown-linux-musl
-            qemu_packages: qemu-system-arm qemu-efi-aarch64
+        arch: ${{ fromJSON(github.event_name == 'pull_request' && '["x86_64"]' || '["x86_64","aarch64"]') }}
     env:
       ARCH: ${{ matrix.arch }}
-      EDITION: ${{ matrix.edition }}
-      EDGE_PKG: ${{ matrix.edge_pkg }}
-      EDGE_BIN: ${{ matrix.edge_bin }}
-      TARGET: ${{ matrix.target }}
-      BIN_DIR: target/${{ matrix.target }}/release
-      IMAGE_DIR: target/os-image/${{ matrix.edition }}/mkosi
-      DIST_DIR: target/os-image/${{ matrix.edition }}/dist
-      ZETIK_IMAGE: target/release/zetik-image
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
     steps:
       - uses: actions/checkout@v7.0.1
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.arch }}-unknown-linux-musl
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: appliance-${{ matrix.edition }}-${{ matrix.target }}
+          key: appliance-${{ matrix.arch }}
           cache-bin: false
 
-      - name: Install packaging and QEMU tools
-        env:
-          QEMU_PACKAGES: ${{ matrix.qemu_packages }}
+      - name: Install the musl toolchain
         run: |
           set -euo pipefail
           if sudo -n true 2>/dev/null; then
             sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
-            # shellcheck disable=SC2086 # QEMU_PACKAGES is a space-separated package list.
             sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y \
-              --no-install-recommends musl-tools gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-utils zstd ${QEMU_PACKAGES}
-          else
-            command -v qemu-img >/dev/null
-            command -v zstd >/dev/null
+              --no-install-recommends musl-tools gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           fi
-
-      - name: Set up QEMU binfmt for aarch64 mkosi
-        if: matrix.arch == 'aarch64'
-        uses: docker/setup-qemu-action@v3
 
       - name: Set up Zig for aarch64 musl cross-compilation
         if: matrix.arch == 'aarch64'
@@ -109,10 +80,87 @@ jobs:
           source scripts/musl-cc.sh
           trap '[ -z "${MUSL_CC_TMPDIR}" ] || rm -rf -- "${MUSL_CC_TMPDIR}"' EXIT
           configure_musl_cc "${ARCH}"
-          cargo build --release --locked -p zetik-os --bin zetik-image
           cargo build --release --locked --target "${TARGET}" \
-            -p "${EDGE_PKG}" --bin "${EDGE_BIN}" \
+            -p zetik-edge --bin zetik-edge \
             -p zetik-os --bin zetik-os --bin zetik-tui --bin zetik-dr --bin zetik-image
+
+      - name: Upload prebuilt static binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: prebuilt-musl-${{ matrix.arch }}
+          path: |
+            target/${{ env.TARGET }}/release/zetik-edge
+            target/${{ env.TARGET }}/release/zetik-os
+            target/${{ env.TARGET }}/release/zetik-tui
+            target/${{ env.TARGET }}/release/zetik-dr
+            target/${{ env.TARGET }}/release/zetik-image
+          if-no-files-found: error
+          retention-days: 3
+
+  image:
+    name: image (${{ matrix.edition }}, ${{ matrix.arch }})
+    needs: binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [community]
+        arch: ${{ fromJSON(github.event_name == 'pull_request' && '["x86_64"]' || '["x86_64","aarch64"]') }}
+    env:
+      ARCH: ${{ matrix.arch }}
+      EDITION: ${{ matrix.edition }}
+      BIN_DIR: target/prebuilt-musl/${{ matrix.arch }}
+      IMAGE_DIR: target/os-image/${{ matrix.edition }}/mkosi
+      DIST_DIR: target/os-image/${{ matrix.edition }}/dist
+      ZETIK_IMAGE: target/prebuilt-musl/x86_64/zetik-image
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      # The A/B gate below compiles and runs its tests on the runner itself.
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: appliance-update-gate
+          cache-bin: false
+
+      # Without a run-id, both downloads can only read binaries built by this run.
+      - name: Download prebuilt appliance binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: prebuilt-musl-${{ matrix.arch }}
+          path: target/prebuilt-musl/${{ matrix.arch }}
+
+      # zetik-image signs and checks the image on the x86_64 runner itself.
+      - name: Download prebuilt x86_64 image tools
+        if: matrix.arch != 'x86_64'
+        uses: actions/download-artifact@v4
+        with:
+          name: prebuilt-musl-x86_64
+          path: target/prebuilt-musl/x86_64
+
+      - name: Restore executable bits dropped by the artifact transfer
+        run: chmod +x target/prebuilt-musl/*/zetik-*
+
+      - name: Install packaging and QEMU tools
+        env:
+          QEMU_PACKAGES: ${{ matrix.arch == 'aarch64' && 'qemu-system-arm qemu-efi-aarch64' || 'qemu-system-x86 ovmf' }}
+        run: |
+          set -euo pipefail
+          if sudo -n true 2>/dev/null; then
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+            # shellcheck disable=SC2086 # QEMU_PACKAGES is a space-separated package list.
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y \
+              --no-install-recommends qemu-utils zstd ${QEMU_PACKAGES}
+          else
+            command -v qemu-img >/dev/null
+            command -v zstd >/dev/null
+          fi
+
+      - name: Set up QEMU binfmt for aarch64 mkosi
+        if: matrix.arch == 'aarch64'
+        uses: docker/setup-qemu-action@v3
 
       - name: Create a throwaway Cold Root for this run
         run: |
@@ -143,13 +191,29 @@ jobs:
             sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_userns=0
           fi
 
+      # Pull requests read this cache but never write it. Release builds use none.
+      - name: Restore the mkosi package cache
+        id: mkosi-packages
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: target/mkosi-packages
+          key: mkosi-packages-${{ matrix.arch }}-${{ hashFiles('os/mkosi/**') }}
+          restore-keys: mkosi-packages-${{ matrix.arch }}-
+
       - name: Build the image with mkosi in a container
         run: |
           set -euo pipefail
           cp "${TRUST_ROOT}" target/os-image-trust-root.pub
           os/scripts/build-in-container.sh --arch "${ARCH}" --edition "${EDITION}" \
             --bin-dir "${BIN_DIR}" --trust-root target/os-image-trust-root.pub \
-            --out "${IMAGE_DIR}"
+            --out "${IMAGE_DIR}" --package-cache target/mkosi-packages
+
+      - name: Save the mkosi package cache
+        if: github.event_name != 'pull_request' && steps.mkosi-packages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: target/mkosi-packages
+          key: ${{ steps.mkosi-packages.outputs.cache-primary-key }}
 
       - name: Package .ova, .qcow2, .vhdx, .img.zst, and .zos
         run: |

@@ -25,7 +25,13 @@ Connectez Odoo 16 à 19 (Community ou Enterprise) à `zetik-edge` pour imprimer 
 
 ## Étapes
 
-1. **Installez l'archive du module.** Générez ou téléchargez le ZIP de votre version majeure d'Odoo (`16`, `17`, `18` ou `19`) :
+1. **Installez l'archive du module.** Zetik prévoit trois canaux pour les quatre mêmes modules :
+
+   - **Archive ZIP** : un fichier par version majeure d'Odoo (`16`, `17`, `18` ou `19`).
+   - **Dépôt Git** : `https://github.com/zetik-hq/odoo-zetik-print`, avec une branche par version (`16.0`, `17.0`, `18.0`, `19.0`) et les modules à la racine.
+   - **Odoo Apps Store** : la page `odoo_zetik_print` pour votre version d'Odoo.
+
+   Tant que le dépôt et la page de l'Odoo Apps Store ne sont pas en ligne, générez ou téléchargez le ZIP :
 
    ```bash
    python3 scripts/package-odoo-addons.py --version 18 --out dist/odoo

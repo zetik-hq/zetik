@@ -3,7 +3,10 @@
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Dolibarr module descriptor for Zetik Print Connector (dolibarr_zetik_print).
+ * Dolibarr module descriptor for Zetik Print Connector.
+ *
+ * The installed directory must be named `zetikprint`: Dolibarr looks for the hook class and the
+ * triggers of a module in the directory that carries its lowercased name.
  */
 
 declare(strict_types=1);
@@ -21,7 +24,7 @@ class modZetikPrint extends DolibarrModules
     {
         parent::__construct($db);
 
-        $this->numero = 500420;
+        $this->numero = 491790;
         $this->rights_class = 'zetikprint';
         $this->family = 'interface';
         $this->module_position = 500;
@@ -30,7 +33,7 @@ class modZetikPrint extends DolibarrModules
         $this->descriptionlong = 'Open-source GPL-3.0-or-later Dolibarr module connecting shipments, orders, products, stock movements, and manufacturing orders to Zetik Edge via 1-click pairing and deterministic REST print dispatch.';
         $this->editor_name = 'Zetik';
         $this->editor_url = 'https://zetik.io';
-        $this->version = '1.0.0';
+        $this->version = '2.0.0';
         $this->license = 'GPL-3.0-or-later';
         $this->const_name = 'MAIN_MODULE_ZETIKPRINT';
         $this->picto = 'fa-print';
@@ -46,12 +49,12 @@ class modZetikPrint extends DolibarrModules
         ];
 
         $this->dirs = [];
-        $this->config_page_url = ['setup.php@dolibarr_zetik_print'];
+        $this->config_page_url = ['setup.php@zetikprint'];
         $this->hidden = false;
         $this->depends = [];
         $this->requiredby = [];
         $this->conflictwith = [];
-        $this->langfiles = ['zetikprint@dolibarr_zetik_print'];
+        $this->langfiles = ['zetikprint@zetikprint'];
         $this->phpmin = [8, 1];
         $this->need_dolibarr_version = [18, 0];
 
@@ -93,12 +96,13 @@ class modZetikPrint extends DolibarrModules
         $this->menu = [];
     }
 
-    public function init(string $options = ''): int
+    // `$options` stays untyped: DolibarrModules declares it untyped, and PHP rejects a narrower override.
+    public function init($options = ''): int
     {
         return $this->_init([], $options);
     }
 
-    public function remove(string $options = ''): int
+    public function remove($options = ''): int
     {
         return $this->_remove([], $options);
     }

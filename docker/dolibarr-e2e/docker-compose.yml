@@ -1,0 +1,39 @@
+# Dolibarr services layered on top of docker/odoo18-e2e/docker-compose.yml:
+#   docker compose -f docker/odoo18-e2e/docker-compose.yml -f docker/dolibarr-e2e/docker-compose.yml ...
+# Relative paths resolve from docker/odoo18-e2e, the directory of the first file.
+# The addon is not mounted: the test installs the release ZIP through the Dolibarr module page.
+services:
+  mariadb:
+    image: mariadb:10.11
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    environment:
+      # Throwaway credentials of a disposable stack that publishes no database port.
+      MARIADB_ROOT_PASSWORD: e2e_root_password
+      MARIADB_DATABASE: dolibarr
+      MARIADB_USER: dolibarr
+      MARIADB_PASSWORD: e2e_dolibarr_password
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  dolibarr:
+    image: dolibarr/dolibarr:${DOLIBARR_VERSION:-20}
+    environment:
+      DOLI_INSTALL_AUTO: "1"
+      DOLI_DB_HOST: mariadb
+      DOLI_DB_NAME: dolibarr
+      DOLI_DB_USER: dolibarr
+      DOLI_DB_PASSWORD: e2e_dolibarr_password
+      DOLI_ADMIN_LOGIN: admin
+      DOLI_ADMIN_PASSWORD: admin
+      DOLI_URL_ROOT: http://127.0.0.1:${DOLIBARR_HOST_PORT:-38080}
+      DOLI_PROD: "0"
+    volumes:
+      - ../dolibarr-e2e/seed.php:/opt/dolibarr-e2e/seed.php:ro
+    ports:
+      - "127.0.0.1:${DOLIBARR_HOST_PORT:-38080}:80"
+    depends_on:
+      mariadb:
+        condition: service_healthy

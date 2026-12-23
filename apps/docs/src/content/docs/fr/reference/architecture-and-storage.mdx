@@ -52,7 +52,7 @@ L'**Appliance Zetik OS** est livrée comme un hôte Linux immuable A/B **sans d�
 
 | Format | Plateforme cible | Notes |
 | --- | --- | --- |
-| `.ova` | VMware vSphere/ESXi, XCP-ng / Xen Orchestra, VirtualBox | Format officiel pour XCP-ng, VMware et VirtualBox (aucun paquet `.xva` natif n'est produit). Archive DMTF DSP0243 vérifiée via `zetik-image verify-ova`. |
+| `.ova` | VMware vSphere/ESXi, XCP-ng / Xen Orchestra, VirtualBox | Format officiel de Zetik OS pour XCP-ng, VMware et VirtualBox (aucun paquet `.xva` natif n'est produit). Archive DMTF DSP0243 vérifiée via `zetik-image verify-ova`. |
 | `.qcow2` | KVM / Proxmox VE | Activez UEFI (`ovmf`) et éventuellement un disque EFI + vTPM 2.0 (`--tpmstate0`). |
 | `.vhdx` | Hyper-V Génération 2 (UEFI) | Disque `.vhdx` dynamique (`1900 MiB` par défaut). Désactivez Secure Boot : les UKI livrés sont construits avec `UnifiedKernelImages=unsigned` (sans signature Microsoft UEFI CA ni shim ; voir Microsoft Learn, *Should I create a generation 1 or 2 virtual machine in Hyper-V?*). L'intégrité est assurée par `dm-verity` et les signatures Cold Root `.zos`. Le démarrage direct sur hôte Windows Hyper-V n'est **pas mesuré** en CI ; la validation vérifie chaque `.vhdx` avec `qemu-img info` / `qemu-img check` et démarre les disques UEFI équivalents sous QEMU/OVMF (`x86_64`) et QEMU/AAVMF (`aarch64`). |
 | `.img.zst` | Bare-metal rail DIN (`x86_64` / `aarch64`) | Image disque compressée Zstandard à écrire sur NVMe/eMMC/SATA en mode UEFI. |

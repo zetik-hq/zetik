@@ -9,6 +9,10 @@
     "author": "Zetik",
     "website": "https://github.com/zetik-hq/zetik",
     "license": "LGPL-3",
+    "images": [
+        "static/description/banner.png",
+        "static/description/edge_cockpit_screenshot.png",
+    ],
     "depends": [
         "odoo_zetik_print",
         "stock_barcode",

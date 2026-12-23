@@ -16,9 +16,9 @@ if (!class_exists('DolibarrTriggers')) {
 }
 
 require_once dirname(__DIR__, 2) . '/class/ZetikConfig.php';
-require_once dirname(__DIR__, 2) . '/class/ZetikEdgeClient.php';
-require_once dirname(__DIR__, 2) . '/class/ZetikIdempotency.php';
 require_once dirname(__DIR__, 2) . '/class/ZetikPayloadMapper.php';
+require_once dirname(__DIR__, 2) . '/class/ZetikPrintDispatcher.php';
+require_once dirname(__DIR__, 2) . '/class/ZetikPrintNotice.php';
 
 class InterfaceZetikPrintTriggers extends DolibarrTriggers
 {
@@ -29,7 +29,7 @@ class InterfaceZetikPrintTriggers extends DolibarrTriggers
         parent::__construct($db);
         $this->family = 'interface';
         $this->description = 'Dispatches verified Dolibarr shipment, order, product, stock, and manufacturing events to Zetik Edge.';
-        $this->version = '1.0.0';
+        $this->version = '2.0.0';
         $this->picto = 'fa-print';
         $this->transport = $transport;
     }
@@ -51,9 +51,14 @@ class InterfaceZetikPrintTriggers extends DolibarrTriggers
      *
      * Note: unverified `MO_PRODUCE` is intentionally excluded.
      *
-     * @return int <0 if error, 0 if skipped/no action, >0 if print dispatched
+     * The signature must stay the core's: a parameter type or return type that DolibarrTriggers
+     * does not declare is a fatal error as soon as core loads this file.
+     *
+     * @param string $action
+     * @param object $object
+     * @return int 1 if the label printed, 0 otherwise. Never negative: core would cancel the document.
      */
-    public function runTrigger(string $action, mixed $object, mixed $user, mixed $langs, mixed $conf): int
+    public function runTrigger($action, $object, User $user, Translate $langs, Conf $conf)
     {
         if (!ZetikPayloadMapper::isSupportedEvent($action)) {
             return 0;
@@ -69,53 +74,17 @@ class InterfaceZetikPrintTriggers extends DolibarrTriggers
             return 0;
         }
 
-        $poolId = $rule->poolId !== '' ? $rule->poolId : $config->defaultPoolId;
-        if ($poolId === '') {
+        $dispatcher = new ZetikPrintDispatcher($config, $this->transport);
+        if ($dispatcher->poolIdFor($action) === '' || ZetikPrintDispatcher::idOf($object) <= 0) {
             return 0;
         }
 
-        $objectId = (is_object($object) && isset($object->id) && is_numeric($object->id))
-            ? (int) $object->id
-            : 0;
-        if ($objectId <= 0) {
-            return 0;
+        $outcome = $dispatcher->printForEvent($action, $object);
+        if ($outcome->status === ZetikPrintStatus::Printed) {
+            return 1;
         }
 
-        $entityId = (is_object($object) && isset($object->entity) && is_numeric($object->entity) && (int) $object->entity > 0)
-            ? (int) $object->entity
-            : 1;
-
-        $objectType = ZetikPayloadMapper::objectTypeForEvent($action, $object);
-        $variables = ZetikPayloadMapper::buildVariables($action, $object, $rule->fieldMap);
-        $idempotencyKey = ZetikIdempotency::buildInitialKey($entityId, $action, $objectType, $objectId, 1);
-
-        try {
-            $client = new ZetikEdgeClient(
-                baseUrl: $config->edgeUrl,
-                apiKey: $config->apiKey,
-                connectionMode: $config->connectionMode,
-                nodeId: $config->nodeId,
-                relayUrl: $config->relayUrl,
-                timeoutSeconds: $config->timeoutSeconds,
-                verifyTls: $config->verifyTls,
-                transport: $this->transport
-            );
-
-            $client->printSingle(
-                poolId: $poolId,
-                idempotencyKey: $idempotencyKey,
-                variables: $variables,
-                templateCommitId: $rule->templateCommitId,
-                format: $config->defaultFormat,
-                quantity: $rule->quantity
-            );
-        } catch (ZetikClientException $err) {
-            $msg = 'Zetik Edge print dispatch failed for ' . $action . ': ' . $err->getMessage();
-            $this->error = $msg;
-            $this->errors[] = $msg;
-            return -1;
-        }
-
-        return 1;
+        ZetikPrintNotice::warn($outcome, $action, $object, $langs);
+        return 0;
     }
 }

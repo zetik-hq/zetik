@@ -14,25 +14,20 @@ import ast
 import os
 import re
 import shutil
-import struct
 import sys
 import zipfile
-import zlib
 from pathlib import Path
 
 from lxml import etree
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from erp_store_assets import ODOO_MAJORS, ODOO_MODULES, require_store_assets
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ADDONS_DIR = REPO_ROOT / "addons"
 
-ADDON_NAMES = (
-    "odoo_zetik_print",
-    "odoo_zetik_print_delivery",
-    "odoo_zetik_print_mrp",
-    "odoo_zetik_print_barcode",
-)
-SUPPORTED_VERSIONS = (16, 17, 18, 19)
 DETERMINISTIC_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
+EXCLUDED_TOP_DIRS = frozenset({"store", "tests_js"})
 
 LGPL3_NOTICE = """GNU LESSER GENERAL PUBLIC LICENSE
 Version 3, 29 June 2007
@@ -52,37 +47,6 @@ GNU Lesser General Public License for more details.
 You should have received a copy of the GNU Lesser General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/lgpl-3.0.html>.
 """
-
-
-def _make_solid_png(width: int, height: int, rgb: tuple[int, int, int], accent: tuple[int, int, int]) -> bytes:
-    """Generate a deterministic RGB PNG (zero external deps, pure stdlib zlib/struct)."""
-    r, g, b = rgb
-    ar, ag, ab = accent
-    rows = bytearray()
-    border = max(2, min(width, height) // 10)
-    for y in range(height):
-        rows.append(0)  # filter type 0 (None)
-        for x in range(width):
-            in_stripe = border <= y < height - border and border <= x < width - border and (
-                (y - border) < border or (height - border - 1 - y) < border or abs((x - border) - (height - border - 1 - y)) < border
-            )
-            if in_stripe:
-                rows.extend((ar, ag, ab))
-            else:
-                rows.extend((r, g, b))
-
-    def _chunk(chunk_type: bytes, data: bytes) -> bytes:
-        crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
-        return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
-
-    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    idat = zlib.compress(bytes(rows), level=9)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + _chunk(b"IHDR", ihdr)
-        + _chunk(b"IDAT", idat)
-        + _chunk(b"IEND", b"")
-    )
 
 
 def _convert_v17_expr_to_v16_domain(expr_str: str) -> str:
@@ -239,44 +203,17 @@ def transform_js_for_version(source: str, rel_posix: str, addon_name: str, major
     return out
 
 
-def _bridge_index_html(addon_name: str, manifest: dict) -> str:
-    title = manifest.get("name", addon_name)
-    summary = manifest.get("summary", "")
-    return f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="utf-8"/>
-    <title>{title}</title>
-</head>
-<body>
-<section class="oe_container">
-    <div class="oe_row oe_spaced">
-        <h2 class="oe_slogan">{title}</h2>
-        <p>{summary}</p>
-        <p>Part of the official <strong>Zetik Industrial Thermal Printing</strong> connector for Odoo (LGPL-3).</p>
-    </div>
-</section>
-</body>
-</html>
-"""
-
-
-def _ensure_apps_store_metadata(bundle_dir: Path, addon_name: str, manifest: dict) -> None:
-    """Ensure `static/description/{icon.png,index.html}` and `LICENSE` exist in the bundle."""
-    desc_dir = bundle_dir / "static" / "description"
-    desc_dir.mkdir(parents=True, exist_ok=True)
-
-    icon_path = desc_dir / "icon.png"
-    if not icon_path.is_file():
-        icon_path.write_bytes(_make_solid_png(64, 64, rgb=(15, 23, 42), accent=(16, 185, 129)))
-
-    index_path = desc_dir / "index.html"
+def _require_store_listing(addon_name: str, src_dir: Path) -> None:
+    """Refuse to package an addon without its description page and real store images."""
+    assets = require_store_assets(addon_name, src_dir)
+    index_path = src_dir / "static" / "description" / "index.html"
     if not index_path.is_file():
-        index_path.write_text(_bridge_index_html(addon_name, manifest), encoding="utf-8")
+        raise FileNotFoundError(f"Odoo Apps description page not found: {index_path}")
 
-    license_path = bundle_dir / "LICENSE"
-    if not license_path.is_file():
-        license_path.write_text(LGPL3_NOTICE, encoding="utf-8")
+    manifest = ast.literal_eval((src_dir / "__manifest__.py").read_text(encoding="utf-8"))
+    expected = [assets.banner, *assets.screenshots]
+    if manifest.get("images") != expected:
+        raise ValueError(f"{addon_name}: manifest `images` must be {expected}")
 
 
 def _write_deterministic_zip(bundle_dir: Path, addon_name: str, zip_path: Path) -> None:
@@ -301,6 +238,7 @@ def package_addon_for_version(addon_name: str, major: int, output_root: Path) ->
     src_dir = ADDONS_DIR / addon_name
     if not src_dir.is_dir():
         raise FileNotFoundError(f"Addon source directory not found: {src_dir}")
+    _require_store_listing(addon_name, src_dir)
 
     version_root = output_root / f"odoo-{major}"
     bundle_dir = version_root / addon_name
@@ -309,7 +247,6 @@ def package_addon_for_version(addon_name: str, major: int, output_root: Path) ->
     bundle_dir.mkdir(parents=True, exist_ok=True)
 
     full_version = f"{major}.0.1.0.0"
-    manifest_dict: dict = {}
 
     for src_file in sorted(src_dir.rglob("*")):
         if not src_file.is_file():
@@ -318,7 +255,7 @@ def package_addon_for_version(addon_name: str, major: int, output_root: Path) ->
         parts = rel.parts
         if "__pycache__" in parts or src_file.suffix in (".pyc", ".pyo"):
             continue
-        if parts[0] == "tests_js":
+        if parts[0] in EXCLUDED_TOP_DIRS:
             continue
 
         dst_file = bundle_dir / rel
@@ -327,7 +264,6 @@ def package_addon_for_version(addon_name: str, major: int, output_root: Path) ->
         if rel.as_posix() == "__manifest__.py":
             raw = src_file.read_text(encoding="utf-8")
             transformed, full_version = transform_manifest_for_version(raw, major)
-            manifest_dict = ast.literal_eval(transformed)
             dst_file.write_text(transformed, encoding="utf-8")
         elif src_file.suffix == ".xml" and parts[0] != "static":
             transformed_xml = transform_xml_for_version(src_file.read_bytes(), major)
@@ -344,7 +280,9 @@ def package_addon_for_version(addon_name: str, major: int, output_root: Path) ->
         else:
             shutil.copyfile(src_file, dst_file)
 
-    _ensure_apps_store_metadata(bundle_dir, addon_name, manifest_dict)
+    license_path = bundle_dir / "LICENSE"
+    if not license_path.is_file():
+        license_path.write_text(LGPL3_NOTICE, encoding="utf-8")
 
     zip_path = version_root / f"{addon_name}-{full_version}.zip"
     _write_deterministic_zip(bundle_dir, addon_name, zip_path)
@@ -363,23 +301,26 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--versions",
-        default="16,17,18,19",
-        help="Comma-separated Odoo major versions (default: 16,17,18,19).",
+        default=",".join(map(str, ODOO_MAJORS)),
+        help="Comma-separated Odoo major versions (default: %(default)s).",
     )
     args = parser.parse_args(argv)
 
     versions = [int(v.strip()) for v in args.versions.split(",") if v.strip()]
     for ver in versions:
-        if ver not in SUPPORTED_VERSIONS:
-            print(f"ERROR: unsupported Odoo major version: {ver} (supported: {SUPPORTED_VERSIONS})", file=sys.stderr)
+        if ver not in ODOO_MAJORS:
+            print(f"ERROR: unsupported Odoo major version: {ver} (supported: {ODOO_MAJORS})", file=sys.stderr)
             return 2
 
     args.output.mkdir(parents=True, exist_ok=True)
     built: list[Path] = []
     for major in versions:
-        for addon in ADDON_NAMES:
-            zip_path = package_addon_for_version(addon, major, args.output)
-            built.append(zip_path)
+        for addon in ODOO_MODULES:
+            try:
+                built.append(package_addon_for_version(addon, major, args.output))
+            except (FileNotFoundError, ValueError) as exc:
+                print(f"ERROR: {exc}", file=sys.stderr)
+                return 2
 
     print(f"Packaged {len(built)} deterministic LGPL-3 Odoo addon archives into {args.output}")
     return 0

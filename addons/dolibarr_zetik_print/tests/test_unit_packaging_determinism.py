@@ -42,7 +42,7 @@ class TestDolibarrPackagerDeterminism(unittest.TestCase):
 
             archive_a = archives_a[0]
             archive_b = archives_b[0]
-            self.assertRegex(archive_a.name, r"^dolibarr_zetik_print-\d+\.\d+\.\d+\.zip$")
+            self.assertRegex(archive_a.name, r"^module_zetikprint-\d+\.\d+\.\d+\.zip$")
             self.assertEqual(
                 hashlib.sha512(archive_a.read_bytes()).hexdigest(),
                 hashlib.sha512(archive_b.read_bytes()).hexdigest(),
@@ -53,12 +53,12 @@ class TestDolibarrPackagerDeterminism(unittest.TestCase):
                 infos = zf.infolist()
                 names = [i.filename for i in infos]
                 self.assertEqual(names, sorted(names), "ZIP entries must be sorted deterministically")
-                self.assertIn("dolibarr_zetik_print/LICENSE", names)
-                self.assertIn("dolibarr_zetik_print/core/modules/modZetikPrint.class.php", names)
-                self.assertIn("dolibarr_zetik_print/admin/setup.php", names)
+                self.assertIn("zetikprint/LICENSE", names)
+                self.assertIn("zetikprint/core/modules/modZetikPrint.class.php", names)
+                self.assertIn("zetikprint/admin/setup.php", names)
 
                 for info in infos:
-                    self.assertTrue(info.filename.startswith("dolibarr_zetik_print/"))
+                    self.assertTrue(info.filename.startswith("zetikprint/"))
                     self.assertNotIn("/tests/", info.filename)
                     self.assertEqual(info.date_time, DETERMINISTIC_ZIP_TIME)
                     unix_mode = (info.external_attr >> 16) & 0o777
@@ -82,7 +82,7 @@ class TestDolibarrPackagerDeterminism(unittest.TestCase):
                     sys.executable,
                     str(PACKAGER_SCRIPT),
                     "--version",
-                    "1.0.0",
+                    "2.0.0",
                     "--output",
                     str(out_dir),
                 ],
@@ -92,14 +92,14 @@ class TestDolibarrPackagerDeterminism(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, f"stderr: {res.stderr}\nstdout: {res.stdout}")
 
-            expected = out_dir / "dolibarr_zetik_print-1.0.0.zip"
+            expected = out_dir / "module_zetikprint-2.0.0.zip"
             self.assertTrue(expected.is_file(), f"Expected {expected}")
 
             with zipfile.ZipFile(expected, "r") as zf:
                 packaged_desc = zf.read(
-                    "dolibarr_zetik_print/core/modules/modZetikPrint.class.php"
+                    "zetikprint/core/modules/modZetikPrint.class.php"
                 ).decode("utf-8")
-                self.assertIn("$this->version = '1.0.0';", packaged_desc)
+                self.assertIn("$this->version = '2.0.0';", packaged_desc)
 
         # Source tree must remain untouched.
         self.assertEqual(desc_src.read_text(encoding="utf-8"), original_desc)

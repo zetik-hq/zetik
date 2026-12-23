@@ -57,7 +57,7 @@ describe("@zetik/web-portal 6-route bilingual shell & Home Zetik Studio Live", (
     expect(window.location.pathname).toBe("/fr/checker");
     expect(screen.getByTestId("zero-cloud-banner")).toHaveTextContent(/0 octet/i);
     await waitFor(() => {
-      expect(screen.getByTestId("portal-gs1-status")).toHaveTextContent(/Conforme/i);
+      expect(screen.getByTestId("portal-gs1-status")).toHaveTextContent(/^Conforme$/);
     });
 
     // Navigating while in FR keeps the /fr/* prefix.
@@ -398,7 +398,7 @@ describe("@zetik/web-portal GS1 & Sunrise 2027 Readiness Checker (/checker)", ()
     expect(screen.getByTestId("zero-cloud-banner")).toHaveTextContent(/zero bytes leave/i);
 
     await waitFor(() => {
-      expect(screen.getByTestId("portal-gs1-status")).toHaveTextContent(/Compliant/i);
+      expect(screen.getByTestId("portal-gs1-status")).toHaveTextContent(/^Compliant$/);
     });
 
     // Multi-DPI comparison renders all 3 thermal resolutions.
@@ -413,7 +413,7 @@ describe("@zetik/web-portal GS1 & Sunrise 2027 Readiness Checker (/checker)", ()
 
     await user.click(screen.getByRole("button", { name: "FR" }));
     expect(window.location.pathname).toBe("/fr/checker");
-    expect(screen.getByTestId("portal-gs1-status")).toHaveTextContent(/Conforme/i);
+    expect(screen.getByTestId("portal-gs1-status")).toHaveTextContent(/^Conforme$/);
     expect(screen.getByTestId("zero-cloud-banner")).toHaveTextContent(/0 octet/i);
 
     wasmClient.dispose();
@@ -433,7 +433,7 @@ describe("@zetik/web-portal GS1 & Sunrise 2027 Readiness Checker (/checker)", ()
 
     expect(screen.getByTestId("zero-cloud-banner")).toHaveTextContent(/0 octet/i);
     await waitFor(() => {
-      expect(screen.getByTestId("portal-gs1-status")).toHaveTextContent(/Conforme/i);
+      expect(screen.getByTestId("portal-gs1-status")).toHaveTextContent(/^Conforme$/);
     });
 
     wasmClient.dispose();
@@ -472,11 +472,61 @@ describe("@zetik/web-portal GS1 & Sunrise 2027 Readiness Checker (/checker)", ()
       expect(screen.getByTestId("partial-extraction-notice")).toBeInTheDocument();
     });
     expect(screen.getByTestId("partial-extraction-notice")).toHaveTextContent(/Zetik Migrate/i);
-    expect(screen.getByTestId("portal-gs1-status")).toHaveTextContent(/Compliant/i);
+    expect(screen.getByTestId("portal-gs1-status")).toHaveTextContent(/^Compliant$/);
     expect(screen.getByTestId("regulatory-battery")).toHaveTextContent(/Ready|Pass|Compliant/i);
 
     wasmClient.dispose();
   });
+
+  it.each([
+    {
+      locale: "en" as const,
+      path: "/checker",
+      compliant: "Compliant",
+      nonCompliant: "Non-Compliant",
+      reading: "This number is read as a GTIN",
+    },
+    {
+      locale: "fr" as const,
+      path: "/fr/checker",
+      compliant: "Conforme",
+      nonCompliant: "Non conforme",
+      reading: "Ce nombre est lu comme un GTIN",
+    },
+  ])(
+    "audits a typed EAN-13 as a GTIN and says so in $locale",
+    async ({ locale, path, compliant, nonCompliant, reading }) => {
+      const wasmClient = createFakeWasmClient();
+      render(
+        <WebPortalApp
+          wasmClient={wasmClient}
+          initialPath={path}
+          initialLocale={locale}
+          initialTheme="light"
+          referenceDate="2026-04-01"
+        />,
+      );
+      const audit = (text: string) => {
+        fireEvent.change(screen.getByTestId("checker-input-textarea"), { target: { value: text } });
+        fireEvent.click(screen.getByTestId("checker-run-button"));
+      };
+
+      audit("5901234123457");
+      expect(await screen.findByTestId("typed-gtin-note")).toHaveTextContent(reading);
+      expect(screen.getByTestId("portal-gs1-status")).toHaveTextContent(compliant);
+
+      audit("4006381333932");
+      await waitFor(() =>
+        expect(screen.getByTestId("portal-gs1-status")).toHaveTextContent(nonCompliant),
+      );
+      expect(screen.getByTestId("typed-gtin-note")).toBeInTheDocument();
+
+      audit("(17)271231");
+      await waitFor(() => expect(screen.queryByTestId("typed-gtin-note")).not.toBeInTheDocument());
+
+      wasmClient.dispose();
+    },
+  );
 
   it("audits Zetik IR JSON with an EU INCO 1.2 mm violation in Safety Red", async () => {
     const wasmClient = createFakeWasmClient();
@@ -526,7 +576,7 @@ describe("@zetik/web-portal GS1 & Sunrise 2027 Readiness Checker (/checker)", ()
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("portal-gs1-status")).toHaveTextContent(/Compliant/i);
+      expect(screen.getByTestId("portal-gs1-status")).toHaveTextContent(/^Compliant$/);
     });
 
     await user.click(screen.getByTestId("download-pdf-button"));
@@ -571,7 +621,7 @@ describe("@zetik/web-portal GS1 & Sunrise 2027 Readiness Checker (/checker)", ()
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("portal-gs1-status")).toHaveTextContent(/Compliant/i);
+      expect(screen.getByTestId("portal-gs1-status")).toHaveTextContent(/^Compliant$/);
     });
 
     await user.click(screen.getByTestId("studio-handoff-button"));
@@ -614,7 +664,7 @@ describe("@zetik/web-portal GS1 & Sunrise 2027 Readiness Checker (/checker)", ()
     wasmClient.dispose();
   });
 
-  it("frames /checker with a hero drafting band, exactly two real input tabs (no Image tab), and zero white-on-orange styling", async () => {
+  it("frames /checker with a hero drafting band, exactly three real input tabs, and zero white-on-orange styling", async () => {
     const user = userEvent.setup();
     const wasmClient = createFakeWasmClient();
 
@@ -632,8 +682,11 @@ describe("@zetik/web-portal GS1 & Sunrise 2027 Readiness Checker (/checker)", ()
     expect(hero.querySelector('[aria-hidden="true"].zetik-hero-rulers')).toBeInTheDocument();
 
     const tabs = screen.getAllByRole("tab");
-    expect(tabs).toHaveLength(2);
-    expect(screen.queryByRole("tab", { name: /image/i })).not.toBeInTheDocument();
+    expect(tabs.map((tab) => tab.id)).toEqual([
+      "checker-mode-file",
+      "checker-mode-gs1",
+      "checker-mode-image",
+    ]);
 
     const fileTab = screen.getByTestId("checker-mode-file");
     const gs1Tab = screen.getByTestId("checker-mode-gs1");

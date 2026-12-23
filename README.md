@@ -38,5 +38,5 @@ VITE_STUDIO_URL=http://127.0.0.1:4173/ pnpm build
 ## Licensing & Contributions
 
 - Community core (`crates/zetik-*`, `relay/zetik-relay`, `apps/*`, `packages/*`, `os/*`): [GNU AGPL-3.0-only](LICENSE)
-- External ERP Addons (`addons/*`): `GPL-3.0-or-later` (see each addon's manifest/license)
+- External ERP Addons (`addons/*`): Odoo modules under `LGPL-3`; ERPNext and Dolibarr modules under `GPL-3.0-or-later` (see each addon's manifest/license)
 - All contributors must accept the [Dual-License CLA](CLA.md) before pull requests can be merged. See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.

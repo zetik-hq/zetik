@@ -9,6 +9,11 @@
     "author": "Zetik",
     "website": "https://github.com/zetik-hq/zetik",
     "license": "LGPL-3",
+    "images": [
+        "static/description/banner.png",
+        "static/description/weigh_and_label_screenshot.png",
+        "static/description/work_center.png",
+    ],
     "depends": [
         "odoo_zetik_print",
         "mrp",

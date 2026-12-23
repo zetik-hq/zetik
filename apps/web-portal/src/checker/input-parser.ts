@@ -6,14 +6,17 @@ import type {
   LabelLayer,
   VariableSpec,
 } from "@zetik/wasm-client";
+import type { CHECKER_DICTIONARY } from "./i18n.js";
 
 export type CheckerInputKind =
   | "hri"
   | "raw_gs1"
+  | "gtin"
   | "digital_link"
   | "zetik_ir"
   | "zpl"
-  | "tspl";
+  | "tspl"
+  | "image";
 
 export interface ExtractedBarcode {
   command: string;
@@ -21,9 +24,17 @@ export interface ExtractedBarcode {
   payload: string;
 }
 
+/** Display name of a symbol read in an image, and the notes on what the image does not establish. */
+export interface ImageSymbolSummary {
+  label: string;
+  notes: Extract<keyof (typeof CHECKER_DICTIONARY)["en"], `note${string}`>[];
+}
+
 export interface ParsedCheckerInput {
   kind: CheckerInputKind;
   sourceName?: string;
+  /** Set when the payload was read in an image. */
+  imageSymbol?: ImageSymbolSummary;
   rawText: string;
   gs1Payload: string | null;
   gs1FormatHint?: "raw" | "hri" | "digital_link";
@@ -34,9 +45,9 @@ export interface ParsedCheckerInput {
   extractionWarnings: string[];
 }
 
-const DEFAULT_WIDTH_UM = 100_000;
-const DEFAULT_HEIGHT_UM = 60_000;
-const SYNTHETIC_DOC_ID = "0195f2c0-7a1b-7000-8000-000000000038";
+export const DEFAULT_WIDTH_UM = 100_000;
+export const DEFAULT_HEIGHT_UM = 60_000;
+export const SYNTHETIC_DOC_ID = "0195f2c0-7a1b-7000-8000-000000000038";
 
 function isLabelDocument(value: unknown): value is LabelDocument {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -237,7 +248,7 @@ function quickParseHri(input: string): Gs1ElementReport[] {
   return elements;
 }
 
-function quickParseDigitalLink(uri: string): Gs1ElementReport[] {
+export function quickParseDigitalLink(uri: string): Gs1ElementReport[] {
   try {
     const url = new URL(uri);
     const segments = url.pathname.split("/").filter((s) => s.length > 0);
@@ -260,7 +271,7 @@ function quickParseDigitalLink(uri: string): Gs1ElementReport[] {
   }
 }
 
-function quickParseRawGs1(raw: string): Gs1ElementReport[] {
+export function quickParseRawGs1(raw: string): Gs1ElementReport[] {
   const normalized = normalizeFnc1Placeholders(raw.trim());
   const elements: Gs1ElementReport[] = [];
   let cursor = 0;
@@ -577,6 +588,7 @@ function detectFormatHint(payload: string): "raw" | "hri" | "digital_link" {
  * - Legacy `.tspl` print files (`SIZE` / `BARCODE` / `DMATRIX` / `QRCODE`)
  * - GS1 Digital Link URIs (`https://...`)
  * - Parenthesized GS1 HRI (`(01)...`)
+ * - Typed EAN-8, UPC-A or EAN-13 numbers (exactly 8, 12 or 13 digits), audited as AI (01)
  * - Raw GS1 element strings (`01...` with optional `0x1D` / `<GS>` FNC1)
  */
 export function parseCheckerInput(rawText: string, sourceName?: string): ParsedCheckerInput {
@@ -756,7 +768,30 @@ export function parseCheckerInput(rawText: string, sourceName?: string): ParsedC
     };
   }
 
-  // 6. Raw GS1 Element String (default fallback)
+  // 6. Typed retail number. A few element strings have the same shape, such as `17271231`: the
+  // Checker says which reading it chose, and the parenthesized form stays available for them.
+  if (/^(?:\d{8}|\d{12,13})$/.test(trimmed)) {
+    const gs1Payload = `01${trimmed.padStart(14, "0")}`;
+    const { document, data } = synthesizeStarterDocument({
+      elements: quickParseRawGs1(gs1Payload),
+      preferredSymbology: "gs1_128",
+      titleText: "GTIN LABEL",
+    });
+    return {
+      kind: "gtin",
+      ...(sourceName !== undefined ? { sourceName } : {}),
+      rawText,
+      gs1Payload,
+      gs1FormatHint: "raw",
+      document,
+      data,
+      extractedBarcodes: [],
+      isPartialExtraction: false,
+      extractionWarnings: [],
+    };
+  }
+
+  // 7. Raw GS1 Element String (default fallback)
   const normalizedRaw = normalizeFnc1Placeholders(trimmed);
   const elements = quickParseRawGs1(normalizedRaw);
   const { document, data } = synthesizeStarterDocument({

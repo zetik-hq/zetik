@@ -146,12 +146,13 @@ function parseRawElementString(raw: string): Gs1ElementReport[] {
       }
       break;
     }
-    if (ai2 === "10" || ai2 === "21" || ai2 === "22") {
-      const nextGs = raw.indexOf("\x1d", cursor + 2);
+    const variableAi = ["10", "21", "22", "91", "400"].find((ai) => raw.startsWith(ai, cursor));
+    if (variableAi !== undefined) {
+      const nextGs = raw.indexOf("\x1d", cursor + variableAi.length);
       const end = nextGs >= 0 ? nextGs : raw.length;
-      const val = raw.slice(cursor + 2, end);
+      const val = raw.slice(cursor + variableAi.length, end);
       if (val.length > 0) {
-        elements.push({ ai: ai2, value: val });
+        elements.push({ ai: variableAi, value: val });
       }
       cursor = end + 1;
       continue;
@@ -161,42 +162,91 @@ function parseRawElementString(raw: string): Gs1ElementReport[] {
   return elements;
 }
 
-function isValidGs1Mod10(digits: string): boolean {
-  if (!/^\d+$/.test(digits) || digits.length < 2) {
-    return false;
-  }
-  const checkDigit = Number(digits[digits.length - 1]);
+/** Expected GS1 Modulo-10 check digit for `digits`, whose last character is the digit under test. */
+function gs1CheckDigit(digits: string): number {
   let sum = 0;
   let weight = 3;
   for (let i = digits.length - 2; i >= 0; i--) {
     sum += Number(digits[i]) * weight;
     weight = weight === 3 ? 1 : 3;
   }
-  const expected = (10 - (sum % 10)) % 10;
-  return checkDigit === expected;
+  return (10 - (sum % 10)) % 10;
 }
 
-function buildFakeDigitalLink(elements: Gs1ElementReport[]): string | null {
-  const gtin = elements.find((e) => e.ai === "01");
-  if (!gtin) {
-    return null;
+function isValidGs1Mod10(digits: string): boolean {
+  return /^\d{2,}$/.test(digits) && digits.endsWith(String(gs1CheckDigit(digits)));
+}
+
+function hasValidCheckDigit({ ai, value }: Gs1ElementReport): boolean {
+  return !["00", "01", "02"].includes(ai) || value.endsWith(String(gs1CheckDigit(value)));
+}
+
+function unparsedGs1Error(
+  rawInput: string,
+  isDigitalLink: boolean,
+): Gs1AuditReport["syntax_errors"][number] {
+  if (rawInput === "") {
+    return { kind: "EmptyInput", ai: null, offset: 0, message: "GS1 element string must not be empty" };
   }
-  const lot = elements.find((e) => e.ai === "10");
-  const serial = elements.find((e) => e.ai === "21");
-  let uri = `https://id.gs1.org/01/${encodeURIComponent(gtin.value)}`;
-  if (lot) {
-    uri += `/10/${encodeURIComponent(lot.value)}`;
+  if (isDigitalLink) {
+    return {
+      kind: "DigitalLinkSyntax",
+      ai: null,
+      offset: null,
+      message: "GS1 Digital Link path must consist of `/<ai>/<value>` pairs",
+    };
   }
-  if (serial) {
-    uri += `/21/${encodeURIComponent(serial.value)}`;
+  const ai = rawInput.slice(0, 8);
+  return {
+    kind: "UnknownAi",
+    ai,
+    offset: 0,
+    message: `unknown GS1 Application Identifier \`${ai}\` at byte offset 0`,
+  };
+}
+
+/** Same rules, order and wording as `evaluate_profile` in crates/zetik-gs1/src/auditor.rs. */
+function gs1ProfileViolations(
+  profile: NonNullable<AuditStringOptions["regulatory_profile"]>,
+  rawInput: string,
+  format: Gs1AuditReport["format"],
+  parsed: Gs1ElementReport[],
+): string[] {
+  const violations: string[] = [];
+  const isDigitalLink = format === "DigitalLink";
+  // A Digital Link carries its identifying keys in the path; query attributes do not count.
+  const keys = isDigitalLink ? parseDigitalLinkElements(rawInput.split("?")[0] ?? "") : parsed;
+  const hasValid = (elements: Gs1ElementReport[], ai: string): boolean =>
+    elements.some((e) => e.ai === ai && hasValidCheckDigit(e));
+
+  if (!isDigitalLink) {
+    const name = profile === "sunrise_2027" ? "Sunrise 2027" : "EU Battery Passport 2027";
+    const got = format === "Hri" ? "parenthesized HRI" : "raw element string";
+    violations.push(`${name} requires an uncompressed HTTPS GS1 Digital Link URI (got ${got})`);
+    if (!hasValid(keys, "01")) {
+      violations.push("valid AI `01` (GTIN) is required");
+    }
+  } else {
+    if (!rawInput.startsWith("https://")) {
+      violations.push("HTTPS transport is required (got `http`)");
+    }
+    const primaryKey = keys[0]?.ai ?? "none";
+    if (primaryKey !== "01") {
+      violations.push(`primary key AI \`01\` (GTIN) is required (got \`${primaryKey}\`)`);
+    } else if (!hasValid(keys, "01")) {
+      violations.push("primary key AI `01` (GTIN) must be valid");
+    }
   }
-  const queryParts = elements
-    .filter((e) => e.ai !== "01" && e.ai !== "10" && e.ai !== "21")
-    .map((e) => `${encodeURIComponent(e.ai)}=${encodeURIComponent(e.value)}`);
-  if (queryParts.length > 0) {
-    uri += `?${queryParts.join("&")}`;
+
+  if (profile !== "sunrise_2027") {
+    if (!hasValid(keys, "21")) {
+      violations.push("valid unit serial number AI `21` is required");
+    }
+    if (profile === "eu_battery_passport_2027_auth_tag" && !hasValid(parsed, "91")) {
+      violations.push("valid anti-counterfeit tag AI `91` is required");
+    }
   }
-  return uri;
+  return violations;
 }
 
 const MAX_SGTIN96_SERIAL = 2n ** 38n - 1n;
@@ -760,76 +810,46 @@ export function createFakeWasmClient(options: FakeWasmClientOptions = {}): WasmC
       auditOptions: AuditStringOptions = {},
     ): Promise<Gs1AuditReport> {
       return runChannel(() => {
-        const trimmed = rawInput.trim();
         const isDigitalLink =
-          auditOptions.format === "digital_link" ||
-          trimmed.startsWith("https://") ||
-          trimmed.startsWith("http://");
+          auditOptions.format === "digital_link" || /^https?:\/\//.test(rawInput);
         const isHri =
-          auditOptions.format === "hri" || (!isDigitalLink && /^\(\d{2,4}\)/.test(trimmed));
+          auditOptions.format === "hri" || (!isDigitalLink && /^\(\d{2,4}\)/.test(rawInput));
+        const format = isDigitalLink ? "DigitalLink" : isHri ? "Hri" : "RawElementString";
 
-        const elements = isDigitalLink
-          ? parseDigitalLinkElements(trimmed)
+        const parsed = isDigitalLink
+          ? parseDigitalLinkElements(rawInput)
           : isHri
-            ? parseHriElements(trimmed)
-            : parseRawElementString(trimmed);
+            ? parseHriElements(rawInput)
+            : parseRawElementString(rawInput);
 
-        const syntaxErrors: Gs1AuditReport["syntax_errors"] = [];
-        if (elements.length === 0) {
-          syntaxErrors.push({
-            kind: "EmptyOrUnrecognizedGs1",
-            ai: null,
-            offset: 0,
-            message: "No valid GS1 Application Identifiers detected",
-          });
+        const syntaxErrors: Gs1AuditReport["syntax_errors"] = parsed
+          .filter((e) => !hasValidCheckDigit(e))
+          .map(({ ai, value }) => ({
+            kind: "InvalidCheckDigit",
+            ai,
+            offset: null,
+            message: `invalid Modulo-10 check digit for AI \`${ai}\`: expected ${gs1CheckDigit(value)}, got ${value.slice(-1)}`,
+          }));
+        if (parsed.length === 0) {
+          syntaxErrors.push(unparsedGs1Error(rawInput, isDigitalLink));
         }
 
-        for (const el of elements) {
-          if ((el.ai === "01" || el.ai === "02") && (el.value.length !== 14 || !isValidGs1Mod10(el.value))) {
-            syntaxErrors.push({
-              kind: "InvalidCheckDigit",
-              ai: el.ai,
-              offset: null,
-              message: `AI (${el.ai}) GTIN-14 "${el.value}" failed GS1 Modulo-10 check digit validation`,
-            });
-          }
-          if (el.ai === "00" && (el.value.length !== 18 || !isValidGs1Mod10(el.value))) {
-            syntaxErrors.push({
-              kind: "InvalidCheckDigit",
-              ai: el.ai,
-              offset: null,
-              message: `AI (00) SSCC-18 "${el.value}" failed GS1 Modulo-10 check digit validation`,
-            });
-          }
-        }
-
-        const profile = auditOptions.regulatory_profile ?? "sunrise_2027";
-        const violations: string[] = syntaxErrors.map((e) => e.message);
-
-        if (profile === "eu_battery_passport_2027" || profile === "eu_battery_passport_2027_auth_tag") {
-          if (!elements.some((e) => e.ai === "01")) {
-            violations.push("EU Battery Passport requires AI (01) GTIN-14 identifier");
-          }
-          if (!elements.some((e) => e.ai === "21")) {
-            violations.push("EU Battery Passport requires AI (21) unique serial number");
-          }
-        }
+        const profile = auditOptions.regulatory_profile;
+        const violations = profile ? gs1ProfileViolations(profile, rawInput, format, parsed) : [];
 
         return {
-          format: isDigitalLink ? "DigitalLink" : isHri ? "Hri" : "RawElementString",
-          symbology: isDigitalLink ? "Gs1QrCode" : "Gs1128",
-          elements,
+          format,
+          symbology: null,
+          elements: parsed.filter(hasValidCheckDigit),
           syntax_errors: syntaxErrors,
           relation_diagnostics: [],
           warnings: [],
-          profile_result: {
-            profile,
-            compliant: violations.length === 0,
-            violations,
-          },
+          profile_result: profile
+            ? { profile, compliant: violations.length === 0, violations }
+            : null,
           auth_tag_status: null,
           optimized: null,
-          digital_link: buildFakeDigitalLink(elements),
+          digital_link: isDigitalLink && syntaxErrors.length === 0 ? rawInput : null,
         };
       }, "auditGs1String");
     },

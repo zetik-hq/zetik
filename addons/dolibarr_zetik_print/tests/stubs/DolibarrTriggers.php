@@ -3,43 +3,50 @@
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Minimal offline stub of Dolibarr's DolibarrTriggers base class for unit tests.
+ * Offline stub of Dolibarr's DolibarrTriggers base class for unit tests.
+ *
+ * Signatures and untyped properties mirror htdocs/core/triggers/dolibarrtriggers.class.php,
+ * whose abstract runTrigger() is identical from Dolibarr 18.0 to 22.0. Copy the core here,
+ * never the addon: a stub that follows the addon hides a fatal incompatibility.
  */
 
-declare(strict_types=1);
+require_once __DIR__ . '/DolibarrCore.php';
 
 if (!class_exists('DolibarrTriggers')) {
     abstract class DolibarrTriggers
     {
-        public mixed $db;
-        public string $family = '';
-        public string $description = '';
-        public string $version = '';
-        public string $picto = '';
-        public string $error = '';
-        /** @var array<int, string> */
-        public array $errors = [];
+        protected $db;
+        public $name = '';
+        public $description = '';
+        public $version = 'development';
+        public $picto = 'technic';
+        public $family = '';
+        public $error = '';
+        public $errors = array();
 
-        public function __construct(mixed $db)
+        public function __construct(DoliDB $db)
         {
             $this->db = $db;
+            if (empty($this->name)) {
+                $this->name = preg_replace('/^Interface/i', '', get_class($this));
+            }
         }
 
-        public function getName(): string
+        public function getName()
         {
-            return get_class($this);
+            return $this->name;
         }
 
-        public function getDesc(): string
+        public function getDesc()
         {
             return $this->description;
         }
 
-        public function getVersion(): string
+        public function getVersion()
         {
             return $this->version;
         }
 
-        abstract public function runTrigger(string $action, mixed $object, mixed $user, mixed $langs, mixed $conf): int;
+        abstract public function runTrigger($action, $object, User $user, Translate $langs, Conf $conf);
     }
 }

@@ -15,6 +15,9 @@ fn script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../os/scripts/build.sh")
 }
 
+/// Start of an `x86_64` ELF file: all that `build.sh` reads from a binary.
+const X86_64_ELF_HEADER: &str = "\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x02\0\x3e\0";
+
 fn write_executable(path: &Path, body: &str) {
     fs::write(path, body).expect("write executable");
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -49,7 +52,7 @@ fn a_relative_out_dir_reaches_mkosi_as_an_absolute_path() {
         ),
     );
     for bin in ["zetik-edge", "zetik-os", "zetik-tui", "zetik-dr"] {
-        write_executable(&bin_dir.join(bin), "#!/bin/sh\n");
+        write_executable(&bin_dir.join(bin), X86_64_ELF_HEADER);
     }
     fs::write(work.path().join("trust-root.pub"), b"key").expect("trust root");
 
@@ -88,6 +91,7 @@ struct StubBuildEnv {
     path: String,
     staged_listing: PathBuf,
     edition_copy: PathBuf,
+    mkosi_args: PathBuf,
 }
 
 impl StubBuildEnv {
@@ -99,10 +103,12 @@ impl StubBuildEnv {
         fs::create_dir_all(&bin_dir).expect("bin dir");
         let staged_listing = work.path().join("staged.txt");
         let edition_copy = work.path().join("edition.txt");
+        let mkosi_args = work.path().join("mkosi.args");
         write_executable(
             &stub_dir.join("mkosi"),
             &format!(
-                "#!/bin/bash\nset -euo pipefail\nstage=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"--extra-tree\" ]; then stage=\"$2\"; shift 2; else shift; fi\ndone\n(cd \"$stage\" && find . -type f | sort) > '{}'\ncp \"$stage/usr/lib/zetik/edition\" '{}'\n",
+                "#!/bin/bash\nset -euo pipefail\nprintf '%s\\n' \"$@\" > '{}'\nstage=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"--extra-tree\" ]; then stage=\"$2\"; shift 2; else shift; fi\ndone\n(cd \"$stage\" && find . -type f | sort) > '{}'\ncp \"$stage/usr/lib/zetik/edition\" '{}'\n",
+                mkosi_args.display(),
                 staged_listing.display(),
                 edition_copy.display(),
             ),
@@ -114,7 +120,7 @@ impl StubBuildEnv {
             "zetik-tui",
             "zetik-dr",
         ] {
-            write_executable(&bin_dir.join(bin), "#!/bin/sh\n");
+            write_executable(&bin_dir.join(bin), X86_64_ELF_HEADER);
         }
         fs::write(work.path().join("trust-root.pub"), b"key").expect("trust root");
         let path = format!(
@@ -127,6 +133,7 @@ impl StubBuildEnv {
             path,
             staged_listing,
             edition_copy,
+            mkosi_args,
         }
     }
 
@@ -140,6 +147,37 @@ impl StubBuildEnv {
             .env("PATH", &self.path);
         cmd.output().expect("run build.sh")
     }
+}
+
+#[test]
+fn mkosi_gets_a_package_cache_only_when_the_caller_names_one() {
+    if running_as_root() {
+        return;
+    }
+    let env = StubBuildEnv::new();
+
+    // Release builds pass no cache, so every package comes from the archive.
+    let out = env.run(&[], "out/uncached");
+    assert!(out.status.success(), "{out:?}");
+    let args = fs::read_to_string(&env.mkosi_args).expect("mkosi args");
+    assert!(!args.contains("--package-cache-dir"), "{args}");
+
+    // mkosi resolves a relative path against os/mkosi, so it needs an absolute one.
+    let out = env.run(&["--package-cache", "cache/packages"], "out/cached");
+    assert!(out.status.success(), "{out:?}");
+    let args = fs::read_to_string(&env.mkosi_args).expect("mkosi args");
+    let value = args
+        .lines()
+        .skip_while(|l| *l != "--package-cache-dir")
+        .nth(1)
+        .expect("--package-cache-dir value");
+    let expected = env
+        .work
+        .path()
+        .join("cache/packages")
+        .canonicalize()
+        .expect("package cache dir exists");
+    assert_eq!(Path::new(value), expected);
 }
 
 #[test]

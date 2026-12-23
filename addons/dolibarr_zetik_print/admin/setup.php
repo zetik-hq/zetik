@@ -30,6 +30,7 @@ require_once DOL_DOCUMENT_ROOT . '/core/lib/admin.lib.php';
 require_once dirname(__DIR__) . '/class/ZetikAdminGuard.php';
 require_once dirname(__DIR__) . '/class/ZetikConfig.php';
 require_once dirname(__DIR__) . '/class/ZetikEdgeClient.php';
+require_once dirname(__DIR__) . '/class/ZetikOldInstall.php';
 require_once dirname(__DIR__) . '/class/ZetikPayloadMapper.php';
 
 /** @var Translate $langs */
@@ -37,7 +38,7 @@ require_once dirname(__DIR__) . '/class/ZetikPayloadMapper.php';
 /** @var Conf $conf */
 /** @var DoliDB $db */
 
-$langs->loadLangs(['admin', 'zetikprint@dolibarr_zetik_print']);
+$langs->loadLangs(['admin', 'zetikprint@zetikprint']);
 
 if (!$user->admin) {
     accessforbidden();
@@ -50,7 +51,8 @@ if (ZetikAdminGuard::isMutatingAction($rawAction)) {
         ZetikAdminGuard::verifyPostAndCsrf(
             (string) ($_SERVER['REQUEST_METHOD'] ?? ''),
             (string) ($_POST['token'] ?? ''),
-            (string) ($_SESSION['newtoken'] ?? '')
+            // Not newToken(): Dolibarr may already have replaced it with the token of the next form.
+            (string) currentToken()
         );
         $action = (string) GETPOST('action', 'aZ09', 2);
     } catch (ZetikCsrfException $err) {
@@ -171,6 +173,11 @@ $csrfToken = htmlspecialchars((string) newToken(), ENT_QUOTES | ENT_SUBSTITUTE, 
 
 llxHeader('', $langs->trans('ZetikPrintSetup'));
 print load_fiche_titre($langs->trans('ZetikPrintSetup'), '', 'fa-print');
+
+foreach (ZetikOldInstall::directories(dirname(__DIR__), DOL_DOCUMENT_ROOT) as $oldDirectory) {
+    $warning = $langs->transnoentitiesnoconv('ZetikOldInstallFound', $oldDirectory);
+    print '<div class="warning">' . htmlspecialchars($warning, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '</div>';
+}
 
 print '<h3>' . htmlspecialchars($langs->trans('ZetikOneClickPairing'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '</h3>';
 print '<form method="POST" action="' . $selfUrl . '">';

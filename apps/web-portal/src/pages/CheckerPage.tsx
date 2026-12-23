@@ -11,6 +11,7 @@ import {
   FileCode2,
   FileDown,
   FileText,
+  Image as ImageIcon,
   QrCode,
   ScanBarcode,
   ShieldAlert,
@@ -19,27 +20,50 @@ import {
 } from "lucide-react";
 import { Badge, Button, SurfaceCard, useI18n } from "@zetik/ui";
 import { isWasmCancelledError, type SupportedDpi } from "@zetik/wasm-client";
+import {
+  ImageDecodeError,
+  createImageDecodeClient,
+  type DecodedSymbol,
+} from "@zetik/wasm-client/decode";
 import { RouteHero } from "../components/RouteHero.js";
+import { ImagePanel, ImageStatus, type ImageState } from "../checker/ImagePanel.js";
 import { ThermalCanvas } from "../checker/ThermalCanvas.js";
 import { runReadinessAudit, type ReadinessAuditResult } from "../checker/audit-engine.js";
+import { primarySymbolIndex, symbolToCheckerInput } from "../checker/decoded-symbol.js";
 import { CHECKER_DICTIONARY } from "../checker/i18n.js";
-import { parseCheckerInput } from "../checker/input-parser.js";
+import { parseCheckerInput, type ParsedCheckerInput } from "../checker/input-parser.js";
 import { generateAuditReportPdf } from "../checker/pdf-report.js";
 import { CHECKER_SAMPLE_PRESETS, DEFAULT_CHECKER_INPUT } from "../checker/samples.js";
 import { PortalLink } from "../router.js";
 import { gradeBadgeVariant, handoffDocumentToStudio } from "../shared/studio-handoff.js";
 import type { PortalPageProps } from "./types.js";
 
-type CheckerInputMode = "file" | "gs1";
+const INPUT_MODES = [
+  { id: "file", labelKey: "modeFileTab", Icon: FileCode2 },
+  { id: "gs1", labelKey: "modeGs1Tab", Icon: ArrowLeftRight },
+  { id: "image", labelKey: "modeImageTab", Icon: ImageIcon },
+] as const;
+
+type CheckerInputMode = (typeof INPUT_MODES)[number]["id"];
+
+/** Some systems report no MIME type for a dropped file, so the extension counts too. */
+function isImageFile(file: File): boolean {
+  return file.type.startsWith("image/") || /\.(?:png|jpe?g|webp)$/i.test(file.name);
+}
+
+function isTextField(target: EventTarget | null): boolean {
+  return target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement;
+}
 
 /**
  * GS1 & Sunrise 2027 Readiness Checker page (`/checker`, `/fr/checker`).
- * Exposes strictly the two implemented input modes (`.zpl`/`.tspl` file upload and
- * raw GS1 / Digital Link / Zetik IR text) with the 5-point browser-local audit,
+ * Exposes three input modes (`.zpl`/`.tspl` file upload, raw GS1 / Digital Link / Zetik IR
+ * text, and barcodes read from an image) with the 5-point browser-local audit,
  * dark matte optical chamber (203/300/600 DPI), PDF export, and `#ir=` Studio handoff.
  */
 export function CheckerPage({
   client,
+  imageDecoder,
   studioUrl,
   maxHandoffFragmentLength,
   referenceDate,
@@ -59,18 +83,22 @@ export function CheckerPage({
   const [handoffFallbackActive, setHandoffFallbackActive] = useState<boolean>(false);
   const [isDragging, setIsDragging] = useState<boolean>(false);
 
+  const [imageState, setImageState] = useState<ImageState>({ status: "idle" });
+  // Creating the client fetches nothing: the decoder loads with the first valid image.
+  const [decoder] = useState(() => imageDecoder ?? createImageDecodeClient());
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const runCounterRef = useRef<number>(0);
 
-  const executeAudit = useCallback(
-    async (rawText: string, fileName?: string) => {
+  const runAudit = useCallback(
+    async (readInput: () => ParsedCheckerInput) => {
       const runId = ++runCounterRef.current;
       setIsAuditing(true);
       setAuditError(null);
       setHandoffFallbackActive(false);
 
       try {
-        const parsed = parseCheckerInput(rawText, fileName);
+        const parsed = readInput();
         const result = await runReadinessAudit(
           client,
           parsed,
@@ -96,6 +124,74 @@ export function CheckerPage({
     [client, referenceDate],
   );
 
+  const executeAudit = useCallback(
+    (rawText: string, fileName?: string) => {
+      decoder.cancel();
+      setImageState({ status: "idle" });
+      return runAudit(() => parseCheckerInput(rawText, fileName));
+    },
+    [decoder, runAudit],
+  );
+
+  const auditSymbol = useCallback(
+    (fileName: string, symbols: DecodedSymbol[], selected: number) => {
+      const symbol = symbols[selected];
+      if (!symbol) {
+        return;
+      }
+      setImageState({ status: "decoded", fileName, symbols, selected });
+      // The previous result describes another barcode than the selected one.
+      setAuditResult(null);
+      void runAudit(() => symbolToCheckerInput(symbol, fileName));
+    },
+    [runAudit],
+  );
+
+  const handleImageLoad = useCallback(
+    async (file: File) => {
+      runCounterRef.current += 1;
+      setIsAuditing(false);
+      setAuditError(null);
+      setAuditResult(null);
+      setInputMode("image");
+      setImageState({ status: "reading" });
+      try {
+        const symbols = await decoder.decode(file);
+        if (symbols.length === 0) {
+          setImageState({ status: "failed", reason: "nothing_found" });
+          return;
+        }
+        auditSymbol(file.name, symbols, primarySymbolIndex(symbols));
+      } catch (error: unknown) {
+        if (isWasmCancelledError(error)) {
+          return;
+        }
+        setImageState({
+          status: "failed",
+          reason: error instanceof ImageDecodeError ? error.code : "decoder_failed",
+        });
+      }
+    },
+    [auditSymbol, decoder],
+  );
+
+  useEffect(() => () => decoder.cancel(), [decoder]);
+
+  useEffect(() => {
+    const handlePaste = (event: ClipboardEvent) => {
+      const image = Array.from(event.clipboardData?.files ?? []).find(isImageFile);
+      // Office apps put a picture of the copied text next to the text itself.
+      const pastesText =
+        isTextField(event.target) && event.clipboardData?.types.includes("text/plain");
+      if (image && !pastesText) {
+        event.preventDefault();
+        void handleImageLoad(image);
+      }
+    };
+    window.addEventListener("paste", handlePaste);
+    return () => window.removeEventListener("paste", handlePaste);
+  }, [handleImageLoad]);
+
   // Run initial audit on mount with the default sample GS1 payload.
   useEffect(() => {
     void executeAudit(DEFAULT_CHECKER_INPUT);
@@ -103,13 +199,21 @@ export function CheckerPage({
 
   const handleFileLoad = useCallback(
     async (file: File) => {
+      // The last input wins: this file drops the work in progress, and a later input drops it.
+      const runId = ++runCounterRef.current;
+      setIsAuditing(false);
+      decoder.cancel();
+      setImageState({ status: "idle" });
       const text = await file.text();
+      if (runCounterRef.current !== runId) {
+        return;
+      }
       setInputMode("file");
       setInputText(text);
       setSourceName(file.name);
       void executeAudit(text, file.name);
     },
-    [executeAudit],
+    [decoder, executeAudit],
   );
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -123,7 +227,14 @@ export function CheckerPage({
     event.preventDefault();
     setIsDragging(false);
     const file = event.dataTransfer.files?.[0];
-    if (file) {
+    if (!file) {
+      return;
+    }
+    // The Image tab also takes unknown types, to explain why they cannot be read.
+    const isPrintFile = /\.(?:zpl|tspl|json|txt)$/i.test(file.name);
+    if (isImageFile(file) || (inputMode === "image" && !isPrintFile)) {
+      void handleImageLoad(file);
+    } else {
       void handleFileLoad(file);
     }
   };
@@ -160,10 +271,8 @@ export function CheckerPage({
   };
 
   const gs1Report = auditResult?.gs1Report ?? null;
-  const gs1Compliant =
-    gs1Report !== null &&
-    gs1Report.syntax_errors.length === 0 &&
-    (gs1Report.profile_result?.compliant ?? true);
+  const gs1Compliant = gs1Report !== null && gs1Report.syntax_errors.length === 0;
+  const sunriseReadiness = auditResult?.sunrise2027.readiness ?? null;
 
   const activeDpiSnapshot =
     auditResult?.multiDpi.find((s) => s.dpi === activeDpi) ?? auditResult?.multiDpi[1] ?? null;
@@ -188,53 +297,34 @@ export function CheckerPage({
         subtitle={t("brandSubtitle")}
       />
 
-      {/* Unified Input Surface with 2 real implemented modes (no dead Image tab) */}
+      {/* Unified input surface with the three input modes */}
       <SurfaceCard elevation={1} className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div
             role="tablist"
             aria-label={t("inputSectionTitle")}
-            className="grid w-full grid-cols-2 rounded-[var(--radius-inner)] border border-[var(--border-subtle)] bg-[var(--surface-0)] p-1 sm:w-auto sm:min-w-[420px]"
+            className="grid w-full grid-cols-[1fr_1fr_auto] rounded-[var(--radius-inner)] border border-[var(--border-subtle)] bg-[var(--surface-0)] p-1 sm:w-auto sm:min-w-[520px]"
           >
-            <button
-              type="button"
-              role="tab"
-              id="checker-mode-file"
-              data-testid="checker-mode-file"
-              aria-selected={inputMode === "file"}
-              aria-controls="checker-input-panel"
-              onClick={() => setInputMode("file")}
-              className={`zetik-transition-fast inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-control)] border-b-2 px-3 text-xs font-semibold sm:min-h-[34px] ${
-                inputMode === "file"
-                  ? "border-b-[var(--color-thermal-orange)] bg-[var(--surface-1)] text-[var(--text-primary)]"
-                  : "border-b-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <FileCode2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-              <span>{t("modeFileTab")}</span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              id="checker-mode-gs1"
-              data-testid="checker-mode-gs1"
-              aria-selected={inputMode === "gs1"}
-              aria-controls="checker-input-panel"
-              onClick={() => setInputMode("gs1")}
-              className={`zetik-transition-fast inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-control)] border-b-2 px-3 text-xs font-semibold sm:min-h-[34px] ${
-                inputMode === "gs1"
-                  ? "border-b-[var(--color-thermal-orange)] bg-[var(--surface-1)] text-[var(--text-primary)]"
-                  : "border-b-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <ArrowLeftRight
-                aria-hidden="true"
-                className="h-3.5 w-3.5 shrink-0"
-                strokeWidth={1.75}
-              />
-              <span>{t("modeGs1Tab")}</span>
-            </button>
+            {INPUT_MODES.map(({ id, labelKey, Icon }) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                id={`checker-mode-${id}`}
+                data-testid={`checker-mode-${id}`}
+                aria-selected={inputMode === id}
+                aria-controls="checker-input-panel"
+                onClick={() => setInputMode(id)}
+                className={`zetik-transition-fast inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-control)] border-b-2 px-3 text-xs font-semibold sm:min-h-[34px] ${
+                  inputMode === id
+                    ? "border-b-[var(--color-thermal-orange)] bg-[var(--surface-1)] text-[var(--text-primary)]"
+                    : "border-b-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                <span>{t(labelKey)}</span>
+              </button>
+            ))}
           </div>
 
           {auditResult && (
@@ -247,7 +337,7 @@ export function CheckerPage({
         <div
           id="checker-input-panel"
           role="tabpanel"
-          aria-labelledby={inputMode === "file" ? "checker-mode-file" : "checker-mode-gs1"}
+          aria-labelledby={`checker-mode-${inputMode}`}
           onDragOver={(e) => {
             e.preventDefault();
             setIsDragging(true);
@@ -260,82 +350,100 @@ export function CheckerPage({
               : "border-[var(--border-strong)] bg-[var(--surface-0)]"
           }`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label
-              className={`zetik-transition-fast inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-[var(--radius-control)] border bg-[var(--surface-1)] px-3 text-xs font-medium sm:min-h-[32px] ${
-                inputMode === "file"
-                  ? "border-[var(--color-thermal-orange)] text-[var(--text-primary)]"
-                  : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <Upload
-                aria-hidden="true"
-                className="h-3.5 w-3.5 shrink-0 text-[var(--color-thermal-orange-text)]"
-                strokeWidth={1.75}
-              />
-              <span>{sourceName ? sourceName : t("dropzoneLabel")}</span>
-              <input
-                ref={fileInputRef}
-                data-testid="checker-file-input"
-                type="file"
-                accept=".zpl,.tspl,.json,.txt,.zetik.json"
-                onChange={handleFileChange}
-                className="sr-only"
-              />
-            </label>
-            <p className="text-xs text-[var(--text-muted)]">{t("inputSectionHint")}</p>
-          </div>
-
-          <textarea
-            data-testid="checker-input-textarea"
-            aria-label={t("inputSectionTitle")}
-            value={inputText}
-            onChange={(e) => {
-              setInputText(e.target.value);
-              setSourceName(undefined);
-            }}
-            rows={4}
-            spellCheck={false}
-            className="w-full resize-y rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--surface-1)] p-3 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--focus-ring)]"
-          />
-
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="mr-1 text-xs text-[var(--text-muted)]">{t("samplePresets")}:</span>
-              {CHECKER_SAMPLE_PRESETS.map((preset) => (
-                <Button
-                  key={preset.id}
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  data-testid={`preset-${preset.id}`}
-                  className="min-h-[44px] sm:min-h-[30px]"
-                  onClick={() => {
-                    setInputMode(preset.id === "zpl" || preset.id === "tspl" ? "file" : "gs1");
-                    setInputText(preset.content);
-                    setSourceName(preset.fileName);
-                    void executeAudit(preset.content, preset.fileName);
-                  }}
+          {inputMode === "image" ? (
+            <ImagePanel
+              state={imageState}
+              onPick={(file) => void handleImageLoad(file)}
+              onSelect={(index) => {
+                if (imageState.status === "decoded") {
+                  auditSymbol(imageState.fileName, imageState.symbols, index);
+                }
+              }}
+            />
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label
+                  className={`zetik-transition-fast inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-[var(--radius-control)] border bg-[var(--surface-1)] px-3 text-xs font-medium sm:min-h-[32px] ${
+                    inputMode === "file"
+                      ? "border-[var(--color-thermal-orange)] text-[var(--text-primary)]"
+                      : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                  }`}
                 >
-                  {preset.label}
-                </Button>
-              ))}
-            </div>
+                  <Upload
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--color-thermal-orange-text)]"
+                    strokeWidth={1.75}
+                  />
+                  <span>{sourceName ? sourceName : t("dropzoneLabel")}</span>
+                  <input
+                    ref={fileInputRef}
+                    data-testid="checker-file-input"
+                    type="file"
+                    accept=".zpl,.tspl,.json,.txt,.zetik.json"
+                    onChange={handleFileChange}
+                    className="sr-only"
+                  />
+                </label>
+                <p className="text-xs text-[var(--text-muted)]">{t("inputSectionHint")}</p>
+              </div>
 
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              data-testid="checker-run-button"
-              className="zetik-transition-fast zetik-press min-h-[44px] sm:min-h-[34px]"
-              disabled={inputText.trim().length === 0}
-              onClick={() => void executeAudit(inputText, sourceName)}
-            >
-              <ScanBarcode aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.75} />
-              {isAuditing ? t("auditing") : t("runAudit")}
-            </Button>
-          </div>
+              <textarea
+                data-testid="checker-input-textarea"
+                aria-label={t("inputSectionTitle")}
+                value={inputText}
+                onChange={(e) => {
+                  setInputText(e.target.value);
+                  setSourceName(undefined);
+                }}
+                rows={4}
+                spellCheck={false}
+                className="w-full resize-y rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--surface-1)] p-3 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--focus-ring)]"
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="mr-1 text-xs text-[var(--text-muted)]">
+                    {t("samplePresets")}:
+                  </span>
+                  {CHECKER_SAMPLE_PRESETS.map((preset) => (
+                    <Button
+                      key={preset.id}
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      data-testid={`preset-${preset.id}`}
+                      className="min-h-[44px] sm:min-h-[30px]"
+                      onClick={() => {
+                        setInputMode(preset.id === "zpl" || preset.id === "tspl" ? "file" : "gs1");
+                        setInputText(preset.content);
+                        setSourceName(preset.fileName);
+                        void executeAudit(preset.content, preset.fileName);
+                      }}
+                    >
+                      {preset.label}
+                    </Button>
+                  ))}
+                </div>
+
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  data-testid="checker-run-button"
+                  className="zetik-transition-fast zetik-press min-h-[44px] sm:min-h-[34px]"
+                  disabled={inputText.trim().length === 0}
+                  onClick={() => void executeAudit(inputText, sourceName)}
+                >
+                  <ScanBarcode aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  {isAuditing ? t("auditing") : t("runAudit")}
+                </Button>
+              </div>
+            </>
+          )}
         </div>
+
+        <ImageStatus state={imageState} />
 
         {auditError && (
           <div
@@ -436,6 +544,14 @@ export function CheckerPage({
 
               {gs1Report ? (
                 <>
+                  {auditResult?.parsed.kind === "gtin" && (
+                    <p
+                      data-testid="typed-gtin-note"
+                      className="text-xs text-[var(--text-secondary)]"
+                    >
+                      {t("typedGtinNote")}
+                    </p>
+                  )}
                   {gs1Report.elements.length > 0 && (
                     <div className="overflow-x-auto rounded-[var(--radius-control)] border border-[var(--border-subtle)] bg-[var(--surface-1)]">
                       <table className="w-full text-left font-mono text-xs">
@@ -471,12 +587,8 @@ export function CheckerPage({
                         </li>
                       ))}
                     </ul>
-                  ) : gs1Compliant ? (
-                    <p className="text-xs text-[var(--color-optical-text)]">{t("syntaxPass")}</p>
                   ) : (
-                    <p className="text-xs text-[var(--color-amber-text)]">
-                      {t("syntaxPassProfileAlert")}
-                    </p>
+                    <p className="text-xs text-[var(--color-optical-text)]">{t("syntaxPass")}</p>
                   )}
                 </>
               ) : (
@@ -521,10 +633,29 @@ export function CheckerPage({
                     {t("section3Title")}
                   </h3>
                 </div>
-                <Badge variant={auditResult.sunrise2027.digitalLinkUri ? "optical" : "amber"}>
-                  {auditResult.sunrise2027.digitalLinkUri ? "2D READY" : "PENDING"}
-                </Badge>
+                {sunriseReadiness && (
+                  <Badge
+                    data-testid="sunrise-status"
+                    variant={sunriseReadiness.ready ? "optical" : "amber"}
+                  >
+                    {t(sunriseReadiness.ready ? "sunriseReady" : "sunriseNotReady")}
+                  </Badge>
+                )}
               </div>
+
+              {sunriseReadiness && !sunriseReadiness.ready && (
+                <div className="flex flex-col gap-1">
+                  <p className="text-xs text-[var(--text-secondary)]">{t("sunriseNotReadyHint")}</p>
+                  <ul
+                    data-testid="sunrise-violations"
+                    className="flex flex-col gap-0.5 font-mono text-[11px] text-[var(--color-amber-text)]"
+                  >
+                    {sunriseReadiness.violations.map((violation, idx) => (
+                      <li key={idx}>• {violation}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               {auditResult.sunrise2027.digitalLinkUri ? (
                 <>

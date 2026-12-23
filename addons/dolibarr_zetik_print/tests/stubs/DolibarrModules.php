@@ -64,6 +64,17 @@ if (!class_exists('DolibarrModules')) {
             $this->db = $db;
         }
 
+        // Untyped like the real DolibarrModules, so an incompatible override is fatal here too.
+        public function init($options = '')
+        {
+            return 1;
+        }
+
+        public function remove($options = '')
+        {
+            return 1;
+        }
+
         /**
          * @param array<int, array<int, string>> $sql
          */

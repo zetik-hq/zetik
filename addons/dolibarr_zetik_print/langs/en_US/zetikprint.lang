@@ -1,8 +1,8 @@
 # Dolibarr language file - en_US - zetikprint
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-Module500420Name = Zetik Print Connector
-Module500420Desc = Direct thermal label printing from Dolibarr to Zetik Edge
+Module491790Name = Zetik Print Connector
+Module491790Desc = Direct thermal label printing from Dolibarr to Zetik Edge
 ZetikPrintSetup = Zetik Print Connector Setup
 ZetikOneClickPairing = 1-Click Zetik Edge Pairing
 ZetikPairingKey = Zetik Pairing Key (ztk_pair_...)
@@ -13,4 +13,9 @@ ZetikConnectorSettings = Connector and Event Mapping Settings
 ZetikTestConnection = Test Zetik Edge Connection
 ZetikConnectionOk = Zetik Edge connection verified
 ZetikNotConfigured = Configure or pair a Zetik Edge node first.
+ZetikOldInstallFound = An older copy of this module is still installed. Delete this directory on the server: %s
 ZetikPrintLabel = Print Zetik Label
+ZetikLabelPrinted = The label was printed.
+ZetikPrintRefused = The label was not printed because this request is no longer valid. Reload the page and try again.
+ZetikLabelNotPrinted = The label was not printed: %s
+ZetikPrintUnconfirmed = Zetik Edge did not confirm the print. Check the printer before you print again. %s

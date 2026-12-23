@@ -192,6 +192,10 @@ def main() -> int:
     assert node_data["template_ids"], "No templates synced from zetik-edge"
 
     odoo_pool_id = node_data["pool_ids"][0]
+    pool_health = execute(
+        "zetik.printer.pool", "read", [[odoo_pool_id]], {"fields": ["health_status"]}
+    )[0]["health_status"]
+    assert pool_health == "ready", f"Expected the simulator pool to be ready, got: {pool_health}"
     odoo_tpl_id = node_data["template_ids"][0]
 
     # 4. Create stock.quant.package print rule for GS1-128 A5 pallet label and print!

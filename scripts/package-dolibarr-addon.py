@@ -3,9 +3,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Deterministic packager for the Dolibarr External ERP Addon.
 
-Produces a byte-for-byte reproducible `.zip` archive matching Download Center
-naming (`dolibarr_zetik_print-<version>.zip`) with normalized timestamps,
-permissions, and sorted member ordering.
+Produces a byte-for-byte reproducible `.zip` archive with normalized timestamps,
+permissions, and sorted member ordering. The same file serves the Download Center
+and Dolistore: `module_zetikprint-<version>.zip`, holding one `zetikprint/` directory.
+Dolibarr's installer derives that directory from the file name, so both must agree.
 """
 
 from __future__ import annotations
@@ -17,11 +18,15 @@ import sys
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from erp_store_assets import require_store_assets
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ADDON_NAME = "dolibarr_zetik_print"
 ADDON_DIR = REPO_ROOT / "addons" / ADDON_NAME
+INSTALL_DIR = "zetikprint"
 DETERMINISTIC_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
-EXCLUDED_TOP_DIRS = frozenset({"tests"})
+EXCLUDED_TOP_DIRS = frozenset({"store", "tests"})
 SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$")
 DESCRIPTOR_REL = "core/modules/modZetikPrint.class.php"
 VERSION_ASSIGN_RE = re.compile(r"(\$this->version\s*=\s*')([^']+)(';)")
@@ -72,9 +77,10 @@ def package_dolibarr_addon(output_dir: Path, version: str | None = None) -> Path
     resolved_version = version if version is not None else read_addon_version(ADDON_DIR)
     if not SEMVER_RE.match(resolved_version):
         raise ValueError(f"Invalid semver version: {resolved_version!r}")
+    require_store_assets(ADDON_NAME, ADDON_DIR)
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    archive_path = output_dir / f"{ADDON_NAME}-{resolved_version}.zip"
+    archive_path = output_dir / f"module_{INSTALL_DIR}-{resolved_version}.zip"
     files = collect_addon_files(ADDON_DIR)
 
     required = {Path("LICENSE"), Path(DESCRIPTOR_REL)}
@@ -96,7 +102,7 @@ def package_dolibarr_addon(output_dir: Path, version: str | None = None) -> Path
                 data = src.read_bytes()
 
             info = zipfile.ZipInfo(
-                filename=f"{ADDON_NAME}/{rel_posix}",
+                filename=f"{INSTALL_DIR}/{rel_posix}",
                 date_time=DETERMINISTIC_ZIP_TIME,
             )
             info.compress_type = zipfile.ZIP_DEFLATED

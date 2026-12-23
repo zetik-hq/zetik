@@ -9,6 +9,11 @@
     "author": "Zetik",
     "website": "https://github.com/zetik-hq/zetik",
     "license": "LGPL-3",
+    "images": [
+        "static/description/banner.png",
+        "static/description/delivery_rule_screenshot.png",
+        "static/description/delivery_order.png",
+    ],
     "depends": [
         "odoo_zetik_print",
         "delivery",

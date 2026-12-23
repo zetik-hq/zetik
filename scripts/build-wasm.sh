@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build zetik-wasm into packages/wasm-client/pkg as web ES modules.
+# Build the browser Wasm modules into packages/wasm-client/pkg as web ES modules:
+#   zetik-wasm         pkg/zetik_wasm.js
+#   zetik-decode-wasm  pkg/decode/zetik_decode_wasm.js
+# The decoder is a separate module, so that a page downloads it only when it reads an image.
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 OUT_DIR="${REPO_ROOT}/packages/wasm-client/pkg"
+DECODE_OUT_DIR="${OUT_DIR}/decode"
 
 if ! command -v wasm-pack >/dev/null 2>&1; then
-  echo "ERROR: wasm-pack is required to build zetik-wasm (install via: cargo install wasm-pack)" >&2
+  echo "ERROR: wasm-pack is required to build the Wasm modules (install via: cargo install wasm-pack)" >&2
   exit 1
 fi
 
@@ -47,18 +51,26 @@ CURRENT_FP="$(compute_fingerprint)"
 if [ "${FORCE_BUILD}" = false ] \
   && [ -f "${OUT_DIR}/zetik_wasm_bg.wasm" ] \
   && [ -f "${OUT_DIR}/zetik_wasm.js" ] \
+  && [ -f "${DECODE_OUT_DIR}/zetik_decode_wasm_bg.wasm" ] \
+  && [ -f "${DECODE_OUT_DIR}/zetik_decode_wasm.js" ] \
   && [ -f "${STAMP_FILE}" ] \
   && [ "$(cat "${STAMP_FILE}")" = "${CURRENT_FP}" ]; then
-  echo "zetik-wasm bindings up to date (${PROFILE_FLAG}); skipping wasm-pack rebuild (pass --force to rebuild)."
+  echo "Wasm modules up to date (${PROFILE_FLAG}); skipping wasm-pack rebuild (pass --force to rebuild)."
   exit 0
 fi
 
-wasm-pack build "${REPO_ROOT}/crates/zetik-wasm" \
-  "${PROFILE_FLAG}" \
-  --target web \
-  --out-name zetik_wasm \
-  --out-dir "${OUT_DIR}"
+build_module() {
+  local crate="$1" out_name="$2" out_dir="$3"
+  wasm-pack build "${REPO_ROOT}/crates/${crate}" \
+    "${PROFILE_FLAG}" \
+    --target web \
+    --out-name "${out_name}" \
+    --out-dir "${out_dir}"
 
-# Remove wasm-pack's generated package.json so pnpm workspace does not treat pkg/ as a separate package.
-rm -f "${OUT_DIR}/package.json" "${OUT_DIR}/.gitignore"
+  # Remove wasm-pack's generated package.json so pnpm workspace does not treat pkg/ as a separate package.
+  rm -f "${out_dir}/package.json" "${out_dir}/.gitignore"
+}
+
+build_module zetik-wasm zetik_wasm "${OUT_DIR}"
+build_module zetik-decode-wasm zetik_decode_wasm "${DECODE_OUT_DIR}"
 printf '%s\n' "${CURRENT_FP}" > "${STAMP_FILE}"

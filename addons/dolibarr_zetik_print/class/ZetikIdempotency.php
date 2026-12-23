@@ -10,20 +10,26 @@ declare(strict_types=1);
 
 final class ZetikIdempotency
 {
+    /**
+     * Key of an automatic print. It follows the label content: the Edge prints a document
+     * again when its label changed, and skips it when the same event fires twice.
+     *
+     * @param array<string, mixed> $labelContent everything that decides what comes out of the printer
+     */
     public static function buildInitialKey(
         int $entityId,
         string $eventAction,
         string $objectType,
         int $objectId,
-        int $seq = 1
+        array $labelContent
     ): string {
         $entity = self::validatePositiveInt($entityId, 'entityId');
         $event = self::validateSegment($eventAction, 'eventAction');
         $type = self::validateSegment($objectType, 'objectType');
         $id = self::validatePositiveInt($objectId, 'objectId');
-        $version = self::validatePositiveInt($seq, 'seq');
+        $fingerprint = substr(hash('sha256', json_encode($labelContent, JSON_THROW_ON_ERROR)), 0, 32);
 
-        return sprintf('dolibarr:%d:%s:%s:%d:v%d', $entity, $event, $type, $id, $version);
+        return sprintf('dolibarr:%d:%s:%s:%d:%s', $entity, $event, $type, $id, $fingerprint);
     }
 
     public static function buildReprintKey(

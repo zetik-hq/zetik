@@ -124,6 +124,10 @@ The script refuses to run as root. mkosi builds the image in a user namespace
 with the programs installed on the host, without a tools tree.
 `os/scripts/build-in-container.sh` provides them in a Debian trixie container.
 
+Both scripts accept `--package-cache DIR` to keep the downloaded Debian packages
+between builds. Release builds leave it out, so they never read a package that
+an earlier build stored.
+
 ## Package (no ovftool)
 
 ```sh

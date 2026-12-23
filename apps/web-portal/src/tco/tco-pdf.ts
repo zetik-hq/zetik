@@ -1,345 +1,368 @@
-import type { Locale } from "@zetik/ui";
-import { toWinAnsiSafe, truncateLine } from "../shared/pdf-utils.js";
+import { createTranslator, type Locale } from "@zetik/ui";
+import { toWinAnsiSafe, wrapText } from "../shared/pdf-utils.js";
+import { TCO_DICTIONARY } from "./i18n.js";
+import {
+  TCO_METHODOLOGY_BASES,
+  TCO_METHODOLOGY_DATE,
+  buildTcoMethodology,
+  formatMonths,
+  formatWholePercent,
+  zetikTierLabel,
+  type TcoMethodologyBasis,
+} from "./tco-methodology.js";
 import {
   ZETIK_ANNUAL_DISCOUNT_PERCENT,
   formatEuroCents,
   formatPercentBps,
   type TcoSimulationResult,
-  type ZetikTcoTier,
 } from "./tco-model.js";
-
-const TIER_LABELS: Record<Locale, Record<ZetikTcoTier, string>> = {
-  en: {
-    pro: "Zetik Pro / Plant (EUR 190 HT/mo/site)",
-    enterprise_490: "Zetik Enterprise Tier 1 (EUR 490 HT/mo/site)",
-    enterprise_590: "Zetik Enterprise Standard (EUR 590 HT/mo/site)",
-    enterprise_890: "Zetik Enterprise Critical (EUR 890 HT/mo/site)",
-  },
-  fr: {
-    pro: "Zetik Pro / Usine (190 EUR HT/mois/site)",
-    enterprise_490: "Zetik Enterprise Palier 1 (490 EUR HT/mois/site)",
-    enterprise_590: "Zetik Enterprise Standard (590 EUR HT/mois/site)",
-    enterprise_890: "Zetik Enterprise Critique (890 EUR HT/mois/site)",
-  },
-};
 
 const PDF_COPY = {
   en: {
     title: "Zetik 36-Month TCO & ROI Budget Executive Summary",
+    subject: "36-Month TCO simulation (sites: {sites}, printers: {printers}) - {date}",
     subtitle: "100% Client-Side Financial Simulation (0 bytes transmitted over network)",
-    dateLabel: "Reference Date",
+    dateLine: "Reference date: {date}",
     section1: "1. Industrial Deployment Parameters",
-    sites: "Industrial Sites",
-    printers: "Total Thermal Printers",
-    windowsSql: "Dedicated Windows Server / SQL Infrastructure",
-    part11: "FDA 21 CFR Part 11 / Annex 11 Quality Validation",
-    tier: "Selected Zetik Edition",
-    billing: "Billing Mode",
-    billingAnnual: `Annual commitment (-${ZETIK_ANNUAL_DISCOUNT_PERCENT}% discount applied)`,
+    sites: "Industrial sites: {value}",
+    printers: "Permanent thermal printers: {value}",
+    seasonal: "Extra seasonal printers: {value}",
+    seasonalValue: "{count}, {months} per year",
+    seasonalNone: "None",
+    windowsSql: "Dedicated Windows Server / SQL infrastructure: {value}",
+    part11: "FDA 21 CFR Part 11 / Annex 11 quality validation: {value}",
+    tier: "Selected Zetik edition: {value}",
+    billing: "Billing mode: {value}",
+    billingAnnual: "Annual commitment ({percent} discount applied)",
     billingMonthly: "Monthly standard billing (list price)",
     yes: "Yes",
     no: "No",
-    section2: "2. Competitor Baseline Assumptions (Editable)",
-    perPrinter: "Legacy per-printer annual license (Loftware / BarTender)",
-    escalation: "Compounded annual license escalation",
-    winSqlPerSite: "Windows Server + CAL + SQL licenses per site (36 months)",
-    itMaintPerSite: "Windows / Spooler IT maintenance per site (per year)",
-    part11PerSite: "21 CFR Part 11 quality governance per site (per year)",
-    section3: "3. 36-Month TCO Breakdown (EUR HT)",
-    colItem: "Cost Category (36 Months)",
-    colLegacy: "Legacy Suite",
-    colZetik: "Zetik",
-    rowSoftware: "Software Subscription & Governance (Y1 / Y2 / Y3)",
-    rowWinSql: "Windows Server + CAL + SQL Infrastructure",
-    rowItMaint: "Windows / Spooler IT Maintenance & Patching",
-    rowSeasonal: "Adding Seasonal Printers (Unlimited on Zetik)",
-    rowSeasonalLegacy: "Extra license quote",
-    rowSeasonalZetik: "EUR 0 (Unlimited)",
+    section2: "2. 36-Month TCO Breakdown (EUR HT)",
     rowTotal: "TOTAL 36-MONTH TCO (HT)",
-    section4: "4. Executive ROI & Sovereign Resilience Summary",
-    netSavings: "36-Month Net Savings",
-    annualAvg: "Average Annual Savings",
-    discountSaved: "Additional 15% Annual Billing Discount Saved",
+    section3: "3. Executive ROI & Sovereign Resilience Summary",
+    netSavings: "36-Month Net Savings: {amount} ({percent})",
+    annualAvg: "Average annual savings: {amount}",
+    discountSaved: "Zetik annual billing discount, included above: {amount}",
     resilienceNote:
       "Operational bonus: Zero Factory Stoppage (offline-autonomous zetik-edge + <500 ms HA), native GS1 Sunrise 2027, and ANSSI / CNSA 2.0 Post-Quantum signatures (Ed25519 + ML-DSA-65).",
+    section4: "4. Methodology & Assumptions",
     footer: "Generated 100% locally in your browser by Zetik Web Portal (pdf-lib, zero cloud).",
   },
   fr: {
-    title: "Note de Synthese Budgetaire TCO & ROI 36 mois - Zetik",
-    subtitle: "Simulation financiere 100 % locale dans le navigateur (0 octet transmis)",
-    dateLabel: "Date de reference",
-    section1: "1. Parametres de deploiement industriel",
-    sites: "Sites industriels",
-    printers: "Nombre total d'imprimantes thermiques",
-    windowsSql: "Infrastructure Windows Server / SQL dediee",
-    part11: "Validation Qualite FDA 21 CFR Part 11 / Annexe 11",
-    tier: "Edition Zetik retenue",
-    billing: "Mode de facturation",
-    billingAnnual: `Engagement annuel (remise -${ZETIK_ANNUAL_DISCOUNT_PERCENT} % appliquee)`,
+    title: "Note de Synthèse Budgétaire TCO & ROI 36 mois - Zetik",
+    subject: "Simulation TCO 36 mois (sites : {sites}, imprimantes : {printers}) - {date}",
+    subtitle: "Simulation financière 100 % locale dans le navigateur (0 octet transmis)",
+    dateLine: "Date de référence : {date}",
+    section1: "1. Paramètres de déploiement industriel",
+    sites: "Sites industriels : {value}",
+    printers: "Imprimantes thermiques permanentes : {value}",
+    seasonal: "Imprimantes saisonnières en plus : {value}",
+    seasonalValue: "{count}, {months} par an",
+    seasonalNone: "Aucune",
+    windowsSql: "Infrastructure Windows Server / SQL dédiée : {value}",
+    part11: "Validation Qualité FDA 21 CFR Part 11 / Annexe 11 : {value}",
+    tier: "Édition Zetik retenue : {value}",
+    billing: "Mode de facturation : {value}",
+    billingAnnual: "Engagement annuel (remise de {percent} appliquée)",
     billingMonthly: "Facturation mensuelle standard (tarif public)",
     yes: "Oui",
     no: "Non",
-    section2: "2. Hypotheses concurrentes (editables)",
-    perPrinter: "Licence annuelle par imprimante (Loftware / BarTender)",
-    escalation: "Hausse tarifaire annuelle composee",
-    winSqlPerSite: "Licences Windows Server + CAL + SQL par site (36 mois)",
-    itMaintPerSite: "Maintenance IT Windows / Spooler par site (par an)",
-    part11PerSite: "Gouvernance Qualite 21 CFR Part 11 par site (par an)",
-    section3: "3. Comparatif detaille TCO 36 mois (EUR HT)",
-    colItem: "Poste de cout (36 mois)",
-    colLegacy: "Suite historique",
-    colZetik: "Zetik",
-    rowSoftware: "Souscription logicielle & Gouvernance (A1 / A2 / A3)",
-    rowWinSql: "Infrastructure Windows Server + CAL + SQL",
-    rowItMaint: "Maintenance IT & mises a jour Windows / Spooler",
-    rowSeasonal: "Ajout d'imprimantes saisonnieres (illimite chez Zetik)",
-    rowSeasonalLegacy: "Avenant + refacturation",
-    rowSeasonalZetik: "0 EUR (Illimite)",
+    section2: "2. Comparatif détaillé TCO 36 mois (EUR HT)",
     rowTotal: "TOTAL TCO 36 MOIS (HT)",
-    section4: "4. Synthese ROI & Souverainete industrielle",
-    netSavings: "Economie nette sur 36 mois",
-    annualAvg: "Economie annuelle moyenne",
-    discountSaved: "Economie complementaire remise annuelle 15 %",
+    section3: "3. Synthèse ROI & Souveraineté industrielle",
+    netSavings: "Économie nette sur 36 mois : {amount} ({percent})",
+    annualAvg: "Économie annuelle moyenne : {amount}",
+    discountSaved: "Remise Zetik pour facturation annuelle, incluse ci-dessus : {amount}",
     resilienceNote:
-      "Benefices operationnels : Zero Arret Usine (zetik-edge autonome hors-ligne + HA <500 ms), conformite GS1 Sunrise 2027 native et signatures Post-Quantiques ANSSI / CNSA 2.0.",
-    footer: "Genere 100 % localement dans votre navigateur par Zetik Web Portal (pdf-lib, zero cloud).",
+      "Bénéfices opérationnels : Zéro Arrêt Usine (zetik-edge autonome hors-ligne + HA <500 ms), conformité GS1 Sunrise 2027 native et signatures Post-Quantiques ANSSI / CNSA 2.0.",
+    section4: "4. Méthodologie et hypothèses",
+    footer: "Généré 100 % localement dans votre navigateur par Zetik Web Portal (pdf-lib, zéro cloud).",
   },
 } as const;
 
+const PAGE_WIDTH = 595.28;
+const PAGE_HEIGHT = 841.89;
+const MARGIN = 42;
+const TOP_Y = 800;
+/** Lowest baseline of body text, above the footer. */
+const BOTTOM_Y = 52;
+const FOOTER_Y = 28;
+const CONTENT_RIGHT = PAGE_WIDTH - MARGIN;
+const COL_LEGACY_X = 335;
+const COL_ZETIK_X = 455;
+const COLUMN_GAP = 10;
+const LINE_HEIGHT = 1.32;
+
 /**
- * Generates a localized EN/FR 36-Month TCO/ROI Budget Executive Summary PDF
- * 100% client-side via lazy-loaded `pdf-lib` with zero network requests.
+ * Generates a localized EN/FR 36-Month TCO/ROI Budget Executive Summary PDF, with the
+ * dated methodology, 100% client-side via lazy-loaded `pdf-lib` with zero network requests.
  */
 export async function generateTcoBudgetPdf(
   result: TcoSimulationResult,
   locale: Locale = "en",
 ): Promise<Uint8Array> {
   const { PDFDocument, StandardFonts, rgb } = await import("pdf-lib");
-  const copy = PDF_COPY[locale];
+  const copy = createTranslator(PDF_COPY, locale);
+  const t = createTranslator(TCO_DICTIONARY, locale);
   const fmt = (cents: number) => formatEuroCents(cents, locale, { asciiCurrency: true });
-  const pct = (val: number) => (locale === "fr" ? `${val} %` : `${val}%`);
+  const yesNo = (value: boolean) => (value ? copy("yes") : copy("no"));
+  const { input } = result;
+
+  const ink = rgb(0.11, 0.13, 0.16);
+  const muted = rgb(0.35, 0.38, 0.44);
+  const green = rgb(0.02, 0.47, 0.34);
+  const red = rgb(0.75, 0.12, 0.12);
 
   const pdfDoc = await PDFDocument.create();
-  pdfDoc.setTitle(toWinAnsiSafe(copy.title));
+  pdfDoc.setLanguage(locale === "fr" ? "fr-FR" : "en-US");
+  pdfDoc.setTitle(copy("title"));
   pdfDoc.setSubject(
-    toWinAnsiSafe(
-      `36-Month TCO Simulation (${result.input.sites} sites, ${result.input.printers} printers) - ${result.referenceDate}`,
-    ),
+    copy("subject", {
+      sites: input.sites,
+      printers: input.printers,
+      date: result.referenceDate,
+    }),
   );
   pdfDoc.setProducer("Zetik Web Portal (client-side pdf-lib)");
   pdfDoc.setCreator("Zetik 36-Month TCO/ROI Simulator");
 
-  const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-  const fontMono = await pdfDoc.embedFont(StandardFonts.Courier);
+  const fonts = {
+    regular: await pdfDoc.embedFont(StandardFonts.Helvetica),
+    bold: await pdfDoc.embedFont(StandardFonts.HelveticaBold),
+    mono: await pdfDoc.embedFont(StandardFonts.Courier),
+  };
 
-  // A4 portrait: 595.28 x 841.89 pt
-  const page = pdfDoc.addPage([595.28, 841.89]);
-  const margin = 42;
-  const pageWidth = 595.28;
-  let y = 800;
+  let page = pdfDoc.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
+  let y = TOP_Y;
 
-  const drawText = (
-    text: string,
-    opts: {
-      size?: number;
-      bold?: boolean;
-      mono?: boolean;
-      color?: ReturnType<typeof rgb>;
-      x?: number;
-      step?: number;
-    } = {},
-  ) => {
-    const size = opts.size ?? 9.5;
-    const font = opts.mono ? fontMono : opts.bold ? fontBold : fontRegular;
-    page.drawText(truncateLine(text, 94), {
-      x: opts.x ?? margin,
-      y,
-      size,
-      font,
-      color: opts.color ?? rgb(0.11, 0.13, 0.16),
-    });
-    y -= opts.step ?? size + 5.5;
+  /** Starts a new page when a block of `height` points does not fit on the current one. */
+  const ensureSpace = (height: number) => {
+    if (y - height < BOTTOM_Y) {
+      page = pdfDoc.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
+      y = TOP_Y;
+    }
+  };
+
+  interface TextStyle {
+    size: number;
+    font?: keyof typeof fonts;
+    color?: ReturnType<typeof rgb>;
+    x?: number;
+    maxWidth?: number;
+    after?: number;
+  }
+
+  const measure = (text: string, style: TextStyle): number => {
+    const maxWidth = style.maxWidth ?? CONTENT_RIGHT - (style.x ?? MARGIN);
+    const lines = wrapText(text, fonts[style.font ?? "regular"], style.size, maxWidth);
+    return lines.length * style.size * LINE_HEIGHT + (style.after ?? 0);
+  };
+
+  const drawLines = (text: string, style: TextStyle) => {
+    const font = fonts[style.font ?? "regular"];
+    const x = style.x ?? MARGIN;
+    for (const line of wrapText(text, font, style.size, style.maxWidth ?? CONTENT_RIGHT - x)) {
+      page.drawText(line, { x, y, size: style.size, font, color: style.color ?? ink });
+      y -= style.size * LINE_HEIGHT;
+    }
+    y -= style.after ?? 0;
+  };
+
+  /** Draws consecutive paragraphs that must stay on the same page. */
+  const drawBlock = (parts: readonly (readonly [string, TextStyle])[]) => {
+    ensureSpace(parts.reduce((height, [text, style]) => height + measure(text, style), 0));
+    for (const [text, style] of parts) {
+      drawLines(text, style);
+    }
   };
 
   const drawDivider = () => {
     page.drawLine({
-      start: { x: margin, y: y + 4 },
-      end: { x: pageWidth - margin, y: y + 4 },
+      start: { x: MARGIN, y: y + 4 },
+      end: { x: CONTENT_RIGHT, y: y + 4 },
       thickness: 0.75,
       color: rgb(0.84, 0.86, 0.9),
     });
-    y -= 10;
+    y -= 13;
   };
 
+  const sectionTitle: TextStyle = { size: 11, font: "bold", after: 4 };
+
   // Header
-  drawText(copy.title, { size: 15, bold: true, color: rgb(0.05, 0.07, 0.1), step: 20 });
-  drawText(copy.subtitle, { size: 9, color: rgb(0.02, 0.47, 0.34), step: 14 });
-  drawText(`${copy.dateLabel}: ${result.referenceDate}`, {
+  drawLines(copy("title"), { size: 15, font: "bold", after: 2 });
+  drawLines(copy("subtitle"), { size: 9, color: green, after: 2 });
+  drawLines(copy("dateLine", { date: result.referenceDate }), {
     size: 9,
-    mono: true,
-    color: rgb(0.35, 0.38, 0.44),
-    step: 16,
+    font: "mono",
+    color: muted,
+    after: 6,
   });
   drawDivider();
 
-  // Section 1: Deployment Inputs
-  drawText(copy.section1, { size: 11, bold: true, step: 16 });
-  drawText(`- ${copy.sites}: ${result.input.sites}`, { size: 9.5 });
-  drawText(`- ${copy.printers}: ${result.input.printers}`, { size: 9.5 });
-  drawText(`- ${copy.windowsSql}: ${result.input.hasDedicatedWindowsSql ? copy.yes : copy.no}`, {
-    size: 9.5,
-  });
-  drawText(`- ${copy.part11}: ${result.input.requiresPart11 ? copy.yes : copy.no}`, {
-    size: 9.5,
-  });
-  drawText(`- ${copy.tier}: ${TIER_LABELS[locale][result.selectedTier]}`, {
-    size: 9.5,
-    bold: true,
-  });
-  drawText(
-    `- ${copy.billing}: ${result.input.annualBillingDiscount ? copy.billingAnnual : copy.billingMonthly}`,
-    { size: 9.5, step: 18 },
-  );
+  // Section 1: deployment inputs
+  drawLines(copy("section1"), sectionTitle);
+  const seasonal =
+    input.seasonalPrinters > 0
+      ? copy("seasonalValue", {
+          count: input.seasonalPrinters,
+          months: formatMonths(input.seasonalMonths, locale),
+        })
+      : copy("seasonalNone");
+  const billing = input.annualBillingDiscount
+    ? copy("billingAnnual", { percent: formatWholePercent(ZETIK_ANNUAL_DISCOUNT_PERCENT, locale) })
+    : copy("billingMonthly");
+  for (const line of [
+    copy("sites", { value: input.sites }),
+    copy("printers", { value: input.printers }),
+    copy("seasonal", { value: seasonal }),
+    copy("windowsSql", { value: yesNo(input.hasDedicatedWindowsSql) }),
+    copy("part11", { value: yesNo(input.requiresPart11) }),
+    copy("tier", { value: zetikTierLabel(result.selectedTier, locale, { asciiCurrency: true }) }),
+    copy("billing", { value: billing }),
+  ]) {
+    drawLines(`- ${line}`, { size: 9.5, after: 2 });
+  }
+  y -= 6;
   drawDivider();
 
-  // Section 2: Editable Competitor Assumptions
-  drawText(copy.section2, { size: 11, bold: true, step: 16 });
-  drawText(`- ${copy.perPrinter}: ${fmt(result.assumptions.perPrinterAnnualLicenseCents)}`, {
-    size: 9,
-    mono: true,
-  });
-  drawText(`- ${copy.escalation}: ${pct(result.assumptions.annualEscalationPercent)}`, {
-    size: 9,
-    mono: true,
-  });
-  drawText(`- ${copy.winSqlPerSite}: ${fmt(result.assumptions.windowsSqlInfraPerSite36mCents)}`, {
-    size: 9,
-    mono: true,
-  });
-  drawText(
-    `- ${copy.itMaintPerSite}: ${fmt(result.assumptions.annualItMaintenancePerSiteCents)}`,
-    { size: 9, mono: true },
-  );
-  drawText(
-    `- ${copy.part11PerSite}: ${fmt(result.assumptions.part11GovernanceAnnualPerSiteCents)}`,
-    { size: 9, mono: true, step: 18 },
-  );
-  drawDivider();
-
-  // Section 3: 36-Month Cost Comparison Table
-  drawText(copy.section3, { size: 11, bold: true, step: 18 });
-  const colLegacyX = 335;
-  const colZetikX = 455;
-
+  // Section 2: 36-month cost comparison table
+  drawLines(copy("section2"), { ...sectionTitle, after: 6 });
   const drawRow = (
     label: string,
-    legacyVal: string,
-    zetikVal: string,
-    opts: { bold?: boolean; highlight?: boolean; subline?: string } = {},
+    legacyValue: string,
+    zetikValue: string,
+    options: { bold?: boolean; highlight?: boolean; subline?: string } = {},
   ) => {
-    const font = opts.bold ? fontBold : fontRegular;
-    const monoFont = opts.bold ? fontBold : fontMono;
-    const color = opts.highlight ? rgb(0.02, 0.47, 0.34) : rgb(0.11, 0.13, 0.16);
-    page.drawText(truncateLine(label, 48), {
-      x: margin,
-      y,
-      size: opts.bold ? 9.5 : 9,
-      font,
-      color: rgb(0.11, 0.13, 0.16),
+    const size = options.bold ? 9.5 : 9;
+    const valueFont = options.bold ? fonts.bold : fonts.mono;
+    const valueSize = options.bold ? 9.5 : 8.5;
+    // The label comes first so that text extraction and screen readers keep the row order.
+    const rowY = y;
+    drawLines(label, {
+      size,
+      font: options.bold ? "bold" : "regular",
+      maxWidth: COL_LEGACY_X - MARGIN - COLUMN_GAP,
+      after: 3,
     });
-    page.drawText(truncateLine(legacyVal, 20), {
-      x: colLegacyX,
-      y,
-      size: opts.bold ? 9.5 : 8.5,
-      font: monoFont,
-      color: rgb(0.25, 0.28, 0.33),
+    page.drawText(legacyValue, {
+      x: COL_LEGACY_X,
+      y: rowY,
+      size: valueSize,
+      font: valueFont,
+      color: muted,
     });
-    page.drawText(truncateLine(zetikVal, 20), {
-      x: colZetikX,
-      y,
-      size: opts.bold ? 9.5 : 8.5,
-      font: monoFont,
-      color,
+    page.drawText(zetikValue, {
+      x: COL_ZETIK_X,
+      y: rowY,
+      size: valueSize,
+      font: valueFont,
+      color: options.highlight ? green : ink,
     });
-    y -= 15;
-    if (opts.subline) {
-      page.drawText(truncateLine(opts.subline, 86), {
-        x: margin + 8,
-        y,
-        size: 8,
-        font: fontMono,
-        color: rgb(0.42, 0.45, 0.5),
-      });
-      y -= 13;
+    if (options.subline) {
+      drawLines(options.subline, { size: 8, color: muted, x: MARGIN + 8, after: 3 });
     }
   };
 
-  drawRow(copy.colItem, copy.colLegacy, copy.colZetik, { bold: true });
   const [y1, y2, y3] = result.competitorSoftwareYearlyCents;
+  drawRow(t("colItem"), t("colLegacy"), t("colZetik"), { bold: true });
+  drawRow(t("rowSoftware"), fmt(result.competitorSoftware36mCents), fmt(result.zetikTotal36mCents), {
+    subline: t("rowSoftwareSub", { y1: fmt(y1), y2: fmt(y2), y3: fmt(y3) }),
+  });
+  drawRow(t("rowSeasonal"), fmt(result.competitorSeasonalYearlyCents), fmt(0));
   drawRow(
-    copy.rowSoftware,
-    fmt(result.competitorSoftware36mCents),
-    fmt(result.zetikTotal36mCents),
-    {
-      subline: `Legacy Y1: ${fmt(y1)} | Y2: ${fmt(y2)} | Y3: ${fmt(y3)}`,
-    },
+    t("rowWinSql"),
+    fmt(result.competitorWindowsSql36mCents),
+    fmt(result.zetikWindowsSql36mCents),
   );
-  drawRow(copy.rowWinSql, fmt(result.competitorWindowsSql36mCents), fmt(0));
-  drawRow(copy.rowItMaint, fmt(result.competitorItMaintenance36mCents), fmt(0));
-  drawRow(copy.rowSeasonal, copy.rowSeasonalLegacy, copy.rowSeasonalZetik);
-  y -= 4;
   drawRow(
-    copy.rowTotal,
+    t("rowItMaint"),
+    fmt(result.competitorItMaintenance36mCents),
+    fmt(result.zetikItMaintenance36mCents),
+  );
+  y -= 3;
+  drawRow(
+    copy("rowTotal"),
     fmt(result.competitorTotal36mCents),
     fmt(result.zetikTotal36mCents),
     { bold: true, highlight: true },
   );
-  y -= 10;
+  y -= 4;
   drawDivider();
 
-  // Section 4: Executive ROI & Net Savings
-  drawText(copy.section4, { size: 11, bold: true, step: 18 });
-  const savingsColor =
-    result.netSavings36mCents >= 0 ? rgb(0.02, 0.47, 0.34) : rgb(0.75, 0.12, 0.12);
-  drawText(
-    `${copy.netSavings}: ${fmt(result.netSavings36mCents)} (${formatPercentBps(result.savingsPercentBps, locale)})`,
-    { size: 12, bold: true, color: savingsColor, step: 18 },
+  // Section 3: ROI and net savings
+  drawLines(copy("section3"), { ...sectionTitle, after: 6 });
+  drawLines(
+    copy("netSavings", {
+      amount: fmt(result.netSavings36mCents),
+      percent: formatPercentBps(result.savingsPercentBps, locale),
+    }),
+    { size: 12, font: "bold", color: result.netSavings36mCents >= 0 ? green : red, after: 3 },
   );
-  drawText(`${copy.annualAvg}: ${fmt(result.annualAverageSavingsCents)}`, {
+  drawLines(t("summaryAssumptionsNote"), { size: 9, color: muted, after: 4 });
+  drawLines(copy("annualAvg", { amount: fmt(result.annualAverageSavingsCents) }), {
     size: 9.5,
-    mono: true,
+    after: 2,
   });
-  if (result.input.annualBillingDiscount) {
-    drawText(
-      `${copy.discountSaved}: ${fmt(result.zetikAnnualDiscountSavings36mCents)}`,
-      { size: 9, mono: true, color: rgb(0.02, 0.47, 0.34) },
+  if (input.annualBillingDiscount) {
+    drawLines(
+      copy("discountSaved", { amount: fmt(result.zetikAnnualDiscountSavings36mCents) }),
+      { size: 9.5, after: 2 },
     );
   }
-  y -= 6;
+  y -= 4;
+  drawLines(copy("resilienceNote"), { size: 8.5, color: muted });
 
-  // Wrap resilience note cleanly across 2 lines
-  const words = toWinAnsiSafe(copy.resilienceNote).split(" ");
-  let line = "";
-  for (const word of words) {
-    if (line.length + word.length + 1 > 92) {
-      drawText(line, { size: 8.5, color: rgb(0.32, 0.35, 0.4), step: 12.5 });
-      line = word;
-    } else {
-      line = line ? `${line} ${word}` : word;
-    }
-  }
-  if (line) {
-    drawText(line, { size: 8.5, color: rgb(0.32, 0.35, 0.4), step: 12.5 });
+  // Section 4: dated methodology, on its own page so that it can be reviewed separately
+  page = pdfDoc.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
+  y = TOP_Y;
+  drawBlock([
+    [copy("section4"), { size: 13, font: "bold", after: 2 }],
+    [
+      `${t("methodDateLabel")} ${TCO_METHODOLOGY_DATE}`,
+      { size: 9, font: "mono", color: muted, after: 5 },
+    ],
+    [t("methodIntro"), { size: 9, after: 8 }],
+  ]);
+
+  const groupTitles: Record<TcoMethodologyBasis, string> = {
+    list_price: t("methodGroupListPrice"),
+    assumption: t("methodGroupAssumption"),
+    rule: t("methodGroupRule"),
+  };
+  const entries = buildTcoMethodology(locale, {
+    assumptions: result.assumptions,
+    surge: input,
+    asciiCurrency: true,
+  });
+  for (const basis of TCO_METHODOLOGY_BASES) {
+    entries
+      .filter((entry) => entry.basis === basis)
+      .forEach((entry, index) => {
+        const inUse = entry.valueInUse
+          ? ` (${t("methodInUse", { value: entry.valueInUse })})`
+          : "";
+        drawBlock([
+          ...(index === 0
+            ? [[groupTitles[basis], { size: 10.5, font: "bold", color: green, after: 5 }] as const]
+            : []),
+          [entry.label, { size: 9.5, font: "bold" }],
+          [`${entry.value}${inUse}`, { size: 9, font: "mono", color: green }],
+          [entry.detail, { size: 9, after: 7 }],
+        ]);
+      });
+    y -= 4;
   }
 
-  // Footer
-  page.drawText(toWinAnsiSafe(copy.footer), {
-    x: margin,
-    y: 28,
-    size: 8,
-    font: fontRegular,
-    color: rgb(0.45, 0.48, 0.54),
+  // Footer on every page
+  const pages = pdfDoc.getPages();
+  pages.forEach((footerPage, index) => {
+    const style = { y: FOOTER_Y, size: 8, font: fonts.regular, color: muted };
+    const pageNumber = `Page ${index + 1}/${pages.length}`;
+    footerPage.drawText(toWinAnsiSafe(copy("footer")), { ...style, x: MARGIN });
+    footerPage.drawText(pageNumber, {
+      ...style,
+      x: CONTENT_RIGHT - fonts.regular.widthOfTextAtSize(pageNumber, style.size),
+    });
   });
 
   return pdfDoc.save();

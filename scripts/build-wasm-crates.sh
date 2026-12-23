@@ -16,6 +16,7 @@ WASM_CRATES=(
   zetik-backends
   zetik-migrate
   zetik-wasm
+  zetik-decode-wasm
 )
 
 args=()

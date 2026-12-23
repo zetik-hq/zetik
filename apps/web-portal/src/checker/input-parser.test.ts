@@ -23,6 +23,35 @@ describe("parseCheckerInput", () => {
     expect(parsed.isPartialExtraction).toBe(false);
   });
 
+  it.each([
+    ["EAN-13", "5901234123457", "0105901234123457"],
+    ["EAN-13 that starts like AI (400)", "4006381333931", "0104006381333931"],
+    ["EAN-8", "96385074", "0100000096385074"],
+    ["UPC-A", "036000291452", "0100036000291452"],
+    ["EAN-13 with spaces around it", " 5901234123457\n", "0105901234123457"],
+  ])("reads a typed %s as a GTIN in AI (01)", (_label, typed, payload) => {
+    const parsed = parseCheckerInput(typed);
+
+    expect(parsed.kind).toBe("gtin");
+    expect(parsed.gs1FormatHint).toBe("raw");
+    expect(parsed.gs1Payload).toBe(payload);
+    expect(parsed.rawText).toBe(typed);
+  });
+
+  it.each([
+    ["an element string in parentheses", "(96)385074", "hri"],
+    ["an element string with a GTIN", "0105901234123457", "raw_gs1"],
+    ["an SSCC", "00340123450000000017", "raw_gs1"],
+    ["11 digits", "03600029145", "raw_gs1"],
+    ["14 digits", "05901234123457", "raw_gs1"],
+    ["13 characters that are not all digits", "10LOT20262027", "raw_gs1"],
+  ])("does not read %s as a typed retail number", (_label, typed, kind) => {
+    const parsed = parseCheckerInput(typed);
+
+    expect(parsed.kind).toBe(kind);
+    expect(parsed.gs1Payload).toBe(typed);
+  });
+
   it("detects GS1 Digital Link URIs and synthesizes a 2D QR starter document", () => {
     const uri = "https://id.gs1.org/01/03456789012340/10/LOT2026A?17=271231";
     const parsed = parseCheckerInput(uri);

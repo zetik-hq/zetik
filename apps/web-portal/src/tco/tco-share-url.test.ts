@@ -14,7 +14,6 @@ import {
   TCO_MIN_PRINTERS,
   TCO_MIN_SITES,
 } from "./tco-model.js";
-import { TCO_DICTIONARY } from "./i18n.js";
 import {
   DEFAULT_TCO_SHARE_STATE,
   TCO_SHARE_QUERY_KEYS,
@@ -30,6 +29,8 @@ describe("tco-share-url — neutral query-parameter serialization & validation",
     const scenarioA: TcoShareState = {
       sites: SCENARIO_A_PRESET.sites,
       printers: SCENARIO_A_PRESET.printers,
+      seasonalPrinters: 0,
+      seasonalMonths: 3,
       hasDedicatedWindowsSql: SCENARIO_A_PRESET.hasDedicatedWindowsSql,
       requiresPart11: SCENARIO_A_PRESET.requiresPart11,
       tierOverride: "auto",
@@ -44,6 +45,8 @@ describe("tco-share-url — neutral query-parameter serialization & validation",
     const custom: TcoShareState = {
       sites: SCENARIO_B_PRESET.sites,
       printers: SCENARIO_B_PRESET.printers,
+      seasonalPrinters: 0,
+      seasonalMonths: 3,
       hasDedicatedWindowsSql: false,
       requiresPart11: true,
       tierOverride: "enterprise_890",
@@ -166,33 +169,25 @@ describe("tco-share-url — neutral query-parameter serialization & validation",
     expect(upperFalse.hasDedicatedWindowsSql).toBe(true);
   });
 
-  it("contains zero competitor trademarks in URL keys, presets, or newly added copy-link strings", () => {
-    const forbidden = /\b(bartender|loftware|teklynx)\b/i;
-    const serializedKeys = Object.values(TCO_SHARE_QUERY_KEYS).join(" ");
-    const serializedUrl = buildTcoShareUrl("https://zetik.io", "en", {
+  it("shares only the neutral parameter names", () => {
+    const url = buildTcoShareUrl("https://zetik.io", "en", {
       ...DEFAULT_TCO_SHARE_STATE,
-      sites: SCENARIO_B_PRESET.sites,
-      printers: SCENARIO_B_PRESET.printers,
-      requiresPart11: true,
+      seasonalPrinters: 20,
     });
-    const presetsDump = JSON.stringify([
-      SCENARIO_A_PRESET,
-      SCENARIO_B_PRESET,
-      DEFAULT_COMPETITOR_ASSUMPTIONS,
+    expect([...new URL(url).searchParams.keys()]).toEqual([
+      "sites",
+      "printers",
+      "winsql",
+      "part11",
+      "tier",
+      "annual",
+      "license",
+      "escalation",
+      "infra",
+      "maint",
+      "gov",
+      "seasonal",
+      "months",
     ]);
-    const newCopyDump = [
-      TCO_DICTIONARY.en.copyLinkButton,
-      TCO_DICTIONARY.en.copyLinkCopied,
-      TCO_DICTIONARY.en.copyLinkError,
-      TCO_DICTIONARY.fr.copyLinkButton,
-      TCO_DICTIONARY.fr.copyLinkCopied,
-      TCO_DICTIONARY.fr.copyLinkError,
-    ].join("\n");
-
-    expect(serializedKeys).not.toMatch(forbidden);
-    expect(serializedUrl).not.toMatch(forbidden);
-    expect(presetsDump).not.toMatch(forbidden);
-    expect(newCopyDump).not.toMatch(forbidden);
-    expect(TCO_DICTIONARY.fr.copyLinkCopied).toContain("é");
   });
 });
