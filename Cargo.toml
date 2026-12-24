@@ -20,7 +20,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.3.1"
+version = "1.3.2"
 edition = "2024"
 rust-version = "1.95"
 license = "AGPL-3.0-only"
@@ -109,15 +109,15 @@ wasm-bindgen = { version = "0.2.130", default-features = false }
 x25519-dalek = { version = "3.0.0", default-features = false }
 yamux = { version = "0.14.1", default-features = false }
 zeroize = { version = "1.9.2", default-features = false }
-zetik-assist = { path = "crates/zetik-assist", version = "1.3.1" }
-zetik-backends = { path = "crates/zetik-backends", version = "1.3.1" }
-zetik-crypto = { path = "crates/zetik-crypto", version = "1.3.1" }
-zetik-edge = { path = "crates/zetik-edge", version = "1.3.1" }
-zetik-expr = { path = "crates/zetik-expr", version = "1.3.1" }
-zetik-gs1 = { path = "crates/zetik-gs1", version = "1.3.1" }
-zetik-http-guard = { path = "crates/zetik-http-guard", version = "1.3.1" }
-zetik-ir = { path = "crates/zetik-ir", version = "1.3.1" }
-zetik-migrate = { path = "crates/zetik-migrate", version = "1.3.1" }
-zetik-relay = { path = "relay/zetik-relay", version = "1.3.1" }
-zetik-render = { path = "crates/zetik-render", version = "1.3.1" }
-zetik-spool = { path = "crates/zetik-spool", version = "1.3.1" }
+zetik-assist = { path = "crates/zetik-assist", version = "1.3.2" }
+zetik-backends = { path = "crates/zetik-backends", version = "1.3.2" }
+zetik-crypto = { path = "crates/zetik-crypto", version = "1.3.2" }
+zetik-edge = { path = "crates/zetik-edge", version = "1.3.2" }
+zetik-expr = { path = "crates/zetik-expr", version = "1.3.2" }
+zetik-gs1 = { path = "crates/zetik-gs1", version = "1.3.2" }
+zetik-http-guard = { path = "crates/zetik-http-guard", version = "1.3.2" }
+zetik-ir = { path = "crates/zetik-ir", version = "1.3.2" }
+zetik-migrate = { path = "crates/zetik-migrate", version = "1.3.2" }
+zetik-relay = { path = "relay/zetik-relay", version = "1.3.2" }
+zetik-render = { path = "crates/zetik-render", version = "1.3.2" }
+zetik-spool = { path = "crates/zetik-spool", version = "1.3.2" }

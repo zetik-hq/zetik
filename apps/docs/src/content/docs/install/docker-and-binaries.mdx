@@ -19,20 +19,20 @@ This guide shows you how to run `zetik-edge` from a static `.tar.zst` binary or 
 ## What you need
 
 - An `x86_64` or `aarch64` Linux host (for example Alpine, NixOS, or a container host).
-- For static binaries: the `v1.3.1` `.tar.zst` archive and `SHA512SUMS`.
+- For static binaries: the `v1.3.2` `.tar.zst` archive and `SHA512SUMS`.
 - For `zetik-relay`: Docker with Compose, a domain name, and TLS files (`cert.der`, `key.der`, `ca.pem`).
 - `curl` and a web browser to check the dashboard.
 
 ## Steps
 
-Each release has one static archive per binary for `x86_64` and `aarch64`. For `v1.3.1`, the file names are:
+Each release has one static archive per binary for `x86_64` and `aarch64`. For `v1.3.2`, the file names are:
 
 | Binary | `x86_64` archive | `aarch64` archive |
 | --- | --- | --- |
-| `zetik-edge` | `zetik-edge-1.3.1-x86_64-unknown-linux-musl.tar.zst` | `zetik-edge-1.3.1-aarch64-unknown-linux-musl.tar.zst` |
-| `zetik-relay` | `zetik-relay-1.3.1-x86_64-unknown-linux-musl.tar.zst` | `zetik-relay-1.3.1-aarch64-unknown-linux-musl.tar.zst` |
-| `zetik-image` | `zetik-image-1.3.1-x86_64-unknown-linux-musl.tar.zst` | `zetik-image-1.3.1-aarch64-unknown-linux-musl.tar.zst` |
-| `zetik-dr` | `zetik-dr-1.3.1-x86_64-unknown-linux-musl.tar.zst` | `zetik-dr-1.3.1-aarch64-unknown-linux-musl.tar.zst` |
+| `zetik-edge` | `zetik-edge-1.3.2-x86_64-unknown-linux-musl.tar.zst` | `zetik-edge-1.3.2-aarch64-unknown-linux-musl.tar.zst` |
+| `zetik-relay` | `zetik-relay-1.3.2-x86_64-unknown-linux-musl.tar.zst` | `zetik-relay-1.3.2-aarch64-unknown-linux-musl.tar.zst` |
+| `zetik-image` | `zetik-image-1.3.2-x86_64-unknown-linux-musl.tar.zst` | `zetik-image-1.3.2-aarch64-unknown-linux-musl.tar.zst` |
+| `zetik-dr` | `zetik-dr-1.3.2-x86_64-unknown-linux-musl.tar.zst` | `zetik-dr-1.3.2-aarch64-unknown-linux-musl.tar.zst` |
 
 1. Check the archive checksum against `SHA512SUMS`. For offline sites, also verify with `zetik-image verify-release`.
 
@@ -41,13 +41,13 @@ Each release has one static archive per binary for `x86_64` and `aarch64`. For `
    ```
 
    <Aside type="tip">
-   When online, check build provenance with `gh attestation verify ./zetik-edge-1.3.1-x86_64-unknown-linux-musl.tar.zst --repo zetik-hq/zetik`.
+   When online, check build provenance with `gh attestation verify ./zetik-edge-1.3.2-x86_64-unknown-linux-musl.tar.zst --repo zetik-hq/zetik`.
    </Aside>
 
 2. Extract `zetik-edge` and move it into `/usr/local/bin`.
 
    ```bash
-   tar --zstd -xf zetik-edge-1.3.1-x86_64-unknown-linux-musl.tar.zst
+   tar --zstd -xf zetik-edge-1.3.2-x86_64-unknown-linux-musl.tar.zst
    sudo install -m 0755 zetik-edge /usr/local/bin/zetik-edge
    ```
 
@@ -67,7 +67,7 @@ Each release has one static archive per binary for `x86_64` and `aarch64`. For `
 5. Optional: deploy `zetik-relay` with Docker Compose for remote support sessions without SSH or open factory ports. Copy `cert.der`, `key.der`, and `ca.pem` into `./tls/relay/`. Copy `docker/compose/zetik-relay/env.example` to `.env` and fill in values generated with `openssl rand -hex 24`.
 
    ```dotenv
-   ZETIK_VERSION=1.3.1
+   ZETIK_VERSION=1.3.2
    ZETIK_RELAY_DOMAIN=relay.example.com
    ZETIK_RELAY_NODE_TOKENS=plant-lyon-01=<48-hex-chars>
    ```

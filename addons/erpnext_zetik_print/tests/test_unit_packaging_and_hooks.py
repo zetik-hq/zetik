@@ -52,6 +52,23 @@ class TestPackagingAndHooks(unittest.TestCase):
             self.assertEqual(license_field, "GPL-3.0-or-later")
         self.assertIn("requires-python", project)
 
+    @unittest.skipIf(tomllib is None, "tomllib needs Python 3.11 or later")
+    def test_frappe_dependency_ranges_have_both_bounds(self):
+        # Frappe Cloud rejects an app whose version range has no upper bound.
+        data = tomllib.loads((ADDON_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        ranges = data["tool"]["bench"]["frappe-dependencies"]
+
+        self.assertEqual(set(ranges), {"frappe", "erpnext"})
+        for app, version_range in ranges.items():
+            with self.subTest(app=app):
+                self.assertRegex(version_range, r"^>=\d+\.\d+\.\d+,<\d+\.\d+\.\d+$")
+
+    def test_patches_txt_sits_next_to_hooks(self):
+        # Frappe Cloud only accepts a repository that has both files in the app package.
+        package_dir = ADDON_ROOT / "erpnext_zetik_print"
+        self.assertTrue((package_dir / "hooks.py").is_file(), "hooks.py must exist")
+        self.assertTrue((package_dir / "patches.txt").is_file(), "patches.txt must exist")
+
     def test_hooks_registers_all_required_doc_events_and_doctype_js(self):
         import erpnext_zetik_print.hooks as hooks
 

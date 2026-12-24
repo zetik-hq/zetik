@@ -20,7 +20,7 @@ This guide shows you how to verify and boot the Zetik OS appliance image on a hy
 
 - An `x86_64` or `aarch64` host with UEFI boot (for `aarch64`, Arm EBBR UEFI via U-Boot EFI or EDK2).
 - At least `512 MiB` RAM (`1024 MiB` recommended) and `2 GB` of free disk space.
-- The `v1.3.1` release folder with `SHA512SUMS`, `zetik-cold-root-2026-v2.pub`, `zetik-image`, and your disk image.
+- The `v1.3.2` release folder with `SHA512SUMS`, `zetik-cold-root-2026-v2.pub`, `zetik-image`, and your disk image.
 - Optional: a TPM 2.0 device (`/dev/tpmrm0`) to encrypt `/var` on first boot.
 
 ## Steps
@@ -28,36 +28,36 @@ This guide shows you how to verify and boot the Zetik OS appliance image on a hy
 1. Compare the `SHA-512` fingerprint of `zetik-cold-root-2026-v2.pub` against your trusted offline record.
 
    ```bash
-   sha512sum ./zetik-v1.3.1/zetik-cold-root-2026-v2.pub
+   sha512sum ./zetik-v1.3.2/zetik-cold-root-2026-v2.pub
    ```
 
 2. Verify the release signature and file checksums before importing any image.
 
    ```bash
    zetik-image verify-release \
-     --release-dir ./zetik-v1.3.1 \
-     --trust-root ./zetik-v1.3.1/zetik-cold-root-2026-v2.pub
+     --release-dir ./zetik-v1.3.2 \
+     --trust-root ./zetik-v1.3.2/zetik-cold-root-2026-v2.pub
 
-   (cd ./zetik-v1.3.1 && sha512sum -c SHA512SUMS)
+   (cd ./zetik-v1.3.2 && sha512sum -c SHA512SUMS)
    ```
 
    For `.ova` files, you can also check the manifest:
 
    ```bash
-   zetik-image verify-ova ./zetik-v1.3.1/zetik-os-community-1.3.1-x86_64.ova
+   zetik-image verify-ova ./zetik-v1.3.2/zetik-os-community-1.3.2-x86_64.ova
    ```
 
 3. Import or flash the disk image for your platform. Pick one tab below.
 
    <Tabs>
      <TabItem label="VMware / VirtualBox (.ova)">
-     Use `zetik-os-community-1.3.1-x86_64.ova` (or `aarch64.ova`, or the Enterprise image).
+     Use `zetik-os-community-1.3.2-x86_64.ova` (or `aarch64.ova`, or the Enterprise image).
 
      - VMware vSphere / ESXi: choose **Deploy OVF Template**, upload the `.ova`, turn on UEFI, and attach your printer VLAN.
      - VirtualBox: choose **File -> Import Appliance**, enable **EFI** under System settings, and attach a bridged or host-only network adapter.
      </TabItem>
      <TabItem label="XCP-ng (.ova)">
-     The `.ova` is the official Zetik OS format for XCP-ng. No `.xva` file is required. Use `zetik-os-community-1.3.1-x86_64.ova` or the Enterprise image.
+     The `.ova` is the official Zetik OS format for XCP-ng. No `.xva` file is required. Use `zetik-os-community-1.3.2-x86_64.ova` or the Enterprise image.
 
      **With Xen Orchestra (recommended)**
 
@@ -76,9 +76,9 @@ This guide shows you how to verify and boot the Zetik OS appliance image on a hy
      1. On a Linux computer with `qemu-img`, unpack the `.ova` and convert the disk. Then copy the `.img` file to the XCP-ng host.
 
         ```bash
-        tar -xf zetik-os-community-1.3.1-x86_64.ova
+        tar -xf zetik-os-community-1.3.2-x86_64.ova
         qemu-img convert -f vmdk -O raw \
-          zetik-os-community-1.3.1-x86_64.vmdk zetik-os.img
+          zetik-os-community-1.3.2-x86_64.vmdk zetik-os.img
         ```
 
      2. On the host, create an empty disk of at least `1900 MiB` and fill it. Replace the uppercase values with your own; `xe sr-list` and `xe vdi-list` show them.
@@ -116,7 +116,7 @@ This guide shows you how to verify and boot the Zetik OS appliance image on a hy
      References: the XCP-ng pages [Import and export VMs](https://docs.xcp-ng.org/vms/import-export/) and [xe command reference](https://docs.xcp-ng.org/appendix/cli_reference/). For the firmware and memory commands: the upstream [XenServer guide](https://docs.xenserver.com/en-us/xenserver/8/vms.html).
      </TabItem>
      <TabItem label="Hyper-V Gen2 (.vhdx)">
-     Use `zetik-os-community-1.3.1-x86_64.vhdx` (or `aarch64.vhdx`, or the Enterprise image). It is a dynamic `.vhdx` disk for Hyper-V Generation 2 VMs.
+     Use `zetik-os-community-1.3.2-x86_64.vhdx` (or `aarch64.vhdx`, or the Enterprise image). It is a dynamic `.vhdx` disk for Hyper-V Generation 2 VMs.
 
      - Create a **Generation 2** VM and attach the `.vhdx` file to the SCSI controller.
      - Keep UEFI on and disable **Secure Boot**. The image uses `UnifiedKernelImages=unsigned` (see Microsoft Learn, *Should I create a generation 1 or 2 virtual machine in Hyper-V?*).
@@ -124,12 +124,12 @@ This guide shows you how to verify and boot the Zetik OS appliance image on a hy
      - Note: live boot on Windows Hyper-V is not measured in CI. Releases check every `.vhdx` with `qemu-img check` and boot test UEFI disks in QEMU.
      </TabItem>
      <TabItem label="KVM / Proxmox VE (.qcow2)">
-     Use `zetik-os-community-1.3.1-x86_64.qcow2` (or `aarch64.qcow2`). Replace `900` and `local-lvm` for your cluster:
+     Use `zetik-os-community-1.3.2-x86_64.qcow2` (or `aarch64.qcow2`). Replace `900` and `local-lvm` for your cluster:
 
      ```bash
      qm create 900 --name zetik-edge-01 --memory 1024 --cores 2 \
        --bios ovmf --machine q35 --net0 virtio,bridge=vmbr0
-     qm importdisk 900 ./zetik-os-community-1.3.1-x86_64.qcow2 local-lvm
+     qm importdisk 900 ./zetik-os-community-1.3.2-x86_64.qcow2 local-lvm
      qm set 900 --scsihw virtio-scsi-pci --scsi0 local-lvm:vm-900-disk-0
      qm set 900 --boot order=scsi0
      qm start 900
@@ -138,10 +138,10 @@ This guide shows you how to verify and boot the Zetik OS appliance image on a hy
      Add `--efidisk0` and optional `--tpmstate0` before first boot if you want hardware-bound encryption on `/var`.
      </TabItem>
      <TabItem label="Bare-Metal DIN-Rail (.img.zst)">
-     Use `zetik-os-community-1.3.1-x86_64.img.zst` or `aarch64.img.zst` for DIN-rail gateways. Replace `/dev/sdX` carefully with your target disk.
+     Use `zetik-os-community-1.3.2-x86_64.img.zst` or `aarch64.img.zst` for DIN-rail gateways. Replace `/dev/sdX` carefully with your target disk.
 
      ```bash
-     zstdcat ./zetik-os-community-1.3.1-x86_64.img.zst | \
+     zstdcat ./zetik-os-community-1.3.2-x86_64.img.zst | \
        sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
      sync
      ```

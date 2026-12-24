@@ -78,4 +78,4 @@ ZETIK_RELAY_EXTRA_ARGS=
 
 ### Docker Compose
 
-`docker/compose/zetik-relay/docker-compose.yml` runs `zetik-relay` (`user: "65532:65532"`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`) on an internal Docker network behind Caddy (`443` -> `https://zetik-relay:8443`), mounting DER credentials read-only under `/run/secrets/`. Set `ZETIK_VERSION` (for example `1.3.1`), `ZETIK_RELAY_DOMAIN`, and `ZETIK_RELAY_NODE_TOKENS` in `.env` before running `docker compose up -d`.
+`docker/compose/zetik-relay/docker-compose.yml` runs `zetik-relay` (`user: "65532:65532"`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`) on an internal Docker network behind Caddy (`443` -> `https://zetik-relay:8443`), mounting DER credentials read-only under `/run/secrets/`. Set `ZETIK_VERSION` (for example `1.3.2`), `ZETIK_RELAY_DOMAIN`, and `ZETIK_RELAY_NODE_TOKENS` in `.env` before running `docker compose up -d`.

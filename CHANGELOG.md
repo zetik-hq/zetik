@@ -5,6 +5,20 @@ All notable changes to Zetik are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [1.3.2] - 2026-12-24
+
+This release makes the ERPNext addon meet two Frappe Cloud packaging rules. The print engine, Zetik Edge, Zetik Hub, and the label formats are the same as in 1.3.1.
+
+### Changed
+
+- **Workspace and SBOM versions**: The Rust workspace, the ten package manifests, the Docker Compose files, and the CycloneDX SBOM move to `1.3.2`. The ERP addons keep their own versions: Odoo `18.0.1.0.0`, ERPNext `1.0.0`, and Dolibarr `2.0.0`.
+
+### Fixed
+
+- **ERPNext addon on Frappe Cloud (`addons/erpnext_zetik_print`)**: Frappe Cloud only accepts an app that has a `patches.txt` file next to `hooks.py` and a version range with an upper bound. The addon had neither. It now ships `patches.txt`, with no patch in it, and declares Frappe and ERPNext `>=14.0.0,<17.0.0`. Both rules come from the Frappe Cloud source code. Its version check, run locally, refuses the old range and accepts the new one. The app had not been submitted when this entry was written. The fix reaches the public repository when this version is tagged (`#331`, PR `#358`).
+
 ## [1.3.1] - 2026-12-24
 
 This release gives the public ERPNext repository its own checks, adds privacy and terms pages to the website, and fixes the workflow that publishes the Linux package repository. The print engine, Zetik Edge, Zetik Hub, and the label formats are the same as in 1.3.0.

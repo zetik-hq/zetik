@@ -13,7 +13,7 @@ import EditionBadge from "../../../components/EditionBadge.astro";
   <EditionBadge edition="enterprise" />
 </div>
 
-This page consolidates the cryptographic suites, audit-ledger internals, air-gap artifact formats, regulatory approval controls, and key-derivation rules used across Zetik `v1.3.1`.
+This page consolidates the cryptographic suites, audit-ledger internals, air-gap artifact formats, regulatory approval controls, and key-derivation rules used across Zetik `v1.3.2`.
 
 ## `print_ledger` & Periodic PQC Seals
 
@@ -49,14 +49,14 @@ Every serialized key, signature, and encrypted envelope starts with a self-descr
 b"ZTK-DOM\x01" || suite_byte || (domain_len: u16 BE) || domain || (payload_len: u64 BE) || payload
 ```
 
-| `SuiteId` | Algorithm Suite | Standard | Status / Usage in `v1.3.1` |
+| `SuiteId` | Algorithm Suite | Standard | Status / Usage in `v1.3.2` |
 | --- | --- | --- | --- |
 | `0x01` | `Ed25519 + ML-DSA-65` | FIPS 204 / ANSSI | Active: `ApprovalManifest`, `print_ledger` seals, `PDF/A-2b` compliance dossiers |
 | `0x02` | `Ed25519 + ML-DSA-87` | FIPS 204 / CNSA 2.0 | Active: delegated License Authority keys signing `.zlic` tokens |
 | `0x03` | `Ed25519 + SLH-DSA-SHA2-256s` | FIPS 205 | Active: offline Cold Root signing `.zos`, `.zfix`, release manifests, and License Delegation Certificates |
 | `0x11` | `X25519 + ML-KEM-768 + AES-256-GCM` | FIPS 203 | Active: default hybrid KEM + AEAD envelope |
 | `0x12` | `X25519 + ML-KEM-1024 + AES-256-GCM` | FIPS 203 | Active: high-security `.zdiag` and `.zdr` envelopes |
-| `0x13` | `SecP384r1 + ML-KEM-1024 + AES-256-GCM` | CNSA 2.0 | Reserved (not implemented in `v1.3.1`) |
+| `0x13` | `SecP384r1 + ML-KEM-1024 + AES-256-GCM` | CNSA 2.0 | Reserved (not implemented in `v1.3.2`) |
 | `0x21` | `SHA-512` Audit Chain | FIPS 180-4 | Active: `print_ledger` hash chain |
 | `0x31` | `KMAC256` Base32 Crockford | NIST SP 800-185 | Active: GS1 AI `91` anti-counterfeit tags |
 

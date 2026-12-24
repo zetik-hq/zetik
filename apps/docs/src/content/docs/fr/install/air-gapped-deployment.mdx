@@ -1,6 +1,6 @@
 ---
 title: Installer sur un site Air-Gap
-description: Transférez Zetik v1.3.1 hors ligne, vérifiez les signatures, activez une licence .zlic et échangez les fichiers .zdiag et .zfix.
+description: Transférez Zetik v1.3.2 hors ligne, vérifiez les signatures, activez une licence .zlic et échangez les fichiers .zdiag et .zfix.
 kind: how-to
 sidebar:
   order: 4
@@ -19,23 +19,23 @@ Ce guide vous montre comment installer Zetik hors ligne, activer une licence `.z
 
 ## Ce dont vous avez besoin
 
-- Un support de transfert en lecture seule avec le bundle `v1.3.1`, `SHA512SUMS`, `SHA512SUMS.sig`, `zetik-cold-root-2026-v2.pub` et `zetik-image`.
+- Un support de transfert en lecture seule avec le bundle `v1.3.2`, `SHA512SUMS`, `SHA512SUMS.sig`, `zetik-cold-root-2026-v2.pub` et `zetik-image`.
 - Votre empreinte `SHA-512` hors bande pour `zetik-cold-root-2026-v2.pub`.
 - Un nœud `zetik-edge` actif (ou une Appliance Zetik OS) et un compte administrateur.
 - Pour Pro et Enterprise : votre fichier `.zlic` ou la séquence QR du portail client.
 
 ## Étapes
 
-1. Téléchargez les fichiers `v1.3.1` (`.deb`, `.rpm`, `.tar.zst` ou images Zetik OS) sur un poste connecté. Copiez-les sur un support en lecture seule.
+1. Téléchargez les fichiers `v1.3.2` (`.deb`, `.rpm`, `.tar.zst` ou images Zetik OS) sur un poste connecté. Copiez-les sur un support en lecture seule.
 
 2. Sur le site hors ligne, contrôlez l'empreinte de `zetik-cold-root-2026-v2.pub` et vérifiez le dossier de release.
 
    ```bash
-   sha512sum /media/transfer/zetik-v1.3.1/zetik-cold-root-2026-v2.pub
+   sha512sum /media/transfer/zetik-v1.3.2/zetik-cold-root-2026-v2.pub
 
    zetik-image verify-release \
-     --release-dir /media/transfer/zetik-v1.3.1 \
-     --trust-root /media/transfer/zetik-v1.3.1/zetik-cold-root-2026-v2.pub
+     --release-dir /media/transfer/zetik-v1.3.2 \
+     --trust-root /media/transfer/zetik-v1.3.2/zetik-cold-root-2026-v2.pub
    ```
 
    Pour un fichier de mise à jour Zetik OS (`.zos`), vérifiez aussi l'architecture et l'édition avant de copier vers `/var/lib/zetik/inbox` :
@@ -45,7 +45,7 @@ Ce guide vous montre comment installer Zetik hors ligne, activer une licence `.z
      --trust-root /usr/lib/zetik/trust-root.pub \
      --arch x86_64 \
      --edition enterprise \
-     --zos /media/transfer/zetik-os-enterprise-1.3.1-x86_64.zos
+     --zos /media/transfer/zetik-os-enterprise-1.3.2-x86_64.zos
    ```
 
 3. Installez le paquet depuis le support. Lancez `sudo apt-get install ./zetik-edge_*.deb`, `sudo dnf install ./zetik-edge-*.rpm`, ou extrayez l'archive `.tar.zst`.
