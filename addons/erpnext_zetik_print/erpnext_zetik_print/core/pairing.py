@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import base64
 import binascii
-from dataclasses import dataclass
 import json
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
@@ -119,9 +119,7 @@ def decode_pairing_key(raw: str) -> PairingPayload:
         raise PairingKeyError("pairing key must contain a non-empty `token`")
 
     validated_edge_url = _validate_http_url(edge_url, "edge_url")
-    validated_relay_url = (
-        _validate_http_url(relay_url, "relay_url") if relay_url else None
-    )
+    validated_relay_url = _validate_http_url(relay_url, "relay_url") if relay_url else None
 
     return PairingPayload(
         edge_url=validated_edge_url,
@@ -158,9 +156,7 @@ def parse_pair_exchange_response(payload: Any) -> PairExchangeResult:
         )
 
     validated_edge_url = _validate_http_url(edge_url, "edge_url")
-    validated_relay_url = (
-        _validate_http_url(relay_url, "relay_url") if relay_url else None
-    )
+    validated_relay_url = _validate_http_url(relay_url, "relay_url") if relay_url else None
 
     return PairExchangeResult(
         node_id=node_id.strip(),

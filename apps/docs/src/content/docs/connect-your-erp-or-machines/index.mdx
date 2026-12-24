@@ -33,7 +33,7 @@ All five guides below follow the same five steps: install or enable, pair or set
 | Connector | Edition | Where it runs | Auth setup | Trigger or protocol | Retry key |
 | --- | --- | --- | --- | --- | --- |
 | [Odoo (16–19)](/connect-your-erp-or-machines/odoo/) | Community | Addon inside Odoo | One-time `ztk_pair_...` key | Pickings, barcode, MRP, SSCC | `odoo:{db}:{model}:{id}:rule:{rule_id}:v{seq}` |
-| [ERPNext (v14/v15+)](/connect-your-erp-or-machines/erpnext/) | Community | Frappe Bench app | One-time `ztk_pair_...` key | 7 DocTypes + manual button | `erpnext:{site}:{doctype}:{docname}:{trigger}:v{seq}` |
+| [ERPNext (v14/v15/v16)](/connect-your-erp-or-machines/erpnext/) | Community | Frappe Bench app | One-time `ztk_pair_...` key | 7 DocTypes + manual button | `erpnext:{site}:{doctype}:{docname}:{trigger}:v{seq}` |
 | [Dolibarr (18–20)](/connect-your-erp-or-machines/dolibarr/) | Community | Module inside Dolibarr | One-time `ztk_pair_...` key | 5 triggers + card button | `dolibarr:{entity}:{event}:{object_type}:{id}:{fingerprint}` |
 | [Enterprise ERP](/connect-your-erp-or-machines/enterprise-erp/) | Enterprise | Inside `zetik-edge` | `ZETIK_ERP_SECRET_*` env/file | SAP, Dynamics 365, Sage X3 | ERP document key (`sap:...`, `sagex3:...`) |
 | [OT Bridge](/connect-your-erp-or-machines/ot-bridge/) | Enterprise | Inside `zetik-edge` | `admin` key + Enterprise license | OPC-UA, Modbus, Sparkplug B, vision, coders | `(session_epoch, trigger_seq)` |
@@ -41,7 +41,7 @@ All five guides below follow the same five steps: install or enable, pair or set
 ## Pages in this section
 
 1. [Connect Odoo (16–19)](/connect-your-erp-or-machines/odoo/)
-2. [Connect ERPNext (v14/v15+)](/connect-your-erp-or-machines/erpnext/)
+2. [Connect ERPNext (v14/v15/v16)](/connect-your-erp-or-machines/erpnext/)
 3. [Connect Dolibarr (18–20)](/connect-your-erp-or-machines/dolibarr/)
 4. [Connect Enterprise ERP (SAP, Dynamics 365, Sage X3)](/connect-your-erp-or-machines/enterprise-erp/)
 5. [Connect machines with the OT Bridge](/connect-your-erp-or-machines/ot-bridge/)

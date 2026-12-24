@@ -1,4 +1,4 @@
-# Zetik Print Connector for ERPNext (Frappe v14/v15+)
+# Zetik Print Connector for ERPNext (Frappe v14/v15/v16)
 
 Open-source (`GPL-3.0-or-later`) External ERP Addon connecting ERPNext directly to Community or Pro `zetik-edge` nodes over the standard pairing (`POST /api/v1/auth/pair`), REST print dispatch (`POST /api/v1/print`, `POST /api/v1/print/batch`), and webhook contracts.
 
@@ -11,7 +11,9 @@ Open-source (`GPL-3.0-or-later`) External ERP Addon connecting ERPNext directly 
 
 ## Offline Tests
 
+Run these from the directory that holds `pyproject.toml`:
+
 ```bash
-python3 -m unittest discover -s addons/erpnext_zetik_print/tests -p "test_unit_*.py" -v
-node --test addons/erpnext_zetik_print/tests_js/*.mjs
+python3 -m unittest discover -s tests -p "test_unit_*.py" -v
+node --test tests_js/*.mjs
 ```

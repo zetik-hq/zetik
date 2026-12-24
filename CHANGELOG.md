@@ -5,6 +5,25 @@ All notable changes to Zetik are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] - 2026-12-24
+
+This release gives the public ERPNext repository its own checks, adds privacy and terms pages to the website, and fixes the workflow that publishes the Linux package repository. The print engine, Zetik Edge, Zetik Hub, and the label formats are the same as in 1.3.0.
+
+### Added
+
+- **Checks in the public ERPNext repository (`addons/erpnext_zetik_print/.github/workflows/ci.yml`)**: The addon now ships its own GitHub Actions workflow, so the public repository can test itself. It runs the unit tests on Python 3.10, 3.12, and 3.14, the JavaScript tests, `ruff`, and Semgrep with the Frappe rules. The workflow reaches the public repository when this version is tagged, and it had not run there when this entry was written (`#331`, PR `#355`).
+- **Privacy and terms pages (`apps/web-portal/src/pages/LegalPages.tsx`, `apps/web-portal/src/legal/legal-content.ts`)**: The website has a privacy policy at `/privacy` and terms of service at `/terms`, in English and French, linked from the footer (PR `#355`).
+- **Print dialog screenshot for the Dolibarr store pages (`addons/dolibarr_zetik_print/store`)**: The English and French listings now show the Print Zetik Label window (PR `#354`).
+
+### Changed
+
+- **ERPNext 16 support (`addons/erpnext_zetik_print/pyproject.toml`)**: The addon now declares support for version 16, after a check on Frappe 16.68.0 and ERPNext 16.64.0 (PR `#355`).
+- **Workspace and SBOM versions**: The Rust workspace, the ten package manifests, the Docker Compose files, and the CycloneDX SBOM move to `1.3.1`. The ERP addons keep their own versions: Odoo `18.0.1.0.0`, ERPNext `1.0.0`, and Dolibarr `2.0.0`.
+
+### Fixed
+
+- **Package repository sync (`scripts/sync-community-r2.sh`, `.github/workflows/sync-community-r2.yml`)**: The workflow stopped on the v1.3.0 tag with "missing required tool: gh" before uploading anything. It now installs pinned versions of `gh` and `aws` and checks their SHA-256 sums first (PR `#352`).
+
 ## [1.3.0] - 2026-12-22
 
 The GS1 Checker can now read a barcode from a picture. The TCO simulator covers fleets that rent extra printers for a season, and the ERP addons get real store pages and corrected documentation. The rest of the release is build and publishing work. Limits that are known today are stated in each entry.

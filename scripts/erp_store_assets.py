@@ -76,7 +76,11 @@ STORE_ASSETS: dict[str, StoreAssets] = {
     "dolibarr_zetik_print": StoreAssets(
         "img/icon.png",
         "img/banner.png",
-        ("img/screenshots/pairing.png", "img/screenshots/connection_test.png"),
+        (
+            "img/screenshots/pairing.png",
+            "img/screenshots/connection_test.png",
+            "img/screenshots/print_label.png",
+        ),
     ),
 }
 

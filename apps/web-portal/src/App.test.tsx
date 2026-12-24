@@ -11,12 +11,12 @@ import { createFakeWasmClient } from "@zetik/wasm-client/testing";
 import { WebPortalApp } from "./App.js";
 import { RELEASE_MANIFEST } from "./downloads/release-manifest.js";
 
-describe("@zetik/web-portal 6-route bilingual shell & Home Zetik Studio Live", () => {
+describe("@zetik/web-portal bilingual shell & Home Zetik Studio Live", () => {
   beforeEach(() => {
     window.history.replaceState(null, "", "/");
   });
 
-  it("navigates across all 6 routes and synchronizes EN <-> FR with History API paths", async () => {
+  it("navigates across the 6 main routes and synchronizes EN <-> FR with History API paths", async () => {
     const user = userEvent.setup();
     const wasmClient = createFakeWasmClient();
 
@@ -33,7 +33,7 @@ describe("@zetik/web-portal 6-route bilingual shell & Home Zetik Studio Live", (
     expect(screen.getByTestId("zero-cloud-banner")).toHaveTextContent(/zero bytes leave/i);
     expect(screen.getByTestId("studio-live-widget")).toBeInTheDocument();
 
-    // Navigate through all 6 canonical English routes.
+    // Navigate through the 6 main canonical English routes.
     const routeChecks = [
       { nav: "nav-checker", path: "/checker", testId: "checker-page" },
       { nav: "nav-playground", path: "/playground", testId: "playground-page" },
@@ -197,7 +197,53 @@ describe("@zetik/web-portal 6-route bilingual shell & Home Zetik Studio Live", (
     wasmClient.dispose();
   });
 
-  it("renders unified header logo, compact zero-cloud pill, and 4-column footer with language selector across all 6 routes", async () => {
+  it("opens the privacy policy and terms of service from the footer in English and French", async () => {
+    const user = userEvent.setup();
+    const wasmClient = createFakeWasmClient();
+
+    render(
+      <WebPortalApp
+        wasmClient={wasmClient}
+        initialPath="/"
+        initialLocale="en"
+        referenceDate="2026-04-01"
+      />,
+    );
+
+    await user.click(
+      within(screen.getByTestId("portal-footer")).getByRole("link", { name: "Privacy policy" }),
+    );
+    expect(window.location.pathname).toBe("/privacy");
+    expect(document.title).toMatch(/privacy policy/i);
+    const privacy = screen.getByTestId("privacy-page");
+    expect(within(privacy).getByRole("heading", { level: 1 })).toHaveTextContent("Privacy policy");
+    expect(within(privacy).getAllByRole("link", { name: "privacy@zetik.io" })[0]).toHaveAttribute(
+      "href",
+      "mailto:privacy@zetik.io",
+    );
+
+    await user.click(
+      within(screen.getByTestId("portal-footer")).getByRole("link", { name: "Terms of service" }),
+    );
+    expect(window.location.pathname).toBe("/terms");
+    expect(screen.getByTestId("terms-page")).toHaveTextContent("GPL-3.0-or-later");
+
+    await user.click(screen.getByRole("button", { name: "FR" }));
+    expect(window.location.pathname).toBe("/fr/terms");
+    expect(
+      within(screen.getByTestId("terms-page")).getByRole("heading", { level: 1 }),
+    ).toHaveTextContent("Conditions d'utilisation");
+
+    await user.click(
+      within(screen.getByTestId("portal-footer")).getByRole("link", { name: "Confidentialité" }),
+    );
+    expect(window.location.pathname).toBe("/fr/privacy");
+    expect(screen.getByTestId("privacy-page")).toHaveTextContent("Politique de confidentialité");
+
+    wasmClient.dispose();
+  });
+
+  it("renders unified header logo, compact zero-cloud pill, and 4-column footer with language selector across the 6 main routes", async () => {
     const user = userEvent.setup();
     const wasmClient = createFakeWasmClient();
 

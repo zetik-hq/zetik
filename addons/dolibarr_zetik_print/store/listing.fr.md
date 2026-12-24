@@ -25,6 +25,7 @@ Prises sur Dolibarr 20 en anglais, avec des données de démonstration.
 
 ![Page de configuration après l'appairage avec Zetik Edge](../img/screenshots/pairing.png)
 ![Page de configuration après un test de connexion réussi](../img/screenshots/connection_test.png)
+![Commande client après un clic sur Print Zetik Label](../img/screenshots/print_label.png)
 
 ## Prérequis
 

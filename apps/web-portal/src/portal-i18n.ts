@@ -32,6 +32,8 @@ export const PORTAL_DICTIONARY = {
     footerLinkColdRoot: "Cold Root & SHA-512",
     footerLinkNis2: "NIS2 / ANSSI PQC",
     footerLinkContact: "Contact",
+    footerLinkPrivacy: "Privacy policy",
+    footerLinkTerms: "Terms of service",
     privacyBannerTitle: "100% Local & Air-Gap Safe — Zero bytes leave your browser",
     privacyBannerBody:
       "Every thermal render, GS1 validation, Dot-Snapping audit, and PDF export runs locally via zetik-wasm with zero cloud uploads or telemetry.",
@@ -123,6 +125,8 @@ export const PORTAL_DICTIONARY = {
     footerLinkColdRoot: "Cold Root & SHA-512",
     footerLinkNis2: "NIS2 / ANSSI PQC",
     footerLinkContact: "Contact",
+    footerLinkPrivacy: "Confidentialité",
+    footerLinkTerms: "Conditions d'utilisation",
     privacyBannerTitle: "100 % local & compatible air-gap — 0 octet ne quitte votre navigateur",
     privacyBannerBody:
       "Chaque rendu thermique, validation GS1, audit Dot-Snapping et export PDF s'exécute localement via zetik-wasm sans cloud ni télémétrie.",

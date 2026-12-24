@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # Frappe v14 and v15 run on 3.10 and later, v16 on 3.14.
+        python-version: ["3.10", "3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 24
+      - name: Python unit tests
+        run: python -m unittest discover -s tests -p "test_unit_*.py" -v
+      - name: Client script tests
+        run: node --test tests_js/*.mjs
+
+  linters:
+    name: linters
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Install the linters
+        run: python -m pip install ruff==0.17.8 semgrep==1.190.0
+      - name: Ruff
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Fetch the Frappe Semgrep rules
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: frappe/semgrep-rules
+          ref: 81a6e3d47a328249e8ddf04c586e493dd5553002
+          path: .frappe-semgrep-rules
+          persist-credentials: false
+      - name: Semgrep
+        run: |
+          semgrep scan --error --metrics=off \
+            --config .frappe-semgrep-rules/rules \
+            --config r/python.lang.correctness \
+            erpnext_zetik_print

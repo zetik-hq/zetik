@@ -3,9 +3,9 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import sys
 import unittest
+from pathlib import Path
 
 ADDON_ROOT = Path(__file__).resolve().parents[1]
 if str(ADDON_ROOT) not in sys.path:
@@ -19,8 +19,12 @@ class TestIdempotencyAndErrors(unittest.TestCase):
             build_reprint_idempotency_key,
         )
 
-        key1 = build_idempotency_key("erp.plant1.local", "Delivery Note", "MAT-DN-2026-0001", "on_submit", seq=1)
-        key2 = build_idempotency_key("erp.plant1.local", "Delivery Note", "MAT-DN-2026-0001", "on_submit", seq=1)
+        key1 = build_idempotency_key(
+            "erp.plant1.local", "Delivery Note", "MAT-DN-2026-0001", "on_submit", seq=1
+        )
+        key2 = build_idempotency_key(
+            "erp.plant1.local", "Delivery Note", "MAT-DN-2026-0001", "on_submit", seq=1
+        )
         self.assertEqual(key1, key2)
         self.assertEqual(key1, "erpnext:erp.plant1.local:Delivery_Note:MAT-DN-2026-0001:on_submit:v1")
 

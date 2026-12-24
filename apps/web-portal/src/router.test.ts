@@ -26,11 +26,12 @@ import { CHECKER_DICTIONARY } from "./checker/i18n.js";
 import { DOWNLOADS_DICTIONARY } from "./downloads/i18n.js";
 import { PLAYGROUND_DICTIONARY } from "./playground/i18n.js";
 import { PRICING_DICTIONARY, PRICING_MATRIX_ROWS } from "./pricing/pricing-data.js";
+import { LEGAL_DOCUMENTS } from "./legal/legal-content.js";
 import { TCO_DICTIONARY } from "./tco/i18n.js";
 import { writePrerenderedPortalFiles } from "./prerender.js";
 
 describe("Portal History API router", () => {
-  it("parses all 6 English canonical routes and their 6 French mirrors", () => {
+  it("parses the English canonical routes and their French mirrors", () => {
     expect(parsePortalLocation("/")).toEqual({ route: "home", locale: "en", search: "" });
     expect(parsePortalLocation("/checker")).toEqual({
       route: "checker",
@@ -135,7 +136,7 @@ describe("Per-route static SEO prerendering metadata", () => {
     "</html>",
   ].join("\n");
 
-  it("defines distinct EN and FR titles, descriptions, OG metadata, and hreflang links for all 6 routes", () => {
+  it("defines distinct EN and FR titles, descriptions, OG metadata, and hreflang links for every route", () => {
     const titles = new Set<string>();
     const descriptions = new Set<string>();
 
@@ -172,6 +173,42 @@ describe("Per-route static SEO prerendering metadata", () => {
     expect(descriptions.size).toBe(PORTAL_ROUTE_IDS.length * 2);
   });
 
+  it("prerenders the full privacy policy and terms of service without JavaScript", () => {
+    for (const id of ["privacy", "terms"] as const) {
+      for (const locale of ["en", "fr"] as const) {
+        const html = renderPrerenderedRouteHtml(BASE_TEMPLATE, id, locale);
+        const rendered = new DOMParser().parseFromString(html, "text/html");
+        const doc = LEGAL_DOCUMENTS[id][locale];
+        expect(rendered.querySelector("h1")?.textContent).toBe(doc.title);
+        const text = rendered.querySelector("main")?.textContent ?? "";
+        expect(text).toContain(doc.updated);
+        expect(text).toContain("Mathieu Piton");
+        expect(text).toContain("2 impasse du Printemps, 17130 Montendre, France");
+        expect(text).toContain(locale === "en" ? "+33 5 86 91 00 22" : "05 86 91 00 22");
+        expect(text).toContain("835 134 487");
+        expect(text).toContain(
+          locale === "en"
+            ? "Publication director: Mathieu Piton"
+            : "Directeur de la publication : Mathieu Piton",
+        );
+        expect(text).toContain("Cloudflare, Inc., 101 Townsend St, San Francisco, CA 94107");
+        expect(text).toContain("+1 (650) 319-8930");
+        if (id === "privacy") {
+          expect(text).toContain("Cloudflare Web Analytics");
+          expect(text).toContain(
+            locale === "en" ? "three years after our last exchange" : "trois ans après notre dernier échange",
+          );
+        }
+        for (const section of doc.sections) {
+          for (const line of [section.heading, ...section.paragraphs, ...(section.items ?? [])]) {
+            expect(text).toContain(line);
+          }
+        }
+      }
+      expect(LEGAL_DOCUMENTS[id].fr.sections).toHaveLength(LEGAL_DOCUMENTS[id].en.sections.length);
+    }
+  });
+
   it("normalizes VITE_SITE_ORIGIN and rejects invalid non-HTTP(S) origins", () => {
     expect(normalizeSiteOrigin(undefined)).toBeNull();
     expect(normalizeSiteOrigin("")).toBeNull();
@@ -184,7 +221,7 @@ describe("Per-route static SEO prerendering metadata", () => {
     expect(() => normalizeSiteOrigin("not-a-url")).toThrow();
   });
 
-  it("emits absolute hreflang, canonical, og:url, and bundled og:image for all 12 EN/FR pages when siteOrigin is set", () => {
+  it("emits absolute hreflang, canonical, og:url, and bundled og:image for every EN/FR page when siteOrigin is set", () => {
     const origin = "https://zetik.io";
 
     for (const route of PORTAL_ROUTE_IDS) {
@@ -225,7 +262,7 @@ describe("Per-route static SEO prerendering metadata", () => {
     }
   });
 
-  it("generates valid robots.txt and bilingual sitemap.xml covering all 12 EN/FR routes", () => {
+  it("generates valid robots.txt and bilingual sitemap.xml covering every EN/FR route", () => {
     const robots = renderRobotsTxt("https://zetik.io/");
     expect(robots).toContain("User-agent: *");
     expect(robots).toContain("Allow: /");

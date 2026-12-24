@@ -26,7 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ADDON_NAME = "erpnext_zetik_print"
 ADDON_DIR = REPO_ROOT / "addons" / ADDON_NAME
 DETERMINISTIC_MTIME = 1767225600  # 2026-01-01T00:00:00Z
-EXCLUDED_TOP_DIRS = frozenset({"store", "tests", "tests_js", ".pytest_cache"})
+EXCLUDED_TOP_DIRS = frozenset({".github", "store", "tests", "tests_js", ".pytest_cache", ".ruff_cache"})
 SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$")
 VERSION_ASSIGN_RE = re.compile(r'^(__version__\s*=\s*")([^"]+)(")', re.MULTILINE)
 

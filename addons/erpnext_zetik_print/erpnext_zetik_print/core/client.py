@@ -29,9 +29,7 @@ def _normalize_base_url(url: str, label: str) -> str:
 def _read_bounded(stream: Any, limit: int = MAX_RESPONSE_BYTES) -> bytes:
     data = stream.read(limit + 1)
     if len(data) > limit:
-        raise ZetikTransportError(
-            f"Zetik Edge response exceeded maximum allowed size of {limit} bytes"
-        )
+        raise ZetikTransportError(f"Zetik Edge response exceeded maximum allowed size of {limit} bytes")
     return data
 
 
@@ -114,9 +112,7 @@ class ZetikEdgeClient:
     ) -> Any:
         url = f"{self.endpoint_root}{path}"
         encoded_body = (
-            json.dumps(json_body, separators=(",", ":")).encode("utf-8")
-            if json_body is not None
-            else None
+            json.dumps(json_body, separators=(",", ":")).encode("utf-8") if json_body is not None else None
         )
         req = urllib_request.Request(
             url=url,

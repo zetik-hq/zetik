@@ -73,6 +73,7 @@ class TestErpNextPackagerDeterminism(unittest.TestCase):
                         self.assertTrue(m.name.startswith("erpnext_zetik_print/"))
                         self.assertNotIn("/tests/", m.name)
                         self.assertNotIn("/tests_js/", m.name)
+                        self.assertNotIn("/.github/", m.name)
                         self.assertNotIn("__pycache__", m.name)
                         self.assertFalse(m.name.endswith(".pyc"))
                         self.assertEqual(m.uid, 0)
@@ -114,6 +115,19 @@ class TestErpNextPackagerDeterminism(unittest.TestCase):
 
         # Source tree must remain untouched.
         self.assertEqual(init_src.read_text(encoding="utf-8"), original_init)
+
+
+class TestAddonStaysCommunity(unittest.TestCase):
+    # Lives here because this file is not exported to the public mirror, whose leakage gate
+    # refuses the identifiers named below.
+    def test_zero_reference_to_enterprise_zetik_erp_crate(self) -> None:
+        addon_root = Path(__file__).resolve().parents[1]
+        for path in addon_root.rglob("*"):
+            if not path.is_file() or path == Path(__file__).resolve() or "__pycache__" in path.parts:
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            self.assertNotIn("zetik-erp", text, f"Unexpected enterprise reference in {path}")
+            self.assertNotIn("zetik_erp", text, f"Unexpected enterprise reference in {path}")
 
 
 if __name__ == "__main__":

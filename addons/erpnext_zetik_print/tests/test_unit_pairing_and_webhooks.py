@@ -7,9 +7,9 @@ import base64
 import hashlib
 import hmac
 import json
-from pathlib import Path
 import sys
 import unittest
+from pathlib import Path
 
 ADDON_ROOT = Path(__file__).resolve().parents[1]
 if str(ADDON_ROOT) not in sys.path:
@@ -112,7 +112,7 @@ class TestPairingAndWebhooks(unittest.TestCase):
         body = b'{"event_type":"job_completed","job_id":"job-1"}'
         sig = hmac.new(
             secret.encode("utf-8"),
-            f"{timestamp}.".encode("utf-8") + body,
+            f"{timestamp}.".encode() + body,
             hashlib.sha256,
         ).hexdigest()
 

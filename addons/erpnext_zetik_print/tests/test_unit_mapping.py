@@ -3,10 +3,10 @@
 
 from __future__ import annotations
 
-from datetime import date
-from pathlib import Path
 import sys
 import unittest
+from datetime import date
+from pathlib import Path
 
 ADDON_ROOT = Path(__file__).resolve().parents[1]
 if str(ADDON_ROOT) not in sys.path:

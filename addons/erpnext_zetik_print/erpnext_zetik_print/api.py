@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 import frappe
+from frappe import _
 
 from erpnext_zetik_print.core.client import ZetikEdgeClient
 from erpnext_zetik_print.core.dispatch import dispatch_document_print
@@ -105,7 +106,10 @@ def pair_with_edge(pairing_key: str | None = None) -> dict[str, Any]:
         else (settings.get_password("pairing_key", raise_exception=False) or "")
     )
     if not raw_key or not raw_key.strip():
-        frappe.throw("Provide a one-time ztk_pair_... pairing key before pairing.", title="Missing Pairing Key")
+        frappe.throw(
+            _("Provide a one-time ztk_pair_... pairing key before pairing."),
+            title=_("Missing Pairing Key"),
+        )
 
     try:
         result = ZetikEdgeClient.pair(

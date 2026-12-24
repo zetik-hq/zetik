@@ -20,7 +20,7 @@ Ce guide vous montre comment vérifier et démarrer l'image Appliance Zetik OS s
 
 - Un hôte `x86_64` ou `aarch64` avec démarrage UEFI (Arm EBBR UEFI via U-Boot EFI ou EDK2 pour `aarch64`).
 - Au moins `512 MiB` de RAM (`1024 MiB` recommandés) et `2 Go` d'espace disque libre.
-- Le dossier de release `v1.3.0` contenant `SHA512SUMS`, `zetik-cold-root-2026-v2.pub`, `zetik-image` et votre image disque.
+- Le dossier de release `v1.3.1` contenant `SHA512SUMS`, `zetik-cold-root-2026-v2.pub`, `zetik-image` et votre image disque.
 - Optionnel : une puce TPM 2.0 (`/dev/tpmrm0`) pour chiffrer `/var` au premier démarrage.
 
 ## Étapes
@@ -28,36 +28,36 @@ Ce guide vous montre comment vérifier et démarrer l'image Appliance Zetik OS s
 1. Comparez l'empreinte `SHA-512` de `zetik-cold-root-2026-v2.pub` avec votre enregistrement hors ligne de confiance.
 
    ```bash
-   sha512sum ./zetik-v1.3.0/zetik-cold-root-2026-v2.pub
+   sha512sum ./zetik-v1.3.1/zetik-cold-root-2026-v2.pub
    ```
 
 2. Vérifiez la signature de la release et les sommes de contrôle avant d'importer l'image.
 
    ```bash
    zetik-image verify-release \
-     --release-dir ./zetik-v1.3.0 \
-     --trust-root ./zetik-v1.3.0/zetik-cold-root-2026-v2.pub
+     --release-dir ./zetik-v1.3.1 \
+     --trust-root ./zetik-v1.3.1/zetik-cold-root-2026-v2.pub
 
-   (cd ./zetik-v1.3.0 && sha512sum -c SHA512SUMS)
+   (cd ./zetik-v1.3.1 && sha512sum -c SHA512SUMS)
    ```
 
    Pour un fichier `.ova`, vous pouvez aussi vérifier le manifeste :
 
    ```bash
-   zetik-image verify-ova ./zetik-v1.3.0/zetik-os-community-1.3.0-x86_64.ova
+   zetik-image verify-ova ./zetik-v1.3.1/zetik-os-community-1.3.1-x86_64.ova
    ```
 
 3. Importez ou écrivez l'image disque adaptée à votre plateforme. Choisissez un onglet ci-dessous.
 
    <Tabs>
      <TabItem label="VMware / VirtualBox (.ova)">
-     Utilisez `zetik-os-community-1.3.0-x86_64.ova` (ou `aarch64.ova`, ou l'image Enterprise).
+     Utilisez `zetik-os-community-1.3.1-x86_64.ova` (ou `aarch64.ova`, ou l'image Enterprise).
 
      - VMware vSphere / ESXi : choisissez **Deploy OVF Template**, importez le `.ova`, activez UEFI et reliez votre VLAN imprimantes.
      - VirtualBox : choisissez **Fichier -> Importer un appareil virtuel**, activez **EFI** dans Système et reliez une carte réseau pontée ou privée.
      </TabItem>
      <TabItem label="XCP-ng (.ova)">
-     Le `.ova` est le format officiel de Zetik OS pour XCP-ng. Aucun fichier `.xva` n'est requis. Utilisez `zetik-os-community-1.3.0-x86_64.ova` ou l'image Enterprise.
+     Le `.ova` est le format officiel de Zetik OS pour XCP-ng. Aucun fichier `.xva` n'est requis. Utilisez `zetik-os-community-1.3.1-x86_64.ova` ou l'image Enterprise.
 
      **Avec Xen Orchestra (recommandé)**
 
@@ -76,9 +76,9 @@ Ce guide vous montre comment vérifier et démarrer l'image Appliance Zetik OS s
      1. Sur un ordinateur Linux avec `qemu-img`, extrayez le `.ova` et convertissez le disque. Copiez ensuite le fichier `.img` sur l'hôte XCP-ng.
 
         ```bash
-        tar -xf zetik-os-community-1.3.0-x86_64.ova
+        tar -xf zetik-os-community-1.3.1-x86_64.ova
         qemu-img convert -f vmdk -O raw \
-          zetik-os-community-1.3.0-x86_64.vmdk zetik-os.img
+          zetik-os-community-1.3.1-x86_64.vmdk zetik-os.img
         ```
 
      2. Sur l'hôte, créez un disque vide d'au moins `1900 MiB`, puis remplissez-le. Remplacez les valeurs en majuscules ; `xe sr-list` et `xe vdi-list` les affichent.
@@ -116,7 +116,7 @@ Ce guide vous montre comment vérifier et démarrer l'image Appliance Zetik OS s
      Références : les pages XCP-ng [Import and export VMs](https://docs.xcp-ng.org/vms/import-export/) et [xe command reference](https://docs.xcp-ng.org/appendix/cli_reference/). Pour les commandes de micrologiciel et de mémoire : le [guide XenServer](https://docs.xenserver.com/en-us/xenserver/8/vms.html) d'origine.
      </TabItem>
      <TabItem label="Hyper-V Gen2 (.vhdx)">
-     Utilisez `zetik-os-community-1.3.0-x86_64.vhdx` (ou `aarch64.vhdx`, ou l'image Enterprise). C'est un disque `.vhdx` dynamique pour VM Hyper-V Generation 2.
+     Utilisez `zetik-os-community-1.3.1-x86_64.vhdx` (ou `aarch64.vhdx`, ou l'image Enterprise). C'est un disque `.vhdx` dynamique pour VM Hyper-V Generation 2.
 
      - Créez une VM **Generation 2** et attachez le fichier `.vhdx` au contrôleur SCSI.
      - Gardez UEFI actif et désactivez **Secure Boot**. L'image utilise `UnifiedKernelImages=unsigned` (voir Microsoft Learn, *Should I create a generation 1 or 2 virtual machine in Hyper-V?*).
@@ -124,12 +124,12 @@ Ce guide vous montre comment vérifier et démarrer l'image Appliance Zetik OS s
      - Remarque : le démarrage sur Windows Hyper-V n'est pas mesuré en CI. Les releases contrôlent chaque `.vhdx` avec `qemu-img check` et testent les disques UEFI dans QEMU.
      </TabItem>
      <TabItem label="KVM / Proxmox VE (.qcow2)">
-     Utilisez `zetik-os-community-1.3.0-x86_64.qcow2` (ou `aarch64.qcow2`). Adaptez `900` et `local-lvm` à votre cluster :
+     Utilisez `zetik-os-community-1.3.1-x86_64.qcow2` (ou `aarch64.qcow2`). Adaptez `900` et `local-lvm` à votre cluster :
 
      ```bash
      qm create 900 --name zetik-edge-01 --memory 1024 --cores 2 \
        --bios ovmf --machine q35 --net0 virtio,bridge=vmbr0
-     qm importdisk 900 ./zetik-os-community-1.3.0-x86_64.qcow2 local-lvm
+     qm importdisk 900 ./zetik-os-community-1.3.1-x86_64.qcow2 local-lvm
      qm set 900 --scsihw virtio-scsi-pci --scsi0 local-lvm:vm-900-disk-0
      qm set 900 --boot order=scsi0
      qm start 900
@@ -138,10 +138,10 @@ Ce guide vous montre comment vérifier et démarrer l'image Appliance Zetik OS s
      Ajoutez `--efidisk0` et `--tpmstate0` avant le premier démarrage pour chiffrer `/var` avec le matériel.
      </TabItem>
      <TabItem label="Bare-Metal Rail DIN (.img.zst)">
-     Utilisez `zetik-os-community-1.3.0-x86_64.img.zst` ou `aarch64.img.zst` sur une passerelle rail DIN. Vérifiez bien votre disque cible avant de remplacer `/dev/sdX`.
+     Utilisez `zetik-os-community-1.3.1-x86_64.img.zst` ou `aarch64.img.zst` sur une passerelle rail DIN. Vérifiez bien votre disque cible avant de remplacer `/dev/sdX`.
 
      ```bash
-     zstdcat ./zetik-os-community-1.3.0-x86_64.img.zst | \
+     zstdcat ./zetik-os-community-1.3.1-x86_64.img.zst | \
        sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
      sync
      ```

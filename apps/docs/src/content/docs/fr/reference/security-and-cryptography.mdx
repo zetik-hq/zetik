@@ -13,7 +13,7 @@ import EditionBadge from "../../../../components/EditionBadge.astro";
   <EditionBadge edition="enterprise" locale="fr" />
 </div>
 
-Cette page centralise les suites cryptographiques, le fonctionnement interne du registre d'audit, les formats d'artefacts air-gap, les contrôles réglementaires d'approbation et les règles de dérivation de clés de Zetik `v1.3.0`.
+Cette page centralise les suites cryptographiques, le fonctionnement interne du registre d'audit, les formats d'artefacts air-gap, les contrôles réglementaires d'approbation et les règles de dérivation de clés de Zetik `v1.3.1`.
 
 ## `print_ledger` et sceaux PQC périodiques
 
@@ -49,14 +49,14 @@ Chaque clé, signature et enveloppe chiffrée sérialisée commence par un octet
 b"ZTK-DOM\x01" || suite_byte || (domain_len: u16 BE) || domain || (payload_len: u64 BE) || payload
 ```
 
-| `SuiteId` | Suite cryptographique | Norme | Statut / Usage dans `v1.3.0` |
+| `SuiteId` | Suite cryptographique | Norme | Statut / Usage dans `v1.3.1` |
 | --- | --- | --- | --- |
 | `0x01` | `Ed25519 + ML-DSA-65` | FIPS 204 / ANSSI | Actif : `ApprovalManifest`, sceaux `print_ledger`, dossiers de conformité `PDF/A-2b` |
 | `0x02` | `Ed25519 + ML-DSA-87` | FIPS 204 / CNSA 2.0 | Actif : clés déléguées d'autorité de licence signant les jetons `.zlic` |
 | `0x03` | `Ed25519 + SLH-DSA-SHA2-256s` | FIPS 205 | Actif : Cold Root hors ligne signant `.zos`, `.zfix`, manifestes et certificats de délégation |
 | `0x11` | `X25519 + ML-KEM-768 + AES-256-GCM` | FIPS 203 | Actif : enveloppe KEM + AEAD hybride par défaut |
 | `0x12` | `X25519 + ML-KEM-1024 + AES-256-GCM` | FIPS 203 | Actif : enveloppes haute sécurité `.zdiag` et `.zdr` |
-| `0x13` | `SecP384r1 + ML-KEM-1024 + AES-256-GCM` | CNSA 2.0 | Réservé (non implémenté dans `v1.3.0`) |
+| `0x13` | `SecP384r1 + ML-KEM-1024 + AES-256-GCM` | CNSA 2.0 | Réservé (non implémenté dans `v1.3.1`) |
 | `0x21` | Chaîne d'audit `SHA-512` | FIPS 180-4 | Actif : chaîne de hachage `print_ledger` |
 | `0x31` | `KMAC256` Base32 Crockford | NIST SP 800-185 | Actif : balises anti-contrefaçon GS1 AI `91` |
 

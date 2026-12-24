@@ -4,13 +4,13 @@
 from __future__ import annotations
 
 import base64
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib
 import json
-from pathlib import Path
 import sys
 import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 ADDON_ROOT = Path(__file__).resolve().parents[1]
 if str(ADDON_ROOT) not in sys.path:
@@ -102,7 +102,9 @@ def _make_server_handler(state: _StubServerState):
                         },
                     )
                     return
-                state.jobs.append({"path": self.path, "idem": self.headers.get("Idempotency-Key"), "body": body})
+                state.jobs.append(
+                    {"path": self.path, "idem": self.headers.get("Idempotency-Key"), "body": body}
+                )
                 total = len(body["items"]) if self.path.endswith("/batch") else 1
                 self._send_json(
                     200,
@@ -139,7 +141,9 @@ class TestFrappeIntegration(unittest.TestCase):
 
     def tearDown(self) -> None:
         for mod_name in list(sys.modules):
-            if mod_name.startswith("erpnext_zetik_print.api") or mod_name.startswith("erpnext_zetik_print.events"):
+            if mod_name.startswith("erpnext_zetik_print.api") or mod_name.startswith(
+                "erpnext_zetik_print.events"
+            ):
                 sys.modules.pop(mod_name, None)
         uninstall_frappe_stub()
 
@@ -232,9 +236,17 @@ class TestFrappeIntegration(unittest.TestCase):
         settings.auto_print_enabled = 0
 
         sample_docs = {
-            "Delivery Note": StubDocument("Delivery Note", "DN-1", {"customer": "Acme", "items": [{"item_code": "A", "qty": 1}]}),
-            "Stock Entry": StubDocument("Stock Entry", "STE-1", {"stock_entry_type": "Material Receipt", "items": [{"item_code": "A", "qty": 1}]}),
-            "Purchase Receipt": StubDocument("Purchase Receipt", "PR-1", {"supplier": "Sup", "items": [{"item_code": "A", "qty": 1}]}),
+            "Delivery Note": StubDocument(
+                "Delivery Note", "DN-1", {"customer": "Acme", "items": [{"item_code": "A", "qty": 1}]}
+            ),
+            "Stock Entry": StubDocument(
+                "Stock Entry",
+                "STE-1",
+                {"stock_entry_type": "Material Receipt", "items": [{"item_code": "A", "qty": 1}]},
+            ),
+            "Purchase Receipt": StubDocument(
+                "Purchase Receipt", "PR-1", {"supplier": "Sup", "items": [{"item_code": "A", "qty": 1}]}
+            ),
             "Work Order": StubDocument("Work Order", "WO-1", {"production_item": "A", "qty": 5}),
             "Batch": StubDocument("Batch", "BATCH-1", {"item": "A", "batch_qty": 10}),
             "Serial No": StubDocument("Serial No", "SN-1", {"item_code": "A"}),

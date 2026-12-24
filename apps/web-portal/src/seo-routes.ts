@@ -1,3 +1,5 @@
+import { renderLegalBodyHtml } from "./legal/legal-content.js";
+
 export type PortalLocale = "en" | "fr";
 
 export const PORTAL_ROUTE_IDS = [
@@ -7,6 +9,8 @@ export const PORTAL_ROUTE_IDS = [
   "tco",
   "pricing",
   "downloads",
+  "privacy",
+  "terms",
 ] as const;
 
 export type PortalRouteId = (typeof PORTAL_ROUTE_IDS)[number];
@@ -306,6 +310,52 @@ export const PORTAL_SEO_ROUTES: Readonly<Record<PortalRouteId, PortalRouteSeoSpe
 </main>`,
     },
   },
+  privacy: {
+    id: "privacy",
+    enPath: "/privacy",
+    frPath: "/fr/privacy",
+    en: {
+      plainTitle: "Zetik privacy policy — website, documentation and ERP connectors",
+      title: "Zetik privacy policy — website, documentation and ERP connectors",
+      description:
+        "How zetik.io, docs.zetik.io and the Zetik Print connectors for Odoo, ERPNext and Dolibarr handle data: no cookies, no advertising trackers, and print data sent to your own Zetik Edge node.",
+      ogTitle: "Zetik privacy policy",
+      ogDescription: "What data the Zetik website and ERP connectors handle, and who receives it.",
+      bodyHtml: renderLegalBodyHtml("privacy", "en"),
+    },
+    fr: {
+      plainTitle: "Politique de confidentialité de Zetik — site, documentation et connecteurs ERP",
+      title: "Politique de confidentialité de Zetik — site, documentation et connecteurs ERP",
+      description:
+        "Les données que traitent zetik.io, docs.zetik.io et les connecteurs Zetik Print pour Odoo, ERPNext et Dolibarr : aucun cookie, aucun traceur publicitaire, impressions envoyées à votre propre nœud Zetik Edge.",
+      ogTitle: "Politique de confidentialité de Zetik",
+      ogDescription: "Les données que traitent le site et les connecteurs ERP de Zetik, et leurs destinataires.",
+      bodyHtml: renderLegalBodyHtml("privacy", "fr"),
+    },
+  },
+  terms: {
+    id: "terms",
+    enPath: "/terms",
+    frPath: "/fr/terms",
+    en: {
+      plainTitle: "Zetik terms of service — website, online tools and ERP connectors",
+      title: "Zetik terms of service — website, online tools and ERP connectors",
+      description:
+        "The terms for using zetik.io, its online label tools and the Zetik Print connectors for Odoo, ERPNext and Dolibarr, with the license of each program.",
+      ogTitle: "Zetik terms of service",
+      ogDescription: "The terms for using the Zetik website, online tools and ERP connectors.",
+      bodyHtml: renderLegalBodyHtml("terms", "en"),
+    },
+    fr: {
+      plainTitle: "Conditions d'utilisation de Zetik — site, outils en ligne et connecteurs ERP",
+      title: "Conditions d'utilisation de Zetik — site, outils en ligne et connecteurs ERP",
+      description:
+        "Les conditions d'utilisation de zetik.io, de ses outils en ligne et des connecteurs Zetik Print pour Odoo, ERPNext et Dolibarr, avec la licence de chaque logiciel.",
+      ogTitle: "Conditions d'utilisation de Zetik",
+      ogDescription: "Les conditions d'utilisation du site, des outils en ligne et des connecteurs ERP de Zetik.",
+      bodyHtml: renderLegalBodyHtml("terms", "fr"),
+    },
+  },
 };
 
 export const PORTAL_OG_IMAGE_PATH = "/og-image.png";
@@ -358,7 +408,7 @@ export function renderRobotsTxt(siteOrigin: string): string {
 }
 
 /**
- * Generates a bilingual `sitemap.xml` with `xhtml:link` alternates for all 12 EN/FR routes.
+ * Generates a bilingual `sitemap.xml` with `xhtml:link` alternates for every EN/FR route.
  */
 export function renderSitemapXml(siteOrigin: string): string {
   const origin = requireSiteOrigin(siteOrigin);

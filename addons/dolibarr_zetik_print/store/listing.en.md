@@ -25,6 +25,7 @@ Taken on Dolibarr 20 with demonstration data.
 
 ![Setup page after pairing with Zetik Edge](../img/screenshots/pairing.png)
 ![Setup page after a successful connection test](../img/screenshots/connection_test.png)
+![Customer order after a click on Print Zetik Label](../img/screenshots/print_label.png)
 
 ## Requirements
 

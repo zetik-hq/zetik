@@ -70,7 +70,9 @@ def classify_api_error(status_code: int, payload: Any, fallback_reason: str = ""
     """Classify a non-2xx `zetik-edge` HTTP response into a specific typed error."""
     if isinstance(payload, dict):
         error_code = str(payload.get("error") or f"http_{status_code}")
-        message = str(payload.get("message") or payload.get("error") or fallback_reason or f"HTTP {status_code}")
+        message = str(
+            payload.get("message") or payload.get("error") or fallback_reason or f"HTTP {status_code}"
+        )
         details = payload
     else:
         error_code = f"http_{status_code}"

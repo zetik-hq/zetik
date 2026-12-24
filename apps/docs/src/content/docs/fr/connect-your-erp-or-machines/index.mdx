@@ -33,7 +33,7 @@ Les cinq guides ci-dessous suivent les mêmes cinq étapes : installer ou active
 | Connecteur | Édition | Emplacement | Authentification | Déclencheur ou protocole | Clé de relance |
 | --- | --- | --- | --- | --- | --- |
 | [Odoo (16–19)](/fr/connect-your-erp-or-machines/odoo/) | Community | Addon dans Odoo | Clé unique `ztk_pair_...` | Expéditions, code-barres, MRP, SSCC | `odoo:{db}:{model}:{id}:rule:{rule_id}:v{seq}` |
-| [ERPNext (v14/v15+)](/fr/connect-your-erp-or-machines/erpnext/) | Community | App Frappe Bench | Clé unique `ztk_pair_...` | 7 DocTypes + bouton manuel | `erpnext:{site}:{doctype}:{docname}:{trigger}:v{seq}` |
+| [ERPNext (v14/v15/v16)](/fr/connect-your-erp-or-machines/erpnext/) | Community | App Frappe Bench | Clé unique `ztk_pair_...` | 7 DocTypes + bouton manuel | `erpnext:{site}:{doctype}:{docname}:{trigger}:v{seq}` |
 | [Dolibarr (18–20)](/fr/connect-your-erp-or-machines/dolibarr/) | Community | Module dans Dolibarr | Clé unique `ztk_pair_...` | 5 déclencheurs + bouton de fiche | `dolibarr:{entity}:{event}:{object_type}:{id}:{fingerprint}` |
 | [ERP Enterprise](/fr/connect-your-erp-or-machines/enterprise-erp/) | Enterprise | Dans `zetik-edge` | Variable/fichier `ZETIK_ERP_SECRET_*` | SAP, Dynamics 365, Sage X3 | Clé document (`sap:...`, `sagex3:...`) |
 | [OT Bridge](/fr/connect-your-erp-or-machines/ot-bridge/) | Enterprise | Dans `zetik-edge` | Clé `admin` + licence Enterprise | OPC-UA, Modbus, Sparkplug B, vision, codeurs | `(session_epoch, trigger_seq)` |
@@ -41,7 +41,7 @@ Les cinq guides ci-dessous suivent les mêmes cinq étapes : installer ou active
 ## Pages de cette section
 
 1. [Connecter Odoo (16–19)](/fr/connect-your-erp-or-machines/odoo/)
-2. [Connecter ERPNext (v14/v15+)](/fr/connect-your-erp-or-machines/erpnext/)
+2. [Connecter ERPNext (v14/v15/v16)](/fr/connect-your-erp-or-machines/erpnext/)
 3. [Connecter Dolibarr (18–20)](/fr/connect-your-erp-or-machines/dolibarr/)
 4. [Connecter un ERP Enterprise (SAP, Dynamics 365, Sage X3)](/fr/connect-your-erp-or-machines/enterprise-erp/)
 5. [Connecter vos machines avec l'OT Bridge](/fr/connect-your-erp-or-machines/ot-bridge/)

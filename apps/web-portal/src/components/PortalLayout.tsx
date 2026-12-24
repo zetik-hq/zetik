@@ -263,6 +263,16 @@ export function PortalFooter({ docsUrl }: PortalFooterProps) {
                     {t("footerLinkContact")}
                   </a>
                 </li>
+                <li>
+                  <PortalLink to="privacy" className={linkClass}>
+                    {t("footerLinkPrivacy")}
+                  </PortalLink>
+                </li>
+                <li>
+                  <PortalLink to="terms" className={linkClass}>
+                    {t("footerLinkTerms")}
+                  </PortalLink>
+                </li>
               </ul>
             </div>
           </div>
@@ -278,7 +288,7 @@ export interface PortalLayoutProps {
   docsUrl?: string;
 }
 
-/** Shared header navigation shell, compact zero-cloud pill, and 4-column footer for the 6-route portal. */
+/** Shared header navigation shell, compact zero-cloud pill, and 4-column footer for the portal. */
 export function PortalLayout({ children, docsUrl }: PortalLayoutProps) {
   const { locale, t } = useI18n(PORTAL_DICTIONARY);
   const { location } = usePortalRouter();

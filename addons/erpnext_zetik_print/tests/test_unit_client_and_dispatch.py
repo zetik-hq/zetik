@@ -4,12 +4,12 @@
 from __future__ import annotations
 
 import base64
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from pathlib import Path
 import sys
 import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 ADDON_ROOT = Path(__file__).resolve().parents[1]
 if str(ADDON_ROOT) not in sys.path:
@@ -188,9 +188,7 @@ class TestClientAndDispatch(unittest.TestCase):
         from erpnext_zetik_print.core.client import ZetikEdgeClient
         from erpnext_zetik_print.core.errors import ZetikAuthError
 
-        key = _encode_pairing_key(
-            {"edge_url": self.base_url, "node_id": "edge-plant-1", "token": "tok-1"}
-        )
+        key = _encode_pairing_key({"edge_url": self.base_url, "node_id": "edge-plant-1", "token": "tok-1"})
         paired = ZetikEdgeClient.pair(key, connector_name="erpnext-prod")
         self.assertEqual(paired.scope, "connector")
         self.assertEqual(paired.api_key, self.state.api_key)

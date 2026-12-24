@@ -54,7 +54,7 @@ class StubDocument:
             raise FrappeValidationError(f"Password not found for {fieldname}")
         return None
 
-    def save(self, ignore_permissions: bool = False) -> "StubDocument":
+    def save(self, ignore_permissions: bool = False) -> StubDocument:
         self.saved_count += 1
         return self
 
@@ -64,7 +64,9 @@ class StubDocument:
         frappe.has_permission(self.doctype, ptype=ptype, doc=self, throw=True)
 
 
-def install_frappe_stub(*, site: str = "erp.plant1.local", user: str = "operator@plant1.local") -> types.ModuleType:
+def install_frappe_stub(
+    *, site: str = "erp.plant1.local", user: str = "operator@plant1.local"
+) -> types.ModuleType:
     """Install a fresh lightweight `frappe` module tree into `sys.modules`."""
     frappe_mod = types.ModuleType("frappe")
     frappe_mod.ValidationError = FrappeValidationError  # type: ignore[attr-defined]
@@ -114,13 +116,16 @@ def install_frappe_stub(*, site: str = "erp.plant1.local", user: str = "operator
         throw: bool = False,
     ) -> bool:
         docname = getattr(doc, "name", None) if doc is not None else None
-        denied = (
-            (doctype, ptype) in frappe_mod._denied_permissions
-            or (doctype, ptype, docname) in frappe_mod._denied_permissions
-        )
+        denied = (doctype, ptype) in frappe_mod._denied_permissions or (
+            doctype,
+            ptype,
+            docname,
+        ) in frappe_mod._denied_permissions
         if denied:
             if throw:
-                raise FrappePermissionError(f"User {frappe_mod.session.user} lacks `{ptype}` permission on {doctype}")
+                raise FrappePermissionError(
+                    f"User {frappe_mod.session.user} lacks `{ptype}` permission on {doctype}"
+                )
             return False
         return True
 

@@ -5,12 +5,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import date, datetime
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import math
 import re
-from typing import Any, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any
 
 _SAFE_SEGMENT_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 DEFAULT_MAX_LABELS = 1000
@@ -182,9 +183,7 @@ def _validate_path_segments(field_path: str) -> list[str]:
     segments = cleaned.split(".")
     for segment in segments:
         if not _SAFE_SEGMENT_RE.match(segment):
-            raise MappingPathError(
-                f"Illegal field path segment `{segment}` in `{field_path}`"
-            )
+            raise MappingPathError(f"Illegal field path segment `{segment}` in `{field_path}`")
     return segments
 
 
@@ -347,9 +346,7 @@ def evaluate_mapping_rule(
     for line in lines:
         if granularity == "per_line":
             if len(payloads) + 1 > max_labels:
-                raise MappingPathError(
-                    f"per_line expansion exceeds safety limit of {max_labels} labels"
-                )
+                raise MappingPathError(f"per_line expansion exceeds safety limit of {max_labels} labels")
             payloads.append(_evaluate_context(line, doc, mappings))
             continue
 
@@ -358,9 +355,7 @@ def evaluate_mapping_rule(
         if qty_count <= 0:
             continue
         if len(payloads) + qty_count > max_labels:
-            raise MappingPathError(
-                f"per_unit expansion exceeds safety limit of {max_labels} labels"
-            )
+            raise MappingPathError(f"per_unit expansion exceeds safety limit of {max_labels} labels")
         unit_payload = _evaluate_context(line, doc, mappings)
         for _ in range(qty_count):
             payloads.append(dict(unit_payload))
@@ -378,30 +373,18 @@ def extract_document_payloads(
     """Extract label variable dictionaries for an ERPNext DocType using rule overrides or defaults."""
     defaults = DEFAULT_DOCTYPE_CONFIGS.get(doctype)
     if defaults is None and (rule is None or not rule.mappings):
-        raise MappingPathError(
-            f"Unsupported DocType `{doctype}` with no custom field mappings configured"
-        )
+        raise MappingPathError(f"Unsupported DocType `{doctype}` with no custom field mappings configured")
 
     granularity = (
-        rule.granularity
-        if rule and rule.granularity
-        else (defaults["granularity"] if defaults else "record")
+        rule.granularity if rule and rule.granularity else (defaults["granularity"] if defaults else "record")
     )
     line_field = (
         rule.line_field
         if rule and rule.line_field is not None
         else (defaults["line_field"] if defaults else None)
     )
-    qty_field = (
-        rule.qty_field
-        if rule and rule.qty_field
-        else (defaults["qty_field"] if defaults else "qty")
-    )
-    mappings = (
-        rule.mappings
-        if rule and rule.mappings
-        else (defaults["mappings"] if defaults else ())
-    )
+    qty_field = rule.qty_field if rule and rule.qty_field else (defaults["qty_field"] if defaults else "qty")
+    mappings = rule.mappings if rule and rule.mappings else (defaults["mappings"] if defaults else ())
 
     return evaluate_mapping_rule(
         doc,
@@ -413,7 +396,9 @@ def extract_document_payloads(
     )
 
 
-def parse_doctype_rules_json(raw_json: str | None, default_pool_id: str = "", default_format: str = "ZPL2") -> dict[str, DocTypePrintRule]:
+def parse_doctype_rules_json(
+    raw_json: str | None, default_pool_id: str = "", default_format: str = "ZPL2"
+) -> dict[str, DocTypePrintRule]:
     """Parse `Zetik Print Settings.doctype_rules_json` into typed `DocTypePrintRule` records."""
     import json
 

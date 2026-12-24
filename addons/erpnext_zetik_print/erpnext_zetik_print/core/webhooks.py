@@ -41,7 +41,7 @@ def verify_webhook_signature(
     if len(provided_hex) != 64:
         return False
 
-    signing_input = f"{ts_val}.".encode("utf-8") + bytes(body)
+    signing_input = f"{ts_val}.".encode() + bytes(body)
     expected_hex = hmac.new(
         secret.encode("utf-8"),
         signing_input,

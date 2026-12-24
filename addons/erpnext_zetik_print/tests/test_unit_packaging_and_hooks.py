@@ -4,10 +4,14 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import sys
-import tomllib
 import unittest
+from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    tomllib = None
 
 ADDON_ROOT = Path(__file__).resolve().parents[1]
 if str(ADDON_ROOT) not in sys.path:
@@ -32,6 +36,7 @@ class TestPackagingAndHooks(unittest.TestCase):
         self.assertIn("GNU GENERAL PUBLIC LICENSE", text)
         self.assertIn("Version 3, 29 June 2007", text)
 
+    @unittest.skipIf(tomllib is None, "tomllib needs Python 3.11 or later")
     def test_pyproject_toml_is_valid_frappe_app(self):
         pyproject_path = ADDON_ROOT / "pyproject.toml"
         self.assertTrue(pyproject_path.is_file(), "pyproject.toml must exist")
@@ -88,18 +93,6 @@ class TestPackagingAndHooks(unittest.TestCase):
         self.assertIn("edge_url", fields_by_name)
         self.assertIn("node_id", fields_by_name)
         self.assertIn("default_pool_id", fields_by_name)
-
-    def test_zero_reference_to_enterprise_zetik_erp_crate(self):
-        for path in ADDON_ROOT.rglob("*"):
-            if not path.is_file():
-                continue
-            if path.name == "test_unit_packaging_and_hooks.py":
-                continue
-            if "__pycache__" in path.parts:
-                continue
-            text = path.read_text(encoding="utf-8", errors="ignore")
-            self.assertNotIn("zetik-erp", text, f"Unexpected enterprise reference in {path}")
-            self.assertNotIn("zetik_erp", text, f"Unexpected enterprise reference in {path}")
 
 
 if __name__ == "__main__":

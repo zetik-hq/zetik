@@ -84,7 +84,7 @@ function PortalRouteOutlet({ pages, docsUrl, ...pageProps }: PortalRouteOutletPr
   );
 }
 
-/** Root 6-route bilingual Web Portal application with injectable WasmClient & handoff hooks. */
+/** Root bilingual Web Portal application with injectable WasmClient & handoff hooks. */
 export function WebPortalApp({
   wasmClient,
   imageDecoder,

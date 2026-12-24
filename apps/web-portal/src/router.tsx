@@ -30,6 +30,8 @@ const ROUTE_SEGMENT_MAP: Readonly<Record<string, PortalRouteId>> = {
   tco: "tco",
   pricing: "pricing",
   downloads: "downloads",
+  privacy: "privacy",
+  terms: "terms",
 };
 
 /** Parses a browser pathname + optional query string into a canonical PortalLocation. */
