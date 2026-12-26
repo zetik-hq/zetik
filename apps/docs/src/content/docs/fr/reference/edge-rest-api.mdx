@@ -175,6 +175,35 @@ Avant qu'aucune trame thermique ne quitte le processus, `zetik-edge` réserve at
 | `GET` | `/api/v1/scales/{scale_id}/weight` | Lit le poids stabilisé en milligrammes entiers. |
 | `POST` | `/api/v1/scales/{scale_id}/tare` et `.../zero` | Envoie une commande de tare ou de mise à zéro à la balance. |
 
+### Créer et approuver un modèle d'étiquette
+
+Les connecteurs ERP et les dossiers surveillés impriment à partir de modèles stockés sur le nœud. Pour en ajouter un, il vous faut un fichier `.zetik.json` enregistré depuis [Zetik Studio](/fr/design-a-label/studio-quickstart/) et une clé `admin`. Créez la clé dans **API Keys**, sur le tableau de bord Edge.
+
+1. Créez le modèle. Il est d'abord en `DRAFT`, sans contenu :
+
+```bash
+export ZETIK_ADMIN_KEY="ztk_collez_votre_cle_admin"
+
+curl -fsS -X POST http://127.0.0.1:4175/api/v1/templates \
+  -H "Authorization: Bearer $ZETIK_ADMIN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"id": "parcel-label", "slug": "parcel-label", "name": "Parcel label"}' | jq .
+```
+
+2. Envoyez votre fichier d'étiquette comme première révision :
+
+```bash
+jq '{ir_payload: ., commit_message: "First version"}' parcel-label.zetik.json \
+  | curl -fsS -X POST http://127.0.0.1:4175/api/v1/templates/parcel-label/commits \
+      -H "Authorization: Bearer $ZETIK_ADMIN_KEY" \
+      -H "Content-Type: application/json" \
+      -d @- | jq .
+```
+
+Sur un nœud autonome, enregistrer une révision active approuve le modèle : `lifecycle_state` passe à `APPROVED_PROD` et `active_commit_id` désigne la nouvelle révision. Pour stocker une révision sans l'approuver, ajoutez `activate: false` à l'objet `jq`. `GET /api/v1/templates` donne l'état actuel.
+
+Dans Odoo, cliquez sur **Sync Pools & Templates** sur le nœud Edge pour charger le nouveau modèle. L'approbation par deux personnes est une fonction Enterprise de Zetik Hub, décrite dans [Conformité réglementée](/fr/use-cases/regulated-compliance/).
+
 ---
 
 ## Dossiers surveillés transactionnels (Watched Folders CSV / XML / TXT)

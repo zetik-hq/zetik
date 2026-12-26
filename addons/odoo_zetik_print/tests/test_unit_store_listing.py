@@ -68,7 +68,7 @@ class TestOdooStoreListing(unittest.TestCase):
             )
             for major in TARGET_VERSIONS:
                 for addon in MAIN_SCREENSHOTS:
-                    path = Path(tmp) / f"odoo-{major}" / f"{addon}-{major}.0.1.0.0.zip"
+                    [path] = (Path(tmp) / f"odoo-{major}").glob(f"{addon}-{major}.0.*.zip")
                     with zipfile.ZipFile(path) as zf:
                         cls.archives[major, addon] = {
                             name.removeprefix(f"{addon}/"): zf.read(name) for name in zf.namelist()

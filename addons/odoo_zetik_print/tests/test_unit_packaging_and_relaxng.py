@@ -183,6 +183,14 @@ def _build_qweb_relaxng() -> etree.RelaxNG:
     return etree.RelaxNG(etree.fromstring(rng_xml.encode("utf-8")))
 
 
+def _field_texts(source: str, field_name: str) -> dict[str, str]:
+    """The literal arguments of the Odoo field `field_name` in the Python `source`."""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id == field_name:
+            return {word.arg: ast.literal_eval(word.value) for word in node.value.keywords}
+    raise AssertionError(f"Field {field_name} not found")
+
+
 class TestOdooMultiVersionPackagingAndRelaxNG(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -337,6 +345,121 @@ class TestOdooMultiVersionPackagingAndRelaxNG(unittest.TestCase):
                             f"Odoo {major} Python model {rel} still contains tree,form",
                         )
 
+    def _packaged_sources(self, major: int) -> dict[str, str]:
+        """Python and XML of the packaged addons, without their unit tests, by relative path."""
+        root = self.out_dir / f"odoo-{major}"
+        return {
+            path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
+            for path in sorted(root.rglob("*"))
+            if path.suffix in (".py", ".xml") and "tests" not in path.parts
+        }
+
+    def test_package_model_and_form_follow_the_odoo_version(self):
+        self.assertEqual(self.build_proc.returncode, 0)
+        for major in TARGET_VERSIONS:
+            renamed = major >= 19
+            sources = self._packaged_sources(major)
+            with self.subTest(version=major):
+                old_names = [
+                    rel
+                    for rel, text in sources.items()
+                    if "/migrations/" not in rel
+                    and ("stock.quant.package" in text or "view_quant_package_form\"" in text)
+                ]
+                self.assertEqual(bool(old_names), not renamed, old_names)
+                view = etree.fromstring(
+                    sources["odoo_zetik_print/views/stock_quant_package_views.xml"].encode("utf-8")
+                )
+                self.assertEqual(
+                    view.findtext(".//field[@name='model']"),
+                    "stock.package" if renamed else "stock.quant.package",
+                )
+                self.assertEqual(
+                    view.find(".//field[@name='inherit_id']").get("ref"),
+                    "stock.stock_package_view_form" if renamed else "stock.view_quant_package_form",
+                )
+
+    def test_migration_to_odoo_19_keeps_the_old_package_model_name(self):
+        """The packager renames the package model in the other files: here the script would then move nothing."""
+        self.assertEqual(self.build_proc.returncode, 0)
+        folder = "odoo_zetik_print/migrations/"
+        for major in TARGET_VERSIONS:
+            sources = self._packaged_sources(major)
+            scripts = {rel: text for rel, text in sources.items() if rel.startswith(folder)}
+            with self.subTest(version=major):
+                # Odoo runs a script on the way to the version that names its directory.
+                self.assertEqual(list(scripts), [f"{folder}19.0.1.0.1/pre-move-to-stock-package.py"])
+                (script,) = scripts.values()
+                self.assertIn('"stock.quant.package"', script)
+                self.assertIn('"stock.package"', script)
+        manifest = ast.literal_eval(self._packaged_sources(19)["odoo_zetik_print/__manifest__.py"])
+        self.assertEqual(manifest["version"], "19.0.1.0.1")
+
+    def test_groups_use_a_privilege_from_odoo_19(self):
+        self.assertEqual(self.build_proc.returncode, 0)
+        for major in TARGET_VERSIONS:
+            security = etree.fromstring(
+                self._packaged_sources(major)["odoo_zetik_print/security/security.xml"].encode("utf-8")
+            )
+            privileges = security.findall("record[@model='res.groups.privilege']")
+            groups = security.findall("record[@model='res.groups']")
+            admin = security.find("record[@id='group_zetik_admin']")
+            with self.subTest(version=major):
+                self.assertEqual(len(groups), 3)
+                if major < 19:
+                    self.assertEqual(privileges, [])
+                    link, target = "category_id", "module_category_zetik_print"
+                    users_field = "users"
+                else:
+                    self.assertEqual(len(privileges), 1)
+                    self.assertEqual(
+                        privileges[0].find("field[@name='category_id']").get("ref"),
+                        "module_category_zetik_print",
+                    )
+                    self.assertLess(security.index(privileges[0]), security.index(groups[0]))
+                    link, target = "privilege_id", privileges[0].get("id")
+                    users_field = "user_ids"
+                for group in groups:
+                    self.assertEqual(group.find(f"field[@name='{link}']").get("ref"), target)
+                self.assertIsNotNone(admin.find(f"field[@name='{users_field}']"))
+
+    def test_delivery_depends_on_the_module_that_ships_with_a_carrier(self):
+        self.assertEqual(self.build_proc.returncode, 0)
+        for major in TARGET_VERSIONS:
+            sources = self._packaged_sources(major)
+            manifest = ast.literal_eval(sources["odoo_zetik_print_delivery/__manifest__.py"])
+            with self.subTest(version=major):
+                carrier_module = "delivery" if major == 16 else "stock_delivery"
+                self.assertEqual(manifest["depends"], ["odoo_zetik_print", carrier_module])
+                self.assertIs(manifest["auto_install"], True)
+                self.assertEqual(manifest["version"], f"{major}.0.1.0.1")
+
+    def test_delivery_texts_say_when_the_a4_slip_comes_out(self):
+        self.assertEqual(self.build_proc.returncode, 0)
+        for major in TARGET_VERSIONS:
+            sources = self._packaged_sources(major)
+            manifest = ast.literal_eval(sources["odoo_zetik_print_delivery/__manifest__.py"])
+            option = _field_texts(
+                sources["odoo_zetik_print_delivery/models/zetik_print_rule.py"], "auto_print_a4_delivery_slip"
+            )
+            page = self.out_dir / f"odoo-{major}/odoo_zetik_print_delivery/static/description/index.html"
+            self.assertIn("Manual Button", option["string"])
+            for name, text in {
+                "module summary": manifest["summary"],
+                "option help": option["help"],
+                "store page": page.read_text(encoding="utf-8"),
+            }.items():
+                with self.subTest(version=major, text=name):
+                    self.assertIn("delivery slip when you click Print Zetik Labels", text)
+                    odoo_option = "on validation, tick Delivery Slip in the Hardware tab"
+                    not_by_itself = "the slip does not come out by itself"
+                    if major == 16:
+                        self.assertIn(not_by_itself, text)
+                        self.assertNotIn(odoo_option, text)
+                    else:
+                        self.assertIn(odoo_option, text)
+                        self.assertNotIn(not_by_itself, text)
+
     def test_odoo16_owl_patch_three_arg_shim(self):
         self.assertEqual(self.build_proc.returncode, 0)
         rel_js = Path("static/src/components/barcode_print_button.js")
@@ -348,6 +471,9 @@ class TestOdooMultiVersionPackagingAndRelaxNG(unittest.TestCase):
             v16_js,
         )
         self.assertNotIn("patch(MainComponent.prototype, {", v16_js)
+        # Odoo 16 copies the methods of a patch, so `super` does not reach the patched class there.
+        self.assertIn("this._super(...arguments);", v16_js)
+        self.assertNotIn("super.setup(", v16_js)
 
         for major in (17, 18, 19):
             js_text = (
@@ -355,6 +481,26 @@ class TestOdooMultiVersionPackagingAndRelaxNG(unittest.TestCase):
             ).read_text(encoding="utf-8")
             self.assertIn("patch(MainComponent.prototype, {", js_text)
             self.assertNotIn('"odoo_zetik_print_barcode.main_component"', js_text)
+            self.assertIn("super.setup(...arguments);", js_text)
+
+    def test_odoo16_browser_templates_carry_the_owl_marker(self):
+        """Odoo 16 hands a template to OWL only when it carries the `owl` attribute."""
+        self.assertEqual(self.build_proc.returncode, 0)
+        for major in (16, 17, 18, 19):
+            templates = {}
+            for path in sorted((self.out_dir / f"odoo-{major}").glob("*/static/src/**/*.xml")):
+                for node in etree.parse(str(path)).getroot().findall("*[@t-name]"):
+                    templates[node.get("t-name")] = node.get("owl")
+            expected = "1" if major == 16 else None
+            with self.subTest(version=major):
+                self.assertEqual(
+                    templates,
+                    {
+                        "odoo_zetik_print.ZetikVisualMapper": expected,
+                        "odoo_zetik_print_barcode.MainComponent": expected,
+                        "odoo_zetik_print_mrp.WeighAndLabelWidget": expected,
+                    },
+                )
 
     def test_archives_are_byte_for_byte_deterministic(self):
         self.assertEqual(self.build_proc.returncode, 0)
@@ -376,10 +522,9 @@ class TestOdooMultiVersionPackagingAndRelaxNG(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             for major in TARGET_VERSIONS:
                 for addon in ADDON_NAMES:
-                    zip1 = self.out_dir / f"odoo-{major}" / f"{addon}-{major}.0.1.0.0.zip"
-                    zip2 = second_out / f"odoo-{major}" / f"{addon}-{major}.0.1.0.0.zip"
                     with self.subTest(version=major, addon=addon):
-                        self.assertTrue(zip1.is_file(), f"Missing archive {zip1}")
+                        [zip1] = (self.out_dir / f"odoo-{major}").glob(f"{addon}-{major}.0.*.zip")
+                        zip2 = second_out / f"odoo-{major}" / zip1.name
                         self.assertTrue(zip2.is_file(), f"Missing archive {zip2}")
                         h1 = hashlib.sha256(zip1.read_bytes()).hexdigest()
                         h2 = hashlib.sha256(zip2.read_bytes()).hexdigest()

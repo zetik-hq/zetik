@@ -35,13 +35,20 @@ class StockQuantPackage(models.Model):
         compute="_compute_zetik_print_job_count",
     )
 
-    _sql_constraints = [
-        (
-            "zetik_sscc_company_unique",
+    # Odoo 19 ignores `_sql_constraints`. Both forms create the same constraint.
+    if hasattr(models, "Constraint"):
+        _zetik_sscc_company_unique = models.Constraint(
             "UNIQUE(zetik_sscc, company_id)",
             "A GS1 SSCC-18 code must be unique per company.",
-        ),
-    ]
+        )
+    else:
+        _sql_constraints = [
+            (
+                "zetik_sscc_company_unique",
+                "UNIQUE(zetik_sscc, company_id)",
+                "A GS1 SSCC-18 code must be unique per company.",
+            ),
+        ]
 
     @api.constrains("zetik_sscc")
     def _check_zetik_sscc_modulo10(self):
@@ -73,6 +80,30 @@ class StockQuantPackage(models.Model):
                 lambda r: not r.picking_type_ids or picking.picking_type_id in r.picking_type_ids
             )
         return rules
+
+    def _post_put_in_pack_hook(self):
+        """Print the label of a package that holds other packages. Only Odoo 19 has this hook."""
+        res = super()._post_put_in_pack_hook()
+        self._zetik_print_on_pack(self.picking_ids[:1])
+        return res
+
+    def _zetik_print_on_pack(self, picking):
+        """Print the label of a package just packed, once: a second label is a controlled reprint.
+
+        One click of Odoo 19 can pack twice into the same package, or into a package that has its label.
+        An error never blocks the packing.
+        """
+        self.ensure_one()
+        printed = [("res_model", "=", self._name), ("res_id", "=", self.id)]
+        if self.env["zetik.print.job"].sudo().search_count(printed):
+            return
+        rules = self._matching_zetik_package_rules("on_pack", picking=picking)
+        if not rules:
+            return
+        try:
+            self.action_zetik_allocate_and_print(picking=picking, rule=rules, raise_on_error=False)
+        except Exception:  # pragma: no cover - defensive guard so packing never blocks
+            _logger.exception("Unexpected Zetik auto-pack SSCC print error on %s(%s)", self._name, self.id)
 
     def action_zetik_allocate_and_print(self, picking=None, rule=None, raise_on_error=True):
         """Allocate or validate SSCC-18 via `zetik-edge`, persist it, and print the GS1-128 pallet label."""

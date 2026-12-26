@@ -10,7 +10,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import math
 import re
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 _SAFE_SEGMENT_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _RELATIONAL_TYPES = frozenset({"many2one", "one2many", "many2many"})
@@ -74,9 +74,9 @@ class FieldMappingSpec:
     static_fallback: str = ""
 
 
-def _get_fields_map(record: Any) -> dict[str, Any]:
+def _get_fields_map(record: Any) -> Mapping[str, Any]:
     fields_map = getattr(record, "_fields", None)
-    if not isinstance(fields_map, dict):
+    if not isinstance(fields_map, Mapping):
         raise MappingPathError(
             f"Record {type(record).__name__} does not expose an ORM `_fields` descriptor map"
         )

@@ -48,6 +48,8 @@ export function buildWeighAndLabelRpcPayload(options = {}) {
             : null;
     return {
         manual_weight: manualWeight,
+        // The panel asks for kilograms. Without a unit, the server reads the unit of the work order.
+        weight_uom: manualWeight === null ? null : "kg",
         lot_name: lotName,
         allergens,
         shelf_life_days: Number.isFinite(shelfLifeDays) ? shelfLifeDays : null,

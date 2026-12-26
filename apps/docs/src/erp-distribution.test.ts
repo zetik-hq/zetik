@@ -21,18 +21,76 @@ const DOLIBARR_LIMIT = { en: /do(?:es)? not (?:work|print)/, fr: /ne (?:fonction
 
 const TRIGGERS_AND_BUTTON = { en: /5 triggers.*card button/, fr: /5 déclencheurs.*bouton/ } as const;
 
+const A4_BUTTON_ONLY = {
+  en: /only applies to the \*\*Print Zetik Labels\*\* button/,
+  fr: /ne concerne que le bouton \*\*Print Zetik Labels\*\*/,
+} as const;
+
+const A4_NOT_ON_16 = {
+  en: /Odoo 16\.0 has no such option/,
+  fr: /Odoo 16\.0 n'a pas cette option/,
+} as const;
+
+const ODOO_HOSTING = {
+  en: /Odoo\.sh or a self-hosted Odoo\. Odoo Online cannot run Zetik/,
+  fr: /Odoo\.sh ou un Odoo auto-hébergé\. Odoo Online ne peut pas faire tourner Zetik/,
+} as const;
+
+const NO_USB = {
+  en: /USB printers are not supported/,
+  fr: /imprimantes USB ne sont pas prises en charge/,
+} as const;
+
 const NOT_LISTED_YET = { en: /until/i, fr: /tant que/i } as const;
 
 describe.each(["en", "fr"] as const)("ERP connector install channels (%s)", (locale) => {
-  it("names the Odoo Apps Store and the per-version branches, with the ZIP as fallback", () => {
+  it("links the Odoo Apps Store pages, the per-version branches, and the published ZIPs", () => {
     const step = installStep(locale, "odoo");
     expect(step).toContain("Odoo Apps Store");
-    expect(step).toContain("https://github.com/zetik-hq/odoo-zetik-print");
+    expect(step).toContain("(https://github.com/zetik-hq/odoo-zetik-print)");
     for (const branch of ["16.0", "17.0", "18.0", "19.0"]) {
       expect(step).toContain(`\`${branch}\``);
+      expect(step).toContain(`(https://apps.odoo.com/apps/modules/${branch}/odoo_zetik_print)`);
     }
-    expect(step).toContain("scripts/package-odoo-addons.py");
-    expect(step).toMatch(NOT_LISTED_YET[locale]);
+    expect(step).toContain("(https://github.com/zetik-hq/zetik/releases/latest)");
+    expect(step).not.toMatch(NOT_LISTED_YET[locale]);
+  });
+
+  // Issue #365: the delivery module drops the A4 action on validation; only the button returns it.
+  it("ties the Odoo A4 slip to the manual button and points to Odoo's own option from 17.0 on", () => {
+    const step = installStep(locale, "odoo");
+    expect(step).toMatch(A4_BUTTON_ONLY[locale]);
+    expect(step).toMatch(/17\.0.*\*\*Delivery Slip\*\*.*\*\*Hardware\*\*/);
+    expect(step).toMatch(A4_NOT_ON_16[locale]);
+  });
+
+  it("says which Odoo hosting and printers work before the first step", () => {
+    const page = readPage(locale, "connect-your-erp-or-machines/odoo");
+    const needs = page.slice(page.indexOf("\n## "), page.indexOf("\n1. **"));
+    expect(needs).toMatch(ODOO_HOSTING[locale]);
+    for (const language of ["ZPL II", "TSPL2", "SBPL", "DPL"]) {
+      expect(needs).toContain(`\`${language}\``);
+    }
+    expect(needs).toMatch(NO_USB[locale]);
+    const prefix = locale === "fr" ? "/fr" : "";
+    expect(needs).toContain(`(${prefix}/install/)`);
+    expect(needs).toContain(`(${prefix}/reference/edge-rest-api/#`);
+  });
+
+  it("explains how an Odoo on another machine reaches Edge before pairing", () => {
+    const page = readPage(locale, "connect-your-erp-or-machines/odoo");
+    const step = page.slice(page.indexOf("\n2. **"), page.indexOf("\n3. **"));
+    expect(step).toContain("ZETIK_TRUSTED_PROXY=true");
+    expect(step).toContain("--public-edge-url https://");
+    expect(step).toContain("/reference/zetik-relay/");
+    expect(step).not.toContain("0.0.0.0");
+  });
+
+  it("documents both calls that create and approve a label template", () => {
+    const page = readPage(locale, "reference/edge-rest-api");
+    expect(page).toContain("http://127.0.0.1:4175/api/v1/templates/parcel-label/commits");
+    expect(page).toContain("`APPROVED_PROD`");
+    expect(page).toContain("`activate: false`");
   });
 
   it("installs the Frappe app from its own repository, not from the Community source tree", () => {

@@ -1,6 +1,6 @@
 # Zetik Print for Odoo Manufacturing
 
-Store page: `static/description/index.html`. Version 1.0.0 for Odoo 16, 17, 18 and 19.
+Store page: `static/description/index.html`. Version 1.0.1 for Odoo 16, 17, 18 and 19.
 
 ![Icon](../static/description/icon.png)
 ![Banner](../static/description/banner.png)

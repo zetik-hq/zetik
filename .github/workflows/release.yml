@@ -74,7 +74,7 @@ jobs:
             echo "is_tag=${is_tag}"
           } >>"${GITHUB_OUTPUT}"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.101.0
 
       - name: Check advisories, bans, licenses, and sources
         uses: EmbarkStudios/cargo-deny-action@v2
@@ -108,7 +108,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.101.0
         with:
           targets: ${{ matrix.target }}
 
@@ -263,7 +263,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.101.0
         with:
           targets: ${{ matrix.target }}
 
@@ -475,7 +475,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.101.0
 
       - uses: pnpm/action-setup@v4
         with:

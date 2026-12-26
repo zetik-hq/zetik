@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-26
+
+This release repairs the Odoo addons. In 1.3.2 they could not be installed on Odoo 19.0, and two of their screens did not open on Odoo 16.0. The print engine, Zetik Edge, Zetik Hub, and the label formats are the same as in 1.3.2.
+
+Before you update:
+
+- The Delivery addon now depends on Odoo's `stock_delivery` module from 17.0 on. Odoo installs it during the update if it is missing, so it must be available on your server. On 16.0 the addon still depends on `delivery`.
+- When you move a database from 18.0 to 19.0, a mapping that reads `package_use` on a package must be changed by hand to `package_type_id.package_use`. Odoo 19 moved that field to the package type.
+
+### Added
+
+- **Packages on Odoo 19.0 (`addons/odoo_zetik_print/models/stock_move_line.py`, `addons/odoo_zetik_print/models/stock_quant_package.py`)**: Put in Pack prints one label per new package, from the transfer, from the Moves view, with a carrier, and for a package that holds other packages. A package that already has a label does not get a second one when you add products to it (`#372`).
+- **Package rules and past jobs move from 18.0 to 19.0 (`addons/odoo_zetik_print/migrations/19.0.1.0.1/pre-move-to-stock-package.py`)**: Odoo 19 replaced the package model, and an update without this script deletes the print rules that point to the old one. The script keeps the rules and the print jobs. It does not change saved filters on print jobs that name the old model (`#372`).
+- **Version check for the ERP addons (`scripts/check-erp-module-versions.py`)**: Continuous integration now fails when an Odoo, ERPNext, or Dolibarr addon differs from the last release and kept its version number. Odoo offers an update only when that number goes up (`#374`).
+- **Test with a real Odoo (`scripts/test-odoo-e2e.sh`)**: The script installs the core, Delivery, and Manufacturing addons as they are published, prints to a printer simulator, and opens their screens in a browser. It accepts Odoo 16.0 to 19.0. Continuous integration runs it on 18.0 and 19.0, and it was run by hand on 16.0 and 17.0 for this release. The Barcode addon is not in this test, because it needs Odoo Enterprise (`#364`, `#374`).
+- **Help for blurry Odoo labels (`apps/docs/src/content/docs/connect-your-erp-or-machines/blurry-odoo-labels.mdx`)**: A new page, in English and French, explains why labels printed from Odoo can come out blurry and how to fix them (PR `#388`).
+
+### Changed
+
+- **Odoo addon versions**: The core, Barcode, Delivery, and Manufacturing addons move to `1.0.1`, after the Odoo version: `18.0.1.0.1` on Odoo 18.0, for example. ERPNext stays at `1.0.0` and Dolibarr at `2.0.0`.
+- **Workspace and SBOM versions**: The Rust workspace, the ten package manifests, the Docker Compose files, and the CycloneDX SBOM move to `1.3.3`.
+- **A4 delivery slip texts (`addons/odoo_zetik_print_delivery`)**: The option on a print rule adds Odoo's A4 slip to the Print Zetik Labels button only, and never to the validation of a transfer. Its label, its help, and the store pages said otherwise and are corrected. From 17.0 on they point to the Delivery Slip option in the Hardware tab of the Odoo operation type, which prints the slip on validation. Odoo 16.0 has no such option (`#371`).
+- **Odoo and Edge API documentation (`apps/docs/src/content/docs/connect-your-erp-or-machines/odoo.mdx`, `apps/docs/src/content/docs/reference/edge-rest-api.mdx`)**: The Odoo guide links the published addons and explains how an Odoo on another machine reaches Zetik Edge, which printers to use, and how the A4 slip is printed. Both pages explain how to create and approve a label template (PR `#389`).
+- **Pinned Rust version (`rust-toolchain.toml`)**: Builds use Rust 1.101.0 instead of the latest stable release, so a new Rust release no longer changes the result of a build (PR `#361`).
+
+### Fixed
+
+- **Installation on Odoo 19.0 (`addons/odoo_zetik_print`, `scripts/package-odoo-addons.py`)**: The addons stopped at installation with `Model 'stock.quant.package' does not exist in registry`. They now install, pair with Zetik Edge, and print a label when a delivery is validated. The Zetik groups appear in the user form, and the unique constraints apply (`#370`).
+- **Weigh-and-label on Odoo 19.0 (`addons/odoo_zetik_print_mrp/models/mrp_workorder.py`)**: A product sold by weight is labeled with its weight. The lot typed by the operator is linked to the manufacturing order. For a product tracked by serial number, the new number is added to the order and the earlier ones stay (`#373`).
+- **Weight typed in the weigh-and-label panel (`addons/odoo_zetik_print_mrp/static/src/core/weigh_and_label_logic.js`)**: The panel asks for kilograms, but Odoo read the number in the unit of the work order. A weight of 2.5 typed on an order in grams printed 2.5 g. It is now read in kilograms and prints 2500 g. Orders in kilograms print the same label as before (`#373`).
+- **Print rule form and weigh-and-label panel on Odoo 16.0 (`addons/odoo_zetik_print/static/src/core/odoo_version_adapter.js`, `scripts/package-odoo-addons.py`)**: Both failed with `C is not a constructor`, because Odoo 16.0 registers a screen component in another way, and their templates lacked the `owl` mark that Odoo 16.0 asks for. Printer alerts from Zetik Edge did not reach the browser either, with `bus_service.subscribe is not a function`. All three now use what Odoo 16.0 provides (`#374`).
+- **Barcode addon on Odoo 16.0 (`scripts/package-odoo-addons.py`)**: Its button had the same missing mark, and it called the original Barcode screen in a way that Odoo 16.0 does not support. Both are corrected from the Odoo 16.0 source code. The result has not been run, because the Barcode app is part of Odoo Enterprise (`#374`).
+- **Put in Pack from the Moves view on Odoo 18.0 (`addons/odoo_zetik_print/models/stock_picking.py`)**: The button stopped with a `TypeError` about `move_lines_to_pack`. It now packs the lines and prints the label (`#372`).
+- **One label per matching rule for a carrier delivery (`addons/odoo_zetik_print_delivery/models/stock_picking.py`)**: The Delivery addon had a second trigger, on the shipment to the carrier, next to the one on validation. On 18.0 and 19.0 it never ran. On 16.0, reading the code shows that it could print each label twice. It is removed, and a validated delivery prints one label per matching rule on 16.0 to 19.0 (`#371`).
+- **Publication of the ERP addon sources (`.github/workflows/release-erp-mirrors.yml`)**: The workflow failed for 1.3.1 on a runner that still held the files of the previous release. It now works in a new folder each time (PR `#360`).
+
+### Known limits
+
+- The update from 18.0 to 19.0 was tested by replaying its steps on a 19.0 database. A real 18.0 database converted by Odoo's upgrade service has not been tested. Make a backup and try the update on a copy first.
+- Printing a package is refused to a Zetik Operator who has no Inventory group on 18.0 and 19.0 (`#393`), and to a user without an email address on 18.0 (`#392`).
+- In weigh-and-label, the Manual Weight field of the work order form is read in the unit of the order and does not say so. Quantities in pounds can print with too many digits. On 19.0, a rule that maps `lot_producing_id` or `finished_lot_id` prints nothing: map `lot_name` instead (`#394`).
+
 ## [1.3.2] - 2026-12-24
 
 This release makes the ERPNext addon meet two Frappe Cloud packaging rules. The print engine, Zetik Edge, Zetik Hub, and the label formats are the same as in 1.3.1.

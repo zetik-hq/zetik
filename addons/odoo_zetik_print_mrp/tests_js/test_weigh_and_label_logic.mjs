@@ -28,6 +28,7 @@ test("buildWeighAndLabelRpcPayload normalizes optional manual weight and flags",
     });
     assert.deepEqual(payload, {
         manual_weight: "1.450",
+        weight_uom: "kg",
         lot_name: "LOT-42",
         allergens: "gluten, milk",
         shelf_life_days: 14,
@@ -37,6 +38,8 @@ test("buildWeighAndLabelRpcPayload normalizes optional manual weight and flags",
     const empty = buildWeighAndLabelRpcPayload({});
     assert.deepEqual(empty, {
         manual_weight: null,
+        // Without a typed weight, the server may use the work order's own, which is not in kilograms.
+        weight_uom: null,
         lot_name: null,
         allergens: null,
         shelf_life_days: null,

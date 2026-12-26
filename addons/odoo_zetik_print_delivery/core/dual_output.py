@@ -1,7 +1,7 @@
 # Part of Zetik Print Connector for Odoo. See LICENSE file for full copyright and licensing details.
 # License LGPL-3.0 or later (https://www.gnu.org/licenses/lgpl-3.0.html).
 
-"""Pure-Python dual thermal + A4 delivery slip orchestration and carrier filtering."""
+"""Pure-Python carrier filtering, and label + A4 delivery slip output of the manual print button."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import Any, Callable, Collection
 
 @dataclass
 class DualOutputResult:
-    """Outcome of dispatching a thermal Zetik label alongside an Odoo A4 delivery slip."""
+    """Outcome of one rule: its Zetik label jobs, and the Odoo A4 report action if it has one."""
 
     thermal_triggered: bool = False
     thermal_result: Any = None

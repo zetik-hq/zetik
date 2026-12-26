@@ -47,7 +47,7 @@ services:
         condition: service_healthy
 
   odoo:
-    image: odoo:18.0
+    image: odoo:${ZETIK_ODOO_VERSION:-18.0}
     environment:
       HOST: postgres
       USER: odoo
@@ -61,7 +61,7 @@ services:
       - --addons-path=/usr/lib/python3/dist-packages/odoo/addons,/mnt/extra-addons
       - --log-level=warn
     volumes:
-      - ../../addons:/mnt/extra-addons:ro
+      - ${ZETIK_ODOO_ADDONS_DIR:-../../addons}:/mnt/extra-addons:ro
       - odoo_data:/var/lib/odoo
     ports:
       - "127.0.0.1:${ODOO_HOST_PORT:-18069}:8069"

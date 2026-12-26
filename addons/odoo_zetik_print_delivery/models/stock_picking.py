@@ -18,7 +18,7 @@ class StockPicking(models.Model):
         return rules.filtered(lambda r: r._matches_delivery_carrier(self))
 
     def _dispatch_dual_output_for_rules(self, rules):
-        """Dispatch thermal Zetik labels and optional parallel A4 delivery slip report."""
+        """Print the labels of `rules`, and return the jobs with the first A4 report action, if any."""
         self.ensure_one()
         jobs = self.env["zetik.print.job"]
         a4_action = None
@@ -47,17 +47,8 @@ class StockPicking(models.Model):
 
         return jobs, a4_action
 
-    def send_to_shipper(self):
-        """Trigger non-blocking Zetik shipping labels when confirming a carrier shipment."""
-        res = super().send_to_shipper()
-        for picking in self:
-            rules = picking._matching_zetik_rules("on_validate")
-            if rules:
-                picking._dispatch_dual_output_for_rules(rules)
-        return res
-
     def action_zetik_print(self):
-        """Manual print action supporting synchronized dual thermal + A4 delivery slip output."""
+        """Print the labels, and return the A4 slip when a rule asks for it. Validation never gets here."""
         jobs = self.env["zetik.print.job"]
         a4_action = None
         for picking in self:

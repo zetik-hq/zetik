@@ -5,6 +5,7 @@
 import { Component, useState } from "@odoo/owl";
 import { registry } from "@web/core/registry";
 import { useService } from "@web/core/utils/hooks";
+import { viewWidgetEntry } from "@odoo_zetik_print/core/odoo_version_adapter";
 
 import {
     buildWeighAndLabelRpcPayload,
@@ -158,6 +159,4 @@ export class ZetikWeighAndLabelWidget extends Component {
     }
 }
 
-registry.category("view_widgets").add("zetik_weigh_and_label", {
-    component: ZetikWeighAndLabelWidget,
-});
+registry.category("view_widgets").add("zetik_weigh_and_label", viewWidgetEntry(ZetikWeighAndLabelWidget));

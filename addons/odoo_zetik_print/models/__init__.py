@@ -3,6 +3,7 @@
 
 from . import (
     res_users,
+    stock_move_line,
     stock_picking,
     stock_quant_package,
     stock_routing,

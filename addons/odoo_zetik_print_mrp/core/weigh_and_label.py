@@ -84,6 +84,11 @@ def _mg_per_unit(uom_name: str, kg_factor_inv: Decimal | None = None) -> Decimal
     )
 
 
+def kg_per_unit(factor: float, kg_factor: float) -> Decimal:
+    """Size of a unit in kilograms, for `kg_factor_inv`, from two Odoo 19 factors with the same root unit."""
+    return Decimal(str(factor)) / Decimal(str(kg_factor))
+
+
 def convert_mg_to_uom(
     weight_mg: int,
     uom_name: str = "kg",

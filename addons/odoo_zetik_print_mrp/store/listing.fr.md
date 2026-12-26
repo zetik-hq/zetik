@@ -1,6 +1,6 @@
 # Zetik Print pour la Fabrication Odoo
 
-Page de la boutique : `static/description/index.html` (en anglais, comme l'exige Odoo Apps). Version 1.0.0 pour Odoo 16, 17, 18 et 19.
+Page de la boutique : `static/description/index.html` (en anglais, comme l'exige Odoo Apps). Version 1.0.1 pour Odoo 16, 17, 18 et 19.
 
 ![Icône](../static/description/icon.png)
 ![Bannière](../static/description/banner.png)

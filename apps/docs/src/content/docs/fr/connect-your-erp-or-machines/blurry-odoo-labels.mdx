@@ -1,0 +1,87 @@
+---
+title: Corriger des étiquettes Odoo floues
+description: Pourquoi les codes-barres et les textes d'Odoo sortent flous sur une imprimante thermique, et comment obtenir des étiquettes nettes avec les rapports ZPL d'Odoo ou les bons réglages du pilote.
+sidebar:
+  order: 6
+---
+
+import EditionBadge from "../../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" locale="fr" />
+</div>
+
+Odoo imprime la plupart des étiquettes en PDF, et le code-barres placé dans ce PDF est une image. Une imprimante thermique ne sait chauffer que des points entiers. Il faut donc redimensionner l'image, et les barres perdent leur largeur exacte. Si votre imprimante lit le ZPL, imprimez plutôt les étiquettes ZPL d'Odoo. Vous n'avez pas besoin de Zetik pour cela.
+
+## Pourquoi les étiquettes sont floues
+
+**Le code-barres est une image de taille fixe.** Par défaut, Odoo dessine chaque code-barres dans un PNG de 600 pixels de large, puis le comprime dans la place prévue sur l'étiquette ([code source d'Odoo](https://github.com/odoo/odoo/blob/18.0/odoo/addons/base/models/ir_actions_report.py)). Augmenter **Output DPI** dans le format de papier n'ajoute aucun pixel à cette image.
+
+**Les barres ne tombent pas sur des points entiers.** Une imprimante 203 dpi a 8 points par millimètre. Voici la place que les étiquettes d'articles d'Odoo laissent à un code-barres EAN-13 :
+
+| Format dans Odoo | Largeur du code-barres | Points d'imprimante à 203 dpi | Points pour la barre la plus fine |
+| --- | --- | --- | --- |
+| **Dymo** | 45,5 mm | 364 | 3,8 |
+| **2 x 7**, **4 x 7**, **4 x 12** | 33 mm | 264 | 2,3 |
+
+Aucune imprimante ne peut chauffer 2,3 points. Certaines barres fines en reçoivent 2, d'autres 3, et un lecteur peut refuser le résultat. Les spécifications générales GS1 [décrivent le même problème](https://ref.gs1.org/standards/genspecs/) : redimensionner l'image d'un code-barres ajoute ou retire des pixels de façon inégale.
+
+**Le gris devient un nuage de points.** Le redimensionnement crée aussi des pixels gris au bord des barres. Une imprimante thermique ne connaît pas le gris : le pilote le remplace par une trame de points noirs. C'est le contour flou que vous voyez autour des barres et des petits textes. Zebra [déconseille d'imprimer les codes-barres comme des images](https://www.zebra.com/content/dam/support-dam/en/documentation/unrestricted/guide/software/zebradesigner-pro-ug-en.pdf) quand l'imprimante sait les dessiner elle-même.
+
+## Trouver le responsable
+
+Imprimez l'étiquette de test intégrée à votre imprimante. Sur beaucoup de modèles Zebra, elle se lance avec le bouton **FEED** ou **CANCEL** ; le guide d'utilisation donne la manipulation exacte.
+
+- L'étiquette de test est nette : l'imprimante va bien, le problème vient du fichier. Commencez par la solution 1.
+- L'étiquette de test est floue, pâle ou rayée : commencez par la solution 3.
+
+## Solution 1 : imprimer les étiquettes ZPL d'Odoo
+
+Le ZPL est le langage des imprimantes Zebra, et d'autres marques le lisent aussi. Un fichier ZPL ne contient pas d'image du code-barres. Il indique à l'imprimante quel code-barres dessiner, et elle le dessine avec des points entiers.
+
+Odoo 16.0 à 19.0 contient des étiquettes ZPL dès que l'application **Inventory** est installée.
+
+1. Ouvrez un article et choisissez **Print Labels**. C'est un bouton jusqu'à Odoo 18.0, et une entrée du menu des actions dans la 19.0.
+2. Dans **Format**, prenez **ZPL Labels** ou **ZPL Labels with price**, puis confirmez. Odoo télécharge un fichier `.txt`.
+3. Envoyez ce fichier à l'imprimante sans le convertir. Si vous l'ouvrez et l'imprimez comme un document normal, c'est le code qui sort, pas l'étiquette.
+
+   - **Windows, avec le pilote Zebra version 10** : ouvrez **Printer Properties** pour votre imprimante, puis **Driver Settings**, **Settings**, **Send file**. Choisissez le fichier et cliquez sur **Send**. Zebra [décrit les autres méthodes](https://support.zebra.com/article/000013751), dont le pilote version 5.
+   - **macOS ou Linux, avec une imprimante réseau** : envoyez le fichier sur le port `9100`, avec l'adresse de votre imprimante :
+
+     ```bash
+     nc -w 5 192.168.1.50 9100 < labels.txt
+     ```
+
+Les lots, les numéros de série et les colis ont leurs propres rapports ZPL dans le menu **Print**, comme **Lot/Serial Number (ZPL)**. Pour les étiquettes de transporteur, regardez le champ **Label Type** du [mode de livraison](https://www.odoo.com/documentation/18.0/applications/inventory_and_mrp/inventory/shipping_receiving/setup_configuration/label_type.html) : un type ZPL évite le PDF là aussi.
+
+**Si l'étiquette est trop grande ou coupée.** Odoo a conçu ses étiquettes ZPL pour du papier de 4 × 6 pouces. Sa documentation explique [comment les modifier](https://www.odoo.com/documentation/18.0/applications/inventory_and_mrp/inventory/shipping_receiving/setup_configuration/zebra.html) en mode développeur. Dans le code, `^BY3` veut dire que la barre la plus fine fait 3 points de large. Mettez `^BY2` pour un code-barres plus étroit. Gardez une copie de vos changements, car une mise à niveau d'Odoo peut les casser.
+
+Odoo 20.0 va plus loin : son nouveau module **Printer** envoie les rapports ZPL du navigateur à une imprimante réseau, sans fichier à manipuler.
+
+## Solution 2 : garder le PDF, mais éviter les redimensionnements en trop
+
+Prenez cette solution si votre imprimante ne lit pas le ZPL. Le code-barres reste une image : le résultat sera meilleur, pas parfait.
+
+1. **Choisissez un format prévu pour un rouleau.** **2 x 7**, **4 x 7** et **4 x 12** sont des planches A4, et **2 x 7 with price** est le choix par défaut d'Odoo. Sur une imprimante d'étiquettes, prenez **Dymo**, qui produit une page de 57 × 32 mm.
+2. **Donnez au pilote la vraie taille de l'étiquette.** Dans le pilote Zebra version 10, réglez la largeur et la hauteur dans **Page Setup**.
+3. **Imprimez à 100 %.** Dans la fenêtre d'impression, désactivez « Ajuster à la page ». Chaque redimensionnement de plus déplace encore le bord des barres.
+4. **Désactivez le tramage.** Dans les options graphiques du pilote Zebra, choisissez **Clipart** au lieu de **Dithering**. Les bords deviennent d'un noir plein, sans points parasites.
+
+Si votre étiquette utilise un modèle sur mesure, un code-barres plus large aide aussi : plus chaque barre a de points, moins une erreur d'un point compte.
+
+## Solution 3 : vérifier l'imprimante
+
+- **Nettoyez la tête d'impression et le rouleau d'entraînement.** Suivez le guide d'utilisation, après chaque rouleau. Une tête sale laisse des trous dans les barres.
+- **Ralentissez.** Zebra indique qu'une vitesse plus lente imprime en général mieux.
+- **Baissez le noircissement.** Prenez le réglage le plus bas qui donne encore des barres bien noires. Trop de chaleur fait déborder les barres dans les espaces.
+- **Vérifiez la résolution pour les petites étiquettes.** Une imprimante 300 dpi a 12 points par millimètre au lieu de 8, donc plus de points pour chaque barre.
+
+Scannez ensuite quelques étiquettes avec le lecteur que votre équipe utilise vraiment, avant d'imprimer toute une série.
+
+## Imprimer depuis Odoo sans manipuler de fichiers
+
+La solution 1 donne des étiquettes nettes, mais quelqu'un doit télécharger chaque fichier et l'envoyer. Zetik supprime cette étape sur Odoo 16 à 19. Quand vous validez un transfert, son module Odoo open source demande l'impression à `zetik-edge`, et l'étiquette part vers l'imprimante dans son propre langage : ZPL II, TSPL2, SBPL ou DPL.
+
+Deux limites à connaître avant. Il faut Odoo.sh ou un Odoo auto-hébergé, car Odoo Online n'accepte pas les modules externes. Il faut aussi une imprimante sur le réseau, car les imprimantes USB ne sont pas prises en charge.
+
+Pour l'installer, suivez [Connecter Odoo (16–19)](/fr/connect-your-erp-or-machines/odoo/).

@@ -83,13 +83,67 @@ def _convert_v17_expr_to_v16_domain(expr_str: str) -> str:
     return repr(domain)
 
 
+# On Odoo 16 the `delivery` module ships transfers itself, and nothing prints the A4 slip on validation.
+# The sentence stands word for word in the manifest, the option help, and the store page of the Delivery module.
+ODOO16_REWORDS = {
+    '"stock_delivery"': '"delivery"',
+    "To print the slip on validation, tick Delivery Slip in the Hardware tab of the Odoo operation type.": (
+        "On validation, the slip does not come out by itself: Odoo 16.0 has no option for it."
+    ),
+}
+
+
+def reword_for_odoo16(source: str) -> str:
+    for newer, odoo16 in ODOO16_REWORDS.items():
+        source = source.replace(newer, odoo16)
+    return source
+
+
+# Odoo 19 renamed the model behind a package, and its form view.
+ODOO19_RENAMES = {
+    "stock.quant.package": "stock.package",
+    "stock.view_quant_package_form": "stock.stock_package_view_form",
+}
+
+
+def rename_for_odoo19(source: str) -> str:
+    for old, new in ODOO19_RENAMES.items():
+        source = source.replace(old, new)
+    return source
+
+
+def _move_groups_to_privileges(root: etree._Element) -> None:
+    """Odoo 19 lists a group in the user form through a privilege, no longer through a category."""
+    privileges: dict[str, str] = {}
+    for group in root.xpath(".//record[@model='res.groups']"):
+        for users in group.xpath("field[@name='users']"):
+            users.set("name", "user_ids")
+        for link in group.xpath("field[@name='category_id']"):
+            category = link.get("ref")
+            if category not in privileges:
+                privileges[category] = f"{category}_privilege"
+                name = root.xpath("string(.//record[@id=$id]/field[@name='name'])", id=category)
+                privilege = etree.Element("record", id=privileges[category], model="res.groups.privilege")
+                etree.SubElement(privilege, "field", name="name").text = name
+                etree.SubElement(privilege, "field", name="category_id", ref=category)
+                privilege.tail = "\n\n    "
+                group.addprevious(privilege)
+            link.set("name", "privilege_id")
+            link.set("ref", privileges[category])
+
+
 def transform_xml_for_version(xml_bytes: bytes, major: int) -> bytes:
     """Transform an Odoo view/data XML document for the target Odoo major version."""
+    if major >= 19:
+        xml_bytes = rename_for_odoo19(xml_bytes.decode("utf-8")).encode("utf-8")
     parser = etree.XMLParser(remove_blank_text=False, resolve_entities=False)
     root = etree.fromstring(xml_bytes, parser=parser)
 
     if root.tag != "odoo":
         return xml_bytes
+
+    if major >= 19:
+        _move_groups_to_privileges(root)
 
     if major < 18:
         # 1. Convert <list> -> <tree>
@@ -150,13 +204,19 @@ def transform_manifest_for_version(manifest_text: str, major: int) -> tuple[str,
     )
     if updated == manifest_text and new_version != raw_version:
         raise ValueError(f"Failed to stamp version {new_version} into manifest")
+    if major == 16:
+        updated = reword_for_odoo16(updated)
     return updated, new_version
 
 
 def transform_python_for_version(source: str, major: int) -> str:
-    """Adapt Python `ir.actions.act_window` view_mode strings for Odoo 16/17."""
+    """Adapt `ir.actions.act_window` view_mode strings for Odoo 16/17, texts for 16, and renamed models for 19."""
+    if major == 16:
+        source = reword_for_odoo16(source)
     if major < 18:
         return source.replace('"view_mode": "list,form"', '"view_mode": "tree,form"')
+    if major >= 19:
+        return rename_for_odoo19(source)
     return source
 
 
@@ -195,12 +255,21 @@ def transform_js_for_version(source: str, rel_posix: str, addon_name: str, major
             patch_name = f"{addon_name}.{_camel_to_snake(base)}"
             return f'patch({target}, "{patch_name}", {{'
 
-        out = re.sub(
+        out, patches = re.subn(
             r"\bpatch\(\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*,\s*\{",
             _rewrite_patch,
             out,
         )
+        if patches:
+            # It also copies the patched methods one by one: `super` stays bound to the plain object
+            # of the patch, and the original method is `this._super`.
+            out = re.sub(r"\bsuper\.[A-Za-z_$][A-Za-z0-9_$]*\(", "this._super(", out)
     return out
+
+
+def mark_owl_templates_for_odoo16(source: str) -> str:
+    """Add the `owl` attribute without which Odoo 16 leaves a template out of the OWL registry."""
+    return source.replace("<t t-name=", '<t owl="1" t-name=')
 
 
 def _require_store_listing(addon_name: str, src_dir: Path) -> None:
@@ -268,7 +337,11 @@ def package_addon_for_version(addon_name: str, major: int, output_root: Path) ->
         elif src_file.suffix == ".xml" and parts[0] != "static":
             transformed_xml = transform_xml_for_version(src_file.read_bytes(), major)
             dst_file.write_bytes(transformed_xml)
-        elif src_file.suffix == ".py":
+        elif src_file.suffix == ".xml" and major == 16:
+            raw = src_file.read_text(encoding="utf-8")
+            dst_file.write_text(mark_owl_templates_for_odoo16(raw), encoding="utf-8")
+        elif src_file.suffix == ".py" and parts[0] != "migrations":
+            # A migration script names the old model and the new one: it is copied as it is.
             raw = src_file.read_text(encoding="utf-8")
             dst_file.write_text(transform_python_for_version(raw, major), encoding="utf-8")
         elif src_file.suffix == ".js":
@@ -277,6 +350,8 @@ def package_addon_for_version(addon_name: str, major: int, output_root: Path) ->
                 transform_js_for_version(raw, rel.as_posix(), addon_name, major),
                 encoding="utf-8",
             )
+        elif rel.as_posix() == "static/description/index.html" and major == 16:
+            dst_file.write_text(reword_for_odoo16(src_file.read_text(encoding="utf-8")), encoding="utf-8")
         else:
             shutil.copyfile(src_file, dst_file)
 

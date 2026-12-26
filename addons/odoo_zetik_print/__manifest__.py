@@ -4,7 +4,7 @@
 {
     "name": "Zetik Industrial Thermal Printing",
     "summary": "Industrial GS1 thermal label printing via Zetik Edge with 1-click pairing, contextual routing, and Chatter audit trails.",
-    "version": "18.0.1.0.0",
+    "version": "18.0.1.0.1",
     "category": "Inventory/Inventory",
     "author": "Zetik",
     "website": "https://github.com/zetik-hq/zetik",

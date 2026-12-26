@@ -36,13 +36,20 @@ class ZetikTemplate(models.Model):
     variable_schema_json = fields.Text(string="Variable Schema JSON", default="[]", readonly=True)
     last_sync_at = fields.Datetime(readonly=True)
 
-    _sql_constraints = [
-        (
-            "zetik_template_node_unique",
+    # Odoo 19 ignores `_sql_constraints`. Both forms create the same constraint.
+    if hasattr(models, "Constraint"):
+        _zetik_template_node_unique = models.Constraint(
             "UNIQUE(edge_node_id, template_id)",
             "A Template ID must be unique per Edge Node.",
-        ),
-    ]
+        )
+    else:
+        _sql_constraints = [
+            (
+                "zetik_template_node_unique",
+                "UNIQUE(edge_node_id, template_id)",
+                "A Template ID must be unique per Edge Node.",
+            ),
+        ]
 
     def get_variable_schema(self):
         """Return the parsed list of expected template variable descriptors."""

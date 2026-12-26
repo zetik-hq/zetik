@@ -14,6 +14,7 @@ from addons.odoo_zetik_print_mrp.core.weigh_and_label import (
     format_inco_allergens,
     format_weight_g,
     format_weight_kg,
+    kg_per_unit,
     parse_weight_to_mg,
     resolve_workorder_weight,
 )
@@ -36,6 +37,27 @@ class TestWeighAndLabelCore(unittest.TestCase):
             convert_mg_to_uom(1250.5, "kg")  # type: ignore[arg-type]
         with self.assertRaises(WeightAcquisitionError):
             convert_mg_to_uom(-10, "kg")
+
+    def test_kg_per_unit_compares_two_factors_of_the_same_unit_tree(self):
+        # Odoo 19 counts from the gram: (factor of the unit, factor of the kilogram)
+        self.assertEqual(kg_per_unit(1.0, 1000.0), Decimal("0.001"))
+        self.assertEqual(kg_per_unit(1000.0, 1000.0), Decimal("1"))
+        self.assertEqual(kg_per_unit(1_000_000.0, 1000.0), Decimal("1000"))
+        self.assertEqual(kg_per_unit(500.0, 1000.0), Decimal("0.5"))
+        self.assertEqual(kg_per_unit(453.592, 1000.0), Decimal("0.453592"))
+        # A tree that an administrator rooted at the kilogram gives the same sizes
+        self.assertEqual(kg_per_unit(0.001, 1.0), Decimal("0.001"))
+        self.assertEqual(kg_per_unit(0.5, 1.0), Decimal("0.5"))
+
+    def test_odoo_grams_are_exact_and_its_pounds_stay_within_2_ppm(self):
+        self.assertEqual(
+            convert_mg_to_uom(2_410_000, "g", kg_factor_inv=kg_per_unit(1.0, 1000.0)), Decimal("2410")
+        )
+        self.assertEqual(parse_weight_to_mg("250", "g", kg_factor_inv=kg_per_unit(1.0, 1000.0)), 250_000)
+        # 10 lb are 4,535,923.7 mg. Odoo rounds the pound to 453.592 g on 19.0 and to 1/2.20462 kg before.
+        for odoo_pound in (kg_per_unit(453.592, 1000.0), Decimal(str(1 / 2.20462))):
+            with self.subTest(odoo_pound=odoo_pound):
+                self.assertAlmostEqual(parse_weight_to_mg("10", "lb", kg_factor_inv=odoo_pound), 4_535_924, delta=9)
 
     def test_format_weight_kg_and_g_and_parse_weight_to_mg(self):
         self.assertEqual(format_weight_kg(1_250_000), "1.250")

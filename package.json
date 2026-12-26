@@ -11,7 +11,7 @@
     "build:wasm:dev": "bash scripts/build-wasm.sh --dev",
     "build:edge-bins": "cargo build -p zetik-edge --bin zetik-edge -p zetik-spool --bin zetik-printer-sim",
     "capture:docs": "node e2e/docs-capture/capture-screenshots.ts",
-    "lint": "pnpm -r lint && eslint e2e playwright.config.ts",
+    "lint": "pnpm -r lint && eslint e2e docker/odoo18-e2e playwright.config.ts",
     "typecheck": "pnpm -r typecheck && tsc -p tsconfig.e2e.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",

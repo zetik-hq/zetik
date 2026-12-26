@@ -1,18 +1,19 @@
 <section class="container py-4">
     <h1>Zetik Print for Odoo deliveries</h1>
-    <p style="font-size: 18px;">Print the parcel label when a delivery is validated, with the Odoo A4 delivery slip alongside it.</p>
+    <p style="font-size: 18px;">Print the parcel labels when a delivery is validated, with print rules for each carrier.</p>
     <p><strong>This module requires a running Zetik Edge node</strong> and the Zetik Industrial Thermal Printing module. It installs itself when both that module and Delivery are present.</p>
 </section>
 
 <section class="container py-4">
     <h2>One rule per carrier</h2>
-    <p>Limit a print rule to the carriers you choose, so each carrier gets its own label template and printer pool. A checkbox adds the A4 delivery slip.</p>
-    <img class="img-fluid" src="delivery_rule_screenshot.png" alt="Zetik print rule in Odoo with a carrier filter and the A4 delivery slip option"/>
+    <p>Limit a print rule to the carriers you choose, so each carrier gets its own label template and printer pool. A checkbox adds the Odoo A4 delivery slip to the manual print button.</p>
+    <img class="img-fluid" src="delivery_rule_screenshot.png" alt="Zetik print rule in Odoo with a carrier filter and the option that adds the A4 delivery slip to the manual button"/>
 </section>
 
 <section class="container py-4">
     <h2>Printing from the transfer</h2>
-    <p>Validating the transfer starts the print. You can also print from the transfer yourself. The Zetik Prints button opens the jobs sent for it.</p>
+    <p>Validating the transfer prints the labels of every matching rule. You can also print them yourself with the Print Zetik Labels button. The Zetik Prints button opens the jobs sent for the transfer.</p>
+    <p>With the option on the rule, you also get the Odoo A4 delivery slip when you click Print Zetik Labels. Validating the transfer prints only the labels. To print the slip on validation, tick Delivery Slip in the Hardware tab of the Odoo operation type.</p>
     <img class="img-fluid" src="delivery_order.png" alt="Odoo delivery order with the Print Zetik Labels button and one Zetik print job"/>
 </section>
 

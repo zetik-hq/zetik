@@ -3,8 +3,8 @@
 
 {
     "name": "Zetik Print — Delivery & Dual Thermal/A4 Output Bridge",
-    "summary": "Auto-installed bridge adding carrier filtering and parallel thermal label + Odoo A4 delivery slip output.",
-    "version": "18.0.1.0.0",
+    "summary": "Print rules by carrier, and the Odoo A4 delivery slip when you click Print Zetik Labels. To print the slip on validation, tick Delivery Slip in the Hardware tab of the Odoo operation type.",
+    "version": "18.0.1.0.1",
     "category": "Inventory/Delivery",
     "author": "Zetik",
     "website": "https://github.com/zetik-hq/zetik",
@@ -16,7 +16,7 @@
     ],
     "depends": [
         "odoo_zetik_print",
-        "delivery",
+        "stock_delivery",
     ],
     "data": [
         "views/zetik_print_rule_views.xml",

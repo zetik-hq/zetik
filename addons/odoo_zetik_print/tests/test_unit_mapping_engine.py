@@ -2,6 +2,7 @@
 # License LGPL-3.0 or later (https://www.gnu.org/licenses/lgpl-3.0.html).
 
 from datetime import date, datetime
+from types import MappingProxyType
 import unittest
 
 from addons.odoo_zetik_print.core.mapping_engine import (
@@ -191,6 +192,15 @@ class TestMappingEngine(unittest.TestCase):
             resolve_field_path(picking, "nonexistent_field")
         with self.assertRaises(MappingPathError):
             resolve_field_path(picking, "name.subattr")
+
+    def test_reads_a_record_whose_fields_map_is_read_only(self):
+        """Odoo 19 exposes `_fields` as a mapping proxy instead of a dict."""
+        picking = _sample_picking()
+        picking._fields = MappingProxyType(picking._fields)
+        payloads = evaluate_mapping_rule(
+            picking, [FieldMappingSpec("customer", "partner_id.name")], granularity="record"
+        )
+        self.assertEqual(payloads, [{"customer": "Acme Logistics"}])
 
     def test_static_only_mapping_with_empty_path(self):
         picking = _sample_picking()

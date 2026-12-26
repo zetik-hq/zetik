@@ -1,0 +1,87 @@
+---
+title: Fix blurry labels printed from Odoo
+description: Why Odoo barcodes and text come out fuzzy on a thermal printer, and how to get sharp labels with Odoo's own ZPL reports or the right driver settings.
+sidebar:
+  order: 6
+---
+
+import EditionBadge from "../../../components/EditionBadge.astro";
+
+<div class="zetik-edition-row">
+  <EditionBadge edition="community" />
+</div>
+
+Odoo prints most labels as a PDF, and the barcode inside that PDF is a picture. A thermal printer can only burn whole dots, so the picture has to be resized to fit them, and the bars lose their exact width. If your printer reads ZPL, print Odoo's ZPL labels instead. You don't need Zetik for that.
+
+## Why the labels are blurry
+
+**The barcode is an image with a fixed size.** By default, Odoo draws each barcode as a PNG 600 pixels wide, then squeezes it into the space reserved on the label ([Odoo source](https://github.com/odoo/odoo/blob/18.0/odoo/addons/base/models/ir_actions_report.py)). Raising **Output DPI** in the paper format does not add pixels to that image.
+
+**The bars don't land on whole dots.** A 203 dpi printer has 8 dots per millimeter. Here is the room Odoo's product labels leave for an EAN-13 barcode:
+
+| Format in Odoo | Barcode width | Printer dots at 203 dpi | Dots for the thinnest bar |
+| --- | --- | --- | --- |
+| **Dymo** | 45.5 mm | 364 | 3.8 |
+| **2 x 7**, **4 x 7**, **4 x 12** | 33 mm | 264 | 2.3 |
+
+No printer can burn 2.3 dots. Some thin bars get 2 dots, others get 3, and a scanner may refuse the result. The GS1 General Specifications [describe the same problem](https://ref.gs1.org/standards/genspecs/): resizing a barcode image adds or removes pixels unevenly.
+
+**Gray turns into speckles.** Resizing also creates gray pixels along the edges. A thermal printer has no gray, so the driver replaces it with a pattern of black dots. That is the fuzzy outline you see around bars and small text. Zebra [advises against printing barcodes as graphics](https://www.zebra.com/content/dam/support-dam/en/documentation/unrestricted/guide/software/zebradesigner-pro-ug-en.pdf) when the printer can draw them itself.
+
+## Find out what is at fault
+
+Print the test label built into your printer. On many Zebra models, you start it with the **FEED** or **CANCEL** button; the user guide gives the exact steps.
+
+- The test label is sharp: the printer is fine and the file is the problem. Start with fix 1.
+- The test label is blurry, pale, or streaked: go to fix 3 first.
+
+## Fix 1: print Odoo's ZPL labels
+
+ZPL is the language of Zebra printers, and some other brands read it too. A ZPL file doesn't contain a picture of the barcode. It tells the printer which barcode to draw, and the printer draws it with whole dots.
+
+Odoo 16.0 to 19.0 include ZPL labels as soon as the **Inventory** app is installed.
+
+1. Open a product and choose **Print Labels**. It is a button up to Odoo 18.0, and an entry in the actions menu in 19.0.
+2. In **Format**, pick **ZPL Labels** or **ZPL Labels with price**, then confirm. Odoo downloads a `.txt` file.
+3. Send that file to the printer without converting it. Opening it and printing it like a normal document prints the code instead of the label.
+
+   - **Windows, with the Zebra driver version 10**: open the printer's **Printer Properties**, then **Driver Settings**, **Settings**, **Send file**. Pick the file and click **Send**. Zebra [documents the other methods](https://support.zebra.com/article/000013751), including driver version 5.
+   - **macOS or Linux, with a network printer**: send the file to port `9100`, with your printer's address:
+
+     ```bash
+     nc -w 5 192.168.1.50 9100 < labels.txt
+     ```
+
+Lots, serial numbers, and packages have their own ZPL reports in the **Print** menu, such as **Lot/Serial Number (ZPL)**. For carrier labels, check the **Label Type** field of the [delivery method](https://www.odoo.com/documentation/18.0/applications/inventory_and_mrp/inventory/shipping_receiving/setup_configuration/label_type.html): a ZPL type avoids the PDF there too.
+
+**If the label is too big or cut off.** Odoo designed its ZPL labels for 4 × 6 inch paper. Its documentation explains [how to edit them](https://www.odoo.com/documentation/18.0/applications/inventory_and_mrp/inventory/shipping_receiving/setup_configuration/zebra.html) in developer mode. In the code, `^BY3` means that the thinnest bar is 3 dots wide. Use `^BY2` for a narrower barcode. Keep a copy of your changes, because an Odoo upgrade can break them.
+
+Odoo 20.0 goes further: its new **Printer** module sends ZPL reports from the browser to a network printer, with no file to handle.
+
+## Fix 2: keep the PDF, but stop the extra resizing
+
+Use this if your printer doesn't read ZPL. The barcode is still an image, so the result will be better, not perfect.
+
+1. **Pick a format made for a roll.** **2 x 7**, **4 x 7**, and **4 x 12** are A4 sheets of labels, and **2 x 7 with price** is what Odoo selects by default. On a label printer, choose **Dymo**, which makes a 57 × 32 mm page.
+2. **Give the driver the real label size.** In the Zebra driver version 10, set the width and height in **Page Setup**.
+3. **Print at 100%.** In the print window, turn off "Fit to page". Each extra resize moves the edges of the bars again.
+4. **Turn off dithering.** In the graphic options of the Zebra driver, choose **Clipart** instead of **Dithering**. Edges become solid black, without speckles.
+
+If your label uses a custom template, a wider barcode also helps: the more dots each bar has, the less a one-dot error matters.
+
+## Fix 3: check the printer
+
+- **Clean the printhead and the roller.** Follow the user guide, and do it after every roll. A dirty printhead leaves gaps in the bars.
+- **Slow down.** Zebra notes that a slower speed usually prints better.
+- **Lower the darkness.** Use the lowest setting that still gives solid black bars. Too much heat makes bars spread into the gaps.
+- **Check the resolution for small labels.** A 300 dpi printer has 12 dots per millimeter instead of 8, which leaves more dots for each bar.
+
+Then scan a few labels with the scanner your team really uses before you print a whole batch.
+
+## Print from Odoo without handling files
+
+Fix 1 gives sharp labels, but someone has to download each file and send it. Zetik removes that step on Odoo 16 to 19. When you validate a transfer, its open source Odoo module asks `zetik-edge` to print, and the label goes to the printer in its own language: ZPL II, TSPL2, SBPL, or DPL.
+
+Two limits to know first. Zetik needs Odoo.sh or a self-hosted Odoo, because Odoo Online doesn't accept outside modules. It also needs a printer on the network, since USB printers are not supported.
+
+To set it up, follow [Connect Odoo (16–19)](/connect-your-erp-or-machines/odoo/).

@@ -1,25 +1,27 @@
 # Zetik Print for Odoo deliveries
 
-Store page: `static/description/index.html`. Version 1.0.0 for Odoo 16, 17, 18 and 19.
+Store page: `static/description/index.html`. Version 1.0.1 for Odoo 16, 17, 18 and 19.
 
 ![Icon](../static/description/icon.png)
 ![Banner](../static/description/banner.png)
 
 ## Summary
 
-Print the parcel label when a delivery is validated, with the Odoo A4 delivery slip alongside it.
+Print the parcel labels when a delivery is validated, with print rules for each carrier.
 
 ## Description
 
-Limit a print rule to the carriers you choose, so each carrier gets its own label template and printer pool. A checkbox adds the A4 delivery slip.
+Limit a print rule to the carriers you choose, so each carrier gets its own label template and printer pool. A checkbox adds the Odoo A4 delivery slip to the manual print button.
 
-Validating the transfer starts the print. You can also print from the transfer yourself.
+Validating the transfer prints the labels of every matching rule. You can also print them yourself with the Print Zetik Labels button.
+
+With the option on the rule, you also get the Odoo A4 delivery slip when you click Print Zetik Labels. Validating the transfer prints only the labels. From Odoo 17.0 on, to print the slip on validation, tick Delivery Slip in the Hardware tab of the Odoo operation type. On Odoo 16.0, the slip does not come out by itself: Odoo 16.0 has no option for it.
 
 ## Screenshots
 
 Taken on Odoo 18 with demonstration data. The carrier shown is fictitious.
 
-![Print rule with a carrier filter and the A4 delivery slip option](../static/description/delivery_rule_screenshot.png)
+![Print rule with a carrier filter and the option that adds the A4 delivery slip to the manual button](../static/description/delivery_rule_screenshot.png)
 ![Delivery order with the Print Zetik Labels button](../static/description/delivery_order.png)
 
 ## Requirements

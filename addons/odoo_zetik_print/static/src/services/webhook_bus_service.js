@@ -3,6 +3,7 @@
 // License LGPL-3.0 or later (https://www.gnu.org/licenses/lgpl-3.0.html).
 
 import { registry } from "@web/core/registry";
+import { subscribeToBus } from "../core/odoo_version_adapter";
 import {
     ZETIK_BUS_NOTIFICATION_TYPE,
     formatEdgeBusNotification,
@@ -16,7 +17,7 @@ export const zetikWebhookBusService = {
     dependencies: ["bus_service", "notification"],
 
     start(env, { bus_service, notification }) {
-        bus_service.subscribe(ZETIK_BUS_NOTIFICATION_TYPE, (payload) => {
+        subscribeToBus(bus_service, ZETIK_BUS_NOTIFICATION_TYPE, (payload) => {
             const toast = formatEdgeBusNotification(payload);
             if (!toast) {
                 return;

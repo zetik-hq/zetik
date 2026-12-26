@@ -1,0 +1,77 @@
+{
+  "ir_version": "1.0",
+  "id": "0195f2c0-7a1b-7000-8000-000000000373",
+  "canvas": {
+    "width_um": 150000,
+    "height_um": 100000,
+    "corner_radius_um": 2000,
+    "gap_um": 3000,
+    "media_type": "direct_thermal",
+    "orientation": 0
+  },
+  "variables": {
+    "net_weight_kg": {
+      "type": "string",
+      "max_length": 16
+    },
+    "produced_qty": {
+      "type": "string",
+      "max_length": 40
+    },
+    "produced_uom": {
+      "type": "string",
+      "max_length": 24
+    },
+    "lot_name": {
+      "type": "string",
+      "max_length": 32
+    }
+  },
+  "computed": {},
+  "fragments": [],
+  "translations": {},
+  "layers": [
+    {
+      "type": "barcode_1d",
+      "layer_id": "bc_weight",
+      "x_um": 5000,
+      "y_um": 5000,
+      "width_um": 140000,
+      "height_um": 20000,
+      "symbology": "code128_raw",
+      "target_module_um": 250,
+      "quiet_zone_modules": 10,
+      "show_human_readable": true,
+      "rotation": 0,
+      "data_expr": "concat(\"NET \", net_weight_kg, \" kg\")"
+    },
+    {
+      "type": "barcode_1d",
+      "layer_id": "bc_quantity",
+      "x_um": 5000,
+      "y_um": 37000,
+      "width_um": 140000,
+      "height_um": 20000,
+      "symbology": "code128_raw",
+      "target_module_um": 250,
+      "quiet_zone_modules": 10,
+      "show_human_readable": true,
+      "rotation": 0,
+      "data_expr": "concat(\"QTY \", produced_qty, \" \", produced_uom)"
+    },
+    {
+      "type": "barcode_1d",
+      "layer_id": "bc_lot",
+      "x_um": 5000,
+      "y_um": 69000,
+      "width_um": 140000,
+      "height_um": 20000,
+      "symbology": "code128_raw",
+      "target_module_um": 250,
+      "quiet_zone_modules": 10,
+      "show_human_readable": true,
+      "rotation": 0,
+      "data_expr": "concat(\"LOT \", lot_name)"
+    }
+  ]
+}

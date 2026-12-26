@@ -15,6 +15,7 @@ import {
     mergeSchemaWithMappings,
     popPathSegment,
 } from "../../core/mapper_logic";
+import { viewWidgetEntry } from "../../core/odoo_version_adapter";
 
 export class ZetikVisualMapper extends Component {
     static template = "odoo_zetik_print.ZetikVisualMapper";
@@ -407,6 +408,4 @@ export class ZetikVisualMapper extends Component {
     }
 }
 
-registry.category("view_widgets").add("zetik_visual_mapper", {
-    component: ZetikVisualMapper,
-});
+registry.category("view_widgets").add("zetik_visual_mapper", viewWidgetEntry(ZetikVisualMapper));

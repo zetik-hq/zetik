@@ -5,6 +5,7 @@ import logging
 
 from odoo import _, fields, models
 from odoo.exceptions import UserError
+from odoo.release import version_info
 
 _logger = logging.getLogger(__name__)
 
@@ -56,24 +57,12 @@ class StockPicking(models.Model):
                     )
         return res
 
-    def action_put_in_pack(self):
-        """Hook Put in Pack to allocate/validate SSCC-18 and print GS1-128 pallet labels non-blockingly."""
-        res = super().action_put_in_pack()
-        if hasattr(res, "_name") and res._name == "stock.quant.package":
-            picking = self[:1]
-            rules = res._matching_zetik_package_rules("on_pack", picking=picking)
-            if rules:
-                try:
-                    res.action_zetik_allocate_and_print(
-                        picking=picking,
-                        rule=rules,
-                        raise_on_error=False,
-                    )
-                except Exception:  # pragma: no cover - defensive guard so packing never blocks
-                    _logger.exception(
-                        "Unexpected Zetik auto-pack SSCC print error on stock.quant.package(%s)",
-                        res.id,
-                    )
+    def action_put_in_pack(self, *args, **kwargs):
+        """Print the label of the new package, whatever arguments this Odoo version takes."""
+        res = super().action_put_in_pack(*args, **kwargs)
+        # Odoo 19 packs through the move lines, and the label is printed there.
+        if version_info[0] < 19 and getattr(res, "_name", None) == "stock.quant.package":
+            res._zetik_print_on_pack(self[:1])
         return res
 
     def action_zetik_print(self):

@@ -1,55 +1,118 @@
 #!/usr/bin/env bash
+# Install the packaged Odoo modules on a real Odoo and print from it, with PostgreSQL 16,
+# zetik-edge, and a TCP 9100 printer simulator.
+# Usage: scripts/test-odoo-e2e.sh [16.0|17.0|18.0|19.0]   (default: 18.0)
+#
+# Needs Docker, a Rust toolchain (or ZETIK_EDGE_BIN), Python 3 with lxml, and the pnpm
+# dependencies with Playwright Chromium.
 set -euo pipefail
 
-# End-to-End EPIC 1.7 Definition of Done runner against real Odoo 18 + PostgreSQL 16 + zetik-edge + TCP 9100 simulator.
-
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-COMPOSE_FILE="${REPO_ROOT}/docker/odoo18-e2e/docker-compose.yml"
-PROJECT_NAME="${ZETIK_ODOO_E2E_PROJECT:-zetik-odoo18-e2e-${GITHUB_RUN_ID:-local}}"
+HARNESS_DIR="${REPO_ROOT}/docker/odoo18-e2e"
 MAX_INSTALL_SECONDS=300
+# odoo_zetik_print_barcode is left out: it depends on an Odoo Enterprise module.
+MODULES=(odoo_zetik_print odoo_zetik_print_delivery odoo_zetik_print_mrp)
+
+ODOO_RELEASE="${1-18.0}"
+case "$#:${ODOO_RELEASE}" in
+  [01]:16.0 | [01]:17.0 | [01]:18.0 | [01]:19.0) ;;
+  *)
+    echo "ERROR: expected one Odoo version among 16.0, 17.0, 18.0, 19.0; got: '$*'" >&2
+    exit 2
+    ;;
+esac
+MAJOR="${ODOO_RELEASE%.0}"
+IMAGE="odoo:${ODOO_RELEASE}"
+
+# Two versions can run at the same time on one machine (a CI matrix shares its run id).
+export COMPOSE_FILE="${HARNESS_DIR}/docker-compose.yml"
+export COMPOSE_PROJECT_NAME="${ZETIK_ODOO_E2E_PROJECT:-zetik-odoo-e2e-${GITHUB_RUN_ID:-local}}-${MAJOR}"
+export ODOO_HOST_PORT="${ODOO_HOST_PORT:-${MAJOR}069}"
+export ZETIK_EDGE_HOST_PORT="${ZETIK_EDGE_HOST_PORT:-14${MAJOR}5}"
+export PRINTER_SIM_HTTP_PORT="${PRINTER_SIM_HTTP_PORT:-${MAJOR}101}"
+export ZETIK_ODOO_VERSION="${ODOO_RELEASE}"
+
+WORK_DIR="$(mktemp -d)"
+export ZETIK_ODOO_ADDONS_DIR="${WORK_DIR}/addons"
+export ZETIK_E2E_RECORDS="${WORK_DIR}/records.json"
+STACK_STARTED=""
 
 cleanup() {
-  echo "==> Tearing down Docker Compose stack (${PROJECT_NAME})..."
-  docker compose -p "${PROJECT_NAME}" -f "${COMPOSE_FILE}" down -v --remove-orphans >/dev/null 2>&1 || true
+  local status=$?
+  if [ -n "${STACK_STARTED}" ]; then
+    if [ "${status}" -ne 0 ]; then
+      docker compose logs --tail 80 odoo zetik-edge || true
+    fi
+    echo "==> Tearing down Docker Compose stack (${COMPOSE_PROJECT_NAME})"
+    docker compose down -v --remove-orphans >/dev/null 2>&1 || true
+  fi
+  rm -r "${WORK_DIR}"
 }
 trap cleanup EXIT
 
-echo "==> 1/4 Building zetik-edge binary"
-if [ -n "${ZETIK_EDGE_CARGO_TARGET:-}" ]; then
-  cargo build --manifest-path "${REPO_ROOT}/Cargo.toml" --target "${ZETIK_EDGE_CARGO_TARGET}" -p zetik-edge --bin zetik-edge
-  export ZETIK_EDGE_BIN="${REPO_ROOT}/target/${ZETIK_EDGE_CARGO_TARGET}/debug/zetik-edge"
+echo "==> 1/6 Packaging the modules for Odoo ${ODOO_RELEASE}"
+python3 "${REPO_ROOT}/scripts/package-odoo-addons.py" --output "${WORK_DIR}/packages" --versions "${MAJOR}"
+mkdir "${ZETIK_ODOO_ADDONS_DIR}"
+for module in "${MODULES[@]}"; do
+  mv "${WORK_DIR}/packages/odoo-${MAJOR}/${module}" "${ZETIK_ODOO_ADDONS_DIR}/"
+done
+# Odoo runs as another user in its container, and `mktemp -d` is private to this one.
+chmod -R a+rX "${WORK_DIR}"
+
+if [ -z "${ZETIK_EDGE_BIN:-}" ]; then
+  echo "==> 2/6 Building zetik-edge"
+  if [ -n "${ZETIK_EDGE_CARGO_TARGET:-}" ]; then
+    cargo build --manifest-path "${REPO_ROOT}/Cargo.toml" --target "${ZETIK_EDGE_CARGO_TARGET}" -p zetik-edge --bin zetik-edge
+    ZETIK_EDGE_BIN="${REPO_ROOT}/target/${ZETIK_EDGE_CARGO_TARGET}/debug/zetik-edge"
+  else
+    cargo build --manifest-path "${REPO_ROOT}/Cargo.toml" -p zetik-edge --bin zetik-edge
+    ZETIK_EDGE_BIN="${REPO_ROOT}/target/debug/zetik-edge"
+  fi
 else
-  cargo build --manifest-path "${REPO_ROOT}/Cargo.toml" -p zetik-edge --bin zetik-edge
-  export ZETIK_EDGE_BIN="${REPO_ROOT}/target/debug/zetik-edge"
+  echo "==> 2/6 Using ${ZETIK_EDGE_BIN}"
 fi
+export ZETIK_EDGE_BIN
 
-echo "==> 2/4 Starting PostgreSQL 16, TCP 9100 printer simulator, and zetik-edge"
-docker compose -p "${PROJECT_NAME}" -f "${COMPOSE_FILE}" down -v --remove-orphans >/dev/null 2>&1 || true
-docker compose -p "${PROJECT_NAME}" -f "${COMPOSE_FILE}" up -d postgres printer-sim zetik-edge
+echo "==> 3/6 Starting PostgreSQL, the printer simulator, and zetik-edge"
+# Outside the timed installation: the first run on a machine downloads the image.
+docker image inspect "${IMAGE}" >/dev/null 2>&1 || docker pull "${IMAGE}"
+echo "    Image: $(docker image inspect -f '{{join .RepoDigests " "}}' "${IMAGE}")"
+echo "    Release: $(docker run --rm --entrypoint odoo "${IMAGE}" --version)"
+docker compose down -v --remove-orphans >/dev/null 2>&1 || true
+STACK_STARTED=1
+docker compose up -d postgres printer-sim zetik-edge
 
-echo "==> 3/4 Installing odoo_zetik_print on a clean Odoo 18 database (target: < ${MAX_INSTALL_SECONDS}s)"
-INSTALL_START="$(date +%s)"
-docker compose -p "${PROJECT_NAME}" -f "${COMPOSE_FILE}" run --rm --no-deps odoo \
+MODULE_LIST="$(IFS=,; echo "${MODULES[*]}")"
+echo "==> 4/6 Installing ${MODULE_LIST} on a clean Odoo ${ODOO_RELEASE} database (limit: ${MAX_INSTALL_SECONDS}s)"
+INSTALL_START="${SECONDS}"
+docker compose run --rm --no-deps odoo \
   odoo \
   --db_host=postgres \
   --db_user=odoo \
   --db_password=odoo_e2e_password \
   --database=zetik_e2e \
   --addons-path=/usr/lib/python3/dist-packages/odoo/addons,/mnt/extra-addons \
-  -i odoo_zetik_print \
+  -i "${MODULE_LIST}" \
   --without-demo=all \
   --stop-after-init \
   --log-level=warn
-INSTALL_END="$(date +%s)"
-INSTALL_ELAPSED="$((INSTALL_END - INSTALL_START))"
-echo "    Clean Odoo 18 installation completed in ${INSTALL_ELAPSED}s (limit: ${MAX_INSTALL_SECONDS}s)"
+INSTALL_ELAPSED="$((SECONDS - INSTALL_START))"
+echo "    Installed in ${INSTALL_ELAPSED}s"
 if [ "${INSTALL_ELAPSED}" -ge "${MAX_INSTALL_SECONDS}" ]; then
-  echo "ERROR: Clean installation took ${INSTALL_ELAPSED}s (>= ${MAX_INSTALL_SECONDS}s DoD limit)" >&2
+  echo "ERROR: the installation took ${INSTALL_ELAPSED}s (limit: ${MAX_INSTALL_SECONDS}s)" >&2
   exit 1
 fi
 
-echo "==> 4/4 Starting Odoo 18 server and running full EPIC 1.7 DoD verification"
-docker compose -p "${PROJECT_NAME}" -f "${COMPOSE_FILE}" up -d odoo
-PRINTER_SIM_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "${PROJECT_NAME}-printer-sim-1")"
+echo "==> 5/6 Running the print scenarios"
+docker compose up -d odoo
+PRINTER_SIM_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose ps -q printer-sim)")"
 export PRINTER_SIM_IP
-python3 "${REPO_ROOT}/docker/odoo18-e2e/e2e_dod_runner.py"
+export ODOO_URL="http://127.0.0.1:${ODOO_HOST_PORT}"
+export ZETIK_EDGE_URL="http://127.0.0.1:${ZETIK_EDGE_HOST_PORT}"
+export PRINTER_SIM_HTTP_URL="http://127.0.0.1:${PRINTER_SIM_HTTP_PORT}"
+python3 "${HARNESS_DIR}/e2e_dod_runner.py"
+
+echo "==> 6/6 Opening the module screens in a browser"
+node "${HARNESS_DIR}/browser-checks.ts"
+
+echo "==> Odoo ${ODOO_RELEASE} passed: installed in ${INSTALL_ELAPSED}s, ${SECONDS}s in total"

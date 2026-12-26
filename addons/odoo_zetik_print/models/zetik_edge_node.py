@@ -336,7 +336,9 @@ class ZetikEdgeNode(models.Model):
         if "bus.bus" not in self.env:
             return
         group = self.env.ref("odoo_zetik_print.group_zetik_operator", raise_if_not_found=False)
-        partners = group.users.mapped("partner_id") if group else self.env["res.partner"]
+        # Until Odoo 18, `users` also holds the users who get the group from a higher one.
+        members_field = "all_user_ids" if "all_user_ids" in self.env["res.groups"]._fields else "users"
+        partners = group[members_field].mapped("partner_id") if group else self.env["res.partner"]
         Bus = self.env["bus.bus"].sudo()
         for partner in partners:
             Bus._sendone(partner, "zetik_edge_event", bus_payload)

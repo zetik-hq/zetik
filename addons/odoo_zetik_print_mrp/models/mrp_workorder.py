@@ -18,6 +18,7 @@ from ..core.weigh_and_label import (
     format_inco_allergens,
     format_weight_g,
     format_weight_kg,
+    kg_per_unit,
     parse_weight_to_mg,
     resolve_workorder_weight,
 )
@@ -119,16 +120,21 @@ class MrpWorkorder(models.Model):
                 return rule.edge_node_id
         return self.env["zetik.edge.node"].search([("status", "=", "online")], limit=1)
 
-    def _is_weight_uom(self, uom):
+    def _weight_uom_in_kg(self, uom):
+        """Return how many kilograms 1 `uom` weighs, or None when `uom` is not a unit of weight."""
         if not uom:
-            return False
-        category = getattr(uom, "category_id", None)
-        if not category:
-            return False
-        weight_cat = self.env.ref("uom.product_uom_categ_kgm", raise_if_not_found=False)
-        if weight_cat and category.id == weight_cat.id:
-            return True
-        return (category.name or "").strip().lower() == "weight"
+            return None
+        if "category_id" in uom._fields:
+            weight_cat = self.env.ref("uom.product_uom_categ_kgm", raise_if_not_found=False)
+            category = uom.category_id
+            if category != weight_cat and (category.name or "").strip().lower() != "weight":
+                return None
+            return Decimal(str(uom.factor_inv or 1))
+        # Odoo 19 replaced the categories with a tree. The gram is the root of the weights, above the kilogram.
+        kilogram = self.env.ref("uom.product_uom_kgm", raise_if_not_found=False)
+        if not kilogram or not uom._has_common_reference(kilogram):
+            return None
+        return kg_per_unit(uom.factor, kilogram.factor)
 
     def _compute_theoretical_weight_mg(self):
         self.ensure_one()
@@ -138,8 +144,8 @@ class MrpWorkorder(models.Model):
             qty = Decimal("1")
 
         uom = self.product_uom_id or production.product_uom_id
-        if self._is_weight_uom(uom):
-            kg_factor_inv = Decimal(str(uom.factor_inv or 1))
+        kg_factor_inv = self._weight_uom_in_kg(uom)
+        if kg_factor_inv is not None:
             return parse_weight_to_mg(qty, uom.name or "kg", kg_factor_inv=kg_factor_inv)
 
         unit_weight_kg = Decimal(str(self.product_id.weight or 0))
@@ -193,13 +199,20 @@ class MrpWorkorder(models.Model):
         """Resolve or create lot traceability on workorder and parent manufacturing order."""
         self.ensure_one()
         production = self.production_id
+        cleaned_name = (lot_name or "").strip()
+        # Odoo 19 replaced the lot of an order with a list: 1 lot, or the serial number of each unit.
+        has_lot_list = "lot_producing_ids" in production._fields
         lot = False
-        if "finished_lot_id" in self._fields and self.finished_lot_id:
+        if has_lot_list:
+            linked = production.lot_producing_ids
+            named = linked.filtered(lambda linked_lot: linked_lot.name == cleaned_name)
+            # Odoo sorts the list by name: the highest id is the last one created.
+            lot = named[:1] or linked.sorted("id")[-1:]
+        elif "finished_lot_id" in self._fields and self.finished_lot_id:
             lot = self.finished_lot_id
         elif production and "lot_producing_id" in production._fields and production.lot_producing_id:
             lot = production.lot_producing_id
 
-        cleaned_name = (lot_name or "").strip()
         if cleaned_name and (not lot or lot.name != cleaned_name):
             Lot = self.env["stock.lot"]
             lot = Lot.search(
@@ -218,6 +231,12 @@ class MrpWorkorder(models.Model):
                         "company_id": self.company_id.id,
                     }
                 )
+            if has_lot_list:
+                if self.product_id.tracking == "serial":
+                    # The units already labeled keep their serial numbers.
+                    production.lot_producing_ids |= lot
+                else:
+                    production.lot_producing_ids = lot
             if "finished_lot_id" in self._fields:
                 self.finished_lot_id = lot
             if production and "lot_producing_id" in production._fields:
@@ -271,11 +290,10 @@ class MrpWorkorder(models.Model):
             effective_manual = Decimal(str(self.zetik_manual_weight))
 
         uom = self.product_uom_id or self.production_id.product_uom_id
-        is_weight_uom = self._is_weight_uom(uom)
+        kg_factor_inv = self._weight_uom_in_kg(uom)
+        is_weight_uom = kg_factor_inv is not None
         effective_uom_name = weight_uom or (uom.name if is_weight_uom else "kg")
-        manual_factor_inv = (
-            Decimal(str(uom.factor_inv or 1)) if (not weight_uom and is_weight_uom) else None
-        )
+        manual_factor_inv = None if weight_uom else kg_factor_inv
         theoretical_mg = self._compute_theoretical_weight_mg()
 
         try:
@@ -301,12 +319,16 @@ class MrpWorkorder(models.Model):
             produced_qty_dec = convert_mg_to_uom(
                 acquired.net_weight_mg,
                 uom.name or "kg",
-                kg_factor_inv=Decimal(str(uom.factor_inv or 1)),
+                kg_factor_inv=kg_factor_inv,
             )
             produced_uom_name = uom.name or "kg"
             self.qty_producing = float(produced_qty_dec)
             if self.production_id and "qty_producing" in self.production_id._fields:
                 self.production_id.qty_producing = float(produced_qty_dec)
+        elif "lot_producing_ids" in self.production_id._fields and self.product_id.tracking == "serial":
+            # Odoo 19 counts every serial number of the order here, and the label names only one.
+            produced_qty_dec = Decimal("1")
+            produced_uom_name = uom.name if uom else "Units"
         else:
             produced_qty_dec = Decimal(
                 str(self.qty_producing or self.production_id.qty_producing or 1)

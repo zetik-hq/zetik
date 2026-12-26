@@ -4,7 +4,7 @@
 {
     "name": "Zetik Print — Manufacturing Shop Floor Bridge",
     "summary": "Workcenter printer pool routing and Weigh & Label via Zetik for Odoo Manufacturing Shop Floor.",
-    "version": "18.0.1.0.0",
+    "version": "18.0.1.0.1",
     "category": "Manufacturing/Manufacturing",
     "author": "Zetik",
     "website": "https://github.com/zetik-hq/zetik",

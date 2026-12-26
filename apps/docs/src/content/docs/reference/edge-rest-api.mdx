@@ -175,6 +175,35 @@ Before any thermal payload leaves the process, `zetik-edge` atomically reserves 
 | `GET` | `/api/v1/scales/{scale_id}/weight` | Read stabilized weight in integer milligrams. |
 | `POST` | `/api/v1/scales/{scale_id}/tare` & `.../zero` | Send tare or zero command to the scale. |
 
+### Create and approve a label template
+
+ERP connectors and Watched Folders print from templates stored on the node. To add one, you need a `.zetik.json` file saved from [Zetik Studio](/design-a-label/studio-quickstart/) and an `admin` key. Create the key under **API Keys** in the Edge dashboard.
+
+1. Create the template. It starts as a `DRAFT` with no content:
+
+```bash
+export ZETIK_ADMIN_KEY="ztk_paste_your_admin_key"
+
+curl -fsS -X POST http://127.0.0.1:4175/api/v1/templates \
+  -H "Authorization: Bearer $ZETIK_ADMIN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"id": "parcel-label", "slug": "parcel-label", "name": "Parcel label"}' | jq .
+```
+
+2. Send your label file as its first revision:
+
+```bash
+jq '{ir_payload: ., commit_message: "First version"}' parcel-label.zetik.json \
+  | curl -fsS -X POST http://127.0.0.1:4175/api/v1/templates/parcel-label/commits \
+      -H "Authorization: Bearer $ZETIK_ADMIN_KEY" \
+      -H "Content-Type: application/json" \
+      -d @- | jq .
+```
+
+On a standalone node, saving an active revision approves the template: `lifecycle_state` becomes `APPROVED_PROD` and `active_commit_id` points to the new revision. To store a revision without approving it, add `activate: false` to the `jq` object. `GET /api/v1/templates` shows the current state.
+
+In Odoo, click **Sync Pools & Templates** on the Edge node to load the new template. Approval by two people is an Enterprise feature of Zetik Hub, described in [Regulated compliance](/use-cases/regulated-compliance/).
+
 ---
 
 ## Transactional Watched Folders (CSV / XML / TXT)
