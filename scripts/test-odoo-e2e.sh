@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install the packaged Odoo modules on a real Odoo and print from it, with PostgreSQL 16,
 # zetik-edge, and a TCP 9100 printer simulator.
-# Usage: scripts/test-odoo-e2e.sh [16.0|17.0|18.0|19.0]   (default: 18.0)
+# Usage: scripts/test-odoo-e2e.sh [version]   (one version of erp_store_assets.py, such as 19.0; default: 18.0)
 #
 # Needs Docker, a Rust toolchain (or ZETIK_EDGE_BIN), Python 3 with lxml, and the pnpm
 # dependencies with Playwright Chromium.
@@ -10,17 +10,29 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HARNESS_DIR="${REPO_ROOT}/docker/odoo18-e2e"
 MAX_INSTALL_SECONDS=300
-# odoo_zetik_print_barcode is left out: it depends on an Odoo Enterprise module.
-MODULES=(odoo_zetik_print odoo_zetik_print_delivery odoo_zetik_print_mrp)
-
 ODOO_RELEASE="${1-18.0}"
-case "$#:${ODOO_RELEASE}" in
-  [01]:16.0 | [01]:17.0 | [01]:18.0 | [01]:19.0) ;;
-  *)
-    echo "ERROR: expected one Odoo version among 16.0, 17.0, 18.0, 19.0; got: '$*'" >&2
-    exit 2
-    ;;
-esac
+
+# One line per released version: "18.0 module module ...".
+# odoo_zetik_print_barcode is left out: it depends on an Odoo Enterprise module.
+RELEASED="$(python3 -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from erp_store_assets import ODOO_MODULES_BY_MAJOR
+for major, modules in ODOO_MODULES_BY_MAJOR.items():
+    print(f"{major}.0", *(module for module in modules if module != "odoo_zetik_print_barcode"))
+' "${REPO_ROOT}/scripts")"
+MODULES=()
+SUPPORTED=""
+while read -r release modules; do
+  SUPPORTED="${SUPPORTED:+${SUPPORTED}, }${release}"
+  if [ "${release}" = "${ODOO_RELEASE}" ]; then
+    read -r -a MODULES <<<"${modules}"
+  fi
+done <<<"${RELEASED}"
+if [ "$#" -gt 1 ] || [ "${#MODULES[@]}" -eq 0 ]; then
+  echo "ERROR: expected one Odoo version among ${SUPPORTED}; got: '$*'" >&2
+  exit 2
+fi
 MAJOR="${ODOO_RELEASE%.0}"
 IMAGE="odoo:${ODOO_RELEASE}"
 

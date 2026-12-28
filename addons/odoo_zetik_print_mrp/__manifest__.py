@@ -2,12 +2,12 @@
 # License LGPL-3.0 or later (https://www.gnu.org/licenses/lgpl-3.0.html).
 
 {
-    "name": "Zetik Print — Manufacturing Shop Floor Bridge",
-    "summary": "Workcenter printer pool routing and Weigh & Label via Zetik for Odoo Manufacturing Shop Floor.",
-    "version": "18.0.1.0.1",
+    "name": "Thermal Labels: MRP",
+    "summary": "Weigh a finished unit and print its label from the work order, on the printer of its work center.",
+    "version": "18.0.1.1.0",
     "category": "Manufacturing/Manufacturing",
     "author": "Zetik",
-    "website": "https://github.com/zetik-hq/zetik",
+    "website": "https://docs.zetik.io/connect-your-erp-or-machines/odoo/",
     "license": "LGPL-3",
     "images": [
         "static/description/banner.png",

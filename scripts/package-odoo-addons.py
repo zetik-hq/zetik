@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 # Part of Zetik Print Connector for Odoo. See LICENSE file for full copyright and licensing details.
 # License LGPL-3.0 or later (https://www.gnu.org/licenses/lgpl-3.0.html).
-"""Deterministic multi-version Odoo Apps Store packager for Zetik addons (Odoo 16-19).
+"""Deterministic multi-version Odoo Apps Store packager for Zetik addons.
 
 Transforms canonical Odoo 18 source addons under `addons/` into clean, installable
-LGPL-3 bundles and byte-for-byte deterministic ZIP archives for Odoo 16, 17, 18, and 19.
+LGPL-3 bundles and byte-for-byte deterministic ZIP archives for each Odoo
+version listed in `erp_store_assets.py`.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import csv
+import io
 import os
 import re
 import shutil
@@ -21,13 +24,15 @@ from pathlib import Path
 from lxml import etree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from erp_store_assets import ODOO_MAJORS, ODOO_MODULES, require_store_assets
+from erp_store_assets import ODOO_MODULES_BY_MAJOR, require_store_assets
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ADDONS_DIR = REPO_ROOT / "addons"
 
 DETERMINISTIC_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 EXCLUDED_TOP_DIRS = frozenset({"store", "tests_js"})
+MAX_STORE_NAME_LENGTH = 25
+COMPANY_NAME = "zetik"
 
 LGPL3_NOTICE = """GNU LESSER GENERAL PUBLIC LICENSE
 Version 3, 29 June 2007
@@ -112,6 +117,62 @@ def rename_for_odoo19(source: str) -> str:
     return source
 
 
+# Odoo 20 renamed the unit of a work order and of its manufacturing order, and gave each type of
+# system parameter its own reader.
+ODOO20_RENAMES = {
+    "product_uom_id": "uom_id",
+    'get_param("web.base.url")': 'get_str("web.base.url")',
+}
+
+
+# The Delivery and Manufacturing pages say the same thing on every version, except for this line.
+ODOO20_PAGE_REWORDS = {
+    "Odoo Community or Enterprise, version 16, 17, 18 or 19.": "Odoo 20.0. The module was tested on Odoo Community.",
+}
+
+
+def rename_for_odoo20(source: str) -> str:
+    for old, new in ODOO20_RENAMES.items():
+        source = source.replace(old, new)
+    return source
+
+
+def _adapt_views_for_odoo20(root: etree._Element) -> None:
+    """Follow the forms and the icon names that Odoo 20 changed."""
+    for button in root.xpath(".//button[@icon='fa-print']"):
+        button.set("icon", "print")
+    # The first group of the warehouse form now holds only its name.
+    warehouse = ".//record[field[@name='model']='stock.warehouse']//xpath[@expr='//sheet/group']"
+    for target in root.xpath(warehouse):
+        target.set("expr", "//sheet/group[group]")
+    # The work order form has no header left to add a button to.
+    for target in root.xpath(".//record[field[@name='model']='mrp.workorder']//xpath[@expr='//header']"):
+        header = etree.Element("header")
+        header.text, header.tail = target.text, target[-1].tail
+        header.extend(list(target))
+        target.set("expr", "//sheet")
+        target.set("position", "before")
+        target.append(header)
+
+
+# Odoo 20 merged `ir.model.access` and `ir.rule` into `ir.access`, loaded from its own file.
+ODOO18_ACCESS_FILE = "security/ir.model.access.csv"
+ODOO20_ACCESS_FILE = "security/ir.access.csv"
+# Odoo 20 accepts the letters in this order only.
+ODOO20_OPERATIONS = {"c": "perm_create", "r": "perm_read", "u": "perm_write", "d": "perm_unlink"}
+
+
+def convert_access_for_odoo20(source: str) -> str:
+    """Turn the four permission columns of `ir.model.access` into the `operation` of `ir.access`."""
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(["id", "name", "model_id/id", "group_id/id", "operation"])
+    for row in csv.DictReader(io.StringIO(source)):
+        operation = "".join(letter for letter, column in ODOO20_OPERATIONS.items() if row[column] == "1")
+        writer.writerow([row["id"], row["name"], row["model_id:id"], row["group_id:id"], operation])
+    return out.getvalue()
+
+
 def _move_groups_to_privileges(root: etree._Element) -> None:
     """Odoo 19 lists a group in the user form through a privilege, no longer through a category."""
     privileges: dict[str, str] = {}
@@ -144,6 +205,8 @@ def transform_xml_for_version(xml_bytes: bytes, major: int) -> bytes:
 
     if major >= 19:
         _move_groups_to_privileges(root)
+    if major >= 20:
+        _adapt_views_for_odoo20(root)
 
     if major < 18:
         # 1. Convert <list> -> <tree>
@@ -206,15 +269,19 @@ def transform_manifest_for_version(manifest_text: str, major: int) -> tuple[str,
         raise ValueError(f"Failed to stamp version {new_version} into manifest")
     if major == 16:
         updated = reword_for_odoo16(updated)
+    if major >= 20:
+        updated = updated.replace(ODOO18_ACCESS_FILE, ODOO20_ACCESS_FILE)
     return updated, new_version
 
 
 def transform_python_for_version(source: str, major: int) -> str:
-    """Adapt `ir.actions.act_window` view_mode strings for Odoo 16/17, texts for 16, and renamed models for 19."""
+    """Adapt `ir.actions.act_window` view_mode strings for Odoo 16/17, texts for 16, and new names for 19 and 20."""
     if major == 16:
         source = reword_for_odoo16(source)
     if major < 18:
         return source.replace('"view_mode": "list,form"', '"view_mode": "tree,form"')
+    if major >= 20:
+        source = rename_for_odoo20(source)
     if major >= 19:
         return rename_for_odoo19(source)
     return source
@@ -241,6 +308,40 @@ def _camel_to_snake(name: str) -> str:
     return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s1).lower()
 
 
+# The OWL 2 names the screens use, with what OWL 3 (Odoo 20) calls them.
+OWL3_PROP_TYPES = {
+    "{ type: Object }": "t.object()",
+    "{ type: Object, optional: true }": "t.object().optional()",
+    "{ type: Boolean, optional: true }": "t.boolean().optional()",
+}
+
+
+def convert_js_for_owl3(source: str) -> str:
+    """Declare the props and the state of a component the way OWL 3 wants them."""
+
+    def _convert_props(match: re.Match[str]) -> str:
+        props = []
+        for line in match.group(1).splitlines():
+            name, _, owl2 = line.removesuffix(",").partition(": ")
+            if owl2 not in OWL3_PROP_TYPES:
+                raise ValueError(f"static props with a line unknown to the Odoo 20 packager: {line.strip()}")
+            props.append(f"{name}: {OWL3_PROP_TYPES[owl2]},\n")
+        return f"    props = useProps({{\n{''.join(props)}    }});\n"
+
+    def _convert_import(match: re.Match[str]) -> str:
+        names = {name.strip() for name in match.group(1).split(",") if name.strip()}
+        if declares_props:
+            names |= {"t", "useProps"}
+        return f'import {{ {", ".join(sorted(names, key=str.lower))} }} from "@odoo/owl";'
+
+    out, declares_props = re.subn(r"    static props = \{\n(.*?)    \};\n", _convert_props, source, flags=re.DOTALL)
+    out = re.sub(r"\buseState\b", "proxy", out)
+    out = re.sub(r'import \{([^}]*)\} from "@odoo/owl";', _convert_import, out)
+    if "static props" in out:
+        raise ValueError("static props in a form the Odoo 20 packager cannot convert")
+    return out
+
+
 def transform_js_for_version(source: str, rel_posix: str, addon_name: str, major: int) -> str:
     """Adapt OWL JS modules for the target Odoo major version."""
     out = source
@@ -264,16 +365,38 @@ def transform_js_for_version(source: str, rel_posix: str, addon_name: str, major
             # It also copies the patched methods one by one: `super` stays bound to the plain object
             # of the patch, and the original method is `this._super`.
             out = re.sub(r"\bsuper\.[A-Za-z_$][A-Za-z0-9_$]*\(", "this._super(", out)
+    if major >= 20:
+        out = convert_js_for_owl3(out)
     return out
 
 
-def mark_owl_templates_for_odoo16(source: str) -> str:
-    """Add the `owl` attribute without which Odoo 16 leaves a template out of the OWL registry."""
-    return source.replace("<t t-name=", '<t owl="1" t-name=')
+def transform_owl_template_for_version(source: str, major: int) -> str:
+    """Adapt OWL templates for the target Odoo major version."""
+    if major == 16:
+        # Without the `owl` attribute, Odoo 16 leaves a template out of the OWL registry.
+        return source.replace("<t t-name=", '<t owl="1" t-name=')
+    if major >= 20:
+        # OWL 3 binds an input to a signal. To bind it to a key of the state, it wants `t-model.proxy`.
+        return source.replace(" t-model=", " t-model.proxy=")
+    return source
+
+
+def description_page_for_version(src_dir: Path, major: int) -> str:
+    """The store page of an addon. A page that one version has for itself is in `store/index-<major>.0.html`."""
+    own_page = src_dir / "store" / f"index-{major}.0.html"
+    if own_page.is_file():
+        return own_page.read_text(encoding="utf-8")
+    page = (src_dir / "static" / "description" / "index.html").read_text(encoding="utf-8")
+    if major == 16:
+        page = reword_for_odoo16(page)
+    if major >= 20:
+        for older, odoo20 in ODOO20_PAGE_REWORDS.items():
+            page = page.replace(older, odoo20)
+    return page
 
 
 def _require_store_listing(addon_name: str, src_dir: Path) -> None:
-    """Refuse to package an addon without its description page and real store images."""
+    """Refuse to package an addon without its description page, real store images and a name the store accepts."""
     assets = require_store_assets(addon_name, src_dir)
     index_path = src_dir / "static" / "description" / "index.html"
     if not index_path.is_file():
@@ -283,6 +406,13 @@ def _require_store_listing(addon_name: str, src_dir: Path) -> None:
     expected = [assets.banner, *assets.screenshots]
     if manifest.get("images") != expected:
         raise ValueError(f"{addon_name}: manifest `images` must be {expected}")
+
+    # apps.odoo.com/apps/vendor-guidelines: at most 25 characters, and not the name of the company.
+    name = manifest["name"]
+    if len(name) > MAX_STORE_NAME_LENGTH:
+        raise ValueError(f"{addon_name}: name {name!r} is longer than {MAX_STORE_NAME_LENGTH} characters")
+    if COMPANY_NAME in name.lower():
+        raise ValueError(f"{addon_name}: name {name!r} must not contain the company name")
 
 
 def _write_deterministic_zip(bundle_dir: Path, addon_name: str, zip_path: Path) -> None:
@@ -334,12 +464,15 @@ def package_addon_for_version(addon_name: str, major: int, output_root: Path) ->
             raw = src_file.read_text(encoding="utf-8")
             transformed, full_version = transform_manifest_for_version(raw, major)
             dst_file.write_text(transformed, encoding="utf-8")
+        elif rel.as_posix() == ODOO18_ACCESS_FILE and major >= 20:
+            access = convert_access_for_odoo20(src_file.read_text(encoding="utf-8"))
+            (bundle_dir / ODOO20_ACCESS_FILE).write_text(access, encoding="utf-8")
         elif src_file.suffix == ".xml" and parts[0] != "static":
             transformed_xml = transform_xml_for_version(src_file.read_bytes(), major)
             dst_file.write_bytes(transformed_xml)
-        elif src_file.suffix == ".xml" and major == 16:
+        elif src_file.suffix == ".xml":
             raw = src_file.read_text(encoding="utf-8")
-            dst_file.write_text(mark_owl_templates_for_odoo16(raw), encoding="utf-8")
+            dst_file.write_text(transform_owl_template_for_version(raw, major), encoding="utf-8")
         elif src_file.suffix == ".py" and parts[0] != "migrations":
             # A migration script names the old model and the new one: it is copied as it is.
             raw = src_file.read_text(encoding="utf-8")
@@ -350,8 +483,8 @@ def package_addon_for_version(addon_name: str, major: int, output_root: Path) ->
                 transform_js_for_version(raw, rel.as_posix(), addon_name, major),
                 encoding="utf-8",
             )
-        elif rel.as_posix() == "static/description/index.html" and major == 16:
-            dst_file.write_text(reword_for_odoo16(src_file.read_text(encoding="utf-8")), encoding="utf-8")
+        elif rel.as_posix() == "static/description/index.html":
+            dst_file.write_text(description_page_for_version(src_dir, major), encoding="utf-8")
         else:
             shutil.copyfile(src_file, dst_file)
 
@@ -366,7 +499,7 @@ def package_addon_for_version(addon_name: str, major: int, output_root: Path) ->
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Build deterministic Odoo 16-19 Apps Store bundles for Zetik addons."
+        description="Build deterministic Odoo Apps Store bundles for Zetik addons."
     )
     parser.add_argument(
         "--output",
@@ -376,21 +509,22 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--versions",
-        default=",".join(map(str, ODOO_MAJORS)),
+        default=",".join(map(str, ODOO_MODULES_BY_MAJOR)),
         help="Comma-separated Odoo major versions (default: %(default)s).",
     )
     args = parser.parse_args(argv)
 
     versions = [int(v.strip()) for v in args.versions.split(",") if v.strip()]
     for ver in versions:
-        if ver not in ODOO_MAJORS:
-            print(f"ERROR: unsupported Odoo major version: {ver} (supported: {ODOO_MAJORS})", file=sys.stderr)
+        if ver not in ODOO_MODULES_BY_MAJOR:
+            supported = ", ".join(map(str, ODOO_MODULES_BY_MAJOR))
+            print(f"ERROR: unsupported Odoo major version: {ver} (supported: {supported})", file=sys.stderr)
             return 2
 
     args.output.mkdir(parents=True, exist_ok=True)
     built: list[Path] = []
     for major in versions:
-        for addon in ODOO_MODULES:
+        for addon in ODOO_MODULES_BY_MAJOR[major]:
             try:
                 built.append(package_addon_for_version(addon, major, args.output))
             except (FileNotFoundError, ValueError) as exc:

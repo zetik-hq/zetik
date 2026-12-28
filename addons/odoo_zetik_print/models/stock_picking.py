@@ -7,6 +7,8 @@ from odoo import _, fields, models
 from odoo.exceptions import UserError
 from odoo.release import version_info
 
+from .read_access import can_read_print_rules
+
 _logger = logging.getLogger(__name__)
 
 
@@ -42,6 +44,8 @@ class StockPicking(models.Model):
     def button_validate(self):
         """Run standard Odoo validation and trigger non-blocking automatic Zetik label printing."""
         res = super().button_validate()
+        if not can_read_print_rules(self.env):
+            return res
         for picking in self:
             if picking.state != "done":
                 continue

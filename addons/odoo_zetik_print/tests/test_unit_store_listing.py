@@ -16,7 +16,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[3]
 PACKAGER_SCRIPT = REPO_ROOT / "scripts" / "package-odoo-addons.py"
 
-TARGET_VERSIONS = (16, 17, 18, 19)
+sys.path.insert(0, str(PACKAGER_SCRIPT.parent))
+from erp_store_assets import ODOO_MODULES_BY_MAJOR  # noqa: E402
+
 # Capture that the Odoo Apps page shows as the big screenshot, per module.
 MAIN_SCREENSHOTS = {
     "odoo_zetik_print": "label_mapper_screenshot.png",
@@ -24,6 +26,13 @@ MAIN_SCREENSHOTS = {
     "odoo_zetik_print_mrp": "weigh_and_label_screenshot.png",
     "odoo_zetik_print_barcode": "edge_cockpit_screenshot.png",
 }
+STORE_NAMES = {
+    "odoo_zetik_print": "Thermal Label Printing",
+    "odoo_zetik_print_delivery": "Thermal Labels: Delivery",
+    "odoo_zetik_print_mrp": "Thermal Labels: MRP",
+    "odoo_zetik_print_barcode": "Thermal Labels: Barcode",
+}
+DOCS_ADDRESS = "https://docs.zetik.io/connect-your-erp-or-machines/odoo/"
 
 
 def _png_size(raw: bytes) -> tuple[int, int]:
@@ -66,8 +75,8 @@ class TestOdooStoreListing(unittest.TestCase):
                 text=True,
                 check=True,
             )
-            for major in TARGET_VERSIONS:
-                for addon in MAIN_SCREENSHOTS:
+            for major, addons in ODOO_MODULES_BY_MAJOR.items():
+                for addon in addons:
                     [path] = (Path(tmp) / f"odoo-{major}").glob(f"{addon}-{major}.0.*.zip")
                     with zipfile.ZipFile(path) as zf:
                         cls.archives[major, addon] = {
@@ -106,12 +115,130 @@ class TestOdooStoreListing(unittest.TestCase):
                 self.assertIn("requires a running Zetik Edge", text)
                 self.assertIn("Data sent to Zetik Edge", text)
 
+    def _manifest(self, major: int, addon: str) -> dict:
+        return ast.literal_eval(self.archives[major, addon]["__manifest__.py"].decode("utf-8"))
+
+    def _page(self, major: int, addon: str) -> str:
+        return self.archives[major, addon]["static/description/index.html"].decode("utf-8")
+
+    def _sections(self, major: int, addon: str) -> list[tuple[str, str]]:
+        """The title and the text of each `h2` of the page, in order."""
+        parts = re.split(r"<h2>(.*?)</h2>", self._page(major, addon))[1:]
+        return [(title, _visible_text(body)) for title, body in zip(parts[::2], parts[1::2], strict=True)]
+
+    def test_listing_carries_the_store_name_and_links_to_the_documentation(self):
+        for major, addon in self.archives:
+            with self.subTest(version=major, addon=addon):
+                manifest = self._manifest(major, addon)
+                self.assertEqual(manifest["name"], STORE_NAMES[addon])
+                self.assertEqual(manifest["website"], DOCS_ADDRESS)
+                self.assertIn(f"<h1>{STORE_NAMES[addon]}</h1>", self._page(major, addon))
+
+    def test_page_opens_with_the_problems_then_the_requirements_then_the_documentation(self):
+        for major, addon in self.archives:
+            with self.subTest(version=major, addon=addon):
+                sections = self._sections(major, addon)
+                titles = [title for title, _ in sections]
+                requirements = titles.index("Requirements")
+                self.assertEqual(titles[requirements + 1], "Documentation")
+                problems = " ".join(f"{title} {text}" for title, text in sections[:requirements])
+                self.assertIn("blurry", problems)
+                self.assertIn("does not know whether", problems)
+                self.assertIn(DOCS_ADDRESS, sections[requirements + 1][1])
+
+    def test_requirements_name_the_machine_the_printer_and_the_hosting(self):
+        for major, addon in self.archives:
+            with self.subTest(version=major, addon=addon):
+                requirements = dict(self._sections(major, addon))["Requirements"]
+                for fact in (
+                    "Zetik Edge on a Linux machine",
+                    "thermal printer on your network that reads ZPL II",
+                    "USB printers are not supported",
+                    "Odoo.sh or on your own server",
+                    "Odoo Online cannot run Zetik",
+                    "a zetik-relay server that you host",
+                ):
+                    self.assertIn(fact, requirements)
+
+    def test_listing_promises_no_printer_language_without_a_tested_status_reply(self):
+        # Zetik Edge checks each print with the Zebra `~HS` query. No TSPL2, SBPL or DPL printer was tested with it.
+        for major, addon in self.archives:
+            with self.subTest(version=major, addon=addon):
+                text = self._page(major, addon) + self._manifest(major, addon)["summary"]
+                self.assertNotRegex(text, r"TSPL|SBPL|\bDPL\b")
+
+    def test_listing_texts_follow_the_store_rules(self):
+        # The 2020 mail from Odoo to vendors bans comparative advertising, and external links are removed.
+        other_products = r"(?i)iot box|qz tray|printnode|zplflow|bartender|nicelabel|unlike|better than|competitor"
+        install_time = r"(?i)\b\d+[ -]?(s|sec|seconds?|min|minutes?|hours?)\b|in (seconds|minutes)|within (seconds|minutes)"
+        for major, addon in self.archives:
+            page = self._page(major, addon)
+            for name, text in {"page": page, "summary": self._manifest(major, addon)["summary"]}.items():
+                with self.subTest(version=major, addon=addon, text=name):
+                    self.assertTrue(text.isascii())
+                    self.assertNotRegex(text, other_products)
+                    self.assertNotRegex(_visible_text(text), install_time)
+            with self.subTest(version=major, addon=addon):
+                self.assertEqual(re.findall(r"(?:https?:)?//[^\s<\"]+|www\.[^\s<\"]+", page), [DOCS_ADDRESS])
+
     def test_barcode_page_says_its_capture_is_not_the_odoo_barcode_app(self):
-        for major in TARGET_VERSIONS:
-            html = self.archives[major, "odoo_zetik_print_barcode"]["static/description/index.html"]
-            self.assertIn(
-                "not a screenshot of the Odoo Barcode app", _visible_text(html.decode("utf-8"))
-            )
+        for major, addon in self.archives:
+            if addon == "odoo_zetik_print_barcode":
+                self.assertIn(
+                    "not a screenshot of the Odoo Barcode app", _visible_text(self._page(major, addon))
+                )
+
+    def test_requirements_name_the_odoo_version_of_the_archive(self):
+        for major, addon in self.archives:
+            with self.subTest(version=major, addon=addon):
+                requirements = dict(self._sections(major, addon))["Requirements"]
+                self.assertRegex(requirements, rf"\b{major}\b")
+                self.assertEqual("version 16, 17, 18 or 19" in requirements, major < 20)
+
+    def test_odoo20_page_presents_what_the_core_module_does(self):
+        if 20 not in ODOO_MODULES_BY_MAJOR:
+            self.skipTest("Odoo 20.0 is not in the list of versions to release")
+        sections = dict(self._sections(20, "odoo_zetik_print"))
+        for title, facts in {
+            "Job status and history": (
+                "Completed",
+                "Failed",
+                "Retry prints the label if Zetik Edge never received the job",
+                "chatter",
+                "keeps no job",
+            ),
+            "Routing rules": ("user", "work center", "operation type", "location", "warehouse", "rule default"),
+            "Field mapping with a preview": ("Odoo field", "preview", "real record"),
+            "Controlled reprints": ("supervisor", "reason", "logged", "each click prints a new label"),
+            # No real printer of this kind was tested, so the page has to state the limit next to the feature.
+            "Printers that do not speak ZPL": (
+                "output language",
+                "simulated printer",
+                "status query",
+                "Failed",
+                "no more labels",
+                "Recover",
+            ),
+        }.items():
+            with self.subTest(section=title):
+                self.assertIn(title, sections)
+                for fact in facts:
+                    self.assertIn(fact, sections[title])
+
+    def test_odoo20_page_says_that_barcode_stops_at_odoo19(self):
+        if 20 not in ODOO_MODULES_BY_MAJOR:
+            self.skipTest("Odoo 20.0 is not in the list of versions to release")
+        requirements = _visible_text(self._page(20, "odoo_zetik_print"))
+        self.assertIn("Thermal Labels: Barcode module stops at Odoo 19.0", requirements)
+
+    def test_core_page_describes_the_message_after_the_first_print(self):
+        # The Odoo Apps Store wants the page to describe what the module does, and this message is about its vendor.
+        for major, addon in self.archives:
+            if addon == "odoo_zetik_print":
+                with self.subTest(version=major):
+                    text = dict(self._sections(major, addon))["One message after the first print"]
+                    for fact in ("once per database", "GitHub Discussion", "oss@zetik.io", "sends nothing"):
+                        self.assertIn(fact, text)
 
     def test_store_copy_sources_stay_out_of_the_archives(self):
         for (major, addon), files in self.archives.items():

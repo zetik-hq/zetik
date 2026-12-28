@@ -3,7 +3,6 @@
 
 import json
 
-from markupsafe import Markup
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError
 
@@ -18,6 +17,8 @@ from ..core.preview import (
     is_relay_fallback_eligible,
 )
 from ..core.zetik_client import ZetikClientError, ZetikTransportError
+from .chatter_note import post_chatter_note
+from .first_print import announce_first_print
 
 
 class ZetikPrintJob(models.Model):
@@ -152,12 +153,8 @@ class ZetikPrintJob(models.Model):
             }
         )
 
-        source_record = self._get_source_record()
-        if source_record and hasattr(source_record, "message_post"):
-            source_record.message_post(
-                body=Markup(self._render_chatter_badge()),
-                subtype_xmlid="mail.mt_note",
-            )
+        post_chatter_note(self._get_source_record(), self._render_chatter_badge())
+        announce_first_print(self, response)
 
     def action_get_lan_fallback_descriptor(self):
         """Return a direct LAN dispatch descriptor for a Cloud Relay 502/timeout failed job."""
@@ -263,11 +260,7 @@ class ZetikPrintJob(models.Model):
                 )
                 if fallback_eligible:
                     fallback_job_ids.append(job.id)
-                if source_record and hasattr(source_record, "message_post"):
-                    source_record.message_post(
-                        body=Markup(job._render_chatter_badge()),
-                        subtype_xmlid="mail.mt_note",
-                    )
+                post_chatter_note(source_record, job._render_chatter_badge())
                 continue
 
             job._apply_edge_print_response(response, len(items))

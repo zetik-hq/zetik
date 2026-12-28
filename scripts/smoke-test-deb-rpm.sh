@@ -185,6 +185,12 @@ docker run --rm \
 
       dpkg -i "$deb_v1"
 
+      case "$daemon" in
+        zetik-edge*)
+          /usr/bin/zetik-edge-setup --help >/dev/null
+          test -r /usr/share/zetik-edge/parcel-shipping.zetik.json
+          ;;
+      esac
       test -x "/usr/bin/${daemon}"
       test -f "/usr/lib/systemd/system/${daemon}.service"
       test -f "/etc/zetik/${daemon}.env"
@@ -261,6 +267,12 @@ docker run --rm \
 
       rpm -ivh "$rpm_v1"
 
+      case "$daemon" in
+        zetik-edge*)
+          /usr/bin/zetik-edge-setup --help >/dev/null
+          test -r /usr/share/zetik-edge/parcel-shipping.zetik.json
+          ;;
+      esac
       test -x "/usr/bin/${daemon}"
       test -f "/usr/lib/systemd/system/${daemon}.service"
       test -f "/etc/zetik/${daemon}.env"

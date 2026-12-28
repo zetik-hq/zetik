@@ -71,7 +71,7 @@ Offline **OS Update Bundles** (`.zos`) are staged onto the passive slot while th
 - **Debian / Ubuntu (`apt`)**: `https://packages.zetik.io/community/apt stable main` (Debian 12+, Ubuntu 22.04+, `amd64`, `arm64`; packages: `zetik-edge`, `zetik-relay`).
 - **RHEL / Rocky / AlmaLinux (`dnf`)**: `https://packages.zetik.io/community/rpm/$basearch` (RHEL/Rocky/AlmaLinux 9+, `x86_64`, `aarch64`; `repo_gpgcheck=1` verifies `repomd.xml.asc`).
 - **Shared GPG key**: `https://packages.zetik.io/community/gpg.asc`.
-- **Static musl tarballs (`.tar.zst`)**: zero glibc or OpenSSL dependencies across `x86_64` and `aarch64` (`zetik-edge`, `zetik-relay`, `zetik-os`, `zetik-tui`, `zetik-dr`, and `zetik-image`).
+- **Static musl tarballs (`.tar.zst`)**: zero glibc or OpenSSL dependencies across `x86_64` and `aarch64` (`zetik-edge`, `zetik-relay`, `zetik-os`, `zetik-tui`, `zetik-dr`, `zetik-image`, and, from `v1.4.0` on, `zetik-printer-sim`).
 - **Multi-arch OCI images**: `linux/amd64` + `linux/arm64`, non-root `user: "65532:65532"`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true` — Community `ghcr.io/zetik-hq/zetik-relay`; Enterprise `ghcr.io/zetik-hq/zetik-hub` and `ghcr.io/zetik-hq/zetik-portal`.
 - **SLSA build provenance**: verify online public Community artifacts with `gh attestation verify <file> --repo zetik-hq/zetik`.
 

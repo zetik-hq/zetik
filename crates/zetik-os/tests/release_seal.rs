@@ -92,6 +92,14 @@ fn populate_synthetic_release_dir(dir: &Path, version: &str) {
             &format!("zetik-edge-{version}-aarch64-unknown-linux-musl.tar.zst"),
             vec![0x21; 7_800],
         ),
+        (
+            &format!("zetik-printer-sim-{version}-x86_64-unknown-linux-musl.tar.zst"),
+            vec![0x22; 2_100],
+        ),
+        (
+            &format!("zetik-printer-sim-{version}-aarch64-unknown-linux-musl.tar.zst"),
+            vec![0x23; 2_000],
+        ),
         ("odoo_zetik_print-18.0.1.0.0.zip", vec![0x30; 4_200]),
         ("erpnext_zetik_print-1.0.0.tar.gz", vec![0x31; 3_100]),
         ("module_zetikprint-2.0.0.zip", vec![0x32; 2_900]),
@@ -144,7 +152,7 @@ fn seal_and_verify_release_round_trip_and_reject_every_one_bit_tamper() {
         vec!["zetik-os-community-1.0.0-rc.1-x86_64.zos"]
     );
     assert_eq!(report.signed_sboms, vec!["zetik.cdx.json"]);
-    assert_eq!(report.manifest_artifact_count, 14);
+    assert_eq!(report.manifest_artifact_count, 16);
 
     let expected_vk_bytes = cold_root_key().verifying_key().to_bytes();
     assert_eq!(
@@ -209,6 +217,7 @@ fn seal_and_verify_release_round_trip_and_reject_every_one_bit_tamper() {
     assert_community_vhdx_entries(&manifest_json);
     assert_community_docs_entry(&manifest_json);
     assert_erp_addon_entries(&manifest_json);
+    assert_printer_simulator_entries(&manifest_json, &sums_bytes);
 
     // Full offline verification succeeds cleanly.
     let verify_opts = ReleaseVerifyOptions {
@@ -220,7 +229,7 @@ fn seal_and_verify_release_round_trip_and_reject_every_one_bit_tamper() {
     assert_eq!(verified.cold_root_fingerprint, report.cold_root_fingerprint);
     assert_eq!(verified.verified_zos.len(), 1);
     assert_eq!(verified.verified_sboms, vec!["zetik.cdx.json"]);
-    assert_eq!(verified.verified_manifest_artifacts, Some(14));
+    assert_eq!(verified.verified_manifest_artifacts, Some(16));
 
     // Wrong trust root key fails closed.
     let wrong_pub = dir.path().join("wrong.pub");
@@ -366,6 +375,41 @@ fn assert_erp_addon_entries(manifest_json: &Value) {
         dolibarr["targetSummaryFr"],
         "Impression d'étiquettes depuis les expéditions, commandes, produits et ordres de fabrication de Dolibarr ERP/CRM"
     );
+}
+
+/// The manifest and the signed checksums both list the simulator, with the same digest.
+fn assert_printer_simulator_entries(manifest_json: &Value, sums_bytes: &[u8]) {
+    let sums = std::str::from_utf8(sums_bytes).expect("SHA512SUMS is UTF-8");
+    let artifacts = manifest_json["artifacts"]
+        .as_array()
+        .expect("artifacts array");
+    for (slug, arch) in [("x86_64", "x86_64"), ("aarch64", "ARM64")] {
+        let id = format!("zetik-printer-sim-linux-{slug}-musl");
+        let entry = artifacts
+            .iter()
+            .find(|a| a["id"] == id.as_str())
+            .unwrap_or_else(|| panic!("missing {id} entry"));
+        let file_name = format!("zetik-printer-sim-1.0.0-rc.1-{slug}-unknown-linux-musl.tar.zst");
+        assert_eq!(entry["fileName"], file_name);
+        assert_eq!(entry["category"], "edge_binary");
+        assert_eq!(entry["format"], ".tar.zst");
+        assert_eq!(entry["arch"], arch);
+        assert_eq!(entry["license"], "AGPL-3.0-only");
+        assert_eq!(
+            entry["targetSummary"],
+            "Virtual thermal printer to try Zetik without printer hardware"
+        );
+        assert_eq!(
+            entry["targetSummaryFr"],
+            "Imprimante thermique virtuelle pour essayer Zetik sans matériel"
+        );
+        let digest = entry["sha512"].as_str().expect("sha512");
+        assert!(
+            sums.lines()
+                .any(|line| line == format!("{digest}  {file_name}")),
+            "SHA512SUMS must list {file_name}"
+        );
+    }
 }
 
 fn assert_one_bit_tampers_fail(

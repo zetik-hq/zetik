@@ -18,8 +18,19 @@ ZPL_HS_HEALTHY_RESPONSE = (
     b"\x020000,0\x03\r\n"
 )
 
+# A label that is not ZPL has no end mark here: it stays in the buffer until the `~HS` that follows it.
+MAX_PENDING_BYTES = 8 * 1024 * 1024
+
 _LABELS_LOCK = threading.Lock()
 _CAPTURED_LABELS: list[dict] = []
+# Cleared by `POST /mute`: the simulator then prints without answering `~HS`, as a printer that is not a Zebra can do.
+_ANSWERS_STATUS = threading.Event()
+_ANSWERS_STATUS.set()
+
+
+def _answer_status(conn: socket.socket) -> None:
+    if _ANSWERS_STATUS.is_set():
+        conn.sendall(ZPL_HS_HEALTHY_RESPONSE)
 
 
 def _extract_frames(pending: bytearray, conn: socket.socket) -> None:
@@ -27,7 +38,7 @@ def _extract_frames(pending: bytearray, conn: socket.socket) -> None:
     while pending:
         if pending.startswith(b"~HS"):
             del pending[:3]
-            conn.sendall(ZPL_HS_HEALTHY_RESPONSE)
+            _answer_status(conn)
             continue
 
         start = pending.find(b"^XA")
@@ -48,12 +59,11 @@ def _extract_frames(pending: bytearray, conn: socket.socket) -> None:
                             }
                         )
             del pending[: hs_pos + 3]
-            conn.sendall(ZPL_HS_HEALTHY_RESPONSE)
+            _answer_status(conn)
             continue
 
         if start == -1:
-            # Drop leading whitespace/noise only when no frame start is present.
-            if len(pending) > 4096:
+            if len(pending) > MAX_PENDING_BYTES:
                 del pending[:-64]
             return
 
@@ -132,6 +142,13 @@ class InspectionHandler(BaseHTTPRequestHandler):
             with _LABELS_LOCK:
                 _CAPTURED_LABELS.clear()
             self._send_json(200, {"reset": True})
+            return
+        if self.path in ("/mute", "/unmute"):
+            if self.path == "/mute":
+                _ANSWERS_STATUS.clear()
+            else:
+                _ANSWERS_STATUS.set()
+            self._send_json(200, {"answers_status": _ANSWERS_STATUS.is_set()})
             return
         self._send_json(404, {"error": "not_found"})
 

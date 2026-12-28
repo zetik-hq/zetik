@@ -2,7 +2,9 @@
 # License LGPL-3.0 or later (https://www.gnu.org/licenses/lgpl-3.0.html).
 
 import ast
+import csv
 import hashlib
+import importlib.util
 import subprocess
 import sys
 import tempfile
@@ -15,13 +17,23 @@ from lxml import etree
 REPO_ROOT = Path(__file__).resolve().parents[3]
 PACKAGER_SCRIPT = REPO_ROOT / "scripts" / "package-odoo-addons.py"
 
-TARGET_VERSIONS = (16, 17, 18, 19)
-ADDON_NAMES = (
-    "odoo_zetik_print",
-    "odoo_zetik_print_delivery",
-    "odoo_zetik_print_mrp",
-    "odoo_zetik_print_barcode",
-)
+sys.path.insert(0, str(PACKAGER_SCRIPT.parent))
+from erp_store_assets import ODOO_MODULES_BY_MAJOR  # noqa: E402
+
+TARGET_VERSIONS = tuple(ODOO_MODULES_BY_MAJOR)
+
+
+def _addon_names(major: int) -> tuple[str, ...]:
+    """The addons that exist for one Odoo version."""
+    return ODOO_MODULES_BY_MAJOR[major]
+
+
+def _load_packager():
+    """The packager as a module. Its file name has hyphens, so `import` cannot reach it."""
+    spec = importlib.util.spec_from_file_location("package_odoo_addons", PACKAGER_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _build_odoo_view_relaxng(major: int) -> etree.RelaxNG:
@@ -206,7 +218,7 @@ class TestOdooMultiVersionPackagingAndRelaxNG(unittest.TestCase):
                 "--output",
                 str(cls.out_dir),
                 "--versions",
-                "16,17,18,19",
+                ",".join(map(str, TARGET_VERSIONS)),
             ],
             capture_output=True,
             text=True,
@@ -226,10 +238,17 @@ class TestOdooMultiVersionPackagingAndRelaxNG(unittest.TestCase):
             f"Packager failed:\nSTDOUT:\n{self.build_proc.stdout}\nSTDERR:\n{self.build_proc.stderr}",
         )
 
+    def test_each_version_gets_the_modules_that_exist_for_it(self):
+        self.assertEqual(self.build_proc.returncode, 0)
+        for major in TARGET_VERSIONS:
+            with self.subTest(version=major):
+                built = {path.name for path in (self.out_dir / f"odoo-{major}").iterdir() if path.is_dir()}
+                self.assertEqual(built, set(_addon_names(major)))
+
     def test_manifests_and_apps_store_assets_across_all_versions(self):
         self.assertEqual(self.build_proc.returncode, 0)
         for major in TARGET_VERSIONS:
-            for addon in ADDON_NAMES:
+            for addon in _addon_names(major):
                 bundle_dir = self.out_dir / f"odoo-{major}" / addon
                 with self.subTest(version=major, addon=addon):
                     self.assertTrue(bundle_dir.is_dir(), f"Missing bundle dir: {bundle_dir}")
@@ -282,11 +301,11 @@ class TestOdooMultiVersionPackagingAndRelaxNG(unittest.TestCase):
                         expected_view = "tree" if major < 18 else "list"
                         self.assertIn(f'LIST_VIEW_TYPE = "{expected_view}"', adapter_src)
 
-    def test_relaxng_xml_validation_for_all_four_odoo_versions(self):
+    def test_relaxng_xml_validation_for_every_odoo_version(self):
         self.assertEqual(self.build_proc.returncode, 0)
         for major in TARGET_VERSIONS:
             view_rng = self.view_rng_by_version[major]
-            for addon in ADDON_NAMES:
+            for addon in _addon_names(major):
                 bundle_dir = self.out_dir / f"odoo-{major}" / addon
                 for xml_file in sorted(bundle_dir.rglob("*.xml")):
                     rel = xml_file.relative_to(bundle_dir).as_posix()
@@ -324,7 +343,7 @@ class TestOdooMultiVersionPackagingAndRelaxNG(unittest.TestCase):
     def test_python_view_modes_and_compilation_across_versions(self):
         self.assertEqual(self.build_proc.returncode, 0)
         for major in TARGET_VERSIONS:
-            for addon in ADDON_NAMES:
+            for addon in _addon_names(major):
                 bundle_dir = self.out_dir / f"odoo-{major}" / addon
                 for py_file in sorted(bundle_dir.rglob("*.py")):
                     source = py_file.read_text(encoding="utf-8")
@@ -393,7 +412,7 @@ class TestOdooMultiVersionPackagingAndRelaxNG(unittest.TestCase):
                 self.assertIn('"stock.quant.package"', script)
                 self.assertIn('"stock.package"', script)
         manifest = ast.literal_eval(self._packaged_sources(19)["odoo_zetik_print/__manifest__.py"])
-        self.assertEqual(manifest["version"], "19.0.1.0.1")
+        self.assertEqual(manifest["version"], "19.0.1.1.0")
 
     def test_groups_use_a_privilege_from_odoo_19(self):
         self.assertEqual(self.build_proc.returncode, 0)
@@ -423,6 +442,97 @@ class TestOdooMultiVersionPackagingAndRelaxNG(unittest.TestCase):
                     self.assertEqual(group.find(f"field[@name='{link}']").get("ref"), target)
                 self.assertIsNotNone(admin.find(f"field[@name='{users_field}']"))
 
+    def test_access_rules_use_the_single_model_of_odoo_20(self):
+        """Odoo 20 dropped `ir.model.access`: one `ir.access` line holds the operations of a group."""
+        self.assertEqual(self.build_proc.returncode, 0)
+        for major in TARGET_VERSIONS:
+            core = self.out_dir / f"odoo-{major}" / "odoo_zetik_print"
+            manifest = ast.literal_eval((core / "__manifest__.py").read_text(encoding="utf-8"))
+            old, new = "security/ir.model.access.csv", "security/ir.access.csv"
+            used, absent = (old, new) if major < 20 else (new, old)
+            with self.subTest(version=major):
+                self.assertIn(used, manifest["data"])
+                self.assertNotIn(absent, manifest["data"])
+                self.assertFalse((core / absent).exists())
+
+    def test_odoo20_access_rules_keep_the_rights_of_each_group(self):
+        if 20 not in TARGET_VERSIONS:
+            self.skipTest("Odoo 20.0 is not in the list of versions to release")
+        self.assertEqual(self.build_proc.returncode, 0)
+        rights = self.out_dir / "odoo-20" / "odoo_zetik_print" / "security" / "ir.access.csv"
+        with rights.open(encoding="utf-8", newline="") as lines:
+            rows = list(csv.DictReader(lines))
+        operations = {(row["model_id/id"], row["group_id/id"]): row["operation"] for row in rows}
+        self.assertEqual(
+            operations,
+            {
+                ("model_zetik_edge_node", "group_zetik_operator"): "r",
+                ("model_zetik_edge_node", "group_zetik_admin"): "crud",
+                ("model_zetik_printer_pool", "group_zetik_operator"): "r",
+                ("model_zetik_printer_pool", "group_zetik_admin"): "crud",
+                ("model_zetik_template", "group_zetik_operator"): "r",
+                ("model_zetik_template", "group_zetik_admin"): "crud",
+                ("model_zetik_print_rule", "group_zetik_operator"): "r",
+                ("model_zetik_print_rule", "group_zetik_admin"): "crud",
+                ("model_zetik_field_mapping", "group_zetik_operator"): "r",
+                ("model_zetik_field_mapping", "group_zetik_admin"): "crud",
+                ("model_zetik_print_job", "group_zetik_operator"): "cr",
+                ("model_zetik_print_job", "group_zetik_supervisor"): "cru",
+                ("model_zetik_print_job", "group_zetik_admin"): "cru",
+                ("model_zetik_reprint_wizard", "group_zetik_supervisor"): "crud",
+                ("model_zetik_reprint_wizard", "group_zetik_admin"): "crud",
+            },
+        )
+
+    def test_views_follow_odoo_20(self):
+        self.assertEqual(self.build_proc.returncode, 0)
+        for major in TARGET_VERSIONS:
+            sources = self._packaged_sources(major)
+
+            def view(rel_path: str) -> etree._Element:
+                return etree.fromstring(sources[rel_path].encode("utf-8"))
+
+            with self.subTest(version=major):
+                # The work order form of Odoo 20 has no header: the module brings its own, above the sheet.
+                order_form = view("odoo_zetik_print_mrp/views/mrp_workorder_views.xml")
+                (button,) = order_form.xpath("//button[@name='action_zetik_weigh_and_label_button']")
+                target = button.xpath("ancestor::xpath")[0]
+                place = (target.get("expr"), target.get("position"), button.getparent().tag)
+                self.assertEqual(
+                    place,
+                    ("//header", "inside", "xpath") if major < 20 else ("//sheet", "before", "header"),
+                )
+
+                # The first group of the warehouse form holds only its name on Odoo 20.
+                routing = view("odoo_zetik_print/views/stock_routing_views.xml")
+                places = {
+                    record.findtext("field[@name='model']"): record.find(".//xpath").get("expr")
+                    for record in routing.findall("record")
+                }
+                self.assertEqual(
+                    places["stock.warehouse"], "//sheet/group" if major < 20 else "//sheet/group[group]"
+                )
+                self.assertEqual(places["stock.location"], "//sheet/group")
+
+                # Odoo 20 replaced the names of Font Awesome with its own.
+                icons = {
+                    icon
+                    for rel, text in sources.items()
+                    if rel.endswith("_views.xml")
+                    for icon in etree.fromstring(text.encode("utf-8")).xpath("//button/@icon")
+                }
+                self.assertEqual(icons, {"fa-print"} if major < 20 else {"print"})
+
+    def test_python_uses_the_names_of_odoo_20(self):
+        self.assertEqual(self.build_proc.returncode, 0)
+        for major in TARGET_VERSIONS:
+            sources = self._packaged_sources(major)
+            with self.subTest(version=major):
+                old_unit = "product_uom_id" in sources["odoo_zetik_print_mrp/models/mrp_workorder.py"]
+                self.assertEqual(old_unit, major < 20)
+                reads_text = 'get_str("web.base.url")' in sources["odoo_zetik_print/models/zetik_edge_node.py"]
+                self.assertEqual(reads_text, major >= 20)
+
     def test_delivery_depends_on_the_module_that_ships_with_a_carrier(self):
         self.assertEqual(self.build_proc.returncode, 0)
         for major in TARGET_VERSIONS:
@@ -432,7 +542,7 @@ class TestOdooMultiVersionPackagingAndRelaxNG(unittest.TestCase):
                 carrier_module = "delivery" if major == 16 else "stock_delivery"
                 self.assertEqual(manifest["depends"], ["odoo_zetik_print", carrier_module])
                 self.assertIs(manifest["auto_install"], True)
-                self.assertEqual(manifest["version"], f"{major}.0.1.0.1")
+                self.assertEqual(manifest["version"], f"{major}.0.1.1.0")
 
     def test_delivery_texts_say_when_the_a4_slip_comes_out(self):
         self.assertEqual(self.build_proc.returncode, 0)
@@ -475,7 +585,9 @@ class TestOdooMultiVersionPackagingAndRelaxNG(unittest.TestCase):
         self.assertIn("this._super(...arguments);", v16_js)
         self.assertNotIn("super.setup(", v16_js)
 
-        for major in (17, 18, 19):
+        for major in TARGET_VERSIONS:
+            if major == 16 or "odoo_zetik_print_barcode" not in _addon_names(major):
+                continue
             js_text = (
                 self.out_dir / f"odoo-{major}" / "odoo_zetik_print_barcode" / rel_js
             ).read_text(encoding="utf-8")
@@ -486,20 +598,73 @@ class TestOdooMultiVersionPackagingAndRelaxNG(unittest.TestCase):
     def test_odoo16_browser_templates_carry_the_owl_marker(self):
         """Odoo 16 hands a template to OWL only when it carries the `owl` attribute."""
         self.assertEqual(self.build_proc.returncode, 0)
-        for major in (16, 17, 18, 19):
+        for major in TARGET_VERSIONS:
             templates = {}
             for path in sorted((self.out_dir / f"odoo-{major}").glob("*/static/src/**/*.xml")):
                 for node in etree.parse(str(path)).getroot().findall("*[@t-name]"):
                     templates[node.get("t-name")] = node.get("owl")
-            expected = "1" if major == 16 else None
+            names = ["odoo_zetik_print.ZetikVisualMapper", "odoo_zetik_print_mrp.WeighAndLabelWidget"]
+            if "odoo_zetik_print_barcode" in _addon_names(major):
+                names.append("odoo_zetik_print_barcode.MainComponent")
             with self.subTest(version=major):
+                self.assertEqual(templates, dict.fromkeys(names, "1" if major == 16 else None))
+
+    def test_browser_screens_use_the_owl_of_their_odoo_version(self):
+        """Odoo 20 ships OWL 3, which renamed the state and the props, and binds an input in another way."""
+        self.assertEqual(self.build_proc.returncode, 0)
+        mapper = "odoo_zetik_print/static/src/components/visual_mapper/visual_mapper"
+        panel = "odoo_zetik_print_mrp/static/src/components/weigh_and_label/weigh_and_label"
+        for major in TARGET_VERSIONS:
+
+            def packaged(rel_path: str) -> str:
+                return (self.out_dir / f"odoo-{major}" / rel_path).read_text(encoding="utf-8")
+
+            with self.subTest(version=major):
+                if major >= 20:
+                    self.assertIn(
+                        "import { Component, onWillStart, onWillUnmount, onWillUpdateProps, proxy, t, useProps }"
+                        ' from "@odoo/owl";',
+                        packaged(f"{mapper}.js"),
+                    )
+                    self.assertIn(
+                        "    props = useProps({\n"
+                        "        record: t.object(),\n"
+                        "        readonly: t.boolean().optional(),\n"
+                        "    });\n",
+                        packaged(f"{mapper}.js"),
+                    )
+                    self.assertIn("record: t.object().optional(),", packaged(f"{panel}.js"))
+                    for screen in (mapper, panel):
+                        self.assertIn("this.state = proxy({", packaged(f"{screen}.js"))
+                        self.assertNotRegex(packaged(f"{screen}.js"), r"useState|static props")
+                else:
+                    for screen in (mapper, panel):
+                        self.assertIn("this.state = useState({", packaged(f"{screen}.js"))
+                        self.assertIn("static props = {", packaged(f"{screen}.js"))
+
+                directive = "t-model.proxy" if major >= 20 else "t-model"
+                self.assertIn(f'{directive}="this.state.pickerSearch"', packaged(f"{mapper}.xml"))
+                self.assertIn(f'{directive}="this.state.manualWeight"', packaged(f"{panel}.xml"))
+                self.assertIn(f'{directive}="this.state.lotName"', packaged(f"{panel}.xml"))
+
+    def test_an_owl_syntax_the_packager_cannot_convert_for_odoo_20_is_refused(self):
+        """A prop left as OWL 2 writes it would only fail in the browser of the customer."""
+        packager = _load_packager()
+        for props in (
+            '["*"]',
+            "{\n        record: Object,\n    }",
+            "{\n        record: { type: Array },\n    }",
+            "{\n        record: { type: Object },\n        onSave: Function,\n    }",
+        ):
+            source = (
+                'import { Component } from "@odoo/owl";\n'
+                f"class A extends Component {{\n    static props = {props};\n}}\n"
+            )
+            with self.subTest(props=props):
+                with self.assertRaisesRegex(ValueError, "static props"):
+                    packager.transform_js_for_version(source, "static/src/a.js", "odoo_zetik_print", 20)
                 self.assertEqual(
-                    templates,
-                    {
-                        "odoo_zetik_print.ZetikVisualMapper": expected,
-                        "odoo_zetik_print_barcode.MainComponent": expected,
-                        "odoo_zetik_print_mrp.WeighAndLabelWidget": expected,
-                    },
+                    packager.transform_js_for_version(source, "static/src/a.js", "odoo_zetik_print", 19), source
                 )
 
     def test_archives_are_byte_for_byte_deterministic(self):
@@ -513,7 +678,7 @@ class TestOdooMultiVersionPackagingAndRelaxNG(unittest.TestCase):
                     "--output",
                     str(second_out),
                     "--versions",
-                    "16,17,18,19",
+                    ",".join(map(str, TARGET_VERSIONS)),
                 ],
                 capture_output=True,
                 text=True,
@@ -521,7 +686,7 @@ class TestOdooMultiVersionPackagingAndRelaxNG(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             for major in TARGET_VERSIONS:
-                for addon in ADDON_NAMES:
+                for addon in _addon_names(major):
                     with self.subTest(version=major, addon=addon):
                         [zip1] = (self.out_dir / f"odoo-{major}").glob(f"{addon}-{major}.0.*.zip")
                         zip2 = second_out / f"odoo-{major}" / zip1.name

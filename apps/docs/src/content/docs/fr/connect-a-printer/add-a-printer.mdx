@@ -19,11 +19,21 @@ Ce guide vous montre comment créer un groupe d'imprimantes et enregistrer une i
 - Un serveur `zetik-edge` actif sur `http://127.0.0.1:4175` (voir [Installer](/fr/install/)).
 - Un compte administrateur sur le tableau de bord Edge.
 - Une imprimante Zebra, TSC, SATO ou Honeywell sur le port TCP `9100`, ou l'outil `zetik-printer-sim`.
-- Les outils `curl` et `jq` sur votre poste.
+- Les outils `curl` et `jq` sur votre poste, et `zstd` si vous installez le simulateur.
 
 ## Étapes
 
-1. Sans imprimante physique, démarrez `zetik-printer-sim` dans un terminal. Laissez ce terminal ouvert.
+1. Sans imprimante physique, utilisez le simulateur. Il fonctionne sous Linux et il est fourni avec chaque version de Zetik à partir de la `v1.4.0`.
+
+   Téléchargez deux fichiers de la [dernière version de Zetik](https://github.com/zetik-hq/zetik/releases/latest) dans un dossier vide : `SHA512SUMS`, et l'archive `zetik-printer-sim` de votre processeur (`x86_64` ou `aarch64`). Vérifiez l'archive, puis installez le simulateur :
+
+   ```bash
+   sha512sum -c SHA512SUMS --ignore-missing
+   tar --zstd -xf zetik-printer-sim-*.tar.zst
+   sudo install -m 0755 zetik-printer-sim-*/zetik-printer-sim /usr/local/bin/zetik-printer-sim
+   ```
+
+   Démarrez `zetik-printer-sim` dans un terminal. Laissez ce terminal ouvert.
 
    ```bash
    zetik-printer-sim \

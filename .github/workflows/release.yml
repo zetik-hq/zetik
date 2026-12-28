@@ -357,7 +357,7 @@ jobs:
       - name: Package deterministic Odoo, ERPNext, and Dolibarr addons
         run: |
           set -euo pipefail
-          python3 scripts/package-odoo-addons.py --output dist/erp-addons/odoo --versions 16,17,18,19
+          python3 scripts/package-odoo-addons.py --output dist/erp-addons/odoo
           # ERPNext and Dolibarr addons keep their own version, independent of the product release.
           python3 scripts/package-erpnext-addon.py --output dist/erp-addons
           python3 scripts/package-dolibarr-addon.py --output dist/erp-addons

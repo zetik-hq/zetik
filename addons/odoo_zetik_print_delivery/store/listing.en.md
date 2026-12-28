@@ -1,6 +1,6 @@
-# Zetik Print for Odoo deliveries
+# Thermal Labels: Delivery
 
-Store page: `static/description/index.html`. Version 1.0.1 for Odoo 16, 17, 18 and 19.
+Store page: `static/description/index.html`. Version 1.1.0 for the Odoo versions listed in `scripts/erp_store_assets.py`.
 
 ![Icon](../static/description/icon.png)
 ![Banner](../static/description/banner.png)
@@ -10,6 +10,8 @@ Store page: `static/description/index.html`. Version 1.0.1 for Odoo 16, 17, 18 a
 Print the parcel labels when a delivery is validated, with print rules for each carrier.
 
 ## Description
+
+Odoo puts the barcode of a PDF label in the file as an image. Once resized to the dots of a thermal printer, the bars can turn blurry and a scanner can refuse them. By default, the PDF also leaves Odoo as a download, so Odoo does not know whether the label was printed. With this module, Zetik Edge draws each bar on whole printer dots, and the result is written to the chatter of the transfer.
 
 Limit a print rule to the carriers you choose, so each carrier gets its own label template and printer pool. A checkbox adds the Odoo A4 delivery slip to the manual print button.
 
@@ -26,8 +28,15 @@ Taken on Odoo 18 with demonstration data. The carrier shown is fictitious.
 
 ## Requirements
 
-- The Zetik Industrial Thermal Printing module and the Odoo Delivery module. This module installs itself when both are present.
-- A running Zetik Edge node, the print server you install on your own network.
+- The Thermal Label Printing module, and the Delivery Methods option of the Inventory app. This module installs itself when both are active.
+- Zetik Edge on a Linux machine, on the same network as the printers. It is the print server that renders the labels.
+- A thermal printer on your network that reads ZPL II. USB printers are not supported.
+- Odoo hosted on Odoo.sh or on your own server. Odoo Online cannot run Zetik, because it does not accept modules from the Odoo Apps Store.
+- If Odoo cannot reach your network, as on Odoo.sh, a zetik-relay server that you host.
+
+## Documentation
+
+https://docs.zetik.io/connect-your-erp-or-machines/odoo/
 
 ## Data sent to Zetik Edge
 

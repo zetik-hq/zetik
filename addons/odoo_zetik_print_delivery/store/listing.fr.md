@@ -1,6 +1,6 @@
-# Zetik Print pour les livraisons Odoo
+# Thermal Labels: Delivery
 
-Page de la boutique : `static/description/index.html` (en anglais, comme l'exige Odoo Apps). Version 1.0.1 pour Odoo 16, 17, 18 et 19.
+Page de la boutique : `static/description/index.html` (en anglais, comme l'exige Odoo Apps). Version 1.1.0 pour les versions d'Odoo citées dans `scripts/erp_store_assets.py`.
 
 ![Icône](../static/description/icon.png)
 ![Bannière](../static/description/banner.png)
@@ -10,6 +10,8 @@ Page de la boutique : `static/description/index.html` (en anglais, comme l'exige
 Imprimez les étiquettes colis à la validation de la livraison, avec des règles d'impression par transporteur.
 
 ## Description
+
+Odoo place le code-barres d'une étiquette PDF dans le fichier sous forme d'image. Une fois l'image redimensionnée aux points d'une imprimante thermique, les barres peuvent devenir floues et un lecteur peut les refuser. Par défaut, le PDF quitte aussi Odoo sous forme de téléchargement : Odoo ne sait donc pas si l'étiquette a été imprimée. Avec ce module, Zetik Edge dessine chaque barre sur des points entiers de l'imprimante, et le résultat est inscrit dans le fil de discussion du transfert.
 
 Limitez une règle d'impression aux transporteurs de votre choix : chacun a alors son modèle d'étiquette et son groupe d'imprimantes. Une case à cocher ajoute le bon de livraison A4 d'Odoo au bouton d'impression manuel.
 
@@ -26,8 +28,15 @@ Prises sur Odoo 18 en anglais, avec des données de démonstration. Le transport
 
 ## Prérequis
 
-- Le module Zetik Industrial Thermal Printing et le module Livraison d'Odoo. Ce module s'installe de lui-même quand les deux sont présents.
-- Un nœud Zetik Edge en service : c'est le serveur d'impression que vous installez sur votre propre réseau.
+- Le module Thermal Label Printing, et l'option Méthodes de livraison (Delivery Methods) de l'application Inventaire. Ce module s'installe de lui-même quand les deux sont actifs.
+- Zetik Edge sur une machine Linux, sur le même réseau que les imprimantes. C'est le serveur d'impression qui génère les étiquettes.
+- Une imprimante thermique sur votre réseau qui lit le ZPL II. Les imprimantes USB ne sont pas prises en charge.
+- Odoo hébergé sur Odoo.sh ou sur votre propre serveur. Odoo Online ne peut pas faire fonctionner Zetik, car il n'accepte pas les modules de l'Odoo Apps Store.
+- Si Odoo ne peut pas joindre votre réseau, comme sur Odoo.sh, un serveur zetik-relay que vous hébergez.
+
+## Documentation
+
+https://docs.zetik.io/connect-your-erp-or-machines/odoo/
 
 ## Données envoyées à Zetik Edge
 

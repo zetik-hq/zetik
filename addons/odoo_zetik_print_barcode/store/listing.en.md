@@ -1,15 +1,19 @@
-# Zetik Print for the Odoo Barcode app
+# Thermal Labels: Barcode
 
-Store page: `static/description/index.html`. Version 1.0.1 for Odoo 16, 17, 18 and 19.
+Store page: `static/description/index.html`. Version 1.1.0 for the Odoo versions listed in `scripts/erp_store_assets.py`.
 
 ![Icon](../static/description/icon.png)
 ![Banner](../static/description/banner.png)
 
 ## Summary
 
-Print and retry labels from the footer of the Barcode app, without leaving the operation.
+Print and retry labels from the footer of the Barcode app, and see the result without leaving the operation.
 
 ## Description
+
+Odoo puts the barcode of a PDF label in the file as an image. Once resized to the dots of a thermal printer, the bars can turn blurry and a scanner can refuse them. By default, the PDF also leaves Odoo as a download, so Odoo does not know whether the label was printed.
+
+This module adds a print button to the Barcode app. Zetik Edge draws each bar on whole printer dots, and the operator sees the result on the same screen.
 
 - A Zetik Print button in the footer of a Barcode operation.
 - A Retry Print button when a job fails.
@@ -23,9 +27,16 @@ This image shows the supervision screen of Zetik Edge, the print server that rec
 
 ## Requirements
 
+- The Thermal Label Printing module.
 - Odoo Enterprise with the Barcode app. This module does not install on Odoo Community.
-- The Zetik Industrial Thermal Printing module.
-- A running Zetik Edge node, the print server you install on your own network.
+- Zetik Edge on a Linux machine, on the same network as the printers. It is the print server that renders the labels.
+- A thermal printer on your network that reads ZPL II. USB printers are not supported.
+- Odoo hosted on Odoo.sh or on your own server. Odoo Online cannot run Zetik, because it does not accept modules from the Odoo Apps Store.
+- If Odoo cannot reach your network, as on Odoo.sh, a zetik-relay server that you host.
+
+## Documentation
+
+https://docs.zetik.io/connect-your-erp-or-machines/odoo/
 
 ## Data sent to Zetik Edge
 

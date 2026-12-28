@@ -1,7 +1,26 @@
 <section class="container py-4">
-    <h1>Zetik Print for Odoo deliveries</h1>
-    <p style="font-size: 18px;">Print the parcel labels when a delivery is validated, with print rules for each carrier.</p>
-    <p><strong>This module requires a running Zetik Edge node</strong> and the Zetik Industrial Thermal Printing module. It installs itself when both that module and Delivery are present.</p>
+    <h1>Thermal Labels: Delivery</h1>
+    <h2>Blurry parcel labels, and no news from the printer</h2>
+    <p>Odoo puts the barcode of a PDF label in the file as an image. Once resized to the dots of a thermal printer, the bars can turn blurry and a scanner can refuse them. By default, the PDF also leaves Odoo as a download, so Odoo does not know whether the label was printed.</p>
+    <p>This module prints the parcel labels when a delivery is validated, with print rules for each carrier. Zetik Edge draws each bar on whole printer dots, and the result is written to the chatter of the transfer.</p>
+</section>
+
+<section class="container py-4">
+    <h2>Requirements</h2>
+    <p><strong>This module requires a running Zetik Edge node</strong>, the print server that renders the labels and talks to the printers.</p>
+    <ul>
+        <li>The Thermal Label Printing module, and the Delivery Methods option of the Inventory app. This module installs itself when both are active.</li>
+        <li>Odoo Community or Enterprise, version 16, 17, 18 or 19.</li>
+        <li>Zetik Edge on a Linux machine, on the same network as the printers.</li>
+        <li>A thermal printer on your network that reads ZPL II. USB printers are not supported.</li>
+        <li>Odoo hosted on Odoo.sh or on your own server. Odoo Online cannot run Zetik, because it does not accept modules from the Odoo Apps Store.</li>
+        <li>If Odoo cannot reach your network, as on Odoo.sh, a zetik-relay server that you host.</li>
+    </ul>
+</section>
+
+<section class="container py-4">
+    <h2>Documentation</h2>
+    <p>Installation, pairing and print rules are explained here: https://docs.zetik.io/connect-your-erp-or-machines/odoo/</p>
 </section>
 
 <section class="container py-4">

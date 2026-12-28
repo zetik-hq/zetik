@@ -19,7 +19,7 @@ BIN_DIR=""
 DO_BUILD=0
 OUTPUT_DIR=""
 
-COMMUNITY_BINS=(zetik-edge zetik-relay zetik-os zetik-tui zetik-dr zetik-image)
+COMMUNITY_BINS=(zetik-edge zetik-relay zetik-os zetik-tui zetik-dr zetik-image zetik-printer-sim)
 
 die() {
   echo "ERROR: $*" >&2
@@ -81,6 +81,7 @@ if [ "${DO_BUILD}" -eq 1 ]; then
       zetik-edge) pkg="zetik-edge" ;;
       zetik-relay) pkg="zetik-relay" ;;
       zetik-os|zetik-tui|zetik-dr|zetik-image) pkg="zetik-os" ;;
+      zetik-printer-sim) pkg="zetik-spool" ;;
       *) die "unknown package for binary ${bin}" ;;
     esac
     cargo build --release --locked --target "${TARGET}" -p "${pkg}" --bin "${bin}"
@@ -103,6 +104,10 @@ for bin in "${SELECTED_BINS[@]}"; do
   mkdir -p "${stage}"
   install -m 0755 "${src_bin}" "${stage}/${bin}"
   install -m 0644 "${REPO_ROOT}/LICENSE" "${stage}/LICENSE"
+  if [ "${bin}" = "zetik-edge" ]; then
+    install -m 0755 "${REPO_ROOT}/packaging/scripts/zetik-edge-setup.sh" "${stage}/zetik-edge-setup"
+    install -m 0644 -t "${stage}" "${REPO_ROOT}/templates-catalog/logistics/parcel-shipping.zetik.json"
+  fi
   tar --sort=name \
     --mtime="@${SOURCE_DATE_EPOCH}" \
     --owner=0 --group=0 --numeric-owner \

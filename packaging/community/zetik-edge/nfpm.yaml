@@ -26,6 +26,18 @@ contents:
       mode: 0755
       owner: root
       group: root
+  - src: "${REPO_ROOT}/packaging/scripts/zetik-edge-setup.sh"
+    dst: "/usr/bin/zetik-edge-setup"
+    file_info:
+      mode: 0755
+      owner: root
+      group: root
+  - src: "${REPO_ROOT}/templates-catalog/logistics/parcel-shipping.zetik.json"
+    dst: "/usr/share/zetik-edge/parcel-shipping.zetik.json"
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
   - src: "${MANIFEST_DIR}/zetik-edge.service"
     dst: "/usr/lib/systemd/system/zetik-edge.service"
     file_info:

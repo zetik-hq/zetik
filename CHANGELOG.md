@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Odoo 20.0 test packages (`scripts/package-odoo-addons.py`, `scripts/test-odoo-e2e.sh`)**: The core, Delivery, and Manufacturing addons can be built for Odoo 20.0. Continuous integration installs them there and prints from them, next to 18.0 and 19.0. The field mapper with its preview and the weigh-and-label panel work there too, on OWL 3 (`#380`, `#381`).
+- **Odoo 20.0 printers next to Zetik (`addons/odoo_zetik_print_delivery/models/stock_picking.py`)**: Odoo 20.0 has its own printer module. If an ePOS printer is linked to the delivery slip and the operation type prints that slip on validation, Odoo sends the slip to the ePOS printer and Zetik prints the labels, each once. If the linked printer is a ZPL printer, Odoo downloads the slip as a PDF instead. The same goes for the slip that the Print Zetik Labels button adds. We tested this with simulated printers (`#381`).
+- **Odoo 20.0 in the release (`scripts/erp_store_assets.py`)**: The next release publishes the core, Delivery, and Manufacturing addons for Odoo 20.0, and a 20.0 branch in the public Odoo repository. The Barcode addon stops at Odoo 19.0 (`#382`).
+- **Store page for Odoo 20.0 (`addons/odoo_zetik_print/store/index-20.0.html`)**: The core addon has its own page on that version. It presents the job status and history, the routing rules, the field mapping with a preview, the controlled reprints, and the printers that do not speak ZPL. We checked each point on Odoo 20.0, with a simulated printer (`#382`).
+- **Setup script for the first printer (`packaging/scripts/zetik-edge-setup.sh`)**: Every Zetik Edge package and archive now contains `zetik-edge-setup` and the 100 x 150 mm parcel label. Give the script the printer's IPv4 address and an `admin` key. It checks that the printer answers, then creates the printer, its pool, and the approved template, and says what to do next in Odoo. You can run it again after a failure: it keeps what already exists. It needs `curl` and `jq` (`#377`).
+- **Printer simulator in the release (`scripts/package-musl-tarballs.sh`)**: Each release now contains `zetik-printer-sim` for `x86_64` and `aarch64` Linux, so you can try Zetik without a thermal printer and without compiling anything. `SHA512SUMS` and the signed release manifest cover both archives (`#378`).
+- **Message after the first print in Odoo (`addons/odoo_zetik_print/models/first_print.py`)**: When the first job of a database is completed, the user who started it sees one message with a button to our GitHub Discussion and the address `oss@zetik.io`. A database that already has a completed job does not show it. The message sends nothing, and the store page describes it (`#379`).
+
+### Changed
+
+- **One list of Odoo versions (`scripts/erp_store_assets.py`)**: `ODOO_MODULES_BY_MAJOR` says which addons exist for which Odoo version. The packager, the store assets, the export to the public repository, the version check, and the tests read it. To release without a version, remove its line (`#382`).
+- **Odoo addon names**: In the Odoo Apps list, the addons are now called "Thermal Label Printing", "Thermal Labels: Barcode", "Thermal Labels: Delivery", and "Thermal Labels: MRP". The technical names stay the same, so an installed addon updates in place. The packager refuses a name longer than 25 characters or with the company name in it (`#376`).
+- **Odoo store pages (`addons/odoo_zetik_print*/static/description/index.html`)**: Each page now starts with the two problems the addon solves, then lists the requirements and gives the documentation address. The requirements name the Linux machine for Zetik Edge, the network printer, and the hosting: Odoo.sh or your own server, not Odoo Online. The pages now name ZPL II as the only printer language, because the print status has not been tested on a TSPL2, SBPL, or DPL printer. The addons still offer those formats (`#376`).
+- **Odoo addon versions**: The four addons move to `1.1.0`, after the Odoo version: `18.0.1.1.0` on Odoo 18.0, for example.
+
+### Fixed
+
+- **Package labels for a Zetik Operator without Inventory rights (`addons/odoo_zetik_print/models/stock_quant_package.py`)**: Odoo refused the print, because the user could not write the SSCC on the package. The Zetik Operator group is now enough. The addon itself writes the SSCC, and the package name if the print rule asks for it. The user must be able to read the package, and still cannot edit it (`#393`).
+- **Package labels for a user without an email address (`addons/odoo_zetik_print/models/chatter_note.py`)**: On Odoo 18.0 and earlier, the print stopped with `Unable to send message, please configure the sender's email address.` The label now prints and the note in the Chatter still names the user. The addon adds that note only to a record that the user can read (`#392`).
+- **A Chatter note that Odoo refuses no longer cancels a print (`addons/odoo_zetik_print/models/chatter_note.py`, `addons/odoo_zetik_print_mrp/models/mrp_workorder.py`)**: The label was already out, but Odoo dropped the print job and the SSCC with the note. Both now stay, and the error goes to the Odoo log (`#392`).
+- **Transfers for users without a Zetik group (`addons/odoo_zetik_print/models/stock_picking.py`, `addons/odoo_zetik_print/models/stock_quant_package.py`)**: With the core addon installed, an Inventory user who was not a Zetik Operator could neither validate a transfer nor put it in a pack. Odoo refused with `You are not allowed to access 'Zetik No-Code Label Mapping Rule' (zetik.print.rule) records.` Both now work, and no label is printed. Automatic labels still need the Zetik Operator group.
+
 ## [1.3.3] - 2026-12-26
 
 This release repairs the Odoo addons. In 1.3.2 they could not be installed on Odoo 19.0, and two of their screens did not open on Odoo 16.0. The print engine, Zetik Edge, Zetik Hub, and the label formats are the same as in 1.3.2.

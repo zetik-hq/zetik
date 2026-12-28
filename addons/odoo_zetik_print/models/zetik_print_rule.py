@@ -4,7 +4,6 @@
 import json
 import logging
 
-from markupsafe import Markup
 from odoo import _, fields, models
 from odoo.exceptions import UserError
 
@@ -17,6 +16,8 @@ from ..core.mapping_engine import (
 from ..core.preview import is_relay_fallback_eligible
 from ..core.routing import RoutingError, resolve_printer_pool
 from ..core.zetik_client import ZetikClientError, ZetikTransportError
+from .chatter_note import post_chatter_note
+from .first_print import announce_first_print
 
 _logger = logging.getLogger(__name__)
 
@@ -342,7 +343,7 @@ class ZetikPrintRule(models.Model):
                 }
             )
             job = Job.create(job_vals)
-            _post_chatter_html(record, job._render_chatter_badge())
+            post_chatter_note(record, job._render_chatter_badge())
             if raise_on_error:
                 raise UserError(_("Zetik print failed: %s") % error_text) from err
             return job
@@ -367,10 +368,11 @@ class ZetikPrintRule(models.Model):
             }
         )
         job = Job.create(job_vals)
-        _post_chatter_html(
+        post_chatter_note(
             record,
             job._render_chatter_badge(identifier_label=identifier_label),
         )
+        announce_first_print(job, response)
         return job
 
 
@@ -429,11 +431,3 @@ def _extract_identifier_label(payloads, record):
     if "name" in record._fields and record.name:
         return str(record.name)
     return None
-
-
-def _post_chatter_html(record, html_body):
-    if hasattr(record, "message_post"):
-        record.message_post(
-            body=Markup(html_body),
-            subtype_xmlid="mail.mt_note",
-        )

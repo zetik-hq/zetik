@@ -1,0 +1,84 @@
+<section class="container py-4">
+    <h1>Thermal Label Printing</h1>
+    <h2>Blurry labels that scanners refuse</h2>
+    <p>Odoo puts the barcode of a PDF label in the file as an image. The image is then resized to the dots of the thermal printer. The bars can lose their exact width and turn blurry, and a scanner can refuse the label.</p>
+    <p>With this module, Zetik Edge draws each bar on whole printer dots and sends the label in the language of the printer.</p>
+</section>
+
+<section class="container py-4">
+    <h2>No news from the printer</h2>
+    <p>By default, a PDF label leaves Odoo as a download. After that, Odoo does not know whether it was printed.</p>
+    <p>With this module, Zetik Edge asks the printer for its status after each job, and Odoo records the result.</p>
+</section>
+
+<section class="container py-4">
+    <h2>Requirements</h2>
+    <p><strong>This module requires a running Zetik Edge node.</strong> Zetik Edge is the print server that renders the labels and talks to the printers. Its Community edition is open source.</p>
+    <ul>
+        <li>Zetik Edge on a Linux machine, on the same network as the printers. The processor is x86_64 or arm64.</li>
+        <li>A thermal printer on your network that reads ZPL II (Zebra). For another language, read "Printers that do not speak ZPL" below. USB printers are not supported.</li>
+        <li>Odoo 20.0 with the Inventory app. The module was tested on Odoo Community.</li>
+        <li>Odoo hosted on Odoo.sh or on your own server. Odoo Online cannot run Zetik, because it does not accept modules from the Odoo Apps Store.</li>
+        <li>If Odoo cannot reach your network, as on Odoo.sh, a zetik-relay server that you host. Zetik Edge connects to it from the inside, so you open no inbound port.</li>
+    </ul>
+    <p>Two more modules exist for Odoo 20.0: Thermal Labels: Delivery and Thermal Labels: MRP. The Thermal Labels: Barcode module stops at Odoo 19.0.</p>
+</section>
+
+<section class="container py-4">
+    <h2>Documentation</h2>
+    <p>Installation, pairing and print rules are explained here: https://docs.zetik.io/connect-your-erp-or-machines/odoo/</p>
+</section>
+
+<section class="container py-4">
+    <h2>Job status and history</h2>
+    <p>The Print Jobs list shows each job with its source record, its printer pool, the routing step that selected the pool, and its status: Completed, Deduplicated (Zetik Edge already had the job and did not print it again) or Failed. A failed job keeps the error message and has a Retry button.</p>
+    <p>Retry prints the label if Zetik Edge never received the job. If Zetik Edge received the job and the printer failed, Retry prints nothing and the job becomes Deduplicated: use the print button of the record instead. The print button of a package and the reprint window work differently: if the print fails, Odoo shows the error at once and keeps no job.</p>
+    <img class="img-fluid" src="print_jobs.png" alt="Zetik print jobs list in Odoo with completed jobs"/>
+    <p style="margin-top: 24px;">If the record has a chatter, each job in the list also adds a note to it: printed, or failed with the reason.</p>
+    <img class="img-fluid" src="pallet_chatter.png" alt="Odoo package form with Zetik print entries in the chatter"/>
+</section>
+
+<section class="container py-4">
+    <h2>Routing rules</h2>
+    <p>A print rule says which record prints which template, and when. Each job goes to the first printer pool set on the user, the work center, the operation type, the location or the warehouse. If none is set, the rule default applies.</p>
+</section>
+
+<section class="container py-4">
+    <h2>Field mapping with a preview</h2>
+    <p>Pick a template, choose the Odoo field behind each variable, and preview the label on a real record before you print.</p>
+    <img class="img-fluid" src="label_mapper_screenshot.png" alt="Mapping rule form in Odoo with the visual field mapper and a rendered label preview"/>
+</section>
+
+<section class="container py-4">
+    <h2>Controlled reprints</h2>
+    <p>Only a supervisor can reprint a job from the list, and must choose a reason. The reprint sends the same data as the first print. It is logged as a new job, with the reason and the name of the supervisor.</p>
+    <p>This does not lock the normal print button of a transfer or a package. Operators can use it again, and each click prints a new label.</p>
+</section>
+
+<section class="container py-4">
+    <h2>Printers that do not speak ZPL</h2>
+    <p>Each print rule has an output language. Choose the one your printer reads, and Zetik Edge renders the same template in that language. It can also produce the label as PDF/A.</p>
+    <p>These other languages were tested with a simulated printer, not with a real one. After each job, Zetik Edge sends the status query of Zebra printers, and your printer must answer it. If it does not, the first label can come out but its job is marked Failed. Zetik Edge then sends no more labels to that printer until someone clicks Recover in Zetik Edge. Print two labels to check before you rely on it.</p>
+</section>
+
+<section class="container py-4">
+    <h2>Pair once</h2>
+    <p>Paste a single-use pairing key from Zetik Edge to connect Odoo.</p>
+    <img class="img-fluid" src="edge_node.png" alt="Zetik Edge node form in Odoo after pairing"/>
+</section>
+
+<section class="container py-4">
+    <h2>Data sent to Zetik Edge</h2>
+    <p>When you print or preview a label, Odoo sends the printer pool, the template, the values of the fields you mapped, and the output options to the Zetik Edge node you paired. Mapped fields can hold personal data, such as a delivery address. Zetik Edge returns the job status. In relay mode, this traffic passes through the relay you configured.</p>
+</section>
+
+<section class="container py-4">
+    <h2>One message after the first print</h2>
+    <p>When the first label of a database is printed, the user who started the print sees a message in Odoo. It says where to tell us about it: our GitHub Discussion, or oss@zetik.io. It appears once per database. The message sends nothing. The Discussion opens only if the user clicks the button.</p>
+</section>
+
+<section class="container py-4">
+    <h2>Support</h2>
+    <p>Write to <a href="mailto:oss@zetik.io">oss@zetik.io</a>. The module is licensed under LGPL-3.</p>
+    <p>Screenshots were taken on Odoo 18 with demonstration data.</p>
+</section>

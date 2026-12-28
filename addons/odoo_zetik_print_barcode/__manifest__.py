@@ -2,12 +2,12 @@
 # License LGPL-3.0 or later (https://www.gnu.org/licenses/lgpl-3.0.html).
 
 {
-    "name": "Zetik Print — Enterprise Mobile Barcode Bridge",
-    "summary": "Glove-friendly native Zetik thermal printing in Odoo Enterprise stock_barcode with zero page reload.",
-    "version": "18.0.1.0.1",
+    "name": "Thermal Labels: Barcode",
+    "summary": "Print and retry labels from the footer of the Barcode app, and see the result without leaving the operation.",
+    "version": "18.0.1.1.0",
     "category": "Inventory/Inventory",
     "author": "Zetik",
-    "website": "https://github.com/zetik-hq/zetik",
+    "website": "https://docs.zetik.io/connect-your-erp-or-machines/odoo/",
     "license": "LGPL-3",
     "images": [
         "static/description/banner.png",

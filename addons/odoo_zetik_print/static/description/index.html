@@ -1,12 +1,36 @@
 <section class="container py-4">
-    <h1>Zetik Industrial Thermal Printing</h1>
-    <p style="font-size: 18px;">Print GS1 and SSCC-18 labels from Odoo on your own thermal printers.</p>
-    <p><strong>This module requires a running Zetik Edge node.</strong> Zetik Edge is the print server that renders the labels and talks to the printers. You install it on your own network. The Community edition is open source: <code>https://github.com/zetik-hq/zetik</code>.</p>
+    <h1>Thermal Label Printing</h1>
+    <h2>Blurry labels that scanners refuse</h2>
+    <p>Odoo puts the barcode of a PDF label in the file as an image. The image is then resized to the dots of the thermal printer. The bars can lose their exact width and turn blurry, and a scanner can refuse the label.</p>
+    <p>With this module, Zetik Edge draws each bar on whole printer dots and sends the label as ZPL II.</p>
+</section>
+
+<section class="container py-4">
+    <h2>No news from the printer</h2>
+    <p>By default, a PDF label leaves Odoo as a download. After that, Odoo does not know whether it was printed.</p>
+    <p>With this module, if the record has a chatter, each print adds a note to it: printed, or failed with the reason. A failed job has a Retry button in the Print Jobs list.</p>
+</section>
+
+<section class="container py-4">
+    <h2>Requirements</h2>
+    <p><strong>This module requires a running Zetik Edge node.</strong> Zetik Edge is the print server that renders the labels and talks to the printers. Its Community edition is open source.</p>
+    <ul>
+        <li>Zetik Edge on a Linux machine, on the same network as the printers. The processor is x86_64 or arm64.</li>
+        <li>A thermal printer on your network that reads ZPL II (Zebra). USB printers are not supported.</li>
+        <li>Odoo Community or Enterprise, version 16, 17, 18 or 19, with the Inventory app.</li>
+        <li>Odoo hosted on Odoo.sh or on your own server. Odoo Online cannot run Zetik, because it does not accept modules from the Odoo Apps Store.</li>
+        <li>If Odoo cannot reach your network, as on Odoo.sh, a zetik-relay server that you host. Zetik Edge connects to it from the inside, so you open no inbound port.</li>
+    </ul>
+</section>
+
+<section class="container py-4">
+    <h2>Documentation</h2>
+    <p>Installation, pairing and print rules are explained here: https://docs.zetik.io/connect-your-erp-or-machines/odoo/</p>
 </section>
 
 <section class="container py-4">
     <h2>Map Odoo fields to label variables</h2>
-    <p>Pick a template, choose the Odoo field behind each variable, and preview the label on a real record before you print.</p>
+    <p>Pick a template, choose the Odoo field behind each variable, and preview the label on a real record before you print. Zetik Edge can also produce the label as PDF/A.</p>
     <img class="img-fluid" src="label_mapper_screenshot.png" alt="Mapping rule form in Odoo with the visual field mapper and a rendered label preview"/>
 </section>
 
@@ -25,17 +49,13 @@
 </section>
 
 <section class="container py-4">
-    <h2>Printers and connection</h2>
-    <ul>
-        <li>Output formats: ZPL II (Zebra), TSPL2 (TSC), SBPL (SATO), DPL (Datamax) and PDF/A.</li>
-        <li>Odoo reaches Zetik Edge over your local network, or through an outbound HTTPS relay when Odoo is hosted elsewhere.</li>
-        <li>Odoo Community and Enterprise, versions 16 to 19.</li>
-    </ul>
+    <h2>Data sent to Zetik Edge</h2>
+    <p>When you print or preview a label, Odoo sends the printer pool, the template, the values of the fields you mapped, and the output options to the Zetik Edge node you paired. Mapped fields can hold personal data, such as a delivery address. Zetik Edge returns the job status. In relay mode, this traffic passes through the relay you configured.</p>
 </section>
 
 <section class="container py-4">
-    <h2>Data sent to Zetik Edge</h2>
-    <p>When you print or preview a label, Odoo sends the printer pool, the template, the values of the fields you mapped, and the output options to the Zetik Edge node you paired. Mapped fields can hold personal data, such as a delivery address. Zetik Edge returns the job status. In relay mode, this traffic passes through the relay you configured.</p>
+    <h2>One message after the first print</h2>
+    <p>When the first label of a database is printed, the user who started the print sees a message in Odoo. It says where to tell us about it: our GitHub Discussion, or oss@zetik.io. It appears once per database. The message sends nothing. The Discussion opens only if the user clicks the button.</p>
 </section>
 
 <section class="container py-4">

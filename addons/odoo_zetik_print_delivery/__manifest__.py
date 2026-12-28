@@ -2,12 +2,12 @@
 # License LGPL-3.0 or later (https://www.gnu.org/licenses/lgpl-3.0.html).
 
 {
-    "name": "Zetik Print — Delivery & Dual Thermal/A4 Output Bridge",
+    "name": "Thermal Labels: Delivery",
     "summary": "Print rules by carrier, and the Odoo A4 delivery slip when you click Print Zetik Labels. To print the slip on validation, tick Delivery Slip in the Hardware tab of the Odoo operation type.",
-    "version": "18.0.1.0.1",
+    "version": "18.0.1.1.0",
     "category": "Inventory/Delivery",
     "author": "Zetik",
-    "website": "https://github.com/zetik-hq/zetik",
+    "website": "https://docs.zetik.io/connect-your-erp-or-machines/odoo/",
     "license": "LGPL-3",
     "images": [
         "static/description/banner.png",

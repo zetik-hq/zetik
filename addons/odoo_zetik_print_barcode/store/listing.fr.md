@@ -1,15 +1,19 @@
-# Zetik Print pour l'application Code-barres d'Odoo
+# Thermal Labels: Barcode
 
-Page de la boutique : `static/description/index.html` (en anglais, comme l'exige Odoo Apps). Version 1.0.1 pour Odoo 16, 17, 18 et 19.
+Page de la boutique : `static/description/index.html` (en anglais, comme l'exige Odoo Apps). Version 1.1.0 pour les versions d'Odoo citées dans `scripts/erp_store_assets.py`.
 
 ![Icône](../static/description/icon.png)
 ![Bannière](../static/description/banner.png)
 
 ## Résumé
 
-Imprimez et relancez des étiquettes depuis le pied de page de l'application Code-barres, sans quitter l'opération.
+Imprimez et relancez des étiquettes depuis le pied de page de l'application Code-barres, et voyez le résultat sans quitter l'opération.
 
 ## Description
+
+Odoo place le code-barres d'une étiquette PDF dans le fichier sous forme d'image. Une fois l'image redimensionnée aux points d'une imprimante thermique, les barres peuvent devenir floues et un lecteur peut les refuser. Par défaut, le PDF quitte aussi Odoo sous forme de téléchargement : Odoo ne sait donc pas si l'étiquette a été imprimée.
+
+Ce module ajoute un bouton d'impression à l'application Code-barres. Zetik Edge dessine chaque barre sur des points entiers de l'imprimante, et l'opérateur voit le résultat sur le même écran.
 
 - Un bouton Zetik Print dans le pied de page d'une opération Code-barres.
 - Un bouton Retry Print quand un travail échoue.
@@ -23,9 +27,16 @@ Cette image montre l'écran de supervision de Zetik Edge, le serveur d'impressio
 
 ## Prérequis
 
+- Le module Thermal Label Printing.
 - Odoo Enterprise avec l'application Code-barres. Ce module ne s'installe pas sur Odoo Community.
-- Le module Zetik Industrial Thermal Printing.
-- Un nœud Zetik Edge en service : c'est le serveur d'impression que vous installez sur votre propre réseau.
+- Zetik Edge sur une machine Linux, sur le même réseau que les imprimantes. C'est le serveur d'impression qui génère les étiquettes.
+- Une imprimante thermique sur votre réseau qui lit le ZPL II. Les imprimantes USB ne sont pas prises en charge.
+- Odoo hébergé sur Odoo.sh ou sur votre propre serveur. Odoo Online ne peut pas faire fonctionner Zetik, car il n'accepte pas les modules de l'Odoo Apps Store.
+- Si Odoo ne peut pas joindre votre réseau, comme sur Odoo.sh, un serveur zetik-relay que vous hébergez.
+
+## Documentation
+
+https://docs.zetik.io/connect-your-erp-or-machines/odoo/
 
 ## Données envoyées à Zetik Edge
 

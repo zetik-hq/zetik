@@ -2,12 +2,12 @@
 # License LGPL-3.0 or later (https://www.gnu.org/licenses/lgpl-3.0.html).
 
 {
-    "name": "Zetik Industrial Thermal Printing",
-    "summary": "Industrial GS1 thermal label printing via Zetik Edge with 1-click pairing, contextual routing, and Chatter audit trails.",
-    "version": "18.0.1.0.1",
+    "name": "Thermal Label Printing",
+    "summary": "Sharp ZPL labels from Odoo, with the result of each print in the chatter. Needs Zetik Edge on a Linux machine.",
+    "version": "18.0.1.1.0",
     "category": "Inventory/Inventory",
     "author": "Zetik",
-    "website": "https://github.com/zetik-hq/zetik",
+    "website": "https://docs.zetik.io/connect-your-erp-or-machines/odoo/",
     "license": "LGPL-3",
     "images": [
         "static/description/banner.png",
@@ -44,11 +44,13 @@
             "odoo_zetik_print/static/src/core/mapper_logic.js",
             "odoo_zetik_print/static/src/core/lan_fallback_logic.js",
             "odoo_zetik_print/static/src/core/webhook_bus_logic.js",
+            "odoo_zetik_print/static/src/core/first_print_logic.js",
             "odoo_zetik_print/static/src/components/visual_mapper/visual_mapper.scss",
             "odoo_zetik_print/static/src/components/visual_mapper/visual_mapper.xml",
             "odoo_zetik_print/static/src/components/visual_mapper/visual_mapper.js",
             "odoo_zetik_print/static/src/services/lan_print_service.js",
             "odoo_zetik_print/static/src/services/webhook_bus_service.js",
+            "odoo_zetik_print/static/src/services/first_print_service.js",
         ],
     },
     "installable": True,

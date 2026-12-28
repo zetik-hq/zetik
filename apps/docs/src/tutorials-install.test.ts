@@ -25,6 +25,18 @@ describe("Ticket #264 — Installation & Cold Root content verification", () => 
     }
   });
 
+  it("installs zetik-edge from the folder that its archive contains", () => {
+    const base = `zetik-edge-${version}-x86_64-unknown-linux-musl`;
+    for (const prefix of ["", "fr"]) {
+      const page = fs.readFileSync(
+        path.join(contentRoot, prefix, "install/docker-and-binaries.mdx"),
+        "utf-8",
+      );
+      expect(page).toContain(`tar --zstd -xf ${base}.tar.zst`);
+      expect(page).toContain(`sudo install -m 0755 ${base}/zetik-edge /usr/local/bin/zetik-edge`);
+    }
+  });
+
   it("uses verified apt/dnf package repo URLs and Cold Root commands in EN and FR", () => {
     for (const prefix of ["", "fr"]) {
       const pkgDoc = fs.readFileSync(

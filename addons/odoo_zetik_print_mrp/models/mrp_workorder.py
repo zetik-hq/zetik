@@ -4,11 +4,11 @@
 from decimal import Decimal
 import logging
 
-from markupsafe import Markup
 from odoo import _, api, fields, models
 
 from odoo.addons.odoo_zetik_print.core.routing import RoutingError
 from odoo.addons.odoo_zetik_print.core.zetik_client import ZetikClientError
+from odoo.addons.odoo_zetik_print.models.chatter_note import post_chatter_note
 
 from ..core.weigh_and_label import (
     WeightAcquisitionError,
@@ -246,11 +246,8 @@ class MrpWorkorder(models.Model):
     def _post_production_chatter_for_job(self, job, *, identifier_label=None):
         """Mirror Zetik job audit trail onto `mrp.production` Chatter (`mail.thread`)."""
         self.ensure_one()
-        production = self.production_id
-        if not production or not hasattr(production, "message_post") or not job:
-            return
-        html = job._render_chatter_badge(identifier_label=identifier_label)
-        production.message_post(body=Markup(html), subtype_xmlid="mail.mt_note")
+        if job:
+            post_chatter_note(self.production_id, job._render_chatter_badge(identifier_label=identifier_label))
 
     def action_zetik_weigh_and_label(
         self,

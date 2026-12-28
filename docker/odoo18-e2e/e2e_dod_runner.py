@@ -18,18 +18,24 @@ import hmac
 import json
 import os
 import secrets
+import shutil
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
 import xmlrpc.client
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from decimal import Decimal
 from http.cookiejar import CookieJar
 from pathlib import Path
+from xml.etree import ElementTree
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 ODOO_VERSION = os.environ.get("ZETIK_ODOO_VERSION", "18.0")
+ODOO_MAJOR = int(ODOO_VERSION.split(".")[0])
 ODOO_URL = os.environ.get("ODOO_URL", "http://127.0.0.1:18069")
 ODOO_DB = os.environ.get("ODOO_DB", "zetik_e2e")
 ODOO_USER = os.environ.get("ODOO_USER", "admin")
@@ -48,13 +54,29 @@ TEMPLATES = {
     "parcel-shipping": CATALOG,
     "weigh-and-label": Path(__file__).resolve().parent,
 }
+# What zetik-edge-setup creates.
+SETUP_TEMPLATE = "parcel-shipping"
+SETUP_PRINTER = "/api/v1/pools/pool-parcel-labels/printers/printer-parcel-labels"
+# A pallet label for a transfer: printed in each language other than ZPL, and by each step of the routing order.
+TRANSFER_SSCC = "095212340000000051"
+TRANSFER_LABEL = {
+    "shipper_name": "ZETIK E2E",
+    "ship_to": ("name", False),
+    "sscc": TRANSFER_SSCC,
+    "content_gtin": "03760012345670",
+    "batch_lot": "LOT-2026-E2E",
+    "case_count": "48",
+    "best_before_gs1": "271231",
+}
 # Printed by the rule for the carrier of the delivery, the rule for any carrier, and the rule for another carrier.
 PARCEL_SSCCS = ("095212340000000013", "095212340000000037", "095212340000000044")
 # Odoo 19 renamed the model behind a package and the groups field of a user.
-PACKAGE_MODEL = "stock.package" if ODOO_VERSION == "19.0" else "stock.quant.package"
-USER_GROUPS_FIELD = "group_ids" if ODOO_VERSION == "19.0" else "groups_id"
+PACKAGE_MODEL = "stock.package" if ODOO_MAJOR >= 19 else "stock.quant.package"
+USER_GROUPS_FIELD = "group_ids" if ODOO_MAJOR >= 19 else "groups_id"
+# Odoo 20 renamed the unit of a manufacturing order and of its bill of materials.
+UNIT_FIELD = "uom_id" if ODOO_MAJOR >= 20 else "product_uom_id"
 # Odoo 18 replaced a type of product with a checkbox on goods.
-STORABLE = {"type": "product"} if ODOO_VERSION in ("16.0", "17.0") else {"type": "consu", "is_storable": True}
+STORABLE = {"type": "product"} if ODOO_MAJOR < 18 else {"type": "consu", "is_storable": True}
 
 
 def skip(reason: str) -> None:
@@ -130,11 +152,11 @@ class Harness:
             ODOO_DB, login, password, {}
         )
         assert self.uid, f"Failed to authenticate {login} to Odoo over XML-RPC"
-        self._password = password
+        self.login, self.password = login, password
 
     def execute(self, model: str, method: str, args: list, kwargs: dict | None = None):
         try:
-            return self._models.execute_kw(ODOO_DB, self.uid, self._password, model, method, args, kwargs or {})
+            return self._models.execute_kw(ODOO_DB, self.uid, self.password, model, method, args, kwargs or {})
         except xmlrpc.client.Fault as fault:
             # Odoo cannot send None over XML-RPC; the action itself has succeeded.
             if "cannot marshal None" in fault.faultString:
@@ -144,7 +166,7 @@ class Harness:
     def click(self, model: str, method: str, record_ids: int | list[int], context: dict | None = None):
         """Call a button over JSON-RPC, which can carry the None values of the action it returns."""
         ids = [record_ids] if isinstance(record_ids, int) else record_ids
-        call = [ODOO_DB, self.uid, self._password, model, method, [ids], {"context": context or {}}]
+        call = [ODOO_DB, self.uid, self.password, model, method, [ids], {"context": context or {}}]
         body = {"jsonrpc": "2.0", "params": {"service": "object", "method": "execute_kw", "args": call}}
         reply = fetch_json(
             urllib.request.Request(
@@ -229,6 +251,7 @@ class Harness:
                     "is_reprint",
                     "reprint_reason",
                     "payload_json",
+                    "routing_level",
                 ],
                 "order": "id",
             },
@@ -250,7 +273,7 @@ class Harness:
         for item in items:
             product = self.execute("product.product", "create", [{"name": item, "type": "consu"}])
             move = {"product_id": product, "product_uom_qty": quantity, **route}
-            if ODOO_VERSION != "19.0":
+            if ODOO_MAJOR < 19:
                 # Required until Odoo 19 removed it.
                 move["name"] = item
             moves.append((0, 0, move))
@@ -294,30 +317,29 @@ def check_installed_modules(h: Harness) -> None:
         assert version.startswith(f"{ODOO_VERSION}."), f"{name} {version} was not packaged for Odoo {ODOO_VERSION}"
 
 
+def run_edge_setup(h: Harness) -> None:
+    """Create the printer, its pool, and the parcel template with the script that ships with zetik-edge."""
+    _, issued = h.edge.request_json("POST", "/api/v1/auth/keys", {"name": "E2E setup", "scope": "admin"})
+    environment = {**os.environ, "ZETIK_EDGE_URL": EDGE_URL, "ZETIK_ADMIN_KEY": issued["api_key"]}
+    with tempfile.TemporaryDirectory() as folder:
+        # The layout of a release archive: the template is next to the script.
+        setup = Path(folder) / "zetik-edge-setup"
+        shutil.copy2(REPO_ROOT / "packaging" / "scripts" / "zetik-edge-setup.sh", setup)
+        shutil.copy2(CATALOG / f"{SETUP_TEMPLATE}.zetik.json", folder)
+        # `pair` counts the pools and the templates, so it sees what a second run would duplicate.
+        for _ in range(2):
+            subprocess.run([str(setup), PRINTER_SIM_IP], env=environment, check=True)
+
+
 def configure_edge(h: Harness) -> str:
     """Create a printer pool and the templates, and return a one-time pairing key."""
     credentials = {"username": "e2e-admin", "password": "E2eStrongPassword!2026"}
     h.edge.request_json("POST", "/api/v1/auth/bootstrap", credentials)
     h.edge.request_json("POST", "/api/v1/auth/login", credentials)
-    h.edge.request_json(
-        "POST",
-        "/api/v1/pools",
-        {"id": "dock-pallet-pool", "name": "Dock 1 Pallet Pool", "failover_policy": "ACTIVE_STANDBY"},
-    )
-    h.edge.request_json(
-        "POST",
-        "/api/v1/pools/dock-pallet-pool/printers",
-        {
-            "id": "zebra-dock-01",
-            "name": "Zebra ZT610 Virtual Sim",
-            "host": PRINTER_SIM_IP,
-            "port": 9100,
-            "protocol": "ZPL",
-            "role": "PRIMARY",
-            "dpi": 203,
-        },
-    )
+    run_edge_setup(h)
     for slug, folder in TEMPLATES.items():
+        if slug == SETUP_TEMPLATE:
+            continue
         source = folder / f"{slug}.zetik.json"
         h.edge.request_json(
             "POST",
@@ -370,6 +392,115 @@ def pair(h: Harness) -> None:
     pool = h.execute("zetik.printer.pool", "read", [node["pool_ids"]], {"fields": ["health_status"]})[0]
     assert pool["health_status"] == "ready", f"Expected the simulator pool to be ready, got: {pool}"
     h.records.update(node=node_id, pool=pool["id"])
+
+
+@contextmanager
+def unreachable_edge(h: Harness):
+    """Odoo calls a port where nothing listens."""
+    node = h.records["node"]
+    address = h.execute("zetik.edge.node", "read", [[node]], {"fields": ["edge_url"]})[0]["edge_url"]
+    h.execute("zetik.edge.node", "write", [[node], {"edge_url": "http://zetik-edge:9"}])
+    try:
+        yield
+    finally:
+        h.execute("zetik.edge.node", "write", [[node], {"edge_url": address}])
+
+
+@contextmanager
+def browser_waiting_for_the_first_print(user: Harness):
+    """A browser where `user` is logged in. Yields it with a function that waits for the next line it says."""
+    script = Path(__file__).with_name("first-print-check.ts")
+    environment = {
+        **os.environ,
+        "ODOO_URL": ODOO_URL,
+        "ZETIK_E2E_LOGIN": user.login,
+        "ZETIK_E2E_PASSWORD": user.password,
+    }
+    with subprocess.Popen(
+        ["node", str(script)], env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    ) as browser:
+
+        def expect(line: str) -> None:
+            said = browser.stdout.readline().strip()
+            assert said == line, f"Expected the browser to say {line!r}, got: {said!r}"
+
+        try:
+            yield browser, expect
+        except BaseException:
+            browser.kill()
+            raise
+        browser.stdin.close()
+        assert browser.wait(timeout=120) == 0, "The browser check of the first print failed"
+
+
+def first_print_messages() -> int:
+    """How many times Odoo sent the message of the first completed print."""
+    return len(sql("SELECT id FROM bus_bus WHERE message::text LIKE '%zetik_first_print%'"))
+
+
+def forget_the_first_print() -> None:
+    """What is left if the message was never sent: a database can hold jobs that printed before the module had it."""
+    sql("DELETE FROM ir_config_parameter WHERE key = 'odoo_zetik_print.first_print_job_id'")
+
+
+def first_completed_print(h: Harness) -> None:
+    """The user of the first completed job sees one message, even when two jobs finish together. No later job shows it."""
+    _, operator = create_user(
+        h, "E2E First Printer", "odoo_zetik_print.group_zetik_operator", "stock.group_stock_user"
+    )
+    rule = h.create_rule("First print (E2E)", "stock.picking", "manual", "gs1-a5-pallet", TRANSFER_LABEL)
+    transfers = [h.create_transfer(["E2E First Item"]) for _ in range(5)]
+
+    def print_together(*pickings: int) -> list[str]:
+        """Print each transfer in its own request, all at the same time. Returns the status of each job."""
+        with ThreadPoolExecutor() as pool:
+            list(pool.map(lambda picking: operator.click("stock.picking", "action_zetik_print", picking), pickings))
+        return [job["status"] for picking in pickings for job in h.jobs("stock.picking", picking)]
+
+    with browser_waiting_for_the_first_print(operator) as (browser, expect):
+        expect("ready")
+        with unreachable_edge(h):
+            assert print_together(transfers[0]) == ["failed"], "Expected a failed job"
+        assert first_print_messages() == 0, "A failed job showed the message of the first print"
+
+        statuses = print_together(*transfers[1:3])
+        assert statuses == ["completed", "completed"], f"Expected 2 completed jobs, got: {statuses}"
+        sent = first_print_messages()
+        assert sent == 1, f"Expected 1 message for 2 jobs that finish together, got: {sent}"
+        expect("seen")
+
+        assert print_together(transfers[3]) == ["completed"]
+        forget_the_first_print()
+        assert print_together(transfers[4]) == ["completed"]
+        sent = first_print_messages()
+        assert sent == 1, f"A later job showed the message again: {sent} in total"
+        print("printed again", file=browser.stdin, flush=True)
+    h.records["first_failed_job"] = h.jobs("stock.picking", transfers[0])[0]["id"]
+    h.execute("zetik.print.rule", "write", [[rule], {"active": False}])
+
+
+def first_print_from_each_path(h: Harness) -> None:
+    """The first completed job also shows the message if it comes from Retry, a webhook, or a reprint."""
+    job = h.records["first_failed_job"]
+
+    def finish_by_webhook() -> None:
+        remote_id = h.execute("zetik.print.job", "read", [[job]], {"fields": ["remote_job_id"]})[0]["remote_job_id"]
+        updated = send_webhook(h, "job_completed", {"job_id": remote_id})
+        assert updated["job_updated"], f"Expected Odoo to complete the job, got: {updated}"
+
+    paths = {
+        "Retry": lambda: retry(h, job),
+        "a webhook": finish_by_webhook,
+        "a reprint": lambda: reprint(h, job, "First print of the E2E run"),
+    }
+    for name, finish_a_job in paths.items():
+        forget_the_first_print()
+        # As if zetik-edge had only answered with jobs it already knew.
+        sql("UPDATE zetik_print_job SET status = 'deduplicated' WHERE status = 'completed'")
+        before = first_print_messages()
+        finish_a_job()
+        sent = first_print_messages() - before
+        assert sent == 1, f"Expected 1 message when the first job is completed by {name}, got: {sent}"
 
 
 def sscc_pallet_label(h: Harness) -> None:
@@ -432,7 +563,7 @@ def package_labels(h: Harness, printed_before: int) -> list[int]:
 
 def pack_from_the_moves_view(h: Harness) -> None:
     """Packing the selected lines of the Moves view prints one label for their package."""
-    if ODOO_VERSION == "16.0":
+    if ODOO_MAJOR < 17:
         return skip("its Moves view has no Put in Pack button")
     picking = h.create_transfer(["E2E Moves Item 1", "E2E Moves Item 2"])
     first, second = h.packed_lines(picking)
@@ -452,7 +583,7 @@ def pack_after_choosing_a_destination(h: Harness) -> None:
     dock = h.execute("stock.location", "create", [{"name": "E2E Customer Dock", "location_id": customers}])
     first, second = h.packed_lines(picking)
     h.execute("stock.move.line", "write", [[second], {"location_dest_id": dock}])
-    if ODOO_VERSION == "16.0":
+    if ODOO_MAJOR < 17:
         # The wizard of Odoo 16 moves only the lines with a done quantity, and opens again without one.
         h.execute("stock.move.line", "write", [[first, second], {"qty_done": 1}])
 
@@ -470,7 +601,7 @@ def pack_after_choosing_a_destination(h: Harness) -> None:
 
 def pack_with_the_odoo19_options(h: Harness) -> None:
     """Odoo 19 packs through its own wizard, into an existing package, and packs packages: one label per package."""
-    if ODOO_VERSION != "19.0":
+    if ODOO_MAJOR < 19:
         return skip("Odoo 19 added these ways of packing")
     service = h.execute("product.product", "create", [{"name": "E2E Packing Carrier", "type": "service"}])
     values = {"name": "E2E Packing Carrier", "product_id": service, "delivery_type": "fixed"}
@@ -534,20 +665,26 @@ def controlled_reprint(h: Harness) -> None:
     assert (jobs[0]["ledger_ref"] or "").startswith("sha512:"), f"Expected a sha512 ledger_ref, got: {jobs}"
     printed_before = len(h.labels())
 
-    reprint(h, jobs[0]["id"], "Forklift tear at Dock 1 during the E2E run")
+    _, supervisor = create_user(h, "E2E Supervisor", "odoo_zetik_print.group_zetik_supervisor")
+    without_reason = {"job_id": jobs[0]["id"], "pool_id": h.records["pool"]}
+    refusal = supervisor.refused("zetik.reprint.wizard", "create", [without_reason])
+    assert "Reprint Reason" in refusal, f"Expected Odoo to ask for a reason, got: {refusal}"
+    reprint(supervisor, jobs[0]["id"], "Forklift tear at Dock 1 during the E2E run")
 
     reprints = [job for job in h.jobs(PACKAGE_MODEL, package_id) if job["is_reprint"]]
     assert len(reprints) == 1 and reprints[0]["status"] == "completed", f"Unexpected reprint jobs: {reprints}"
     assert ":reprint:1" in reprints[0]["idempotency_key"], f"Unexpected reprint key: {reprints}"
     assert "damaged" in (reprints[0]["reprint_reason"] or "").lower(), f"Unexpected reprint reason: {reprints}"
+    sent, sent_again = (json.loads(job["payload_json"]) for job in (jobs[0], reprints[0]))
+    assert sent_again == sent, f"Expected the data of the first print, {sent}, got: {sent_again}"
     assert (reprints[0]["ledger_ref"] or "").startswith("sha512:"), f"Expected a sha512 ledger_ref, got: {reprints}"
 
     sscc = h.execute(PACKAGE_MODEL, "read", [[package_id]], {"fields": ["zetik_sscc"]})[0]["zetik_sscc"]
     printed = h.labels()[printed_before:]
     assert len(printed) == 1 and sscc in printed[0], f"Expected 1 reprinted label with SSCC {sscc}, got: {printed}"
     chatter = h.chatter(PACKAGE_MODEL, package_id)
-    assert any("Controlled Reprint" in body for body in chatter), (
-        f"Expected a Controlled Reprint badge in the package Chatter, found: {chatter}"
+    assert any("Controlled Reprint" in body and "E2E Supervisor" in body for body in chatter), (
+        f"Expected a Controlled Reprint badge with the supervisor in the package Chatter, found: {chatter}"
     )
 
 
@@ -594,7 +731,7 @@ def validated_delivery(h: Harness) -> None:
     h.records["delivery"] = picking
     printed_before = len(h.labels())
     result = h.click("stock.picking", "button_validate", picking)
-    if ODOO_VERSION == "16.0":
+    if ODOO_MAJOR < 17:
         # Without done quantities, Odoo 16 first asks whether to ship everything that is reserved.
         assert result["res_model"] == "stock.immediate.transfer", f"Expected the wizard of Odoo 16, got: {result}"
         assert len(h.labels()) == printed_before, "Expected no label before the delivery is done"
@@ -702,57 +839,233 @@ def duplicates_are_refused(h: Harness) -> None:
     assert "A GS1 SSCC-18 code must be unique per company." in reason, f"Unexpected refusal of a duplicate SSCC: {reason}"
 
 
-def operator_rights(h: Harness) -> None:
-    """A warehouse worker whose only Zetik group is Operator prints, and cannot edit a rule."""
-    login, password = "e2e-operator", secrets.token_urlsafe(16)
-    groups = [h.ref("odoo_zetik_print.group_zetik_operator"), h.ref("stock.group_stock_user")]
-    values = {
-        "name": "E2E Operator",
-        "login": login,
-        "password": password,
-        # Until Odoo 18, only a user with an email address can write in the Chatter.
-        "email": "operator@example.com",
-        USER_GROUPS_FIELD: [(6, 0, groups)],
-    }
+def create_user(h: Harness, name: str, *groups: str) -> tuple[int, Harness]:
+    """A user without an email address, and the stack through their login."""
+    login, password = name.lower().replace(" ", "-"), secrets.token_urlsafe(16)
+    group_ids = [h.ref(xml_id) for xml_id in groups]
+    values = {"name": name, "login": login, "password": password, USER_GROUPS_FIELD: [(6, 0, group_ids)]}
     user = h.execute("res.users", "create", [values])
+    email = h.execute("res.users", "read", [[user]], {"fields": ["email"]})[0]["email"]
+    assert not email, f"Expected {name} to have no email address, got: {email}"
+    return user, h.as_user(login, password)
+
+
+def print_package(h: Harness, package: int) -> None:
+    """Print the label of a package as the user of `h`: 1 label comes out, and Odoo keeps 1 job for it."""
+    printed_before, jobs_before = len(h.labels()), len(h.jobs(PACKAGE_MODEL, package))
+    h.execute(PACKAGE_MODEL, "action_zetik_print", [[package]])
+    jobs = h.jobs(PACKAGE_MODEL, package)[jobs_before:]
+    assert [job["status"] for job in jobs] == ["completed"], f"Unexpected print jobs of the package: {jobs}"
+    assert len(h.labels()) == printed_before + 1, "Expected 1 label"
+
+
+def note_authors(h: Harness, model: str, record_id: int) -> list[str]:
+    """Who wrote each note about a printed label in the Chatter of a record, oldest first."""
+    notes = h.execute(
+        "mail.message",
+        "search_read",
+        [[("model", "=", model), ("res_id", "=", record_id), ("body", "like", "Zetik: Printed")]],
+        {"fields": ["author_id"], "order": "id"},
+    )
+    return [note["author_id"][1] for note in notes]
+
+
+def operator_rights(h: Harness) -> None:
+    """A warehouse worker whose only Zetik group is Operator prints. Editing a rule takes a Zetik administrator."""
+    user, operator = create_user(
+        h, "E2E Operator", "odoo_zetik_print.group_zetik_operator", "stock.group_stock_user"
+    )
     h.records["operator"] = user
-    operator = h.as_user(login, password)
     for group, expected in (("operator", True), ("supervisor", False), ("admin", False)):
         xml_id = f"odoo_zetik_print.group_zetik_{group}"
         # Until Odoo 17, the method takes no user and answers for the one who calls it.
-        arguments = [xml_id] if ODOO_VERSION in ("16.0", "17.0") else [[user], xml_id]
+        arguments = [xml_id] if ODOO_MAJOR < 18 else [[user], xml_id]
         assert operator.execute("res.users", "has_group", arguments) is expected, f"Unexpected {xml_id}"
 
     package = h.execute(PACKAGE_MODEL, "create", [{"name": "PACK-E2E-OPERATOR"}])
-    printed_before = len(h.labels())
-    operator.execute(PACKAGE_MODEL, "action_zetik_print", [[package]])
-    jobs = operator.jobs(PACKAGE_MODEL, package)
-    assert len(jobs) == 1 and jobs[0]["status"] == "completed", f"Unexpected operator print jobs: {jobs}"
-    assert len(h.labels()) == printed_before + 1, "Expected 1 label printed by the operator"
+    print_package(operator, package)
+    assert note_authors(h, PACKAGE_MODEL, package) == ["E2E Operator"], "Expected 1 note by the operator"
+
+    (job,) = h.jobs(PACKAGE_MODEL, package)
+    reason = operator.refused("zetik.print.job", "action_open_reprint_wizard", [[job["id"]]])
+    assert "Only Zetik Supervisors" in reason, f"Expected an access error, got: {reason}"
+    values = {"job_id": job["id"], "pool_id": h.records["pool"], "reason": "damaged_label"}
+    reason = operator.refused("zetik.reprint.wizard", "create", [values])
+    assert "not allowed to create" in reason, f"Expected an access error, got: {reason}"
 
     rule = h.records["pallet_rule"]
-    name = operator.execute("zetik.print.rule", "read", [[rule]], {"fields": ["name"]})[0]["name"]
+
+    def rule_name(reader: Harness) -> str:
+        return reader.execute("zetik.print.rule", "read", [[rule]], {"fields": ["name"]})[0]["name"]
+
+    name = rule_name(operator)
     reason = operator.refused("zetik.print.rule", "write", [[rule], {"name": "Edited by the operator"}])
     assert "not allowed to modify" in reason, f"Expected an access error, got: {reason}"
-    assert h.execute("zetik.print.rule", "read", [[rule]], {"fields": ["name"]})[0]["name"] == name
+    reason = operator.refused("zetik.print.rule", "unlink", [[rule]])
+    assert "not allowed to delete" in reason, f"Expected an access error, got: {reason}"
+    assert rule_name(h) == name
+
+    _, administrator = create_user(h, "E2E Zetik Administrator", "odoo_zetik_print.group_zetik_admin")
+    administrator.execute("zetik.print.rule", "write", [[rule], {"name": "Edited by the administrator"}])
+    assert rule_name(operator) == "Edited by the administrator"
+    administrator.execute("zetik.print.rule", "write", [[rule], {"name": name}])
 
 
-def signed_webhook(h: Harness) -> None:
-    """Odoo accepts a signed pool event and notifies the Zetik users."""
+def refused_chatter_note(h: Harness) -> None:
+    """A note that Odoo cannot write does not cancel the print: the label is out, and the job stays."""
+    package = h.execute(PACKAGE_MODEL, "create", [{"name": "PACK-E2E-REFUSED-NOTE"}])
+    # The first print writes the SSCC, and Odoo tracks that change with a message of its own.
+    print_package(h, package)
+    notes = note_authors(h, PACKAGE_MODEL, package)
+    sql(
+        f"""
+        CREATE FUNCTION e2e_refuse_note() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN RAISE EXCEPTION 'E2E refused note'; END $$;
+        CREATE TRIGGER e2e_refuse_note BEFORE INSERT ON mail_message
+            FOR EACH ROW WHEN (NEW.model = '{PACKAGE_MODEL}' AND NEW.res_id = {package})
+            EXECUTE FUNCTION e2e_refuse_note();
+        """
+    )
+    try:
+        print_package(h, package)
+    finally:
+        sql("DROP FUNCTION e2e_refuse_note CASCADE")
+    assert note_authors(h, PACKAGE_MODEL, package) == notes, "Expected the database to refuse the note"
+
+
+def print_without_inventory_rights(h: Harness) -> None:
+    """The Operator group is enough to print a package, and gives no other right on packages."""
+    _, operator = create_user(h, "E2E Print Operator", "odoo_zetik_print.group_zetik_operator")
+    _, employee = create_user(h, "E2E Employee", "base.group_user")
+    package = h.execute(PACKAGE_MODEL, "create", [{"name": "PACK-E2E-PRINT-ONLY"}])
+
+    def stored() -> dict:
+        return h.execute(PACKAGE_MODEL, "read", [[package]], {"fields": ["name", "zetik_sscc"]})[0]
+
+    before, printed_before = stored(), len(h.labels())
+    reason = employee.refused(PACKAGE_MODEL, "action_zetik_print", [[package]])
+    assert "not allowed to access" in reason, f"Expected an access error, got: {reason}"
+    assert stored() == before and len(h.labels()) == printed_before, "Expected no SSCC and no label"
+
+    print_package(operator, package)
+    printed = stored()
+    sscc = printed["zetik_sscc"]
+    assert sscc and printed["name"] == sscc, f"Expected the package to be named after its SSCC, got: {printed}"
+    assert sscc in h.labels()[-1], f"SSCC-18 {sscc} is missing from the printed label"
+    # The SSCC is on the package now: the second print uses the same one.
+    print_package(operator, package)
+    assert stored() == printed and sscc in h.labels()[-1], f"Expected the same SSCC twice, got: {stored()}"
+    assert note_authors(h, PACKAGE_MODEL, package) == ["E2E Print Operator"] * 2
+
+    for values in ({"name": "Edited by the operator"}, {"zetik_sscc": False}):
+        reason = operator.refused(PACKAGE_MODEL, "write", [[package], values])
+        assert "not allowed to modify" in reason, f"Expected an access error, got: {reason}"
+    assert stored() == printed
+
+
+def records_the_operator_cannot_read(h: Harness) -> None:
+    """Printing gives no way to change, or to write in the Chatter of, a record that the user cannot read."""
+    _, operator = create_user(h, "E2E Curious Operator", "odoo_zetik_print.group_zetik_operator")
+
+    packages = h.execute(PACKAGE_MODEL, "create", [[{"name": f"PACK-E2E-{name}"} for name in ("SHOWN", "HIDDEN")]])
+    others = f"[('id', '!=', {packages[1]})]"
+    hide = {
+        "name": "E2E hidden package",
+        "model_id": h.execute("ir.model", "search", [[("model", "=", PACKAGE_MODEL)]])[0],
+    }
+    if ODOO_MAJOR >= 20:
+        # Without a group, the access rule restricts everyone.
+        rule_model = "ir.access"
+        hide.update(operation="crud", domain=others)
+    else:
+        rule_model = "ir.rule"
+        hide.update(domain_force=others)
+    record_rule = h.execute(rule_model, "create", [hide])
+    printed_before = len(h.labels())
+    # The package that the user can read comes first, and must not open the way to the other one.
+    operator.refused(PACKAGE_MODEL, "action_zetik_print", [packages])
+    h.execute(rule_model, "unlink", [[record_rule]])
+    stored = h.execute(PACKAGE_MODEL, "read", [packages], {"fields": ["zetik_sscc"]})
+    assert not any(package["zetik_sscc"] for package in stored), f"Expected no SSCC, got: {stored}"
+    assert len(h.labels()) == printed_before, "Expected no label"
+
+    # Only the Inventory groups can read a transfer.
+    picking = h.create_transfer(["E2E Hidden transfer"])
+    job = operator.execute(
+        "zetik.print.job",
+        "create",
+        [
+            {
+                "res_model": "stock.picking",
+                "res_id": picking,
+                "edge_node_id": h.records["node"],
+                "pool_id": h.records["pool"],
+                "idempotency_key": "e2e-hidden-transfer",
+                "status": "failed",
+            }
+        ],
+    )
+    notes = h.chatter("stock.picking", picking)
+    result = operator.execute("zetik.print.job", "action_report_lan_fallback_result", [[job], {"job_id": "e2e"}])
+    assert result["status"] == "completed", f"Expected the job to be kept, got: {result}"
+    assert h.chatter("stock.picking", picking) == notes, "Expected no note on a transfer the user cannot read"
+
+
+def pack_and_deliver(h: Harness, worker: Harness) -> tuple[int, int]:
+    """Pack a new transfer, then validate it, as the user of `worker`. Returns the transfer and its package."""
+    picking = h.create_transfer(["E2E Shift Item"])
+    moves = h.execute("stock.move", "search", [[("picking_id", "=", picking)]])
+    done = {"quantity_done": 1} if ODOO_MAJOR < 17 else {"quantity": 1, "picked": True}
+    h.execute("stock.move", "write", [moves, done])
+    worker.click("stock.picking", "action_put_in_pack", picking)
+    (package,) = h.packed_lines(picking).values()
+    assert package, "Expected the transfer to be packed"
+
+    # With a carrier, Odoo asks for the package type before it packs: the transfer gets its carrier here.
+    delivery = h.execute("stock.picking", "read", [[h.records["delivery"]]], {"fields": ["partner_id", "carrier_id"]})
+    shipping = {field: delivery[0][field][0] for field in ("partner_id", "carrier_id")}
+    h.execute("stock.picking", "write", [[picking], shipping])
+    result = worker.click("stock.picking", "button_validate", picking)
+    state = h.execute("stock.picking", "read", [[picking]], {"fields": ["state"]})[0]["state"]
+    assert state == "done", f"Expected the transfer to be done, got: {state} ({result})"
+    return picking, package
+
+
+def transfers_without_a_zetik_group(h: Harness) -> None:
+    """Without the Operator group, a warehouse worker packs and validates as usual, and nothing is printed."""
+    _, worker = create_user(h, "E2E Warehouse Worker", "stock.group_stock_user")
+    printed_before = len(h.labels())
+    picking, package = pack_and_deliver(h, worker)
+    assert len(h.labels()) == printed_before, "Expected no label"
+    jobs = h.jobs("stock.picking", picking) + h.jobs(PACKAGE_MODEL, package)
+    assert not jobs, f"Expected no print job, got: {jobs}"
+    sscc = h.execute(PACKAGE_MODEL, "read", [[package]], {"fields": ["zetik_sscc"]})[0]["zetik_sscc"]
+    assert not sscc, f"Expected no SSCC on the package, got: {sscc}"
+
+    # The same work prints 1 package label and 2 parcel labels for an operator.
+    _, operator = create_user(
+        h, "E2E Packing Operator", "odoo_zetik_print.group_zetik_operator", "stock.group_stock_user"
+    )
+    picking, package = pack_and_deliver(h, operator)
+    assert len(h.labels()) == printed_before + 3, "Expected 3 labels"
+    records = ((PACKAGE_MODEL, package), ("stock.picking", picking))
+    statuses = [[job["status"] for job in h.jobs(*record)] for record in records]
+    assert statuses == [["completed"], ["completed"] * 2], f"Unexpected print jobs: {statuses}"
+
+
+def send_webhook(h: Harness, event_type: str, data: dict) -> dict:
+    """Send Odoo a signed event, as zetik-edge does. Returns what Odoo updated."""
     node = h.execute(
         "zetik.edge.node", "read", [[h.records["node"]]], {"fields": ["node_id", "webhook_secret"]}
-    )[0]
-    pool = h.execute(
-        "zetik.printer.pool", "read", [[h.records["pool"]]], {"fields": ["pool_id", "health_status"]}
     )[0]
     timestamp = int(time.time())
     body = json.dumps(
         {
-            "event_id": "evt-e2e-1",
-            "event_type": "pool_state",
+            "event_id": f"evt-e2e-{event_type}",
+            "event_type": event_type,
             "node_id": node["node_id"],
             "timestamp_unix": timestamp,
-            "data": {"type": "pool_state", "pool_id": pool["pool_id"], "state": pool["health_status"]},
+            "data": {"type": event_type, **data},
         }
     ).encode("utf-8")
     signature = hmac.new(node["webhook_secret"].encode("utf-8"), f"{timestamp}.".encode() + body, hashlib.sha256)
@@ -766,7 +1079,17 @@ def signed_webhook(h: Harness) -> None:
         },
     )
     answer = fetch_json(request)
-    assert answer["status"] == "ok" and answer["updated"]["pool_updated"], f"Unexpected webhook answer: {answer}"
+    assert answer["status"] == "ok", f"Unexpected webhook answer: {answer}"
+    return answer["updated"]
+
+
+def signed_webhook(h: Harness) -> None:
+    """Odoo accepts a signed pool event and notifies the Zetik users."""
+    pool = h.execute(
+        "zetik.printer.pool", "read", [[h.records["pool"]]], {"fields": ["pool_id", "health_status"]}
+    )[0]
+    updated = send_webhook(h, "pool_state", {"pool_id": pool["pool_id"], "state": pool["health_status"]})
+    assert updated["pool_updated"], f"Expected Odoo to update the pool, got: {updated}"
 
 
 def create_work_order(
@@ -774,10 +1097,10 @@ def create_work_order(
 ) -> dict[str, int]:
     """Confirm a manufacturing order with one work order on the packing line, for a new tracked product."""
     values = {"name": name, **STORABLE, "tracking": tracking}
-    in_uom = {"product_uom_id": uom} if uom else {}
+    in_uom = {UNIT_FIELD: uom} if uom else {}
     if uom:
         values["uom_id"] = uom
-        if ODOO_VERSION != "19.0":
+        if ODOO_MAJOR < 19:
             # The purchase unit, which Odoo 19 removed, must be of the same category.
             values["uom_po_id"] = uom
     product = h.execute("product.product", "create", [values])
@@ -810,8 +1133,11 @@ def weigh_and_label(h: Harness, order: dict[str, int], **choices) -> dict:
     """Weigh and print as the panel does, and return the variables of the 1 label that comes out."""
     printed_before = len(h.labels())
     jobs_before = len(h.jobs("mrp.workorder", order["workorder"]))
+    notes_before = len(note_authors(h, "mrp.production", order["production"]))
     result = h.execute("mrp.workorder", "action_zetik_weigh_and_label", [[order["workorder"]]], choices)
     assert result["ok"], f"Weigh and label failed: {result}"
+    notes = note_authors(h, "mrp.production", order["production"])
+    assert len(notes) == notes_before + 1, f"Expected 1 note on the manufacturing order, got: {notes}"
     jobs = h.jobs("mrp.workorder", order["workorder"])[jobs_before:]
     assert [job["status"] for job in jobs] == ["completed"], f"Expected 1 completed job, got: {jobs}"
     (item,) = json.loads(jobs[0]["payload_json"])
@@ -829,9 +1155,9 @@ def weigh_and_label(h: Harness, order: dict[str, int], **choices) -> dict:
 
 def linked_lots(h: Harness, order: dict[str, int]) -> list[str]:
     """The lots or serial numbers that Odoo shows on a manufacturing order, by name."""
-    field = "lot_producing_ids" if ODOO_VERSION == "19.0" else "lot_producing_id"
+    field = "lot_producing_ids" if ODOO_MAJOR >= 19 else "lot_producing_id"
     production = h.execute("mrp.production", "read", [[order["production"]]], {"fields": [field]})[0]
-    ids = production[field] if ODOO_VERSION == "19.0" else (production[field] or [])[:1]
+    ids = production[field] if ODOO_MAJOR >= 19 else (production[field] or [])[:1]
     lots = h.execute("stock.lot", "read", [ids], {"fields": ["name", "product_id"]})
     assert all(lot["product_id"][0] == order["product"] for lot in lots), f"Unexpected product: {lots}"
     return sorted(lot["name"] for lot in lots)
@@ -861,7 +1187,7 @@ def work_order(h: Harness) -> None:
 def create_pack_unit(h: Harness) -> int:
     """A unit of weight that Odoo does not ship: a pack of 500 g."""
     values: dict[str, object] = {"name": "Pack of 500 g"}
-    if ODOO_VERSION == "19.0":
+    if ODOO_MAJOR >= 19:
         values.update(relative_uom_id=h.ref("uom.product_uom_gram"), relative_factor=500)
     else:
         # Odoo counts how many of the unit make 1 kg.
@@ -937,15 +1263,94 @@ def weigh_products_sold_by_unit(h: Harness) -> None:
         sent = weigh_and_label(h, serials, lot_name=name)
         assert (sent["lot_name"], Decimal(sent["produced_qty"])) == (name, 1), f"Expected 1 unit {name}, got: {sent}"
     # Until Odoo 18, an order makes 1 serial number. Odoo 19 makes them all on the same order.
-    expected = ["SN-E2E-1", "SN-E2E-2"] if ODOO_VERSION == "19.0" else ["SN-E2E-1"]
+    expected = ["SN-E2E-1", "SN-E2E-2"] if ODOO_MAJOR >= 19 else ["SN-E2E-1"]
     assert linked_lots(h, serials) == expected, f"Expected the serial numbers {expected} on the manufacturing order"
-    if ODOO_VERSION == "19.0":
+    if ODOO_MAJOR >= 19:
         # What the order form of Odoo sets once it lists 2 serial numbers.
         h.execute("mrp.production", "write", [[serials["production"]], {"qty_producing": 2}])
     sent = weigh_and_label(h, serials)
     assert (sent["lot_name"], Decimal(sent["produced_qty"])) == ("SN-E2E-1", 1), (
         f"Expected 1 unit with the last serial number, got: {sent}"
     )
+
+
+def print_from_the_work_order_form(h: Harness) -> None:
+    """The work order form shows the Zetik button at its top, and the button prints 1 label."""
+    _, operator = create_user(
+        h, "E2E Production Operator", "odoo_zetik_print.group_zetik_operator", "mrp.group_mrp_user"
+    )
+    form = operator.execute(
+        "mrp.workorder", "get_view", [h.ref("mrp.mrp_production_workorder_form_view_inherit"), "form"]
+    )
+    buttons = [
+        button.get("name") for button in ElementTree.fromstring(form["arch"]).iterfind("./header//button")
+    ]
+    assert buttons.count("action_zetik_weigh_and_label_button") == 1, f"Expected the Zetik button, got: {buttons}"
+
+    order = create_work_order(h, "E2E Work order button")
+    printed_before = len(h.labels())
+    action = operator.click("mrp.workorder", "action_zetik_weigh_and_label_button", order["workorder"])
+    assert action["params"]["type"] == "success", f"Expected a success message, got: {action}"
+    assert len(h.labels()) == printed_before + 1, "Expected 1 label"
+    jobs = h.jobs("mrp.workorder", order["workorder"])
+    assert [job["status"] for job in jobs] == ["completed"], f"Expected 1 completed job, got: {jobs}"
+
+
+def close_order(h: Harness, order: dict[str, int]) -> dict[str, float]:
+    """Close a manufacturing order. Returns the quantity that enters the stock for each lot, by name."""
+    production = order["production"]
+    result = h.click("mrp.production", "button_mark_done", production)
+    state = h.execute("mrp.production", "read", [[production]], {"fields": ["state"]})[0]["state"]
+    assert state == "done", f"Expected the manufacturing order to be done, got: {state} ({result})"
+    quantity = "qty_done" if ODOO_MAJOR < 17 else "quantity"
+    lines = h.execute(
+        "stock.move.line",
+        "search_read",
+        [[("move_id.production_id", "=", production), ("product_id", "=", order["product"])]],
+        {"fields": ["lot_id", quantity]},
+    )
+    assert all(line["lot_id"] for line in lines), f"Expected a lot on every finished product, got: {lines}"
+    return {line["lot_id"][1]: line[quantity] for line in lines}
+
+
+def close_an_order_with_a_lot(h: Harness) -> None:
+    """The stock receives the lot that is on the label, and Odoo adds none of its own."""
+    kilogram = h.ref("uom.product_uom_kgm")
+    order = create_work_order(h, "E2E Closed by weight", kilogram)
+    weigh_and_label(h, order, lot_name="LOT-E2E-CLOSED-KG", manual_weight="24")
+    finished = close_order(h, order)
+    assert finished == {"LOT-E2E-CLOSED-KG": 24}, f"Unexpected finished products: {finished}"
+    assert linked_lots(h, order) == ["LOT-E2E-CLOSED-KG"]
+
+
+def close_an_order_with_serial_numbers(h: Harness) -> None:
+    """The stock receives the serial numbers that are on the labels, 1 unit each."""
+    if ODOO_MAJOR < 19:
+        return skip("an order makes 1 serial number")
+    serials = create_work_order(h, "E2E Closed by unit", quantity=2, tracking="serial")
+    names = ["SN-E2E-CLOSED-1", "SN-E2E-CLOSED-2"]
+    for name in names:
+        weigh_and_label(h, serials, lot_name=name)
+    if ODOO_MAJOR < 20:
+        # The operator enters the quantity, which also consumes the components. Odoo 20 does it on closing.
+        h.execute("mrp.workorder", "write", [[serials["workorder"]], {"qty_producing": 2}])
+    finished = close_order(h, serials)
+    assert finished == dict.fromkeys(names, 1), f"Unexpected finished products: {finished}"
+
+
+def close_an_order_without_a_lot(h: Harness) -> None:
+    """Odoo 20 generates the missing lot when the order closes. A label printed before that names no lot."""
+    if ODOO_MAJOR < 20:
+        return skip("closing an order does not generate its lot")
+    order = create_work_order(h, "E2E Closed without a lot", quantity=3)
+    assert weigh_and_label(h, order)["lot_name"] == "", "Expected no lot on the label"
+    finished = close_order(h, order)
+    assert list(finished.values()) == [3], f"Expected 3 units in 1 generated lot, got: {finished}"
+    assert linked_lots(h, order) == list(finished)
+
+
+def core_version() -> str:
+    return sql("SELECT latest_version FROM ir_module_module WHERE name = 'odoo_zetik_print'")[0]
 
 
 def set_core_version(version: str) -> None:
@@ -986,9 +1391,8 @@ def write_package_names_as_odoo18(version: str, model_row_renamed: bool) -> None
     set_core_version(version)
 
 
-def update_core_module() -> None:
+def update_core_module(current: str) -> None:
     """Update the core module as an administrator does, with Odoo stopped, then start Odoo again."""
-    current = sql("SELECT latest_version FROM ir_module_module WHERE name = 'odoo_zetik_print_delivery'")[0]
     compose("stop", "odoo")
     options = ("--database", ODOO_DB, "--stop-after-init", "--log-level=warn")
     compose("run", "--rm", "--no-deps", "odoo", "odoo", "-u", "odoo_zetik_print", *options)
@@ -1008,9 +1412,9 @@ def rules_and_jobs() -> dict[str, list[dict]]:
 
 def upgrade_from_odoo18(h: Harness) -> None:
     """The first update on Odoo 19 moves the rules and jobs of packages to the new package model."""
-    if ODOO_VERSION != "19.0":
-        return skip("Odoo 19 renamed the package model")
-    before = rules_and_jobs()
+    if ODOO_MAJOR != 19:
+        return skip("this checks the update from 18.0 to 19.0")
+    before, current = rules_and_jobs(), core_version()
     package = h.records["package"]
     past_jobs = [job["id"] for job in h.jobs(PACKAGE_MODEL, package)]
     assert len(past_jobs) == 2, f"Expected a print and its reprint, got: {past_jobs}"
@@ -1021,16 +1425,16 @@ def upgrade_from_odoo18(h: Harness) -> None:
         # The keys of past jobs are history: a retry must send the key that zetik-edge already knows.
         keys = [job["idempotency_key"] for job in rules_and_jobs()["zetik_print_job"]]
         assert any(":stock.quant.package:" in key for key in keys), f"Expected keys as Odoo 18 writes them: {keys}"
-        update_core_module()
+        update_core_module(current)
         moved = rules_and_jobs()
         for job, key in zip(before["zetik_print_job"], keys, strict=True):
             job["idempotency_key"] = key
         assert moved == before, f"Unexpected rules or jobs after the update from {version}: {moved}"
 
-    update_core_module()
+    update_core_module(current)
     assert rules_and_jobs() == before, "Expected a second update to change nothing"
     set_core_version("18.0.1.0.1")
-    update_core_module()
+    update_core_module(current)
     assert rules_and_jobs() == before, "Expected the script to change nothing when it runs again"
 
     action = h.click(PACKAGE_MODEL, "action_view_zetik_print_jobs", package)
@@ -1047,8 +1451,178 @@ def upgrade_from_odoo18(h: Harness) -> None:
     assert printed == list(h.packed_lines(picking).values()), f"Expected 1 label from the moved rule, got: {printed}"
 
 
+def printer_linked_to_the_delivery_slip(h: Harness) -> None:
+    """Odoo 20 can send the A4 slip to a printer itself. The Zetik labels still come out once, and so does the slip.
+
+    `browser-checks.ts` then validates the delivery prepared here, because the browser is what sends
+    the slip to the printer.
+    """
+    if ODOO_MAJOR < 20:
+        return skip("Odoo has no printer module")
+    module = h.execute("ir.module.module", "search", [[("name", "=", "printer")]])
+    h.execute("ir.module.module", "button_immediate_install", [module])
+    # The address that Odoo has in its own container, to load the styles of the slip.
+    h.execute("ir.config_parameter", "set_str", ["report.url", "http://127.0.0.1:8069"])
+    slip = h.ref("stock.action_report_delivery")
+    printer = h.execute(
+        "printer.printer",
+        "create",
+        # Nothing listens there: the browser check answers in place of the printer.
+        [{"name": "E2E Slip Printer", "type": "zpl", "ip_address": "localhost:9109", "report_ids": [(6, 0, [slip])]}],
+    )
+
+    # The hardest case: the print button of Zetik asks for the slip too.
+    _, any_carrier_sscc, _ = PARCEL_SSCCS
+    rule = h.records[f"parcel_rule_{any_carrier_sscc}"]
+    h.execute("zetik.print.rule", "write", [[rule], {"auto_print_a4_delivery_slip": True}])
+
+    def slips_for_the_printer() -> list[str]:
+        """The format of each slip that the Zetik print button hands to the printer of Odoo."""
+        printed_before = len(h.labels())
+        action = h.click("stock.picking", "action_zetik_print", h.records["delivery"])
+        assert action["report_name"] == "stock.report_deliveryslip", f"Expected the A4 slip, got: {action}"
+        printed = parcel_labels(h, printed_before)
+        assert printed == list(PARCEL_SSCCS[:2]), f"Expected 1 label for each matching rule, got: {printed}"
+        return [job["type"] for job in action["context"]["jobs"]]
+
+    # The slip is not a ZPL document: Odoo downloads the PDF, as it does without a printer.
+    assert slips_for_the_printer() == [], "Expected no slip for a ZPL printer"
+    h.execute("printer.printer", "write", [[printer], {"type": "epos"}])
+    assert slips_for_the_printer() == ["epos"], "Expected 1 slip for an ePOS printer"
+
+    out_type = h.execute("stock.picking.type", "search", [[("code", "=", "outgoing")]], {"limit": 1})
+    h.execute("stock.picking.type", "write", [out_type, {"auto_print_delivery_slip": True}])
+    # The labels need the address and the carrier of the delivery.
+    sent = h.execute("stock.picking", "read", [[h.records["delivery"]]], {"fields": ["partner_id", "carrier_id"]})[0]
+    h.records["printer_delivery"] = h.create_transfer(
+        ["E2E Slip Item"], partner_id=sent["partner_id"][0], carrier_id=sent["carrier_id"][0]
+    )
+
+
+def routing_order(h: Harness) -> None:
+    """The pool of the user comes first, then the operation type, the location, the warehouse and the rule."""
+    rule = h.create_rule("Routing order (E2E)", "stock.picking", "manual", "gs1-a5-pallet", TRANSFER_LABEL)
+    picking = h.create_transfer(["E2E Routed Item"])
+    transfer = h.execute(
+        "stock.picking", "read", [[picking]], {"fields": ["picking_type_id", "location_dest_id"]}
+    )[0]
+    operation_type = transfer["picking_type_id"][0]
+    warehouse = h.execute("stock.picking.type", "read", [[operation_type]], {"fields": ["warehouse_id"]})[0]
+    steps = (
+        ("operator", "res.users", h.uid),
+        ("operation", "stock.picking.type", operation_type),
+        ("location", "stock.location", transfer["location_dest_id"][0]),
+        ("warehouse", "stock.warehouse", warehouse["warehouse_id"][0]),
+    )
+    for _, model, record in steps:
+        h.execute(model, "write", [[record], {"zetik_default_pool_id": h.records["pool"]}])
+    # After each print, the first pool still set goes away, and the next one in the order takes over.
+    for _, model, record in steps:
+        h.click("stock.picking", "action_zetik_print", picking)
+        h.execute(model, "write", [[record], {"zetik_default_pool_id": False}])
+    h.click("stock.picking", "action_zetik_print", picking)
+    h.execute("zetik.print.rule", "write", [[rule], {"active": False}])
+
+    jobs = h.jobs("stock.picking", picking)
+    assert {job["status"] for job in jobs} == {"completed"}, f"Unexpected print jobs: {jobs}"
+    levels = [job["routing_level"] for job in jobs]
+    assert levels == [*(level for level, *_ in steps), "rule_default"], f"Unexpected routing order: {levels}"
+
+
+def print_in(h: Harness, language: str) -> tuple[list[str], dict]:
+    """Click the print button of a new transfer whose only rule prints in `language`. Returns the labels and the job."""
+    rule = h.create_rule(
+        f"Pallet label in {language} (E2E)",
+        "stock.picking",
+        "manual",
+        "gs1-a5-pallet",
+        TRANSFER_LABEL,
+        payload_format=language,
+    )
+    picking = h.create_transfer(["E2E Language Item"])
+    printed_before = len(h.labels())
+    h.click("stock.picking", "action_zetik_print", picking)
+    # A manual rule without a filter would print for the transfers of the other scenarios too.
+    h.execute("zetik.print.rule", "write", [[rule], {"active": False}])
+    (job,) = h.jobs("stock.picking", picking)
+    return h.labels()[printed_before:], job
+
+
+def printers_that_do_not_speak_zpl(h: Harness) -> None:
+    """A print rule can use the language of a TSC, a SATO or a Datamax printer. The simulator answers `~HS` for them."""
+    # How a label starts, from the programming manuals: the label size, ESC A, and STX.
+    for language, start in {"TSPL2": "SIZE ", "SBPL": "\x1bA", "DPL": "\x02"}.items():
+        printed, job = print_in(h, language)
+        assert job["status"] == "completed", f"Expected a completed {language} job, got: {job}"
+        assert len(printed) == 1, f"Expected 1 {language} label, got: {len(printed)}"
+        assert printed[0].startswith(start), f"Expected a {language} label, got: {printed[0][:80]!r}"
+        assert TRANSFER_SSCC in printed[0], f"The SSCC is missing from the {language} label"
+
+    printed, job = print_in(h, "PDF")
+    assert (len(printed), job["status"]) == (1, "completed"), f"Expected 1 PDF label, got: {job}"
+    assert printed[0].startswith("%PDF-"), f"Expected a PDF label, got: {printed[0][:80]!r}"
+
+
+def printer_that_does_not_answer(h: Harness) -> None:
+    """The first label comes out and its job fails. Nothing more is printed until someone recovers the printer."""
+    printer = urllib.request.Request(f"{PRINTER_SIM_HTTP_URL}/mute", method="POST")
+    assert fetch_json(printer) == {"answers_status": False}
+    try:
+        printed, job = print_in(h, "TSPL2")
+    finally:
+        fetch_json(urllib.request.Request(f"{PRINTER_SIM_HTTP_URL}/unmute", method="POST"))
+    assert len(printed) == 1, f"Expected the label to come out once, got: {len(printed)}"
+    assert job["status"] == "failed" and job["error_message"], f"Expected a failed job with its reason, got: {job}"
+
+    printed, refused_job = print_in(h, "TSPL2")
+    assert (printed, refused_job["status"]) == ([], "failed"), f"Expected no label, got: {printed}, {refused_job}"
+    failures_shown_at_once(h)
+
+    h.edge.request_json("POST", f"{SETUP_PRINTER}/recover")
+    printed, job = print_in(h, "TSPL2")
+    assert (len(printed), job["status"]) == (1, "completed"), f"Expected the printer to be back, got: {job}"
+
+    # zetik-edge keeps the failed job under its key, so it never prints that job again.
+    assert retry(h, refused_job["id"]) == ([], "deduplicated"), "Expected Retry to print nothing"
+
+
+def retry(h: Harness, job: int) -> tuple[list[str], str]:
+    """Click Retry on a failed job. Returns the labels and the new status of the job."""
+    printed_before = len(h.labels())
+    h.click("zetik.print.job", "action_retry", job)
+    status = h.execute("zetik.print.job", "read", [[job]], {"fields": ["status"]})[0]["status"]
+    return h.labels()[printed_before:], status
+
+
+def retry_after_zetik_edge_was_unreachable(h: Harness) -> None:
+    """zetik-edge never received the job, so Retry prints its label."""
+    with unreachable_edge(h):
+        printed, job = print_in(h, "ZPL2")
+    assert (printed, job["status"]) == ([], "failed"), f"Expected no label, got: {printed}, {job}"
+
+    printed, status = retry(h, job["id"])
+    assert (len(printed), status) == (1, "completed"), f"Expected 1 label from Retry, got: {printed}, {status}"
+    assert TRANSFER_SSCC in printed[0], f"The SSCC is missing from the label: {printed[0][:80]!r}"
+
+
+def failures_shown_at_once(h: Harness) -> None:
+    """The button of a package and the reprint window raise the error, so Odoo rolls back the job of the print."""
+    package = h.execute(PACKAGE_MODEL, "create", [{"name": "PACK-E2E-NO-PRINTER"}])
+    reason = h.refused(PACKAGE_MODEL, "action_zetik_print", [[package]])
+    assert "Zetik print failed" in reason, f"Expected the reason of the failure, got: {reason}"
+    assert h.jobs(PACKAGE_MODEL, package) == [], "Expected no job"
+
+    package = h.records["package"]
+    jobs = h.jobs(PACKAGE_MODEL, package)
+    values = {"job_id": jobs[0]["id"], "pool_id": h.records["pool"], "reason": "damaged_label"}
+    wizard = h.execute("zetik.reprint.wizard", "create", [values])
+    reason = h.refused("zetik.reprint.wizard", "action_confirm_reprint", [[wizard]])
+    assert "Controlled reprint failed" in reason, f"Expected the reason of the failure, got: {reason}"
+    assert h.jobs(PACKAGE_MODEL, package) == jobs, "Expected no new job"
+
+
 def ledger_integrity(h: Harness) -> None:
-    """Last: every label printed so far must be in a valid ledger."""
+    """Every label printed so far must be in a valid ledger."""
     _, ledger = h.edge.request_json("GET", "/api/v1/ledger/verify")
     assert ledger.get("valid") is True, f"Ledger verification failed: {ledger}"
     printed = len(h.labels())
@@ -1056,6 +1630,9 @@ def ledger_integrity(h: Harness) -> None:
 
 
 SCENARIOS = (
+    # Before any other print: the message comes with the first completed job of the database.
+    first_completed_print,
+    first_print_from_each_path,
     sscc_pallet_label,
     controlled_reprint,
     pack_from_the_moves_view,
@@ -1065,12 +1642,26 @@ SCENARIOS = (
     manual_delivery_print,
     duplicates_are_refused,
     operator_rights,
+    refused_chatter_note,
+    print_without_inventory_rights,
+    records_the_operator_cannot_read,
+    transfers_without_a_zetik_group,
     signed_webhook,
     work_order,
     weigh_products_sold_by_weight,
     weigh_products_sold_by_unit,
+    print_from_the_work_order_form,
+    close_an_order_with_a_lot,
+    close_an_order_with_serial_numbers,
+    close_an_order_without_a_lot,
     upgrade_from_odoo18,
+    printer_linked_to_the_delivery_slip,
+    routing_order,
+    printers_that_do_not_speak_zpl,
+    retry_after_zetik_edge_was_unreachable,
     ledger_integrity,
+    # After the ledger check: the ledger does not count a label whose printer gave no answer.
+    printer_that_does_not_answer,
 )
 
 

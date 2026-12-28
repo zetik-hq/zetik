@@ -14,6 +14,7 @@ from ..core.pairing import PairingKeyError
 from ..core.pool_health import derive_pool_health, has_wear_alert
 from ..core.webhooks import build_bus_notification_payload
 from ..core.zetik_client import ZetikClientError, ZetikEdgeClient
+from .first_print import announce_first_print
 
 _logger = logging.getLogger(__name__)
 
@@ -384,6 +385,7 @@ class ZetikEdgeNode(models.Model):
                 limit=1,
             )
             if job and event.event_type == "job_completed":
+                was_completed = job.status == "completed"
                 updates = {"status": "completed", "error_message": False}
                 if event.data.get("printed_by_printer"):
                     updates["printed_by_printer_json"] = json.dumps(
@@ -393,6 +395,9 @@ class ZetikEdgeNode(models.Model):
                     updates["total_labels"] = int(event.data["total_labels"])
                 job.write(updates)
                 updated_job = True
+                # Zetik Edge can send an event again, long after the print.
+                if not was_completed:
+                    announce_first_print(job, {"status": "completed"})
 
         pool_name = pool.name if pool else (event.pool_id or node_sudo.name)
         bus_payload = build_bus_notification_payload(event, pool_name=pool_name)

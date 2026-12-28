@@ -754,7 +754,7 @@ fn classify_documentation(file_name: &str, channel: OsEdition) -> Option<Artifac
     }
     Some(ArtifactMeta {
         // Place offline documentation last, after appliances (10..=41),
-        // edge binaries (100..=181), and ERP addons (200..=220).
+        // edge binaries (100..=191), and ERP addons (200..=220).
         sort_rank: 300,
         id: "zetik-docs-offline".to_owned(),
         category: "documentation",
@@ -917,6 +917,21 @@ fn classify_musl_binary(file_name: &str) -> Option<ArtifactMeta> {
             target_summary_fr: "Démon Rust musl statique sans dépendance (API REST, spooler & Studio inclus)",
         });
     }
+    if file_name.starts_with("zetik-printer-sim-") {
+        return Some(ArtifactMeta {
+            // A test tool, so it comes after every binary that runs in production.
+            sort_rank: if arch == "x86_64" { 190 } else { 191 },
+            id: format!("zetik-printer-sim-linux-{arch_slug}-musl"),
+            category: "edge_binary",
+            name: format!("zetik-printer-sim Static Linux Binary ({arch} musl)"),
+            name_fr: format!("Binaire Linux statique zetik-printer-sim ({arch} musl)"),
+            format: ".tar.zst",
+            arch,
+            license: "AGPL-3.0-only",
+            target_summary: "Virtual thermal printer to try Zetik without printer hardware",
+            target_summary_fr: "Imprimante thermique virtuelle pour essayer Zetik sans matériel",
+        });
+    }
     let (bin_name, is_enterprise, rank_base) = match_other_musl_bin(file_name)?;
     Some(ArtifactMeta {
         sort_rank: rank_base + u16::from(arch == "ARM64"),
@@ -942,8 +957,8 @@ fn classify_erp_addon(file_name: &str) -> Option<ArtifactMeta> {
             sort_rank: 200,
             id: "erp-addon-odoo".to_owned(),
             category: "erp_addon",
-            name: "Odoo External ERP Addon (Odoo 16 / 17 / 18 / 19)".to_owned(),
-            name_fr: "Addon ERP externe Odoo (Odoo 16 / 17 / 18 / 19)".to_owned(),
+            name: "Odoo External ERP Addon".to_owned(),
+            name_fr: "Addon ERP externe Odoo".to_owned(),
             format: ".zip",
             arch: "noarch",
             license: "LGPL-3",

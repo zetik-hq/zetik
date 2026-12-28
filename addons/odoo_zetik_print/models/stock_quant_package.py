@@ -3,7 +3,6 @@
 
 import logging
 
-from markupsafe import Markup
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError, ValidationError
 
@@ -15,6 +14,8 @@ from ..core.sscc import (
     validate_sscc18,
 )
 from ..core.zetik_client import ZetikClientError
+from .chatter_note import post_chatter_note
+from .read_access import can_read_print_rules, check_read_access
 
 _logger = logging.getLogger(__name__)
 
@@ -94,6 +95,8 @@ class StockQuantPackage(models.Model):
         An error never blocks the packing.
         """
         self.ensure_one()
+        if not can_read_print_rules(self.env):
+            return
         printed = [("res_model", "=", self._name), ("res_id", "=", self.id)]
         if self.env["zetik.print.job"].sudo().search_count(printed):
             return
@@ -107,6 +110,10 @@ class StockQuantPackage(models.Model):
 
     def action_zetik_allocate_and_print(self, picking=None, rule=None, raise_on_error=True):
         """Allocate or validate SSCC-18 via `zetik-edge`, persist it, and print the GS1-128 pallet label."""
+        # The Operator group is enough to print, without write access on packages. Only this group can read
+        # the print rules.
+        check_read_access(self.env["zetik.print.rule"])
+        check_read_access(self)
         jobs = self.env["zetik.print.job"]
         for package in self:
             rules = rule if rule else package._matching_zetik_package_rules("on_pack", picking=picking)
@@ -144,7 +151,8 @@ class StockQuantPackage(models.Model):
                     resolution.sscc,
                     sync_package_name=bool(active_rule.sync_package_name),
                 )
-                package.write(sync_vals)
+                # Only these values are written with more rights than the user has, after the checks above.
+                package.sudo().write(sync_vals)
 
                 extra_vars = {
                     "sscc": resolution.sscc,
@@ -163,19 +171,17 @@ class StockQuantPackage(models.Model):
                 )
                 jobs |= job
 
-                if picking and job and job.status in ("completed", "deduplicated") and hasattr(picking, "message_post"):
-                    picking.message_post(
-                        body=Markup(
-                            render_printed_badge(
-                                job_id=job.remote_job_id or job.name,
-                                pool_name=job.pool_id.name,
-                                total_labels=job.total_labels,
-                                deduplicated=(job.status == "deduplicated"),
-                                ledger_ref=job.ledger_ref or None,
-                                identifier_label=resolution.sscc,
-                            )
+                if picking and job and job.status in ("completed", "deduplicated"):
+                    post_chatter_note(
+                        picking,
+                        render_printed_badge(
+                            job_id=job.remote_job_id or job.name,
+                            pool_name=job.pool_id.name,
+                            total_labels=job.total_labels,
+                            deduplicated=(job.status == "deduplicated"),
+                            ledger_ref=job.ledger_ref or None,
+                            identifier_label=resolution.sscc,
                         ),
-                        subtype_xmlid="mail.mt_note",
                     )
 
         fallback_jobs = jobs.filtered(lambda j: j.status == "failed" and j.lan_fallback_eligible)

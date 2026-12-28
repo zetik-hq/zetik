@@ -84,9 +84,16 @@ STORE_ASSETS: dict[str, StoreAssets] = {
     ),
 }
 
-# What one Odoo release is made of: every module, built for every supported major version.
-ODOO_MODULES = tuple(addon for addon in STORE_ASSETS if addon.startswith("odoo_"))
-ODOO_MAJORS = (16, 17, 18, 19)
+_ODOO_COMMUNITY_MODULES = ("odoo_zetik_print", "odoo_zetik_print_delivery", "odoo_zetik_print_mrp")
+# Which modules exist for which Odoo version. The packager, the mirrors, the release checks and the tests
+# all read this list. To release without a version, remove its line. Barcode stops at 19.0.
+ODOO_MODULES_BY_MAJOR = {
+    16: (*_ODOO_COMMUNITY_MODULES, "odoo_zetik_print_barcode"),
+    17: (*_ODOO_COMMUNITY_MODULES, "odoo_zetik_print_barcode"),
+    18: (*_ODOO_COMMUNITY_MODULES, "odoo_zetik_print_barcode"),
+    19: (*_ODOO_COMMUNITY_MODULES, "odoo_zetik_print_barcode"),
+    20: _ODOO_COMMUNITY_MODULES,
+}
 
 
 class PngImage(NamedTuple):

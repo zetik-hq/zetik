@@ -3,7 +3,6 @@
 
 import json
 
-from markupsafe import Markup
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError
 
@@ -15,6 +14,8 @@ from ..core.reprint import (
     build_reprint_dispatch_plan,
 )
 from ..core.zetik_client import ZetikClientError
+from .chatter_note import post_chatter_note
+from .first_print import announce_first_print
 
 
 class ZetikReprintWizard(models.TransientModel):
@@ -164,18 +165,15 @@ class ZetikReprintWizard(models.TransientModel):
                 }
             )
             Job.create(reprint_vals)
-            if source_record and hasattr(source_record, "message_post"):
-                source_record.message_post(
-                    body=Markup(
-                        render_failed_badge(
-                            pool_name=pool.name,
-                            idempotency_key=plan.idempotency_key,
-                            error_message=error_text,
-                            station_url=node._effective_station_url(),
-                        )
-                    ),
-                    subtype_xmlid="mail.mt_note",
-                )
+            post_chatter_note(
+                source_record,
+                render_failed_badge(
+                    pool_name=pool.name,
+                    idempotency_key=plan.idempotency_key,
+                    error_message=error_text,
+                    station_url=node._effective_station_url(),
+                ),
+            )
             raise UserError(_("Controlled reprint failed: %s") % error_text) from err
 
         failovers = response.get("failovers") or []
@@ -199,22 +197,20 @@ class ZetikReprintWizard(models.TransientModel):
         )
         new_job = Job.create(reprint_vals)
 
-        if source_record and hasattr(source_record, "message_post"):
-            source_record.message_post(
-                body=Markup(
-                    render_reprint_badge(
-                        job_id=remote_job_id or new_job.name,
-                        pool_name=pool.name,
-                        idempotency_key=plan.idempotency_key,
-                        operator_name=plan.operator_name,
-                        reason_label=plan.reason_label,
-                        note=plan.note or None,
-                        total_labels=total_labels,
-                        ledger_ref=ledger_ref or None,
-                    )
-                ),
-                subtype_xmlid="mail.mt_note",
-            )
+        post_chatter_note(
+            source_record,
+            render_reprint_badge(
+                job_id=remote_job_id or new_job.name,
+                pool_name=pool.name,
+                idempotency_key=plan.idempotency_key,
+                operator_name=plan.operator_name,
+                reason_label=plan.reason_label,
+                note=plan.note or None,
+                total_labels=total_labels,
+                ledger_ref=ledger_ref or None,
+            ),
+        )
+        announce_first_print(new_job, response)
 
         return {
             "type": "ir.actions.act_window",

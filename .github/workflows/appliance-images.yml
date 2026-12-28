@@ -266,4 +266,4 @@ jobs:
             ${{ env.DIST_DIR }}/*.zos
             ${{ env.DIST_DIR }}/*.trust-root.pub
             ${{ env.DIST_DIR }}/SHA256SUMS
-          retention-days: 7
+          retention-days: 1

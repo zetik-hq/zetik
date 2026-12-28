@@ -1,12 +1,14 @@
 /**
- * Opens the module screens of a live Odoo in Chromium, and prints from the weigh-and-label panel.
+ * Works through the module screens of a live Odoo in Chromium: maps a field, prints from the
+ * weigh-and-label panel, and on Odoo 20 validates a delivery whose slip goes to a printer of Odoo.
  * A console error or an uncaught page error fails the run.
  *
  * `scripts/test-odoo-e2e.sh` runs this after `e2e_dod_runner.py`, which writes the record ids to
  * the file named by ZETIK_E2E_RECORDS. To check another screen, add it to `SCREENS`.
  */
 import fs from "node:fs";
-import { type BrowserContext, chromium, type Page } from "@playwright/test";
+import { chromium, type Page } from "@playwright/test";
+import { failOnErrors, logIn, openContext, requiredEnv } from "./browser.ts";
 
 type Records = Record<string, number>;
 
@@ -17,6 +19,8 @@ interface Screen {
   model: string;
   /** Key of the record to open, as `e2e_dod_runner.py` named it. */
   record: string;
+  /** First Odoo version to check, for a screen that older versions do not have. */
+  since?: number;
   ready: (page: Page) => Promise<void>;
 }
 
@@ -34,7 +38,7 @@ const SCREENS: Screen[] = [
       if ((await sample.inputValue()) === "") {
         await sample.selectOption({ index: 1 });
       }
-      await page.locator(".o_zetik_preview_img").waitFor();
+      await mapField(page, "ship_to", "name");
     },
   },
   {
@@ -79,21 +83,55 @@ const SCREENS: Screen[] = [
       }
     },
   },
+  {
+    name: "delivery whose slip goes to a printer of Odoo",
+    action: "stock.action_picking_tree_all",
+    model: "stock.picking",
+    record: "printer_delivery",
+    since: 20,
+    ready: validateWithLinkedPrinter,
+  },
 ];
-
-function requiredEnv(name: string): string {
-  const value = process.env[name];
-  if (!value) {
-    throw new Error(`${name} is not set`);
-  }
-  return value;
-}
 
 /** Every label that the printer simulator has received, oldest first. */
 async function printedLabels(): Promise<string[]> {
   const response = await fetch(`${requiredEnv("PRINTER_SIM_HTTP_URL")}/labels`);
   const { labels } = (await response.json()) as { labels: { payload: string }[] };
   return labels.map((label) => label.payload);
+}
+
+/** Points a template variable at an Odoo field: the preview follows, and the saved rule keeps the field. */
+async function mapField(page: Page, variable: string, field: string): Promise<void> {
+  const mapper = page.locator(".o_zetik_visual_mapper");
+  const before = await mapper.locator(".o_zetik_preview_img").getAttribute("src");
+  const row = mapper.locator("tbody tr", { has: page.getByText(variable, { exact: true }) });
+  const path = row.getByPlaceholder("Click Pick...");
+  if ((await path.inputValue()) === field) {
+    throw new Error(`${variable} already prints ${field}, so this check would prove nothing`);
+  }
+
+  await row.getByRole("button", { name: "Pick" }).click();
+  const picker = mapper.locator(".o_zetik_field_picker");
+  const fields = picker.locator(".list-group-item");
+  // Into the first relation and back, through the path at the top of the picker.
+  await fields.getByTitle("Traverse Many2one relation").first().click();
+  const steps = picker.locator(".btn-link:not(.text-start)");
+  await steps.nth(1).waitFor();
+  await steps.first().click();
+  await steps.nth(1).waitFor({ state: "detached" });
+  await picker.getByPlaceholder("Filter fields by name or label...").fill(field);
+  const choice = fields.filter({ has: page.locator("code").getByText(field, { exact: true }) });
+  await choice.locator(".text-start").click();
+
+  await mapper.locator(`.o_zetik_preview_img:not([src="${before}"])`).waitFor();
+  await mapper.getByRole("button", { name: "Save Mappings" }).click();
+  await page.getByText("Zetik field mappings saved.").waitFor();
+  await mapper.getByText("Unsaved changes").waitFor({ state: "detached" });
+  await page.reload();
+  const saved = await path.inputValue();
+  if (saved !== field) {
+    throw new Error(`The rule was saved with "${saved}" for ${variable} instead of "${field}"`);
+  }
 }
 
 /** Clicks "Weigh & Print Label", and checks the barcodes of the 1 label that comes out of the printer. */
@@ -113,39 +151,51 @@ async function printFromPanel(page: Page, barcodes: string[]): Promise<void> {
   }
 }
 
-/** Collects the errors of every page of the context. The returned array keeps growing. */
-function collectErrors(context: BrowserContext): string[] {
-  const errors: string[] = [];
-  context.on("console", (message) => {
-    if (message.type() === "error") {
-      errors.push(`console error: ${message.text()} (${message.location().url})`);
-    }
-  });
-  context.on("weberror", (webError) => {
-    const error = webError.error();
-    errors.push(`uncaught error: ${error.stack ?? error.message}`);
-  });
-  return errors;
-}
+/** The barcodes of the 2 print rules in `e2e_dod_runner.py` that match the delivery. */
+const PARCEL_SSCCS = ["095212340000000013", "095212340000000037"];
 
-/** Without this, a listener that stopped working would look like a clean run. */
-async function proveErrorsAreCaught(context: BrowserContext, errors: string[]): Promise<void> {
-  const page = await context.newPage();
-  const uncaught = context.waitForEvent("weberror");
-  await page.evaluate(() => {
-    console.error("probe console error");
-    setTimeout(() => {
-      throw new Error("probe uncaught error");
-    }, 0);
+/** Validates a delivery: 1 label for each rule, and 1 slip on the ePOS printer linked to the delivery report. */
+async function validateWithLinkedPrinter(page: Page): Promise<void> {
+  const slips: string[] = [];
+  // The answer that Odoo gives in its own tests: `mockPrinterRequest` in `printer/static/tests/tours/utils.js`.
+  await page.route("**/cgi-bin/epos/service.cgi*", async (route) => {
+    slips.push(route.request().postData() ?? "");
+    await route.fulfill({
+      contentType: "application/xml",
+      headers: { "Access-Control-Allow-Origin": "*" },
+      body: '<response success="true" code=""/>',
+    });
   });
-  await uncaught;
-  await page.close();
-  for (const probe of ["probe console error", "probe uncaught error"]) {
-    if (!errors.some((error) => error.includes(probe))) {
-      throw new Error(`The browser check does not see a "${probe}"`);
+  const downloads: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/report/download")) {
+      downloads.push(request.url());
     }
+  });
+  const printedBefore = (await printedLabels()).length;
+
+  await page.getByRole("button", { name: "Validate", exact: true }).click();
+  // Odoo gives its dialogs no accessible name.
+  const wizard = page.getByRole("dialog").filter({ hasText: "Select Printers for" });
+  await wizard.locator("div[name=printer_ids] input").fill("E2E Slip Printer");
+  await page.locator(".o-autocomplete--dropdown-item", { hasText: "E2E Slip Printer" }).first().click();
+  await wizard.locator(".o_tag").waitFor();
+  await wizard.getByRole("button", { name: "Print", exact: true }).click();
+  // Odoo reloads the form once every document is out.
+  await page.locator(".o_statusbar_status [aria-checked=true]", { hasText: "Done" }).waitFor();
+
+  const labels = (await printedLabels()).slice(printedBefore);
+  const eachOnce = PARCEL_SSCCS.every((sscc) => labels.filter((label) => label.includes(sscc)).length === 1);
+  if (labels.length !== PARCEL_SSCCS.length || !eachOnce) {
+    throw new Error(`Expected 1 label for each of ${PARCEL_SSCCS.join(" and ")}, got: ${labels.join("\n")}`);
   }
-  errors.length = 0;
+  const validSlips = slips.filter((slip) => slip.includes("<epos-print")).length;
+  if (slips.length !== 1 || validSlips !== 1 || downloads.length > 0) {
+    throw new Error(
+      `Expected 1 slip on the printer and no download; ` +
+        `got ${slips.length} (${validSlips} valid) and ${downloads.length}`,
+    );
+  }
 }
 
 function screenUrl(baseUrl: string, major: number, screen: Screen, id: number): string {
@@ -161,20 +211,12 @@ const records = JSON.parse(fs.readFileSync(requiredEnv("ZETIK_E2E_RECORDS"), "ut
 
 const browser = await chromium.launch();
 try {
-  const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 1000 } });
-  context.setDefaultTimeout(60_000);
-  const errors = collectErrors(context);
-  await proveErrorsAreCaught(context, errors);
+  const { context, errors } = await openContext(browser);
 
-  const page = await context.newPage();
-  await page.goto(`${baseUrl}/web/login?db=zetik_e2e`);
   // Default credentials of the disposable Odoo test database.
-  await page.locator("input[name=login]").fill("admin");
-  await page.locator("input[name=password]").fill("admin");
-  await page.locator(".oe_login_buttons button[type=submit]").click();
-  await page.locator(".o_main_navbar").waitFor();
+  const page = await logIn(context, baseUrl, "admin", "admin");
 
-  for (const screen of SCREENS) {
+  for (const screen of SCREENS.filter(({ since }) => major >= (since ?? 0))) {
     const id = records[screen.record];
     if (id === undefined) {
       throw new Error(`No "${screen.record}" record for the ${screen.name}`);
@@ -190,9 +232,7 @@ try {
       throw new Error([`The ${screen.name} did not work`, ...errors].join("\n"), { cause: error });
     }
   }
-  if (errors.length > 0) {
-    throw new Error([`${errors.length} browser error(s)`, ...errors].join("\n"));
-  }
+  failOnErrors(errors);
   console.log("Browser checks passed without a console error");
 } finally {
   await browser.close();

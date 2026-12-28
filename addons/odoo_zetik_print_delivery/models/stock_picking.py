@@ -32,7 +32,8 @@ class StockPicking(models.Model):
             def _a4(active_report=report):
                 if not active_report:
                     return None
-                return active_report.report_action(self)
+                # Ids, not the record: Odoo 20's printer module hands this value to the report as it is.
+                return active_report.report_action(self.ids)
 
             outcome = orchestrate_dual_output(
                 dispatch_thermal_fn=_thermal,
