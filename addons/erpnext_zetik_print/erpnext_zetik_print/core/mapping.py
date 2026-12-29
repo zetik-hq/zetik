@@ -261,7 +261,10 @@ def format_value(
     elif fmt == "decimal_3":
         rendered = _format_decimal(raw_value, "0.001")
     elif fmt == "int":
-        rendered = str(int(round(float(raw_value))))
+        try:
+            rendered = str(int(round(float(raw_value))))
+        except (TypeError, ValueError, OverflowError) as err:
+            raise MappingPathError(f"Cannot format value {raw_value!r} as integer") from err
     else:
         raise MappingPathError(f"Unsupported formatter `{fmt}`")
 

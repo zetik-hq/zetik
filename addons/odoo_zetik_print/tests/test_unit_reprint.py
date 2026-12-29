@@ -9,6 +9,7 @@ from addons.odoo_zetik_print.core.reprint import (
     ReprintPermissionError,
     ReprintValidationError,
     build_reprint_dispatch_plan,
+    reprint_reason_with_note,
     validate_reprint_request,
 )
 
@@ -63,6 +64,12 @@ class TestControlledReprint(unittest.TestCase):
         )
         self.assertEqual(plan_2.seq, 2)
         self.assertEqual(plan_2.idempotency_key, "odoo:prod_db:stock.quant.package:88:reprint:2")
+
+    def test_the_reason_sent_to_zetik_edge_carries_the_note(self):
+        self.assertEqual(reprint_reason_with_note("Damaged Label", "Torn at Dock 3"), "Damaged Label: Torn at Dock 3")
+        for no_note in ("", False, None):
+            with self.subTest(no_note=no_note):
+                self.assertEqual(reprint_reason_with_note("Damaged Label", no_note), "Damaged Label")
 
     def test_reprint_chatter_badge_includes_supervisor_reason_key_and_escapes_html(self):
         html = render_reprint_badge(

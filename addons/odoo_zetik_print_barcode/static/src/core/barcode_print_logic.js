@@ -97,6 +97,11 @@ export async function executeBarcodePrint({ context, rpcCall, lanFallback = null
                 };
                 return { ok: true, result: recovered, toast: formatHandheldToast(recovered) };
             }
+            if (first && first.rpcResult) {
+                // Zetik Edge already had this job: the error of the relay no longer says what to do.
+                const refused = { ...res, message: first.error };
+                return { ok: false, result: refused, toast: formatHandheldToast(refused) };
+            }
         }
         return {
             ok: Boolean(res.ok),

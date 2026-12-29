@@ -68,6 +68,14 @@ class TestChatterBadges(unittest.TestCase):
         )
         self.assertNotIn("javascript:", unsafe_html)
 
+    def test_failed_badge_offers_retry_only_without_another_next_step(self):
+        badge = {"pool_name": "Dock A", "idempotency_key": "key-1", "error_message": "Offline"}
+        self.assertIn("<strong>Retry</strong>", render_failed_badge(**badge))
+
+        html = render_failed_badge(**badge, next_step="Check <the label>, then print again.")
+        self.assertIn("Check &lt;the label&gt;, then print again.", html)
+        self.assertNotIn("Retry", html)
+
 
 if __name__ == "__main__":
     unittest.main()

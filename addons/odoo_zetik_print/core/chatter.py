@@ -105,13 +105,19 @@ def render_failed_badge(
     idempotency_key: str,
     error_message: str,
     station_url: str | None = None,
+    next_step: str | None = None,
 ) -> str:
-    """Render a red Chatter alert badge for a non-blocking print dispatch failure."""
+    """Render a red Chatter alert badge for a non-blocking print dispatch failure.
+
+    Without `next_step`, the badge tells the operator to use Retry.
+    """
     details = [
         f"<strong>Pool:</strong> {escape(pool_name)}",
         f"<strong>Error:</strong> {escape(error_message)}",
         f"<strong>Idempotency-Key:</strong> <code>{escape(idempotency_key)}</code>",
-        "Use the <strong>Retry</strong> button on the failed Zetik Print Job to resend safely.",
+        escape(next_step)
+        if next_step
+        else "Use the <strong>Retry</strong> button on the failed Zetik Print Job to resend safely.",
     ]
     safe_station = _safe_http_url(station_url)
     if safe_station:

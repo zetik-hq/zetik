@@ -13,6 +13,7 @@ from frappe import _
 from erpnext_zetik_print.core.client import ZetikEdgeClient
 from erpnext_zetik_print.core.dispatch import dispatch_document_print
 from erpnext_zetik_print.core.errors import ZetikError, format_error_surface
+from erpnext_zetik_print.core.idempotency import parse_click_number
 from erpnext_zetik_print.core.mapping import DocTypePrintRule, parse_doctype_rules_json
 from erpnext_zetik_print.core.pairing import PairingKeyError
 
@@ -194,12 +195,20 @@ def print_document(
     template_commit_id: str | None = None,
     reprint_reason: str | None = None,
     seq: int = 1,
+    click_number: int | str | None = None,
 ) -> dict[str, Any]:
-    """Manually print labels for an ERPNext document via `zetik-edge`."""
+    """Manually print labels for an ERPNext document via `zetik-edge`.
+
+    The form button sends a new `click_number` per click. It takes the place of `seq` in a reprint
+    key, so each click prints again and the same request received twice prints once. Without it,
+    `seq` and `reprint_reason` build the key.
+    """
     doc = frappe.get_doc(doctype, docname)
     frappe.has_permission(doctype, "read", doc=doc, throw=True)
     settings = frappe.get_single(SETTINGS_DOCTYPE)
     try:
+        is_click = click_number is not None
+        is_reprint = is_click or bool(reprint_reason)
         client = build_client_from_settings(settings)
         rule = resolve_rule_for_doctype(
             settings,
@@ -214,10 +223,10 @@ def print_document(
             doc=doc,
             rule=rule,
             trigger="manual",
-            seq=int(seq),
-            is_reprint=bool(reprint_reason),
+            seq=parse_click_number(click_number) if is_click else int(seq),
+            is_reprint=is_reprint,
             reprint_reason=reprint_reason,
-            reprint_operator=_current_user() if reprint_reason else None,
+            reprint_operator=_current_user() if is_reprint else None,
         )
     except (ZetikError, ValueError) as err:
         _throw_formatted(err)

@@ -58,6 +58,24 @@ export function buildWeighAndLabelRpcPayload(options = {}) {
 }
 
 /**
+ * Update a failed `action_zetik_weigh_and_label` response with the outcome of the print over the LAN.
+ *
+ * @param {object} result
+ * @param {{ok: boolean, rpcResult?: object, error?: string}} [outcome]
+ * @returns {object}
+ */
+export function applyLanOutcome(result, outcome) {
+    if (outcome && outcome.ok) {
+        return { ...result, ok: true, error: false };
+    }
+    if (outcome && outcome.rpcResult) {
+        // Zetik Edge already had this job: the error of the relay no longer says what to do.
+        return { ...result, error: outcome.error };
+    }
+    return result;
+}
+
+/**
  * Format inline tablet feedback from `action_zetik_weigh_and_label` response.
  *
  * @param {object} result

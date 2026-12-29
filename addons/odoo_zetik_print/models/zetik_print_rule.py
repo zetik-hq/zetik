@@ -13,9 +13,9 @@ from ..core.mapping_engine import (
     MappingPathError,
     evaluate_mapping_rule,
 )
-from ..core.preview import is_relay_fallback_eligible
+from ..core.print_response import print_job_values
 from ..core.routing import RoutingError, resolve_printer_pool
-from ..core.zetik_client import ZetikClientError, ZetikTransportError
+from ..core.zetik_client import ZetikClientError
 from .chatter_note import post_chatter_note
 from .first_print import announce_first_print
 
@@ -243,7 +243,12 @@ class ZetikPrintRule(models.Model):
         reprint_note=False,
         raise_on_error=False,
     ):
-        """Evaluate mappings, resolve printer pool, dispatch to `zetik-edge`, log job, and post Chatter."""
+        """Evaluate mappings, resolve printer pool, dispatch to `zetik-edge`, log job, and post Chatter.
+
+        `raise_on_error` is only for a print that cannot start: no pool for the record, or a mapping that
+        fails. After a job is recorded, a failure never raises, because a rollback would remove the job.
+        The caller reads the `status` of the job, and `_failure_text()` for the operator.
+        """
         self.ensure_one()
         record.ensure_one()
 
@@ -328,12 +333,7 @@ class ZetikPrintRule(models.Model):
                 )
         except (ZetikClientError, UserError) as err:
             error_text = str(err)
-            fallback_eligible = is_relay_fallback_eligible(
-                node.connection_mode,
-                node.edge_url,
-                status_code=getattr(err, "status_code", None),
-                is_transport_error=isinstance(err, ZetikTransportError),
-            )
+            fallback_eligible = node._can_fall_back_to_lan(err)
             job_vals.update(
                 {
                     "status": "failed",
@@ -344,29 +344,9 @@ class ZetikPrintRule(models.Model):
             )
             job = Job.create(job_vals)
             post_chatter_note(record, job._render_chatter_badge())
-            if raise_on_error:
-                raise UserError(_("Zetik print failed: %s") % error_text) from err
             return job
 
-        failovers = response.get("failovers") or []
-        deduplicated = bool(response.get("deduplicated"))
-        printed_by_printer = response.get("printed_by_printer") or {}
-        total_labels = int(response.get("total_labels") or len(items))
-        remote_job_id = str(response.get("job_id") or "")
-        ledger_ref = str(response.get("ledger_ref") or response.get("ledger_hash") or "")
-
-        job_vals.update(
-            {
-                "remote_job_id": remote_job_id,
-                "status": "deduplicated" if deduplicated else "completed",
-                "total_labels": total_labels,
-                "printed_by_printer_json": json.dumps(printed_by_printer, sort_keys=True),
-                "has_failover": bool(failovers),
-                "failover_summary": json.dumps(failovers, sort_keys=True) if failovers else False,
-                "ledger_ref": ledger_ref or False,
-                "error_message": False,
-            }
-        )
+        job_vals.update(print_job_values(response, len(items)))
         job = Job.create(job_vals)
         post_chatter_note(
             record,

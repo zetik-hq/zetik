@@ -1,3 +1,5 @@
+import { trimEndChars } from "@zetik/ui";
+
 export type CommercialPricingTier = "pro" | "enterprise";
 
 export interface PricingMatrixRow {
@@ -24,7 +26,7 @@ export function buildCommercialPortalUrl(
   if (!trimmed) {
     return null;
   }
-  const base = trimmed.replace(/\/+$/, "");
+  const base = trimEndChars(trimmed, "/");
   return `${base}/subscribe?tier=${tier}`;
 }
 

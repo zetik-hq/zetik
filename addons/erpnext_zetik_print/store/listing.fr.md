@@ -1,6 +1,6 @@
 # Zetik Print
 
-Version 1.0.0 pour ERPNext et Frappe 14 ou plus. Catégorie : Stock.
+Version 1.0.1 pour ERPNext et Frappe 14 ou plus. Catégorie : Stock.
 
 ![Icône](../erpnext_zetik_print/public/images/icon.png)
 ![Bannière](../erpnext_zetik_print/public/images/banner.png)
@@ -11,7 +11,7 @@ Imprimez des étiquettes thermiques GS1 depuis vos stocks, lots et livraisons
 
 ## Description
 
-Un bouton Print Label apparaît sur Delivery Note, Stock Entry, Purchase Receipt, Work Order, Batch, Serial No et Item. L'impression peut aussi être automatique : à la validation d'un bon de livraison, d'un mouvement de stock, d'un reçu d'achat ou d'un ordre de fabrication, à la création d'un lot ou d'un numéro de série, ou à la mise à jour d'un article. Vous définissez la règle de chaque cas.
+Un bouton Print Label apparaît sur Delivery Note, Stock Entry, Purchase Receipt, Work Order, Batch, Serial No et Item. L'impression peut aussi être automatique : à la validation d'un bon de livraison, d'un mouvement de stock, d'un reçu d'achat ou d'un ordre de fabrication, à la création d'un lot ou d'un numéro de série, ou quand un article est créé ou que les données de son étiquette changent. Vous définissez la règle de chaque cas.
 
 Pour connecter un site, collez dans Zetik Print Settings une clé d'appairage à usage unique fournie par Zetik Edge. La clé d'API et le secret de webhook sont conservés dans des champs Password chiffrés. Test Connection indique combien de groupes d'imprimantes le site peut joindre.
 

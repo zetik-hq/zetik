@@ -6,15 +6,18 @@ import json
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError
 
-from ..core.chatter import render_failed_badge, render_reprint_badge
+from ..core.chatter import render_reprint_badge
+from ..core.print_response import print_job_values
 from ..core.reprint import (
     REPRINT_REASON_CHOICES,
     ReprintPermissionError,
     ReprintValidationError,
     build_reprint_dispatch_plan,
+    reprint_reason_with_note,
 )
 from ..core.zetik_client import ZetikClientError
 from .chatter_note import post_chatter_note
+from .failed_print import failed_print_action
 from .first_print import announce_first_print
 
 
@@ -124,9 +127,7 @@ class ZetikReprintWizard(models.TransientModel):
             "requested_by_id": self.env.user.id,
         }
 
-        reprint_reason_audit = (
-            f"{plan.reason_label}: {plan.note}" if plan.note else plan.reason_label
-        )
+        reprint_reason_audit = reprint_reason_with_note(plan.reason_label, plan.note)
         source_record = job._get_source_record()
         try:
             client = node._build_client()
@@ -157,57 +158,40 @@ class ZetikReprintWizard(models.TransientModel):
                 )
         except (ZetikClientError, UserError) as err:
             error_text = str(err)
+            fallback_eligible = node._can_fall_back_to_lan(err)
             reprint_vals.update(
                 {
                     "status": "failed",
                     "total_labels": 0,
                     "error_message": error_text,
+                    "lan_fallback_eligible": fallback_eligible,
                 }
             )
-            Job.create(reprint_vals)
-            post_chatter_note(
-                source_record,
-                render_failed_badge(
-                    pool_name=pool.name,
-                    idempotency_key=plan.idempotency_key,
-                    error_message=error_text,
-                    station_url=node._effective_station_url(),
-                ),
+            failed_job = Job.create(reprint_vals)
+            post_chatter_note(source_record, failed_job._render_chatter_badge())
+            return failed_print_action(
+                _("Controlled Reprint Failed"),
+                reasons=[] if fallback_eligible else [error_text],
+                fallback_job_ids=failed_job.ids if fallback_eligible else [],
             )
-            raise UserError(_("Controlled reprint failed: %s") % error_text) from err
 
-        failovers = response.get("failovers") or []
-        deduplicated = bool(response.get("deduplicated"))
-        printed_by_printer = response.get("printed_by_printer") or {}
-        total_labels = int(response.get("total_labels") or len(plan.items))
-        remote_job_id = str(response.get("job_id") or "")
-        ledger_ref = str(response.get("ledger_ref") or response.get("ledger_hash") or "")
-
-        reprint_vals.update(
-            {
-                "remote_job_id": remote_job_id,
-                "status": "deduplicated" if deduplicated else "completed",
-                "total_labels": total_labels,
-                "printed_by_printer_json": json.dumps(printed_by_printer, sort_keys=True),
-                "has_failover": bool(failovers),
-                "failover_summary": json.dumps(failovers, sort_keys=True) if failovers else False,
-                "ledger_ref": ledger_ref or False,
-                "error_message": False,
-            }
-        )
+        reprint_vals.update(print_job_values(response, len(plan.items)))
         new_job = Job.create(reprint_vals)
+        if new_job.status == "failed":
+            post_chatter_note(source_record, new_job._render_chatter_badge())
+            return failed_print_action(_("Controlled Reprint Failed"), reasons=[new_job._failure_text()])
 
         post_chatter_note(
             source_record,
             render_reprint_badge(
-                job_id=remote_job_id or new_job.name,
+                job_id=new_job.name,
                 pool_name=pool.name,
                 idempotency_key=plan.idempotency_key,
                 operator_name=plan.operator_name,
                 reason_label=plan.reason_label,
                 note=plan.note or None,
-                total_labels=total_labels,
-                ledger_ref=ledger_ref or None,
+                total_labels=new_job.total_labels,
+                ledger_ref=new_job.ledger_ref or None,
             ),
         )
         announce_first_print(new_job, response)

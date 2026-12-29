@@ -6,8 +6,12 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
+
+MAX_CLICK_NUMBER = 2**53 - 1  # JavaScript's Number.MAX_SAFE_INTEGER
 
 _WHITESPACE_RE = re.compile(r"\s+")
+_CLICK_NUMBER_RE = re.compile(r"[0-9]{1,16}")
 
 
 def _validate_strict_segment(value: str, field_name: str) -> str:
@@ -38,6 +42,26 @@ def _validate_positive_int(value: int, field_name: str) -> int:
     return value
 
 
+def parse_click_number(value: int | str) -> int:
+    """Read the number the form draws per click. Frappe hands request arguments over as text."""
+    number = int(value) if isinstance(value, str) and _CLICK_NUMBER_RE.fullmatch(value) else value
+    if isinstance(number, bool) or not isinstance(number, int) or not 0 < number <= MAX_CLICK_NUMBER:
+        raise ValueError(f"click_number must be a whole number from 1 to {MAX_CLICK_NUMBER}")
+    return number
+
+
+def seq_from_save_date(modified: datetime | str | None) -> int:
+    """Turn the `modified` date of a document into a number that no other save of it has.
+
+    Frappe gives text during a save and a `datetime` after a reload. Both give the same number.
+    """
+    try:
+        saved_at = datetime.fromisoformat(str(modified))
+    except ValueError as err:
+        raise ValueError(f"the document has no usable `modified` date: {modified!r}") from err
+    return int(saved_at.strftime("%Y%m%d%H%M%S%f"))
+
+
 def build_idempotency_key(
     site_name: str,
     doctype: str,
@@ -60,7 +84,7 @@ def build_reprint_idempotency_key(
     docname: str,
     seq: int,
 ) -> str:
-    """Build a controlled reprint Idempotency-Key: `erpnext:{site}:{doctype}:{docname}:reprint:{seq}`."""
+    """Build the key of a Print Label click or a reprint: `erpnext:{site}:{doctype}:{docname}:reprint:{seq}`."""
     site = _validate_strict_segment(site_name, "site_name")
     dt = _normalize_doctype_segment(doctype)
     name = _validate_strict_segment(docname, "docname")

@@ -20,13 +20,14 @@ const REQUIRED_ECOSYSTEM_URLS = [
   "https://github.com/zetik-hq/zetik",
 ];
 
+// `&amp;` goes last: decoded first, it would turn `&amp;lt;` into `&lt;` and then into `<`.
 function decodeHtmlAttrEntities(value) {
   return value
-    .replace(/&amp;/g, "&")
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
     .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">");
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
 }
 
 function validateStudioHref(rawHref, relHtml, allowedTemplateIds, errors, strictTocCard) {

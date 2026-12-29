@@ -12,8 +12,9 @@ from odoo.exceptions import UserError
 from ..core.chatter import render_hardware_alert_badge
 from ..core.pairing import PairingKeyError
 from ..core.pool_health import derive_pool_health, has_wear_alert
+from ..core.preview import is_relay_fallback_eligible
 from ..core.webhooks import build_bus_notification_payload
-from ..core.zetik_client import ZetikClientError, ZetikEdgeClient
+from ..core.zetik_client import ZetikClientError, ZetikEdgeClient, ZetikTransportError
 from .first_print import announce_first_print
 
 _logger = logging.getLogger(__name__)
@@ -114,6 +115,16 @@ class ZetikEdgeNode(models.Model):
     def _effective_station_url(self):
         self.ensure_one()
         return self.station_url or self.edge_url or None
+
+    def _can_fall_back_to_lan(self, err):
+        """Whether only the cloud relay failed, so that a browser in the warehouse can still print."""
+        self.ensure_one()
+        return is_relay_fallback_eligible(
+            self.connection_mode,
+            self.edge_url,
+            status_code=getattr(err, "status_code", None),
+            is_transport_error=isinstance(err, ZetikTransportError),
+        )
 
     def _build_client(self):
         """Build an authenticated `ZetikEdgeClient` using sudo-protected connector credentials."""
@@ -386,7 +397,7 @@ class ZetikEdgeNode(models.Model):
             )
             if job and event.event_type == "job_completed":
                 was_completed = job.status == "completed"
-                updates = {"status": "completed", "error_message": False}
+                updates = {"status": "completed", "error_message": False, "next_step": False}
                 if event.data.get("printed_by_printer"):
                     updates["printed_by_printer_json"] = json.dumps(
                         event.data["printed_by_printer"], sort_keys=True

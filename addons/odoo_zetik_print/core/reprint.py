@@ -61,6 +61,11 @@ def validate_reprint_request(
     return cleaned_reason, REPRINT_REASON_LABELS[cleaned_reason], cleaned_note
 
 
+def reprint_reason_with_note(reason_label: str, note: str | None) -> str:
+    """The reason of a reprint as `zetik-edge` records it in its ledger, for the first attempt and each Retry."""
+    return f"{reason_label}: {note}" if note else reason_label
+
+
 def build_reprint_dispatch_plan(
     *,
     db_name: str,

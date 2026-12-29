@@ -30,7 +30,7 @@ class StockPickingBarcodeZetik(models.Model):
             total_labels=job.total_labels or 0,
             has_failover=bool(job.has_failover),
             failovers=failovers,
-            error_message=job.error_message or "",
+            error_message=job._failure_text(),
             lan_fallback_eligible=bool(job.lan_fallback_eligible),
         )
 

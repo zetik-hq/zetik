@@ -214,7 +214,7 @@ def format_value(
     elif fmt == "decimal_3":
         rendered = _format_decimal(raw_value, "0.001")
     elif fmt == "int":
-        rendered = str(int(round(float(raw_value))))
+        rendered = str(int(round(_finite_number(raw_value))))
     else:
         raise MappingPathError(f"Unsupported formatter `{fmt}`")
 
@@ -234,6 +234,16 @@ def _format_date(value: Any, fmt: str) -> str:
             except ValueError:
                 continue
     raise MappingPathError(f"Cannot format value {value!r} as date `{fmt}`")
+
+
+def _finite_number(value: Any) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as err:
+        raise MappingPathError(f"Cannot read value {value!r} as a number") from err
+    if not math.isfinite(number):
+        raise MappingPathError(f"Cannot read value {value!r} as a number")
+    return number
 
 
 def _format_decimal(value: Any, quant: str) -> str:
@@ -305,7 +315,7 @@ def evaluate_mapping_rule(
 
         # per_unit
         qty_raw = resolve_field_path(line, qty_field)
-        qty_count = int(math.ceil(float(qty_raw))) if qty_raw else 0
+        qty_count = math.ceil(_finite_number(qty_raw)) if qty_raw else 0
         if qty_count <= 0:
             continue
         if len(payloads) + qty_count > max_labels:

@@ -32,7 +32,8 @@
 <section class="container py-4">
     <h2>Job status and history</h2>
     <p>The Print Jobs list shows each job with its source record, its printer pool, the routing step that selected the pool, and its status: Completed, Deduplicated (Zetik Edge already had the job and did not print it again) or Failed. A failed job keeps the error message and has a Retry button.</p>
-    <p>Retry prints the label if Zetik Edge never received the job. If Zetik Edge received the job and the printer failed, Retry prints nothing and the job becomes Deduplicated: use the print button of the record instead. The print button of a package and the reprint window work differently: if the print fails, Odoo shows the error at once and keeps no job.</p>
+    <p>Retry prints the label if Zetik Edge never received the job. If Zetik Edge received the job and the printer failed, Retry prints nothing and the job stays Failed. Odoo then tells you to check whether a label came out, and to print again from the document. If the job is paused or still in progress in Zetik Edge, Odoo says so.</p>
+    <p>If a print fails from the button of a package or from the reprint window, Odoo shows the reason at once and keeps the failed job. The package keeps its SSCC, and the next label has the same number. A print that cannot start keeps no job. For example, if Zetik Edge cannot be reached to give a new package its SSCC, Odoo shows the error and you print again later.</p>
     <img class="img-fluid" src="print_jobs.png" alt="Zetik print jobs list in Odoo with completed jobs"/>
     <p style="margin-top: 24px;">If the record has a chatter, each job in the list also adds a note to it: printed, or failed with the reason.</p>
     <img class="img-fluid" src="pallet_chatter.png" alt="Odoo package form with Zetik print entries in the chatter"/>

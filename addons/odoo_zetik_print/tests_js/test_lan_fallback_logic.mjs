@@ -94,6 +94,7 @@ test("executeLanFallback posts directly to edge_url and reports success back to 
                 status: 200,
                 json: async () => ({
                     job_id: "edge-job-99",
+                    status: "COMPLETED",
                     total_labels: 1,
                     printed_by_printer: { "zebra-01": 1 },
                     failovers: [],
@@ -115,6 +116,38 @@ test("executeLanFallback posts directly to edge_url and reports success back to 
     assert.equal(reported.length, 1);
     assert.equal(reported[0].jobId, 77);
     assert.equal(reported[0].responsePayload.job_id, "edge-job-99");
+});
+
+test("executeLanFallback reports an error when Odoo leaves the job failed", async () => {
+    const outcome = await executeLanFallback({
+        descriptor: {
+            job_id: 79,
+            url: "http://192.168.10.25:4175/api/v1/print",
+            body: { pool_id: "pool-pack-1", variables: {}, format: "ZPL2", quantity: 1 },
+        },
+        fetchImpl: async () => ({
+            ok: true,
+            status: 200,
+            json: async () => ({
+                job_id: "edge-job-100",
+                status: "FAILED",
+                deduplicated: true,
+                total_labels: 0,
+                printed_by_printer: {},
+                failovers: [],
+            }),
+        }),
+        reportResult: async (jobId) => ({
+            status: "failed",
+            job_id: jobId,
+            updated: true,
+            error: "Printer is offline. Check whether a label came out.",
+        }),
+    });
+
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.fallbackUsed, true);
+    assert.equal(outcome.error, "Printer is offline. Check whether a label came out.");
 });
 
 test("executeLanFallback returns structured error when direct LAN fetch fails", async () => {

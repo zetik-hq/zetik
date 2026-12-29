@@ -1,4 +1,5 @@
 import type { Locale } from "../i18n/index.js";
+import { trimEndChars } from "./trim-chars.js";
 
 /**
  * Builds a locale-aware external documentation URL from an optional `VITE_DOCS_URL`
@@ -25,6 +26,6 @@ export function buildLocalizedDocsUrl(
     return null;
   }
 
-  const base = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
+  const base = trimEndChars(`${parsed.origin}${parsed.pathname}`, "/");
   return locale === "fr" ? `${base}/fr/` : `${base}/`;
 }

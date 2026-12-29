@@ -1,3 +1,4 @@
+import { trimChars } from "@zetik/ui";
 import type { FragmentInclusion, LabelDocument, LabelLayer } from "@zetik/wasm-client";
 import { mmToUm, snapUm, translateLayer } from "./geometry.js";
 
@@ -64,11 +65,7 @@ export async function computeFragmentCommitId(payload: string): Promise<string> 
 }
 
 export function sanitizeFragmentAlias(raw: string): string {
-  const cleaned = raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "_")
-    .replace(/^_+|_+$/g, "");
+  const cleaned = trimChars(raw.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "_"), "_");
   return cleaned.length > 0 ? cleaned : "fragment";
 }
 

@@ -1,6 +1,6 @@
 # Zetik Print
 
-Version 1.0.0 for ERPNext and Frappe 14 or later. Category: Stock.
+Version 1.0.1 for ERPNext and Frappe 14 or later. Category: Stock.
 
 ![Icon](../erpnext_zetik_print/public/images/icon.png)
 ![Banner](../erpnext_zetik_print/public/images/banner.png)
@@ -11,7 +11,7 @@ Print GS1 thermal labels from stock, batch and delivery forms
 
 ## Description
 
-A Print Label button appears on Delivery Note, Stock Entry, Purchase Receipt, Work Order, Batch, Serial No and Item. Printing can also be automatic: when a delivery note, stock entry, purchase receipt or work order is submitted, when a batch or serial number is created, or when an item is updated. You set the rule for each case.
+A Print Label button appears on Delivery Note, Stock Entry, Purchase Receipt, Work Order, Batch, Serial No and Item. Printing can also be automatic: when a delivery note, stock entry, purchase receipt or work order is submitted, when a batch or serial number is created, or when an item is created or its label data changes. You set the rule for each case.
 
 To connect a site, paste a single-use pairing key from Zetik Edge in Zetik Print Settings. The API key and the webhook secret are stored in encrypted Password fields. Test Connection shows how many printer pools the site can reach.
 

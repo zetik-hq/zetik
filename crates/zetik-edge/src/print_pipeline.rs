@@ -64,6 +64,21 @@ pub const DEFAULT_LABEL_HEIGHT_UM: i64 = 100_000;
 /// Default inter-label gap in integer micrometers (3 mm).
 pub const DEFAULT_LABEL_GAP_UM: i64 = 3_000;
 
+/// Highest `quantity` accepted for one print job.
+///
+/// The edge keeps one copy of the label in memory per printed label, so an
+/// unbounded quantity lets one request exhaust it. This is ten times the
+/// largest SSCC allocation. Split a larger run into several jobs, each with
+/// its own idempotency key.
+pub const MAX_PRINT_QUANTITY: u32 = 10_000;
+
+/// Memory in MiB that the per-label copies of one job may use.
+///
+/// [`MAX_PRINT_QUANTITY`] alone does not bound memory, because labels can be
+/// large. This leaves about 26 KiB per label at the highest quantity, and
+/// 268 KiB per label for a run of 1,000.
+const MAX_JOB_COPIES_MIB: usize = 256;
+
 /// Origin of a pool failover recorded in `print_ledger`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailoverTrigger {
@@ -175,7 +190,7 @@ pub enum PrintInput {
         template_commit_id: Option<String>,
         /// JSON variables rendered into each label and hashed for deduplication.
         variables: serde_json::Value,
-        /// Number of labels to print (must be at least `1`).
+        /// Number of labels to print, from `1` to [`MAX_PRINT_QUANTITY`].
         quantity: u32,
     },
     /// Dispatches a pre-rendered thermal payload verbatim, bypassing IR and RFID.
@@ -186,7 +201,7 @@ pub enum PrintInput {
         template_commit_id: Option<String>,
         /// JSON variables hashed for deduplication and captured in Flight Recorder.
         variables: serde_json::Value,
-        /// Number of copies to print (must be at least `1`).
+        /// Number of copies to print, from `1` to [`MAX_PRINT_QUANTITY`].
         quantity: u32,
     },
     /// Dispatches a heterogeneous batch of IR or per-item pre-rendered labels.
@@ -238,7 +253,7 @@ pub struct EdgePrintRequest {
     pub format: PayloadFormat,
     /// Optional raw printer command payload overriding template rendering.
     pub raw_payload: Option<String>,
-    /// Number of labels to print (must be at least `1`).
+    /// Number of labels to print, from `1` to [`MAX_PRINT_QUANTITY`].
     pub quantity: u32,
     /// Label height in integer micrometers.
     pub height_um: i64,
@@ -1051,11 +1066,7 @@ impl EdgePrintPipeline {
         variables: serde_json::Value,
         quantity: u32,
     ) -> Result<PreparedPrintJob, EdgeError> {
-        if quantity == 0 {
-            return Err(EdgeError::BadRequest(
-                "quantity must be at least 1".to_owned(),
-            ));
-        }
+        let label_count = checked_label_count(quantity, json_memory_bytes(&variables))?;
         let extra = match common.fingerprint_tag {
             Some(tag) => format!("{tag}|{quantity}|{}|{}", common.height_um, common.gap_um),
             None => format!("single|{quantity}|{}|{}|", common.height_um, common.gap_um),
@@ -1068,7 +1079,6 @@ impl EdgePrintPipeline {
         )?;
         let pool_render = self.resolve_pool_render(&common.pool_id);
         let compiled_doc = self.load_compiled_template_doc(template_commit_id.as_deref())?;
-        let label_count = usize::try_from(quantity).unwrap_or(1);
         let rfid_job = RfidPrintJob::plan(RfidPlanRequest {
             doc: compiled_doc.as_ref(),
             has_raw_payload: false,
@@ -1081,8 +1091,9 @@ impl EdgePrintPipeline {
             JobLabels::Rfid(Box::new(job))
         } else {
             let mut units = Vec::with_capacity(label_count);
+            let mut compiled_bytes = 0_usize;
             for idx in 0..u64::from(quantity) {
-                units.push(build_label_unit(
+                let unit = build_label_unit(
                     compiled_doc.as_ref(),
                     template_commit_id.as_deref(),
                     idx,
@@ -1092,7 +1103,10 @@ impl EdgePrintPipeline {
                     &pool_render,
                     common.height_um,
                     common.gap_um,
-                )?);
+                )?;
+                compiled_bytes = compiled_bytes.saturating_add(unit.payload.len());
+                ensure_copies_fit(compiled_bytes)?;
+                units.push(unit);
             }
             JobLabels::Ready(units)
         };
@@ -1120,11 +1134,7 @@ impl EdgePrintPipeline {
         quantity: u32,
     ) -> Result<PreparedPrintJob, EdgeError> {
         let _ = self;
-        if quantity == 0 {
-            return Err(EdgeError::BadRequest(
-                "quantity must be at least 1".to_owned(),
-            ));
-        }
+        let label_count = checked_label_count(quantity, payload.len())?;
         let prefix = match common.fingerprint_tag {
             Some(tag) => format!("{tag}|{quantity}|{}|{}|", common.height_um, common.gap_um),
             None => format!("single|{quantity}|{}|{}|", common.height_um, common.gap_um),
@@ -1138,7 +1148,6 @@ impl EdgePrintPipeline {
             &variables,
             &extra,
         )?;
-        let label_count = usize::try_from(quantity).unwrap_or(1);
         let mut units = Vec::with_capacity(label_count);
         for idx in 0..u64::from(quantity) {
             units.push(LabelUnit {
@@ -2180,6 +2189,52 @@ fn build_spooler_for_pool(
         .with_tcp_timeout(config.spool_tcp_timeout)
         .with_probe_timeout(config.spool_probe_timeout);
     Ok(Some(PrinterPoolSpooler::new(spooler_cfg, printers)?))
+}
+
+/// Validates `quantity` and the memory its copies need, before allocating any.
+fn checked_label_count(quantity: u32, bytes_per_label: usize) -> Result<usize, EdgeError> {
+    if quantity == 0 {
+        return Err(EdgeError::BadRequest(
+            "quantity must be at least 1".to_owned(),
+        ));
+    }
+    if quantity > MAX_PRINT_QUANTITY {
+        return Err(EdgeError::BadRequest(format!(
+            "quantity must be at most {MAX_PRINT_QUANTITY} per print job"
+        )));
+    }
+    let label_count = usize::try_from(quantity)
+        .map_err(|_| EdgeError::BadRequest("quantity exceeds usize::MAX".to_owned()))?;
+    ensure_copies_fit(label_count.saturating_mul(bytes_per_label))?;
+    Ok(label_count)
+}
+
+/// Rejects a job whose per-label copies use more than [`MAX_JOB_COPIES_MIB`].
+pub(crate) fn ensure_copies_fit(total_bytes: usize) -> Result<(), EdgeError> {
+    if total_bytes > MAX_JOB_COPIES_MIB * 1024 * 1024 {
+        return Err(EdgeError::BadRequest(format!(
+            "print job needs more than {MAX_JOB_COPIES_MIB} MiB for its labels; \
+             lower the quantity or the label size"
+        )));
+    }
+    Ok(())
+}
+
+/// Approximates the memory one clone of `value` uses.
+///
+/// The length of the JSON text would be misleading: a one-digit array element
+/// is two bytes of text and a whole [`serde_json::Value`] in memory.
+fn json_memory_bytes(value: &serde_json::Value) -> usize {
+    let content = match value {
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => 0,
+        serde_json::Value::String(text) => text.len(),
+        serde_json::Value::Array(items) => items.iter().map(json_memory_bytes).sum(),
+        serde_json::Value::Object(map) => map
+            .iter()
+            .map(|(key, item)| size_of::<String>() + key.len() + json_memory_bytes(item))
+            .sum(),
+    };
+    size_of::<serde_json::Value>() + content
 }
 
 fn compute_idempotency_hashes(

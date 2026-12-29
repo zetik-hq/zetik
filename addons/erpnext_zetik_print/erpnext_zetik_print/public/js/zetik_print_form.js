@@ -19,6 +19,37 @@
         "Item",
     ];
 
+    // Every click is a new print. A request the browser sends twice keeps its number and prints once.
+    function newClickNumber() {
+        return 1 + Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
+    }
+
+    function printFeedback(res) {
+        const jobId = res.job_id || "unknown";
+        switch (res.outcome) {
+            case "skipped":
+                return {
+                    indicator: "orange",
+                    message: __("No printable label rows found for this document."),
+                };
+            case "printed":
+                return {
+                    indicator: "green",
+                    message: __("Printed {0} label(s) via Zetik Edge (job {1}).", [res.total_labels || 0, jobId]),
+                };
+            case "already_printed":
+                return {
+                    indicator: "blue",
+                    message: __("Label job {0} was already printed (deduplicated).", [jobId]),
+                };
+            default:
+                return {
+                    indicator: "orange",
+                    message: __("Label job {0} is not printed yet (status: {1}).", [jobId, res.status]),
+                };
+        }
+    }
+
     for (const doctype of DOCTYPES) {
         frappe.ui.form.on(doctype, {
             refresh(frm) {
@@ -31,23 +62,13 @@
                         args: {
                             doctype: frm.doctype,
                             docname: frm.doc.name,
+                            click_number: newClickNumber(),
                         },
                         freeze: true,
                         freeze_message: __("Sending label to Zetik Edge..."),
                         callback(r) {
                             if (r && r.message) {
-                                const res = r.message;
-                                const indicator = res.status === "SKIPPED"
-                                    ? "orange"
-                                    : res.deduplicated
-                                        ? "blue"
-                                        : "green";
-                                const message = res.status === "SKIPPED"
-                                    ? __("No printable label rows found for this document.")
-                                    : res.deduplicated
-                                        ? __("Label job {0} was already printed (deduplicated).", [res.job_id || "unknown"])
-                                        : __("Printed {0} label(s) via Zetik Edge (job {1}).", [res.total_labels || 0, res.job_id || "unknown"]);
-                                frappe.show_alert({ message, indicator });
+                                frappe.show_alert(printFeedback(r.message));
                             }
                         },
                     });

@@ -245,6 +245,7 @@ export function buildZetikFilename(name: string): string {
   const slug = trimmed
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+    // Dash runs are already collapsed, so there is at most one dash at each end.
+    .replace(/^-|-$/g, "");
   return `${slug.length > 0 ? slug : "label"}.zetik.json`;
 }

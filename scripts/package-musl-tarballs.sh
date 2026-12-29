@@ -72,6 +72,9 @@ for bin in "${SELECTED_BINS[@]}"; do
 done
 
 if [ "${DO_BUILD}" -eq 1 ]; then
+  case " ${SELECTED_BINS[*]} " in
+    *" zetik-edge "*) scripts/check-ui-dist.sh edge-ui station ;;
+  esac
   # shellcheck source=scripts/musl-cc.sh disable=SC1091
   source scripts/musl-cc.sh
   trap '[ -z "${MUSL_CC_TMPDIR}" ] || rm -rf -- "${MUSL_CC_TMPDIR}"' EXIT

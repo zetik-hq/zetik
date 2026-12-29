@@ -203,9 +203,14 @@ function extractTsplBarcodes(tspl: string): {
       continue;
     }
     const command = cmdMatch[1].toUpperCase();
-    // Extract the last double-quoted payload on the command line.
-    const quotedMatches = [...line.matchAll(/"((?:[^"\\]|\\.)*)"/g)];
-    const lastQuoted = quotedMatches[quotedMatches.length - 1]?.[1];
+    // Extract the last double-quoted payload on the command line. The closing quote is optional
+    // in the regex: an unterminated string is then read once, not again from each escaped quote.
+    let lastQuoted: string | undefined;
+    for (const [, content, closingQuote] of line.matchAll(/"((?:[^"\\]|\\.)*)("?)/g)) {
+      if (closingQuote) {
+        lastQuoted = content;
+      }
+    }
     if (!lastQuoted) {
       continue;
     }

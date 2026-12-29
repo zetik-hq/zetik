@@ -14,10 +14,12 @@ from ..core.chatter import (
 from ..core.preview import (
     PreviewPayloadError,
     build_lan_fallback_descriptor,
-    is_relay_fallback_eligible,
 )
-from ..core.zetik_client import ZetikClientError, ZetikTransportError
+from ..core.print_response import failure_text, print_job_values
+from ..core.reprint import reprint_reason_with_note
+from ..core.zetik_client import ZetikClientError
 from .chatter_note import post_chatter_note
+from .failed_print import failed_print_action
 from .first_print import announce_first_print
 
 
@@ -53,6 +55,11 @@ class ZetikPrintJob(models.Model):
     failover_summary = fields.Text(string="Failover Details", readonly=True)
     ledger_ref = fields.Char(string="Ledger Reference", readonly=True)
     error_message = fields.Text(string="Error Message", readonly=True)
+    next_step = fields.Text(
+        string="What to Do",
+        readonly=True,
+        help="Set when Zetik Edge already has this job and did not print it, so that Retry alone is not enough.",
+    )
     payload_json = fields.Text(string="Dispatched Payload JSON", readonly=True)
     is_reprint = fields.Boolean(string="Controlled Reprint", default=False, readonly=True)
     reprint_reason = fields.Char(string="Reprint Reason", readonly=True)
@@ -81,6 +88,11 @@ class ZetikPrintJob(models.Model):
             return self.env[self.res_model].browse(self.res_id).exists()
         return None
 
+    def _failure_text(self):
+        """What to show to the operator of a failed job: its error, then what to do if Retry cannot help."""
+        self.ensure_one()
+        return failure_text(self.error_message, self.next_step)
+
     def _render_chatter_badge(self, *, identifier_label=None):
         """Render the HTML Chatter audit badge for this print job's current state."""
         self.ensure_one()
@@ -92,6 +104,7 @@ class ZetikPrintJob(models.Model):
                 idempotency_key=self.idempotency_key,
                 error_message=self.error_message or "Unknown error",
                 station_url=station_url,
+                next_step=self.next_step or None,
             )
 
         printed_map = {}
@@ -130,31 +143,27 @@ class ZetikPrintJob(models.Model):
         )
 
     def _apply_edge_print_response(self, response, item_count):
-        """Record a completed/deduplicated `zetik-edge` print response and post the Chatter badge."""
+        """Record the answer of `zetik-edge` to a new attempt of this failed job and post the Chatter badge."""
         self.ensure_one()
-        failovers = response.get("failovers") or []
-        deduplicated = bool(response.get("deduplicated"))
-        printed_by_printer = response.get("printed_by_printer") or {}
-        total_labels = int(response.get("total_labels") or item_count)
-        remote_job_id = str(response.get("job_id") or "")
-        ledger_ref = str(response.get("ledger_ref") or response.get("ledger_hash") or "")
-
-        self.sudo().write(
-            {
-                "remote_job_id": remote_job_id,
-                "status": "deduplicated" if deduplicated else "completed",
-                "total_labels": total_labels,
-                "printed_by_printer_json": json.dumps(printed_by_printer, sort_keys=True),
-                "has_failover": bool(failovers),
-                "failover_summary": json.dumps(failovers, sort_keys=True) if failovers else False,
-                "ledger_ref": ledger_ref or False,
-                "error_message": False,
-                "lan_fallback_eligible": False,
-            }
-        )
+        values = print_job_values(response, item_count)
+        if values["status"] == "failed" and self.error_message:
+            # The answer never says why a job failed. The error of an earlier attempt may.
+            del values["error_message"]
+        self.sudo().write(values)
 
         post_chatter_note(self._get_source_record(), self._render_chatter_badge())
         announce_first_print(self, response)
+
+    def _reprint_audit_values(self):
+        """What `zetik-edge` records about a reprint: its reason, and who asked for it, not who clicks Retry."""
+        self.ensure_one()
+        if not self.is_reprint:
+            return {}
+        requester = self.sudo().requested_by_id
+        return {
+            "reprint_reason": reprint_reason_with_note(self.reprint_reason or "", self.reprint_note),
+            "reprint_operator": requester.name or requester.login or None,
+        }
 
     def action_get_lan_fallback_descriptor(self):
         """Return a direct LAN dispatch descriptor for a Cloud Relay 502/timeout failed job."""
@@ -180,6 +189,7 @@ class ZetikPrintJob(models.Model):
                 payload_format=self.payload_format or "ZPL2",
                 height_um=self.template_id.height_um if self.template_id and self.template_id.height_um else None,
                 gap_um=self.template_id.gap_um if self.template_id and self.template_id.gap_um else None,
+                **self._reprint_audit_values(),
             )
         except PreviewPayloadError:
             return False
@@ -188,7 +198,7 @@ class ZetikPrintJob(models.Model):
         return descriptor
 
     def action_report_lan_fallback_result(self, response_payload):
-        """Record a successful browser-side direct LAN print fallback and update Chatter."""
+        """Record the answer of `zetik-edge` to a direct LAN print from the browser and update Chatter."""
         self.ensure_one()
         if self.status != "failed":
             return {"status": self.status, "job_id": self.id, "updated": False}
@@ -202,11 +212,16 @@ class ZetikPrintJob(models.Model):
             "remote_job_id": self.remote_job_id,
             "total_labels": self.total_labels,
             "updated": True,
+            "error": self._failure_text() or False,
         }
 
     def action_retry(self):
-        """Retry a FAILED print job using its exact original `Idempotency-Key` and payload."""
+        """Retry a FAILED print job using its exact original `Idempotency-Key` and payload.
+
+        `zetik-edge` prints a job only once: if it already has this one, it answers with what became of it.
+        """
         fallback_job_ids = []
+        reasons = []
         for job in self:
             if job.status != "failed":
                 raise UserError(_("Only FAILED print jobs can be retried."))
@@ -233,6 +248,7 @@ class ZetikPrintJob(models.Model):
                         quantity=1,
                         height_um=height_um or None,
                         gap_um=gap_um or None,
+                        **job._reprint_audit_values(),
                     )
                 else:
                     response = client.print_batch(
@@ -243,33 +259,29 @@ class ZetikPrintJob(models.Model):
                         format=job.payload_format or "ZPL2",
                         height_um=height_um or None,
                         gap_um=gap_um or None,
+                        **job._reprint_audit_values(),
                     )
             except (ZetikClientError, UserError) as err:
                 error_text = str(err)
-                fallback_eligible = is_relay_fallback_eligible(
-                    node.connection_mode,
-                    node.edge_url,
-                    status_code=getattr(err, "status_code", None),
-                    is_transport_error=isinstance(err, ZetikTransportError),
-                )
-                job.sudo().write(
-                    {
-                        "error_message": error_text,
-                        "lan_fallback_eligible": fallback_eligible,
-                    }
-                )
+                fallback_eligible = node._can_fall_back_to_lan(err)
+                values = {"lan_fallback_eligible": fallback_eligible}
+                if not job.next_step:
+                    values["error_message"] = error_text
+                job.sudo().write(values)
                 if fallback_eligible:
                     fallback_job_ids.append(job.id)
+                elif job.next_step:
+                    # Zetik Edge already has this job, so the job keeps its error and what to do.
+                    # Only this message tells about the attempt that just failed.
+                    reasons.append(failure_text(error_text, job.next_step))
                 post_chatter_note(source_record, job._render_chatter_badge())
                 continue
 
             job._apply_edge_print_response(response, len(items))
-        if fallback_job_ids:
-            return {
-                "type": "ir.actions.client",
-                "tag": "zetik_lan_fallback_dispatch",
-                "params": {"job_ids": fallback_job_ids},
-            }
+            if job.status == "failed":
+                reasons.append(job._failure_text())
+        if reasons or fallback_job_ids:
+            return failed_print_action(_("Retry Did Not Print"), reasons, fallback_job_ids)
         return True
 
     def action_open_reprint_wizard(self):

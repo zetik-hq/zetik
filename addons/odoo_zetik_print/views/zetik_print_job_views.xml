@@ -61,7 +61,8 @@
                         <field name="reprint_note"/>
                     </group>
                     <group string="Error Details" invisible="not error_message">
-                        <field name="error_message" nolabel="1"/>
+                        <field name="error_message" nolabel="1" colspan="2"/>
+                        <field name="next_step" nolabel="1" colspan="2" invisible="not next_step"/>
                     </group>
                     <group string="Failover Summary" invisible="not failover_summary">
                         <field name="failover_summary" nolabel="1"/>

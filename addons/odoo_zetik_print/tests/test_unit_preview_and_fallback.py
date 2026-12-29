@@ -164,6 +164,24 @@ class TestPreviewAndFallbackHelpers(unittest.TestCase):
         self.assertEqual(batch["url"], "http://192.168.10.25:4175/api/v1/print/batch")
         self.assertEqual(len(batch["body"]["items"]), 2)
         self.assertEqual(batch["body"]["format"], "TSPL2")
+        self.assertNotIn("reprint_reason", batch["body"])
+        self.assertNotIn("reprint_operator", batch["body"])
+
+    def test_lan_fallback_descriptor_of_a_reprint_keeps_its_reason_and_operator(self):
+        for items in ([{"variables": {"sku": "A"}}], [{"variables": {"sku": "A"}}, {"variables": {"sku": "B"}}]):
+            with self.subTest(labels=len(items)):
+                descriptor = build_lan_fallback_descriptor(
+                    job_id=44,
+                    edge_url="http://192.168.10.25:4175",
+                    pool_id="pool-pack-1",
+                    idempotency_key="odoo:prod:stock.quant.package:9:reprint:1",
+                    items=items,
+                    api_key="ztk_secret_token",
+                    reprint_reason="Damaged Label: Torn at Dock 3",
+                    reprint_operator="Alice Supervisor",
+                )
+                self.assertEqual(descriptor["body"]["reprint_reason"], "Damaged Label: Torn at Dock 3")
+                self.assertEqual(descriptor["body"]["reprint_operator"], "Alice Supervisor")
 
 
 if __name__ == "__main__":

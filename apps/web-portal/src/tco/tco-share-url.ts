@@ -1,4 +1,4 @@
-import type { Locale } from "@zetik/ui";
+import { trimEndChars, type Locale } from "@zetik/ui";
 import { buildPortalPath } from "../router.js";
 import {
   DEFAULT_COMPETITOR_ASSUMPTIONS,
@@ -350,7 +350,7 @@ export function mergeTcoShareSearch(existingSearch: string, state: TcoShareState
 
 /** Builds a clean absolute shareable `/tco` (or `/fr/tco`) URL containing only neutral TCO parameters. */
 export function buildTcoShareUrl(origin: string, locale: Locale, state: TcoShareState): string {
-  const normalizedOrigin = origin.replace(/\/+$/, "");
+  const normalizedOrigin = trimEndChars(origin, "/");
   const path = buildPortalPath("tco", locale, serializeTcoShareSearch(state));
   return `${normalizedOrigin}${path}`;
 }

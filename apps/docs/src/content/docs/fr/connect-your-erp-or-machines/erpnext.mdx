@@ -49,13 +49,23 @@ Connectez ERPNext (Frappe v14, v15 ou v16) à `zetik-edge` pour imprimer vos ét
    - `Batch` et `Serial No` (`after_insert`)
    - `Item` (`on_update`)
 
+   Un `Item` s'imprime à sa création. Ensuite, il s'imprime seulement quand un enregistrement change une valeur de son étiquette. Les champs mappés dans la règle `Item` décident des valeurs qui comptent. Enregistrer un modèle avec des variantes peut imprimer une étiquette par variante.
+
+   Pour couper l'impression automatique des `Item`, mettez `"enabled": false` dans la règle `Item`. Le bouton **Print Label** fonctionne toujours :
+
+   ```json
+   { "Item": { "enabled": false } }
+   ```
+
 4. **Lancez une impression de test.** Soumettez un `Delivery Note` de test pour **Alderbrook Valley Foods** ou cliquez sur **Print Label**. ERPNext envoie la tâche vers `POST /api/v1/print` ou `POST /api/v1/print/batch`.
 
 5. **Vérifiez l'état et les relances.** Ouvrez **Fleet Pools** dans le tableau de bord Edge pour confirmer l'impression sur **Line 1 Printer A**.
 
    ![Carte Fleet Pools du tableau de bord Edge montrant Line 1 Printer A encadré en orange avec 1 étiquette imprimée](/screenshots/printer-test-print-done-en.png)
 
-   Les relances réutilisent `Idempotency-Key` (`erpnext:{site}:{doctype}:{docname}:{trigger}:v{seq}`). Les réimpressions contrôlées exigent un motif et un opérateur authentifié avec `:reprint:{seq}`.
+   Les relances réutilisent `Idempotency-Key` (`erpnext:{site}:{doctype}:{docname}:{trigger}:v{seq}`). Pour un `Item`, `{seq}` est la date et l'heure de l'enregistrement, en chiffres. Pour les autres DocTypes, c'est `1`. Chaque clic sur **Print Label** imprime une nouvelle étiquette. Sa clé se termine par `:reprint:{seq}`, avec un nouveau numéro à chaque clic. ERPNext transmet l'utilisateur connecté comme opérateur et ne demande aucun motif.
+
+Si une impression échoue, ERPNext affiche une erreur et conserve le document. Si l'erreur est **Print Not Confirmed**, une étiquette est peut-être sortie. Vérifiez d'abord l'imprimante, puis cliquez sur **Print Label** si l'étiquette manque. Si le message dit que la tâche n'est pas encore imprimée, ne cliquez pas à nouveau : vérifiez la tâche dans Zetik Edge.
 
 ## Vérifier que cela fonctionne
 

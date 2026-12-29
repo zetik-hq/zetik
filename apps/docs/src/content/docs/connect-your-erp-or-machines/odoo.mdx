@@ -73,7 +73,7 @@ Connect Odoo 16 to 19 (Community or Enterprise) to `zetik-edge` so warehouse val
 
    ![Edge dashboard Fleet Pools card showing Line 1 Printer A outlined in orange with 1 labels printed](/screenshots/printer-test-print-done-en.png)
 
-   In Odoo, read the Chatter badge: green means printed, orange means failover worked, and red means failed with a **Retry** button. Retries reuse the same `Idempotency-Key` (`odoo:{db}:{model}:{id}:rule:{rule_id}:v{seq}`), so network drops never print twice.
+   In Odoo, read the Chatter badge: green means printed, orange means failover worked, and red means failed with a **Retry** button. Retries reuse the same `Idempotency-Key` (`odoo:{db}:{model}:{id}:rule:{rule_id}:v{seq}`), so network drops never print twice. If Zetik Edge already has the job and the printer failed, **Retry** prints nothing and the job stays failed. Check whether a label came out, then print again from the document. If the job is paused or still in progress in Zetik Edge, Odoo tells you what to do.
 
 ## Check that it worked
 

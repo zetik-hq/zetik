@@ -1,3 +1,5 @@
+import { trimEndChars } from "./lib/trim-chars.js";
+
 export interface HidScanNormalizationResult {
   raw: string;
   normalized: string;
@@ -74,7 +76,7 @@ export function normalizeHidScanPayload(
 ): HidScanNormalizationResult {
   const raw = options?.trim
     ? rawInput.replace(/\r|\n/g, "").trim()
-    : rawInput.replace(/[\r\n]+$/g, "");
+    : trimEndChars(rawInput, "\r\n");
 
   if (!raw) {
     return {

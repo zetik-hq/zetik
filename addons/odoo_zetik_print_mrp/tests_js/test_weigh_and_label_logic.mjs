@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+    applyLanOutcome,
     buildWeighAndLabelRpcPayload,
     formatMgAsKg,
     formatShopFloorFeedback,
@@ -45,6 +46,26 @@ test("buildWeighAndLabelRpcPayload normalizes optional manual weight and flags",
         shelf_life_days: null,
         use_theoretical: false,
     });
+});
+
+test("applyLanOutcome shows what Zetik Edge answered to the browser", () => {
+    const relayFailure = { ok: false, error: "Cloud relay 502", retry_job_id: 91, pool_name: "Line 2 Printer" };
+
+    const printed = formatShopFloorFeedback(applyLanOutcome(relayFailure, { ok: true }));
+    assert.equal(printed.severity, "success");
+
+    const instruction = "Check whether a label came out, then print again from the document.";
+    const replayed = { ok: false, rpcResult: { status: "failed" }, error: instruction };
+    const failed = formatShopFloorFeedback(applyLanOutcome(relayFailure, replayed));
+    assert.equal(failed.severity, "danger");
+    assert.equal(failed.message, instruction);
+    assert.equal(failed.retryJobId, 91);
+
+    // Without an answer of Zetik Edge, the error of the relay stays.
+    const timedOut = { ok: false, error: "Direct LAN fallback timed out after 5000 ms" };
+    for (const outcome of [timedOut, undefined]) {
+        assert.equal(formatShopFloorFeedback(applyLanOutcome(relayFailure, outcome)).message, "Cloud relay 502");
+    }
 });
 
 test("formatShopFloorFeedback maps success, failover, and non-blocking retry errors", () => {

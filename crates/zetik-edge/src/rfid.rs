@@ -23,6 +23,7 @@ use zetik_spool::{LabelUnit, PayloadFormat, RfidReadBack};
 use crate::cbor::CborValue;
 use crate::error::EdgeError;
 use crate::models::PrinterRfidCalibration;
+use crate::print_pipeline::ensure_copies_fit;
 use crate::render_pipeline::{backend_target, build_eval_context, compile_label_stream};
 use crate::rfid_lock::RfidLockSecret;
 use crate::sscc::SsccAllocateRequest;
@@ -395,7 +396,7 @@ impl RfidPrintJob {
     /// # Errors
     ///
     /// Returns [`EdgeError`] when serial allocation, EPC encoding, or label
-    /// compilation fails.
+    /// compilation fails, or when the compiled labels need too much memory.
     pub(crate) fn encode(
         &self,
         store: &EdgeStore,
@@ -405,8 +406,11 @@ impl RfidPrintJob {
         let reservation = self.allocate_serials(store, edge_node_id)?;
         let mut labels = Vec::with_capacity(self.items.len());
         let mut plans = Vec::with_capacity(self.items.len());
+        let mut compiled_bytes = 0_usize;
         for (sequence, serial) in (0_u64..).zip(reservation.serials.iter().cloned()) {
             let (label, plan) = self.compile_attempt(sequence, sequence, serial, calibration)?;
+            compiled_bytes = compiled_bytes.saturating_add(label.payload.len());
+            ensure_copies_fit(compiled_bytes)?;
             labels.push(label);
             plans.push(plan);
         }

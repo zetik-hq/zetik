@@ -10,7 +10,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { useLocale, type Locale } from "@zetik/ui";
+import { trimEndChars, useLocale, type Locale } from "@zetik/ui";
 import { PORTAL_ROUTE_IDS, PORTAL_SEO_ROUTES, type PortalRouteId } from "./seo-routes.js";
 
 export { PORTAL_ROUTE_IDS, type PortalRouteId };
@@ -37,7 +37,7 @@ const ROUTE_SEGMENT_MAP: Readonly<Record<string, PortalRouteId>> = {
 /** Parses a browser pathname + optional query string into a canonical PortalLocation. */
 export function parsePortalLocation(pathname: string, search: string = ""): PortalLocation {
   const trimmed = pathname.trim();
-  const normalized = trimmed.replace(/\/+$/, "") || "/";
+  const normalized = trimEndChars(trimmed, "/") || "/";
   let locale: Locale = "en";
   let remainder = normalized;
 

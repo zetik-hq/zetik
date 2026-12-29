@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Badge, Button } from "@zetik/ui";
+import { Badge, Button, trimEndChars } from "@zetik/ui";
 import {
   Activity,
   AlertTriangle,
@@ -101,7 +101,7 @@ export function buildInboundReceiverUrl(
   profileId: string,
   baseOrigin: string,
 ): string | null {
-  const origin = baseOrigin.replace(/\/+$/, "");
+  const origin = trimEndChars(baseOrigin, "/");
   const id = encodeURIComponent(profileId);
   switch (kind) {
     case "SAP_IDOC":

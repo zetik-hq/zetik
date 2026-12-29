@@ -3,13 +3,16 @@ set -euo pipefail
 
 # Containerized install, upgrade (conffile preservation), and uninstall
 # (/var/lib/zetik preservation) smoke tests for Zetik .deb and .rpm packages
-# on debian:bookworm-slim and rockylinux:9-minimal.
+# on debian:bookworm-slim and rockylinux:9-minimal. With --bin-dir, the installed
+# edge daemon must also start and serve its web interfaces. --edge-args holds the
+# extra options that its `serve` command needs to start, separated by spaces.
 #
 # Usage:
 #   scripts/smoke-test-deb-rpm.sh [--tier <community|enterprise>] [--arch <x86_64|aarch64>]
 #                                 [--daemons <d1,d2,...>] [--bin-dir <path>]
 #                                 [--v1 <semver>] [--v2 <semver>]
 #                                 [--conflict <tier_a>/<daemon_a>:<tier_b>/<daemon_b>]
+#                                 [--edge-args "<serve options>"]
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
@@ -25,6 +28,7 @@ BIN_DIR=""
 V1="1.0.0"
 V2="1.1.0"
 CONFLICT_SPEC=""
+EDGE_ARGS=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -61,6 +65,11 @@ while [ "$#" -gt 0 ]; do
     --conflict)
       [ "$#" -ge 2 ] || die "--conflict requires a value"
       CONFLICT_SPEC="$2"
+      shift 2
+      ;;
+    --edge-args)
+      [ "$#" -ge 2 ] || die "--edge-args requires a value"
+      EDGE_ARGS="$2"
       shift 2
       ;;
     *)
@@ -121,6 +130,9 @@ if [ -z "$BIN_DIR" ]; then
     printf '#!/bin/sh\necho "%s"\n' "$daemon" > "${BIN_DIR}/${daemon}"
     chmod 0755 "${BIN_DIR}/${daemon}"
   done
+else
+  # Only real binaries can serve; the placeholders above cannot.
+  install -m 0755 "${REPO_ROOT}/scripts/smoke-test-edge-ui.sh" "${WORK_DIR}/smoke-test-edge-ui.sh"
 fi
 
 OUT_V1="${WORK_DIR}/v1"
@@ -175,6 +187,7 @@ docker run --rm \
   -e "V1=${V1}" \
   -e "V2=${V2}" \
   -e "DEB_ARCH=${DEB_ARCH}" \
+  -e "EDGE_ARGS=${EDGE_ARGS}" \
   -e "CONFLICT_DAEMON_A=${CONFLICT_DAEMON_A}" \
   -e "CONFLICT_DAEMON_B=${CONFLICT_DAEMON_B}" \
   debian:bookworm-slim \
@@ -189,6 +202,9 @@ docker run --rm \
         zetik-edge*)
           /usr/bin/zetik-edge-setup --help >/dev/null
           test -r /usr/share/zetik-edge/parcel-shipping.zetik.json
+          if [ -x /pkgs/smoke-test-edge-ui.sh ]; then
+            /pkgs/smoke-test-edge-ui.sh "/usr/bin/${daemon}" 4175 $EDGE_ARGS
+          fi
           ;;
       esac
       test -x "/usr/bin/${daemon}"
@@ -257,6 +273,7 @@ docker run --rm \
   -e "V1=${V1}" \
   -e "V2=${V2}" \
   -e "RPM_ARCH=${RPM_ARCH}" \
+  -e "EDGE_ARGS=${EDGE_ARGS}" \
   -e "CONFLICT_DAEMON_A=${CONFLICT_DAEMON_A}" \
   -e "CONFLICT_DAEMON_B=${CONFLICT_DAEMON_B}" \
   rockylinux:9-minimal \
@@ -271,6 +288,9 @@ docker run --rm \
         zetik-edge*)
           /usr/bin/zetik-edge-setup --help >/dev/null
           test -r /usr/share/zetik-edge/parcel-shipping.zetik.json
+          if [ -x /pkgs/smoke-test-edge-ui.sh ]; then
+            /pkgs/smoke-test-edge-ui.sh "/usr/bin/${daemon}" 4175 $EDGE_ARGS
+          fi
           ;;
       esac
       test -x "/usr/bin/${daemon}"

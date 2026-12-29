@@ -98,6 +98,15 @@ describe("Portal History API router", () => {
     });
   });
 
+  // A quadratic trim needs far more than the test timeout for this input.
+  it("parses a path with a long run of slashes in the middle in linear time", () => {
+    expect(parsePortalLocation(`/fr/checker${"/".repeat(300_000)}x`)).toEqual({
+      route: "checker",
+      locale: "fr",
+      search: "",
+    });
+  });
+
   it("builds localized paths with optional query strings", () => {
     expect(buildPortalPath("home", "en")).toBe("/");
     expect(buildPortalPath("home", "fr")).toBe("/fr/");
@@ -135,6 +144,23 @@ describe("Per-route static SEO prerendering metadata", () => {
     '  <body><div id="root"></div></body>',
     "</html>",
   ].join("\n");
+
+  it("replaces the metadata of the committed index.html, with its multi-line tags and html attributes", () => {
+    const template = fs.readFileSync(path.resolve(import.meta.dirname, "../index.html"), "utf8");
+    const localized = PORTAL_SEO_ROUTES.checker.fr;
+
+    const html = renderPrerenderedRouteHtml(template, "checker", "fr");
+
+    expect(html).toContain('<html lang="fr" class="dark" data-theme="dark">');
+    expect(html.match(/<title>/g)).toHaveLength(1);
+    expect(html).toContain(`<title>${localized.title}</title>`);
+    expect(html.match(/name="description"/g)).toHaveLength(1);
+    expect(html).toContain(`<meta name="description" content="${localized.description}" />`);
+    expect(html.match(/property="og:title"/g)).toHaveLength(1);
+    expect(html).toContain(`<meta property="og:title" content="${localized.ogTitle}" />`);
+    expect(html.match(/property="og:description"/g)).toHaveLength(1);
+    expect(html).toContain(`<meta property="og:description" content="${localized.ogDescription}" />`);
+  });
 
   it("defines distinct EN and FR titles, descriptions, OG metadata, and hreflang links for every route", () => {
     const titles = new Set<string>();

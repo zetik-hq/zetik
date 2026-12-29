@@ -39,9 +39,6 @@ IMAGE="odoo:${ODOO_RELEASE}"
 # Two versions can run at the same time on one machine (a CI matrix shares its run id).
 export COMPOSE_FILE="${HARNESS_DIR}/docker-compose.yml"
 export COMPOSE_PROJECT_NAME="${ZETIK_ODOO_E2E_PROJECT:-zetik-odoo-e2e-${GITHUB_RUN_ID:-local}}-${MAJOR}"
-export ODOO_HOST_PORT="${ODOO_HOST_PORT:-${MAJOR}069}"
-export ZETIK_EDGE_HOST_PORT="${ZETIK_EDGE_HOST_PORT:-14${MAJOR}5}"
-export PRINTER_SIM_HTTP_PORT="${PRINTER_SIM_HTTP_PORT:-${MAJOR}101}"
 export ZETIK_ODOO_VERSION="${ODOO_RELEASE}"
 
 WORK_DIR="$(mktemp -d)"
@@ -92,6 +89,13 @@ echo "    Image: $(docker image inspect -f '{{join .RepoDigests " "}}' "${IMAGE}
 echo "    Release: $(docker run --rm --entrypoint odoo "${IMAGE}" --version)"
 docker compose down -v --remove-orphans >/dev/null 2>&1 || true
 STACK_STARTED=1
+# Two branches can also run the same version at the same time, so no port is fixed.
+FREE_PORTS="$(python3 "${HARNESS_DIR}/free_ports.py" 3)"
+read -r odoo_port edge_port printer_port <<<"${FREE_PORTS}"
+export ODOO_HOST_PORT="${ODOO_HOST_PORT:-${odoo_port}}"
+export ZETIK_EDGE_HOST_PORT="${ZETIK_EDGE_HOST_PORT:-${edge_port}}"
+export PRINTER_SIM_HTTP_PORT="${PRINTER_SIM_HTTP_PORT:-${printer_port}}"
+echo "    Ports: Odoo ${ODOO_HOST_PORT}, zetik-edge ${ZETIK_EDGE_HOST_PORT}, printer simulator ${PRINTER_SIM_HTTP_PORT}"
 docker compose up -d postgres printer-sim zetik-edge
 
 MODULE_LIST="$(IFS=,; echo "${MODULES[*]}")"

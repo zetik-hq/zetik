@@ -129,6 +129,22 @@ jobs:
         with:
           version: 0.14.0
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: pnpm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      # zetik-edge embeds apps/<ui>/dist when it is compiled.
+      - name: Build the web interfaces of zetik-edge
+        run: pnpm --filter @zetik/edge-ui --filter @zetik/station build
+
       - name: Package Community AGPL-3.0-only static musl tarballs
         run: |
           set -euo pipefail
@@ -291,9 +307,26 @@ jobs:
         with:
           version: 0.14.0
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: pnpm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      # zetik-edge embeds apps/<ui>/dist when it is compiled.
+      - name: Build the web interfaces of zetik-edge
+        run: pnpm --filter @zetik/edge-ui --filter @zetik/station build
+
       - name: Build static Community appliance binaries
         run: |
           set -euo pipefail
+          bash scripts/check-ui-dist.sh edge-ui station
           # shellcheck source=scripts/musl-cc.sh
           source scripts/musl-cc.sh
           trap '[ -z "${MUSL_CC_TMPDIR}" ] || rm -rf -- "${MUSL_CC_TMPDIR}"' EXIT

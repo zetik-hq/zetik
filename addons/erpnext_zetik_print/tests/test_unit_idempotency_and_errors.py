@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 ADDON_ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +43,21 @@ class TestIdempotencyAndErrors(unittest.TestCase):
             build_idempotency_key("site1", "Item", "ITEM-01", "manual", seq=0)
         with self.assertRaises(ValueError):
             build_idempotency_key("site1", "Item", "ITEM-01", "manual", seq=True)  # type: ignore[arg-type]
+
+    def test_the_text_and_the_datetime_of_one_save_give_the_same_sequence_number(self):
+        from erpnext_zetik_print.core.idempotency import seq_from_save_date
+
+        self.assertEqual(seq_from_save_date("2026-12-28 09:05:07.000042"), 20261228090507000042)
+        self.assertEqual(seq_from_save_date(datetime(2026, 12, 28, 9, 5, 7, 42)), 20261228090507000042)
+        # `str(datetime)` leaves the microseconds out when they are zero.
+        self.assertEqual(seq_from_save_date("2026-12-28 09:05:07"), 20261228090507000000)
+
+    def test_a_document_without_a_usable_modified_date_has_no_sequence_number(self):
+        from erpnext_zetik_print.core.idempotency import seq_from_save_date
+
+        for modified in (None, "", "yesterday"):
+            with self.subTest(modified=modified), self.assertRaisesRegex(ValueError, "modified"):
+                seq_from_save_date(modified)
 
     def test_error_classification_surfaces_variable_contract_and_approved_prod_failures(self):
         from erpnext_zetik_print.core.errors import (

@@ -29,13 +29,14 @@ function collectHtmlFiles(rootDir) {
   return results.sort();
 }
 
+// `&amp;` goes last: decoded first, it would turn `&amp;lt;` into `&lt;` and then into `<`.
 function decodeHtmlAttrEntities(value) {
   return value
-    .replace(/&amp;/g, "&")
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
     .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">");
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
 }
 
 function readAttr(tag, attrName) {

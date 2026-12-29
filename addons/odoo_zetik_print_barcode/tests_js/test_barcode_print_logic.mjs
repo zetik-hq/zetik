@@ -89,6 +89,31 @@ test("executeBarcodePrint triggers LAN fallback automatically and never throws o
     assert.equal(recovered.toast.type, "success");
     assert.match(recovered.toast.message, /LAN/i);
 
+    const instruction = "Check whether a label came out, then print again from the document.";
+    for (const [outcome, expected] of [
+        // Zetik Edge answered the browser: Odoo says what to do now.
+        [{ ok: false, rpcResult: { status: "failed" }, error: instruction }, instruction],
+        // It did not: the error of the relay stays.
+        [{ ok: false, error: "Direct LAN fallback timed out after 5000 ms" }, "Cloud relay 502"],
+    ]) {
+        const refused = await executeBarcodePrint({
+            context: { resModel: "stock.picking", resId: 42 },
+            rpcCall: async () => ({
+                ok: false,
+                severity: "danger",
+                job_id: 88,
+                retry_job_id: 88,
+                lan_fallback_eligible: true,
+                message: "Cloud relay 502",
+            }),
+            lanFallback: async () => [outcome],
+        });
+        assert.equal(refused.ok, false);
+        assert.equal(refused.toast.type, "danger");
+        assert.equal(refused.toast.message, expected);
+        assert.equal(refused.toast.retryJobId, 88);
+    }
+
     const networkErr = await executeBarcodePrint({
         context: { resModel: "stock.picking", resId: 42 },
         rpcCall: async () => {

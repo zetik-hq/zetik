@@ -414,7 +414,7 @@ class MrpWorkorder(models.Model):
             "lot_name": effective_lot_name,
             "best_before_date": iso_bbd,
             "allergens": effective_allergens,
-            "error": primary_job.error_message or False,
+            "error": primary_job._failure_text() or False,
         }
 
     def action_zetik_retry_job(self, job_id):
@@ -444,7 +444,7 @@ class MrpWorkorder(models.Model):
             "lan_fallback_eligible": bool(job.lan_fallback_eligible),
             "weight_kg": format_weight_kg(self.zetik_last_weight_mg or 0),
             "weight_source": self.zetik_weight_source or "scale",
-            "error": job.error_message or False,
+            "error": job._failure_text() or False,
         }
 
     def action_zetik_weigh_and_label_button(self):

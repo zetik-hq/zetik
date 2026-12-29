@@ -49,13 +49,23 @@ Connect ERPNext (Frappe v14, v15, or v16) to `zetik-edge` so deliveries, stock e
    - `Batch` and `Serial No` (`after_insert`)
    - `Item` (`on_update`)
 
+   An `Item` prints when you create it. After that, it prints only when a save changes a value on its label. The field mappings of the `Item` rule decide which values count. Saving a template with variants can print one label for each variant.
+
+   To turn off automatic `Item` labels, set `"enabled": false` in the `Item` rule. The **Print Label** button still works:
+
+   ```json
+   { "Item": { "enabled": false } }
+   ```
+
 4. **Send a test print.** Submit a test `Delivery Note` for **Alderbrook Valley Foods** or click **Print Label** on the form. ERPNext posts directly to `POST /api/v1/print` or `POST /api/v1/print/batch`.
 
 5. **Verify status and retry safety.** Open **Fleet Pools** in the Edge dashboard to confirm **Line 1 Printer A** printed one label.
 
    ![Edge dashboard Fleet Pools card showing Line 1 Printer A outlined in orange with 1 labels printed](/screenshots/printer-test-print-done-en.png)
 
-   Background retries reuse `Idempotency-Key` (`erpnext:{site}:{doctype}:{docname}:{trigger}:v{seq}`). Controlled reprints require a reason and authenticated operator and use `:reprint:{seq}`.
+   Background retries reuse `Idempotency-Key` (`erpnext:{site}:{doctype}:{docname}:{trigger}:v{seq}`). For an `Item`, `{seq}` is the date and time of the save, in digits. For the other DocTypes, it is `1`. Each click on **Print Label** prints a new label. Its key ends in `:reprint:{seq}`, with a new number for each click. ERPNext sends the logged-in user as the operator and asks for no reason.
+
+If a print fails, ERPNext shows an error and keeps the document. When the error is **Print Not Confirmed**, a label may have come out. Check the printer first, then click **Print Label** if the label is missing. If the message says the job is not printed yet, do not click again: check the job in Zetik Edge.
 
 ## Check that it worked
 

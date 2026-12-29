@@ -73,7 +73,7 @@ Connectez Odoo 16 à 19 (Community ou Enterprise) à `zetik-edge` pour imprimer 
 
    ![Carte Fleet Pools du tableau de bord Edge montrant Line 1 Printer A encadré en orange avec 1 étiquette imprimée](/screenshots/printer-test-print-done-en.png)
 
-   Dans Odoo, lisez le badge Chatter : vert pour imprimé, orange pour bascule réussie, rouge pour échec avec bouton **Retry**. Chaque relance réutilise `Idempotency-Key` (`odoo:{db}:{model}:{id}:rule:{rule_id}:v{seq}`), ce qui évite tout doublon après coupure réseau.
+   Dans Odoo, lisez le badge Chatter : vert pour imprimé, orange pour bascule réussie, rouge pour échec avec bouton **Retry**. Chaque relance réutilise `Idempotency-Key` (`odoo:{db}:{model}:{id}:rule:{rule_id}:v{seq}`), ce qui évite tout doublon après coupure réseau. Si Zetik Edge a déjà le travail et que l'imprimante a échoué, **Retry** n'imprime rien et le travail reste en échec. Vérifiez si une étiquette est sortie, puis relancez l'impression depuis le document. Si le travail est en pause ou encore en cours dans Zetik Edge, Odoo vous indique quoi faire.
 
 ## Vérifier que cela fonctionne
 

@@ -68,6 +68,16 @@ TRANSFER_LABEL = {
     "case_count": "48",
     "best_before_gs1": "271231",
 }
+# The label of a package, with the SSCC that zetik-edge gives to it.
+PALLET_LABEL = {
+    "shipper_name": "ZETIK INDUSTRIAL LOGISTICS",
+    "ship_to": "CARREFOUR SUPPLY CHAIN LYON",
+    "sscc": ("zetik_sscc", False),
+    "content_gtin": "03760012345670",
+    "batch_lot": "LOT-2026-E2E",
+    "case_count": "48",
+    "best_before_gs1": "271231",
+}
 # Printed by the rule for the carrier of the delivery, the rule for any carrier, and the rule for another carrier.
 PARCEL_SSCCS = ("095212340000000013", "095212340000000037", "095212340000000044")
 # Odoo 19 renamed the model behind a package and the groups field of a user.
@@ -209,11 +219,13 @@ class Harness:
         return [label["payload"] for label in fetch_json(f"{PRINTER_SIM_HTTP_URL}/labels")["labels"]]
 
     def create_rule(self, name: str, model: str, trigger: str, template: str, mapping: dict, **extra) -> int:
-        """`mapping` values are a static text, or a `(field_path, fallback)` pair."""
+        """`mapping` values are a static text, a `(field_path, fallback)` pair, or the values of a mapping row."""
         rows = []
         for variable, value in mapping.items():
-            path, fallback = value if isinstance(value, tuple) else (False, value)
-            rows.append((0, 0, {"variable_name": variable, "field_path": path, "static_fallback": fallback}))
+            if not isinstance(value, dict):
+                path, fallback = value if isinstance(value, tuple) else (False, value)
+                value = {"field_path": path, "static_fallback": fallback}
+            rows.append((0, 0, {"variable_name": variable, **value}))
         model_ids = self.execute("ir.model", "search", [[("model", "=", model)]])
         assert model_ids, f"{model} ir.model not found"
         template_ids = self.execute("zetik.template", "search", [[("template_id", "=", f"tpl-{template}")]])
@@ -246,10 +258,16 @@ class Harness:
                 "fields": [
                     "status",
                     "error_message",
+                    "next_step",
+                    "total_labels",
+                    "res_id",
                     "ledger_ref",
                     "idempotency_key",
                     "is_reprint",
                     "reprint_reason",
+                    "reprint_note",
+                    "requested_by_id",
+                    "remote_job_id",
                     "payload_json",
                     "routing_level",
                 ],
@@ -510,15 +528,7 @@ def sscc_pallet_label(h: Harness) -> None:
         PACKAGE_MODEL,
         "on_pack",
         "gs1-a5-pallet",
-        {
-            "shipper_name": "ZETIK INDUSTRIAL LOGISTICS",
-            "ship_to": "CARREFOUR SUPPLY CHAIN LYON",
-            "sscc": ("zetik_sscc", False),
-            "content_gtin": "03760012345670",
-            "batch_lot": "LOT-2026-E2E",
-            "case_count": "48",
-            "best_before_gs1": "271231",
-        },
+        PALLET_LABEL,
         sync_package_name=True,
     )
     picking = h.create_transfer(["E2E Pallet Item"])
@@ -652,10 +662,11 @@ def pack_with_the_odoo19_options(h: Harness) -> None:
     assert printed == [lines[second]], f"Expected 1 label for package {lines[second]}, got: {printed}"
 
 
-def reprint(h: Harness, job: int, note: str) -> None:
-    values = {"job_id": job, "pool_id": h.records["pool"], "reason": "damaged_label", "note": note}
+def reprint(h: Harness, job: int, note: str, pool: int | None = None) -> dict:
+    """Reprint a job, on the usual pool by default. Returns the action that the window opens next."""
+    values = {"job_id": job, "pool_id": pool or h.records["pool"], "reason": "damaged_label", "note": note}
     wizard = h.execute("zetik.reprint.wizard", "create", [values])
-    h.execute("zetik.reprint.wizard", "action_confirm_reprint", [[wizard]])
+    return h.click("zetik.reprint.wizard", "action_confirm_reprint", wizard)
 
 
 def controlled_reprint(h: Harness) -> None:
@@ -669,10 +680,12 @@ def controlled_reprint(h: Harness) -> None:
     without_reason = {"job_id": jobs[0]["id"], "pool_id": h.records["pool"]}
     refusal = supervisor.refused("zetik.reprint.wizard", "create", [without_reason])
     assert "Reprint Reason" in refusal, f"Expected Odoo to ask for a reason, got: {refusal}"
-    reprint(supervisor, jobs[0]["id"], "Forklift tear at Dock 1 during the E2E run")
+    action = reprint(supervisor, jobs[0]["id"], "Forklift tear at Dock 1 during the E2E run")
 
     reprints = [job for job in h.jobs(PACKAGE_MODEL, package_id) if job["is_reprint"]]
     assert len(reprints) == 1 and reprints[0]["status"] == "completed", f"Unexpected reprint jobs: {reprints}"
+    opened = (action["res_model"], action["res_id"])
+    assert opened == ("zetik.print.job", reprints[0]["id"]), f"Expected Odoo to open the new job, got: {action}"
     assert ":reprint:1" in reprints[0]["idempotency_key"], f"Unexpected reprint key: {reprints}"
     assert "damaged" in (reprints[0]["reprint_reason"] or "").lower(), f"Unexpected reprint reason: {reprints}"
     sent, sent_again = (json.loads(job["payload_json"]) for job in (jobs[0], reprints[0]))
@@ -1006,7 +1019,8 @@ def records_the_operator_cannot_read(h: Harness) -> None:
         ],
     )
     notes = h.chatter("stock.picking", picking)
-    result = operator.execute("zetik.print.job", "action_report_lan_fallback_result", [[job], {"job_id": "e2e"}])
+    answer = {"job_id": "e2e", "status": "COMPLETED", "total_labels": 1}
+    result = operator.execute("zetik.print.job", "action_report_lan_fallback_result", [[job], answer])
     assert result["status"] == "completed", f"Expected the job to be kept, got: {result}"
     assert h.chatter("stock.picking", picking) == notes, "Expected no note on a transfer the user cannot read"
 
@@ -1563,27 +1577,142 @@ def printers_that_do_not_speak_zpl(h: Harness) -> None:
     assert printed[0].startswith("%PDF-"), f"Expected a PDF label, got: {printed[0][:80]!r}"
 
 
-def printer_that_does_not_answer(h: Harness) -> None:
-    """The first label comes out and its job fails. Nothing more is printed until someone recovers the printer."""
+@contextmanager
+def printer_without_answers():
+    """The printer prints, and does not answer `~HS`. It then stays out of use until `recover_printer`."""
     printer = urllib.request.Request(f"{PRINTER_SIM_HTTP_URL}/mute", method="POST")
     assert fetch_json(printer) == {"answers_status": False}
     try:
-        printed, job = print_in(h, "TSPL2")
+        yield
     finally:
         fetch_json(urllib.request.Request(f"{PRINTER_SIM_HTTP_URL}/unmute", method="POST"))
+
+
+def recover_printer(h: Harness) -> None:
+    h.edge.request_json("POST", f"{SETUP_PRINTER}/recover")
+
+
+def printer_that_does_not_answer(h: Harness) -> None:
+    """The first label comes out and its job fails. Nothing more is printed until someone recovers the printer."""
+    with printer_without_answers():
+        printed, job = print_in(h, "TSPL2")
     assert len(printed) == 1, f"Expected the label to come out once, got: {len(printed)}"
     assert job["status"] == "failed" and job["error_message"], f"Expected a failed job with its reason, got: {job}"
 
     printed, refused_job = print_in(h, "TSPL2")
     assert (printed, refused_job["status"]) == ([], "failed"), f"Expected no label, got: {printed}, {refused_job}"
-    failures_shown_at_once(h)
 
-    h.edge.request_json("POST", f"{SETUP_PRINTER}/recover")
+    recover_printer(h)
     printed, job = print_in(h, "TSPL2")
     assert (len(printed), job["status"]) == (1, "completed"), f"Expected the printer to be back, got: {job}"
 
     # zetik-edge keeps the failed job under its key, so it never prints that job again.
-    assert retry(h, refused_job["id"]) == ([], "deduplicated"), "Expected Retry to print nothing"
+    printed_before = len(h.labels())
+    message = shown_failure(h.click("zetik.print.job", "action_retry", refused_job["id"]))
+    assert len(h.labels()) == printed_before, "Expected Retry to print nothing"
+    picking = refused_job["res_id"]
+    (job,) = h.jobs("stock.picking", picking)
+    check_replayed_failure(job, h.chatter("stock.picking", picking)[-1], message)
+    assert job["error_message"] == refused_job["error_message"], f"Expected the first error to stay, got: {job}"
+
+
+def check_replayed_failure(job: dict, note: str, message: str) -> None:
+    """The job is a failure that zetik-edge had already. The operator reads the `message`, then the `note`."""
+    instruction = "Check whether a label came out, then print again from the document."
+    assert (job["status"], job["total_labels"]) == ("failed", 0), f"Expected a failed job without labels, got: {job}"
+    assert job["error_message"].rstrip(".") in message and instruction in message, f"Unexpected message: {message}"
+    assert "Zetik: Print Failed" in note and instruction in note, f"Expected the instruction in the note: {note}"
+    assert "to resend safely" not in note, f"Retry cannot print this job: {note}"
+
+
+def forget_failed_jobs(model: str, record_id: int) -> None:
+    """Remove the failed jobs of a record, as a restored backup does. The next print then uses the same key."""
+    sql(f"DELETE FROM zetik_print_job WHERE res_model = '{model}' AND res_id = {record_id} AND status = 'failed'")
+
+
+def failures_that_zetik_edge_already_has(h: Harness) -> None:
+    """Whatever the button, an answer about an earlier failed job is a failure, and prints nothing."""
+    supervisor = create_user(h, "E2E Replayer", "odoo_zetik_print.group_zetik_supervisor")[1]
+    order = create_work_order(h, "E2E Replayed work order")
+    workorder = order["workorder"]
+    names = ("PACK-E2E-REPLAY", "PACK-E2E-REPLAY-REPRINT", "PACK-E2E-REPLAY-LAN")
+    package, reprinted, relayed = (h.execute(PACKAGE_MODEL, "create", [{"name": name}]) for name in names)
+    for printed_package in (reprinted, relayed):
+        print_package(h, printed_package)
+    original = h.jobs(PACKAGE_MODEL, reprinted)[0]["id"]
+    relay_action = reprint(
+        supervisor, h.jobs(PACKAGE_MODEL, relayed)[0]["id"], "Torn at Dock 6", pool_behind_a_dead_relay(h)
+    )
+
+    with printer_without_answers():
+        choices = {"lot_name": "LOT-E2E-REPLAY", "manual_weight": "24"}
+        weighed = h.execute("mrp.workorder", "action_zetik_weigh_and_label", [[workorder]], choices)
+        assert not weighed["ok"], f"Expected a failed print, got: {weighed}"
+        shown_failure(h.click(PACKAGE_MODEL, "action_zetik_print", package))
+        shown_failure(reprint(supervisor, original, "Torn at Dock 5"))
+        try:
+            print_from_the_browser(h, relay_action)
+        except urllib.error.HTTPError:
+            pass
+        else:
+            raise AssertionError("Expected zetik-edge to refuse the print of the browser")
+    recover_printer(h)
+    printed_before = len(h.labels())
+
+    retried = h.execute("mrp.workorder", "action_zetik_retry_job", [[workorder], weighed["job_id"]])
+    assert not retried["ok"], f"Expected Retry to report an error, got: {retried}"
+    (job,) = h.jobs("mrp.workorder", workorder)
+    check_replayed_failure(job, h.chatter("mrp.production", order["production"])[-1], retried["error"])
+
+    forget_failed_jobs(PACKAGE_MODEL, package)
+    message = shown_failure(h.click(PACKAGE_MODEL, "action_zetik_print", package))
+    (job,) = h.jobs(PACKAGE_MODEL, package)
+    check_replayed_failure(job, h.chatter(PACKAGE_MODEL, package)[-1], message)
+
+    # A Retry that does not reach zetik-edge changes nothing about the job that zetik-edge has.
+    with unreachable_edge(h):
+        message = shown_failure(h.click("zetik.print.job", "action_retry", job["id"]))
+    assert job["next_step"] in message, f"Expected what to do in: {message}"
+    assert job["error_message"] not in message, f"Expected the error of this Retry in: {message}"
+    (after_retry,) = h.jobs(PACKAGE_MODEL, package)
+    for field in ("status", "error_message", "next_step"):
+        assert after_retry[field] == job[field], f"Expected the same {field}, got: {after_retry}"
+    assert "to resend safely" not in h.chatter(PACKAGE_MODEL, package)[-1], "Retry cannot print this job"
+
+    # zetik-edge can still say that the job is printed.
+    assert send_webhook(h, "job_completed", {"job_id": job["remote_job_id"]})["job_updated"], "Expected a job update"
+    (job,) = h.jobs(PACKAGE_MODEL, package)
+    assert (job["status"], job["error_message"], job["next_step"]) == ("completed", False, False), (
+        f"Expected a completed job with nothing left to do, got: {job}"
+    )
+
+    forget_failed_jobs(PACKAGE_MODEL, reprinted)
+    message = shown_failure(reprint(supervisor, original, "Torn at Dock 5"))
+    (_, job) = h.jobs(PACKAGE_MODEL, reprinted)
+    check_replayed_failure(job, h.chatter(PACKAGE_MODEL, reprinted)[-1], message)
+
+    (relayed_job,) = relay_action["params"]["job_ids"]
+    reported = print_job_from_the_browser(h, relayed_job)
+    (_, job) = h.jobs(PACKAGE_MODEL, relayed)
+    assert job["id"] == relayed_job, f"Expected the job of the browser, got: {job}"
+    check_replayed_failure(job, h.chatter(PACKAGE_MODEL, relayed)[-1], reported["error"])
+    assert len(h.labels()) == printed_before, "Expected no label for the jobs that zetik-edge already has"
+
+    # The other states of a job that zetik-edge already has.
+    for status, expected, instruction in (
+        ("PAUSED", "failed", "Resume or cancel it in Zetik Edge."),
+        ("DISPATCHING", "failed", "Wait, then click Retry."),
+        ("COMPLETED", "deduplicated", None),
+    ):
+        answer = {"job_id": "job-replayed", "status": status, "deduplicated": True, "total_labels": 0}
+        result = h.execute("zetik.print.job", "action_report_lan_fallback_result", [[job["id"]], answer])
+        assert result["status"] == expected, f"Expected {expected} for {status}, got: {result}"
+        note = h.chatter(PACKAGE_MODEL, relayed)[-1]
+        if instruction:
+            assert instruction in result["error"] and instruction in note, f"{status}: {result}, {note}"
+            assert "print again" not in result["error"], f"{status} can still print: {result}"
+        else:
+            assert not result["error"] and "Zetik: Deduplicated" in note, f"{status}: {result}, {note}"
 
 
 def retry(h: Harness, job: int) -> tuple[list[str], str]:
@@ -1605,20 +1734,228 @@ def retry_after_zetik_edge_was_unreachable(h: Harness) -> None:
     assert TRANSFER_SSCC in printed[0], f"The SSCC is missing from the label: {printed[0][:80]!r}"
 
 
-def failures_shown_at_once(h: Harness) -> None:
-    """The button of a package and the reprint window raise the error, so Odoo rolls back the job of the print."""
-    package = h.execute(PACKAGE_MODEL, "create", [{"name": "PACK-E2E-NO-PRINTER"}])
-    reason = h.refused(PACKAGE_MODEL, "action_zetik_print", [[package]])
-    assert "Zetik print failed" in reason, f"Expected the reason of the failure, got: {reason}"
-    assert h.jobs(PACKAGE_MODEL, package) == [], "Expected no job"
+def shown_failure(action: dict) -> str:
+    """The text of the red notification that a button returns. It stays until the user closes it."""
+    assert isinstance(action, dict) and action.get("tag") == "display_notification", (
+        f"Expected a notification, got: {action}"
+    )
+    params = action["params"]
+    assert (params["type"], params["sticky"]) == ("danger", True), f"Expected a red, sticky notification: {params}"
+    # Odoo then closes the window of the button, or reloads the form with the new job.
+    assert params["next"] == {"type": "ir.actions.act_window_close"}, f"Unexpected next action: {params}"
+    return params["message"]
 
-    package = h.records["package"]
+
+def failure_notes(h: Harness, model: str, record_id: int) -> list[str]:
+    return [body for body in h.chatter(model, record_id) if "Zetik: Print Failed" in body]
+
+
+def package_sscc(h: Harness, package: int) -> str:
+    return h.execute(PACKAGE_MODEL, "read", [[package]], {"fields": ["zetik_sscc"]})[0]["zetik_sscc"]
+
+
+def failures_shown_at_once(h: Harness) -> None:
+    """The button of a package shows why the print failed. Odoo keeps the job, its note, and the SSCC."""
+    package = h.execute(PACKAGE_MODEL, "create", [{"name": "PACK-E2E-NO-ANSWER"}])
+    with printer_without_answers():
+        reason = shown_failure(h.click(PACKAGE_MODEL, "action_zetik_print", package))
+    (job,) = h.jobs(PACKAGE_MODEL, package)
+    assert job["status"] == "failed" and job["error_message"] in reason, f"Expected {job} in: {reason}"
+    assert len(failure_notes(h, PACKAGE_MODEL, package)) == 1, "Expected 1 note about the failure"
+    sscc = package_sscc(h, package)
+    assert sscc, "Expected the package to keep the SSCC of the label"
+
+    recover_printer(h)
+    printed_before = len(h.labels())
+    h.click(PACKAGE_MODEL, "action_zetik_print", package)
+    printed = h.labels()[printed_before:]
+    assert len(printed) == 1 and sscc in printed[0], f"Expected 1 label with SSCC {sscc}, got: {printed}"
+    assert package_sscc(h, package) == sscc, "Expected the package to keep its SSCC"
+    statuses = [job["status"] for job in h.jobs(PACKAGE_MODEL, package)]
+    assert statuses == ["failed", "completed"], f"Unexpected jobs: {statuses}"
+
+
+def pack_while_the_print_fails(h: Harness) -> None:
+    """Put in Pack never waits for a label. The package keeps the failed job, or has none without an SSCC."""
+    pallet_rule = h.records["pallet_rule"]
+    h.execute("zetik.print.rule", "write", [[pallet_rule], {"default_pool_id": unknown_pool(h)}])
+    picking = h.create_transfer(["E2E Refused Pallet Item"])
+    h.click("stock.picking", "action_put_in_pack", picking)
+    h.execute("zetik.print.rule", "write", [[pallet_rule], {"default_pool_id": h.records["pool"]}])
+    (package,) = h.packed_lines(picking).values()
+    assert package and package_sscc(h, package), "Expected a package with its SSCC"
+    assert [job["status"] for job in h.jobs(PACKAGE_MODEL, package)] == ["failed"], "Expected 1 failed job"
+
+    picking = h.create_transfer(["E2E Unreachable Pallet Item"])
+    with unreachable_edge(h):
+        h.click("stock.picking", "action_put_in_pack", picking)
+    (package,) = h.packed_lines(picking).values()
+    assert package and h.jobs(PACKAGE_MODEL, package) == [], "Expected a package without a job"
+
+
+def failed_reprint(h: Harness) -> None:
+    """A failed reprint closes its window and shows why. Its job stays, and the next reprint prints."""
+    user, supervisor = create_user(h, "E2E Reprinter", "odoo_zetik_print.group_zetik_supervisor")
+    package = h.execute(PACKAGE_MODEL, "create", [{"name": "PACK-E2E-REPRINT"}])
+    print_package(h, package)
+    original = h.jobs(PACKAGE_MODEL, package)[0]["id"]
+
+    with printer_without_answers():
+        message = shown_failure(reprint(supervisor, original, "Torn at Dock 2"))
+    (job,) = (job for job in h.jobs(PACKAGE_MODEL, package) if job["is_reprint"])
+    assert job["status"] == "failed" and job["error_message"] in message, f"Expected {job} in: {message}"
+    recorded = (job["reprint_reason"], job["reprint_note"], job["requested_by_id"][0])
+    assert recorded == ("Damaged Label", "Torn at Dock 2", user), f"Unexpected reprint job: {job}"
+    assert len(failure_notes(h, PACKAGE_MODEL, package)) == 1, "Expected 1 note about the failure"
+
+    recover_printer(h)
+    printed_before = len(h.labels())
+    reprint(supervisor, original, "Torn again at Dock 2")
+    statuses = [job["status"] for job in h.jobs(PACKAGE_MODEL, package)]
+    assert statuses == ["completed", "failed", "completed"], f"Unexpected jobs: {statuses}"
+    assert len(h.labels()) == printed_before + 1, "Expected 1 label from the second reprint"
+
+
+def recorded_reprint(h: Harness, package: int) -> tuple[str, str]:
+    """The reason and the operator that zetik-edge wrote in its ledger for the last reprint of a package."""
+    job = [job for job in h.jobs(PACKAGE_MODEL, package) if job["is_reprint"]][-1]
+    assert job["status"] == "completed", f"Expected a completed reprint, got: {job}"
+    _, entries = h.edge.request_json("GET", "/api/v1/ledger/entries?from_seq=1&limit=1000")
+    (entry,) = (e for e in entries if e["job_id"] == job["remote_job_id"] and "reprint_reason" in e)
+    return entry["reprint_reason"], entry["reprint_operator"]
+
+
+def reprint_that_reaches_zetik_edge_later(h: Harness) -> None:
+    """Retry and the LAN fallback send the reason, the note, and the supervisor of the reprint that failed."""
+    _, supervisor = create_user(h, "E2E Shift Lead", "odoo_zetik_print.group_zetik_supervisor")
+    package = h.execute(PACKAGE_MODEL, "create", [{"name": "PACK-E2E-REPRINT-LATER"}])
+    print_package(h, package)
+    original = h.jobs(PACKAGE_MODEL, package)[0]["id"]
+
+    with unreachable_edge(h):
+        shown_failure(reprint(supervisor, original, "Wet at Dock 3"))
+    failed = h.jobs(PACKAGE_MODEL, package)[-1]
+    # Another user clicks Retry.
+    assert retry(h, failed["id"])[1] == "completed", "Expected Retry to print the label"
+    assert recorded_reprint(h, package) == ("Damaged Label: Wet at Dock 3", "E2E Shift Lead")
+
+    printed_before = len(h.labels())
+    action = reprint(supervisor, original, "Wet at Dock 4", pool_behind_a_dead_relay(h))
+    assert print_from_the_browser(h, action) == {"type": "ir.actions.act_window_close"}
+    assert len(h.labels()) == printed_before + 1, "Expected 1 label from the browser"
+    assert recorded_reprint(h, package) == ("Damaged Label: Wet at Dock 4", "E2E Shift Lead")
+
+
+def unknown_pool(h: Harness) -> int:
+    """A pool that Odoo still lists and that zetik-edge no longer has: zetik-edge refuses to print there."""
+    if "unknown_pool" not in h.records:
+        values = {"name": "Removed Pool (E2E)", "pool_id": "pool-removed-e2e", "edge_node_id": h.records["node"]}
+        h.records["unknown_pool"] = h.execute("zetik.printer.pool", "create", [values])
+    return h.records["unknown_pool"]
+
+
+def one_failure_among_several_rules(h: Harness) -> None:
+    """When the second rule of a package fails, Odoo shows why, and keeps the job and the SSCC of the first rule."""
+    unpaired = h.execute("zetik.edge.node", "create", [{"name": "Unpaired Node (E2E)", "edge_url": EDGE_INTERNAL_URL}])
+    template = {"name": "Unpaired (E2E)", "template_id": "tpl-unpaired", "slug": "unpaired", "edge_node_id": unpaired}
+    template_id = h.execute("zetik.template", "create", [template])
+    wrong_field = {**PALLET_LABEL, "batch_lot": ("no_such_field", False)}
+    not_a_number = {**PALLET_LABEL, "case_count": {"field_path": "create_uid.name", "formatter": "int"}}
+    # The mapping, the settings of the second rule, the jobs that Odoo keeps, and the reason that it shows.
+    failures = {
+        "Refused": (PALLET_LABEL, {"default_pool_id": unknown_pool(h)}, ["completed", "failed"], "HTTP 404"),
+        "No pool": (PALLET_LABEL, {"default_pool_id": False}, ["completed"], "No Printer Pool"),
+        "Wrong field": (wrong_field, {}, ["completed"], "no_such_field"),
+        "Not a number": (not_a_number, {}, ["completed"], "as a number"),
+        "No SSCC": (PALLET_LABEL, {"template_id": template_id}, ["completed"], "Unpaired Node (E2E)"),
+    }
+    for name, (mapping, settings, expected, reason) in failures.items():
+        # After the pallet rule: the default sequence is 10.
+        rule = h.create_rule(name, PACKAGE_MODEL, "on_pack", "gs1-a5-pallet", mapping, sequence=20, **settings)
+        package = h.execute(PACKAGE_MODEL, "create", [{"name": f"PACK-E2E {name}"}])
+        printed_before = len(h.labels())
+        message = shown_failure(h.click(PACKAGE_MODEL, "action_zetik_print", package))
+        h.execute("zetik.print.rule", "write", [[rule], {"active": False}])
+
+        assert name in message and reason in message, f"Expected the rule and {reason!r} in: {message}"
+        statuses = [job["status"] for job in h.jobs(PACKAGE_MODEL, package)]
+        assert statuses == expected, f"{name}: unexpected jobs: {statuses}"
+        printed = h.labels()[printed_before:]
+        sscc = package_sscc(h, package)
+        assert len(printed) == 1 and sscc and sscc in printed[0], f"{name}: expected 1 label with SSCC {sscc!r}"
+
+
+def pool_behind_a_dead_relay(h: Harness) -> int:
+    """The pool of zetik-edge on a node whose relay does not answer. Only a browser in the warehouse reaches it."""
+    if "relay_pool" not in h.records:
+        _, issued = h.edge.request_json("POST", "/api/v1/auth/keys", {"name": "E2E relay", "scope": "admin"})
+        node = {
+            "name": "Relayed Node (E2E)",
+            "node_id": "relayed-e2e",
+            "connection_mode": "cloud_relay",
+            "relay_url": "http://zetik-edge:9",
+            "edge_url": EDGE_INTERNAL_URL,
+            "api_key": issued["api_key"],
+        }
+        node_id = h.execute("zetik.edge.node", "create", [node])
+        pool = {"name": "Relayed Pool (E2E)", "pool_id": "pool-parcel-labels", "edge_node_id": node_id}
+        h.records["relay_pool"] = h.execute("zetik.printer.pool", "create", [pool])
+    return h.records["relay_pool"]
+
+
+def print_from_the_browser(h: Harness, action: dict) -> dict:
+    """Do what the browser does with the LAN fallback action of a button. Returns the action that comes next."""
+    assert isinstance(action, dict) and action.get("tag") == "zetik_lan_fallback_dispatch", (
+        f"Expected the LAN fallback, got: {action}"
+    )
+    for job in action["params"]["job_ids"]:
+        print_job_from_the_browser(h, job)
+    return action["params"]["next"]
+
+
+def print_job_from_the_browser(h: Harness, job: int) -> dict:
+    """Print a job over the LAN, and give the answer of zetik-edge to Odoo. Returns what Odoo tells the browser."""
+    descriptor = h.click("zetik.print.job", "action_get_lan_fallback_descriptor", job)
+    request = urllib.request.Request(
+        EDGE_URL + descriptor["endpoint"],
+        data=json.dumps(descriptor["body"]).encode("utf-8"),
+        headers=descriptor["headers"],
+    )
+    return h.execute("zetik.print.job", "action_report_lan_fallback_result", [[job], fetch_json(request)])
+
+
+def print_over_the_lan(h: Harness) -> None:
+    """When the relay fails, the button of a package makes the browser print. It then shows the other failures."""
+    rules = [
+        h.create_rule(
+            name, PACKAGE_MODEL, "on_pack", "gs1-a5-pallet", PALLET_LABEL, sequence=20, default_pool_id=pool
+        )
+        for name, pool in (("Relayed", pool_behind_a_dead_relay(h)), ("Refused", unknown_pool(h)))
+    ]
+    package = h.execute(PACKAGE_MODEL, "create", [{"name": "PACK-E2E-RELAY"}])
+    printed_before = len(h.labels())
+    action = h.click(PACKAGE_MODEL, "action_zetik_print", package)
+    h.execute("zetik.print.rule", "write", [rules, {"active": False}])
+    message = shown_failure(print_from_the_browser(h, action))
+    assert "Refused" in message and "Relayed" not in message, f"Expected only the refused print in: {message}"
+
     jobs = h.jobs(PACKAGE_MODEL, package)
-    values = {"job_id": jobs[0]["id"], "pool_id": h.records["pool"], "reason": "damaged_label"}
-    wizard = h.execute("zetik.reprint.wizard", "create", [values])
-    reason = h.refused("zetik.reprint.wizard", "action_confirm_reprint", [[wizard]])
-    assert "Controlled reprint failed" in reason, f"Expected the reason of the failure, got: {reason}"
-    assert h.jobs(PACKAGE_MODEL, package) == jobs, "Expected no new job"
+    statuses = [job["status"] for job in jobs]
+    assert statuses == ["completed", "completed", "failed"], f"Unexpected jobs: {statuses}"
+    # For the browser checks, which reprint both labels.
+    h.records["usual_job"], h.records["relayed_job"] = jobs[0]["id"], jobs[1]["id"]
+    printed, sscc = h.labels()[printed_before:], package_sscc(h, package)
+    assert len(printed) == 2 and all(sscc in label for label in printed), f"Expected 2 labels, got: {len(printed)}"
+
+
+def new_package_while_zetik_edge_is_unreachable(h: Harness) -> None:
+    """Without an SSCC, there is nothing to keep: the button raises the error. The next click prints."""
+    package = h.execute(PACKAGE_MODEL, "create", [{"name": "PACK-E2E-UNREACHABLE"}])
+    with unreachable_edge(h):
+        reason = h.refused(PACKAGE_MODEL, "action_zetik_print", [[package]])
+    assert "SSCC-18 allocation/validation failed" in reason, f"Unexpected reason: {reason}"
+    assert h.jobs(PACKAGE_MODEL, package) == [], "Expected no job"
+    print_package(h, package)
 
 
 def ledger_integrity(h: Harness) -> None:
@@ -1659,9 +1996,17 @@ SCENARIOS = (
     routing_order,
     printers_that_do_not_speak_zpl,
     retry_after_zetik_edge_was_unreachable,
+    one_failure_among_several_rules,
+    print_over_the_lan,
+    new_package_while_zetik_edge_is_unreachable,
+    pack_while_the_print_fails,
+    reprint_that_reaches_zetik_edge_later,
     ledger_integrity,
     # After the ledger check: the ledger does not count a label whose printer gave no answer.
     printer_that_does_not_answer,
+    failures_that_zetik_edge_already_has,
+    failures_shown_at_once,
+    failed_reprint,
 )
 
 

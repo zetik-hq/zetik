@@ -101,6 +101,16 @@ export async function executeLanFallback({
         const rpcResult = reportResult
             ? await reportResult(descriptor.job_id, payload)
             : null;
+        if (rpcResult && rpcResult.status === "failed") {
+            // Zetik Edge already had this job, and did not print it.
+            return {
+                ok: false,
+                fallbackUsed: true,
+                response: payload,
+                rpcResult,
+                error: rpcResult.error || "Zetik Edge did not print this job",
+            };
+        }
         return {
             ok: true,
             fallbackUsed: true,

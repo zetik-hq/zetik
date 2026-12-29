@@ -200,8 +200,8 @@ pub use ports::{
 #[doc(inline)]
 pub use print_pipeline::{
     DEFAULT_LABEL_GAP_UM, DEFAULT_LABEL_HEIGHT_UM, EdgePrintPipeline, EdgePrintPipelineConfig,
-    EdgePrintRequest, FailoverTrigger, PrintAuditMetadata, PrintBatchItem, PrintInput,
-    PrintJobResponse, PrintRequest, PrintScaleMetadata,
+    EdgePrintRequest, FailoverTrigger, MAX_PRINT_QUANTITY, PrintAuditMetadata, PrintBatchItem,
+    PrintInput, PrintJobResponse, PrintRequest, PrintScaleMetadata,
 };
 #[doc(inline)]
 pub use render_pipeline::{

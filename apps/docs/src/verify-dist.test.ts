@@ -196,6 +196,7 @@ describe("verify-dist-core", () => {
         '<a href="HTTPS://STUDIO.ZETIK.IO:443/?template=unknown-upper-host">UpperHost</a>',
         '<a href="https://studio.zetik.io/?template=bad-with-ir#ir=abc">TemplateWithIr</a>',
         '<a href="https://studio.zetik.io/#ir=abc">IrOnly</a>',
+        '<a href="https://studio.zetik.io/?template=double-escaped&amp;lt;id">DoubleEscaped</a>',
         '<aside data-testid="toc-open-in-studio"><a href="https://studio.zetik.io/?template=logistics-gs1-a5-pallet&amp;extra=1">Extra</a></aside>',
         '<aside data-testid="toc-open-in-studio"><a href="https://studio.zetik.io/?foo=bar">OtherParam</a></aside>',
         '<aside data-testid="toc-open-in-studio"><a href="https://studio.zetik.io/">TrailingSlash</a></aside>',
@@ -217,6 +218,7 @@ describe("verify-dist-core", () => {
       expect(res.errors.some((e) => e.includes("duplicate template"))).toBe(true);
       expect(res.errors.some((e) => e.includes("unknown-upper-host"))).toBe(true);
       expect(res.errors.some((e) => e.includes("bad-with-ir"))).toBe(true);
+      expect(res.errors.some((e) => e.endsWith("?template=double-escaped&lt;id"))).toBe(true);
       expect(res.errors.some((e) => e.includes("#ir=abc") && !e.includes("bad-with-ir"))).toBe(false);
       expect(res.errors.some((e) => e.includes("extra=1"))).toBe(true);
       expect(res.errors.some((e) => e.includes("foo=bar"))).toBe(true);

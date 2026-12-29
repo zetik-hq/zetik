@@ -187,6 +187,8 @@ def build_lan_fallback_descriptor(
     payload_format: str = "ZPL2",
     height_um: int | None = None,
     gap_um: int | None = None,
+    reprint_reason: str | None = None,
+    reprint_operator: str | None = None,
 ) -> dict[str, Any]:
     """Build the direct LAN HTTP dispatch descriptor consumed by the OWL browser fallback service."""
     if not _is_valid_http_url(edge_url):
@@ -227,6 +229,10 @@ def build_lan_fallback_descriptor(
         body["height_um"] = int(height_um)
     if gap_um is not None:
         body["gap_um"] = int(gap_um)
+    if reprint_reason:
+        body["reprint_reason"] = reprint_reason
+    if reprint_operator:
+        body["reprint_operator"] = reprint_operator
 
     return {
         "job_id": int(job_id),

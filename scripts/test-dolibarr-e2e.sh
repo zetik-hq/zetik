@@ -13,9 +13,6 @@ fi
 
 export COMPOSE_FILE="$REPO_ROOT/docker/odoo18-e2e/docker-compose.yml:$REPO_ROOT/docker/dolibarr-e2e/docker-compose.yml"
 export COMPOSE_PROJECT_NAME="${ZETIK_DOLIBARR_E2E_PROJECT:-zetik-dolibarr-e2e-${GITHUB_RUN_ID:-local}}"
-export DOLIBARR_HOST_PORT="${DOLIBARR_HOST_PORT:-38080}"
-export ZETIK_EDGE_HOST_PORT="${ZETIK_EDGE_HOST_PORT:-34175}"
-export PRINTER_SIM_HTTP_PORT="${PRINTER_SIM_HTTP_PORT:-39101}"
 
 WORK_DIR="$(mktemp -d)"
 cleanup() {
@@ -38,6 +35,14 @@ export ZETIK_EDGE_BIN
 
 python3 scripts/package-dolibarr-addon.py --output "$WORK_DIR"
 ARCHIVES=("$WORK_DIR"/module_zetikprint-*.zip)
+
+# Two branches can run this test at the same time on one machine, so no port is fixed.
+FREE_PORTS="$(python3 docker/odoo18-e2e/free_ports.py 3)"
+read -r dolibarr_port edge_port printer_port <<<"$FREE_PORTS"
+export DOLIBARR_HOST_PORT="${DOLIBARR_HOST_PORT:-$dolibarr_port}"
+export ZETIK_EDGE_HOST_PORT="${ZETIK_EDGE_HOST_PORT:-$edge_port}"
+export PRINTER_SIM_HTTP_PORT="${PRINTER_SIM_HTTP_PORT:-$printer_port}"
+echo "==> Ports: Dolibarr $DOLIBARR_HOST_PORT, zetik-edge $ZETIK_EDGE_HOST_PORT, printer simulator $PRINTER_SIM_HTTP_PORT"
 
 for version in "${VERSIONS[@]}"; do
   echo "==> Dolibarr $version"

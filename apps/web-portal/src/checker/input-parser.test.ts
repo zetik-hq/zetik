@@ -118,4 +118,23 @@ describe("parseCheckerInput", () => {
     expect(parsed.document.canvas.width_um).toBe(100_000);
     expect(parsed.document.canvas.height_um).toBe(60_000);
   });
+
+  it("reads the last complete quoted string of a TSPL2 command", () => {
+    const lastPayload = (args: string) =>
+      parseCheckerInput(`SIZE 100 mm, 60 mm\nBARCODE ${args}`, "label.tspl").extractedBarcodes[0]
+        ?.payload;
+
+    expect(lastPayload('40,120,"128",100,"A\\"B"')).toBe('A\\"B');
+    expect(lastPayload('40,120,"128",100,"LOT2026A')).toBe("128");
+    expect(lastPayload('40,120,"128",100,"LOT2026A\\"')).toBe("128");
+  });
+
+  // A quadratic scan needs far more than the test timeout for this input.
+  it("reads an unterminated string with many escaped quotes in linear time", () => {
+    const tspl = `SIZE 100 mm, 60 mm\nBARCODE 40,120,"128",100,"${'\\"'.repeat(150_000)}`;
+
+    const parsed = parseCheckerInput(tspl, "label.tspl");
+
+    expect(parsed.extractedBarcodes.map((barcode) => barcode.payload)).toEqual(["128"]);
+  });
 });

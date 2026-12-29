@@ -484,19 +484,20 @@ export function renderPrerenderedRouteHtml(
     `<link rel="alternate" hreflang="x-default" href="${enHref}" />`,
   );
 
+  // Each character class stops at the next delimiter, so every regex reads the template once.
   return templateHtml
-    .replace(/<html(\s+[^>]*?)lang="[^"]*"([^>]*)>/, `<html$1lang="${locale}"$2>`)
-    .replace(/<title>[\s\S]*?<\/title>/, `<title>${localized.title}</title>`)
+    .replace(/<html\s[^<>]*>/, (tag) => tag.replace(/(\s)lang="[^"]*"/, `$1lang="${locale}"`))
+    .replace(/<title>[^<]*<\/title>/, `<title>${localized.title}</title>`)
     .replace(
-      /<meta\s+name="description"\s+content="[\s\S]*?"\s*\/>/,
+      /<meta\s+name="description"\s+content="[^"]*"\s*\/>/,
       `<meta name="description" content="${localized.description}" />`,
     )
     .replace(
-      /<meta\s+property="og:title"\s+content="[\s\S]*?"\s*\/>/,
+      /<meta\s+property="og:title"\s+content="[^"]*"\s*\/>/,
       `<meta property="og:title" content="${localized.ogTitle}" />`,
     )
     .replace(
-      /<meta\s+property="og:description"\s+content="[\s\S]*?"\s*\/>/,
+      /<meta\s+property="og:description"\s+content="[^"]*"\s*\/>/,
       `<meta property="og:description" content="${localized.ogDescription}" />`,
     )
     .replace("</head>", `    ${headTags.join("\n    ")}\n  </head>`)

@@ -5,9 +5,18 @@
 
 from __future__ import annotations
 
+import copy
+import itertools
 import sys
 import types
+from datetime import datetime, timedelta
 from typing import Any
+
+# The `modified` date of the first save after `install_frappe_stub`. Each later save adds one second.
+FIRST_SAVE = datetime(2026, 12, 28, 9, 5, 7, 42)
+
+# The database gives these back as `float`. A form sends a whole number as `int`, and a save keeps it so.
+FLOAT_FIELDS = {"standard_rate"}
 
 
 class FrappeValidationError(Exception):
@@ -30,6 +39,9 @@ class StubDocument:
         self.name = name
         self._data: dict[str, Any] = {"name": name}
         self._passwords: dict[str, str] = {}
+        self._stored: StubDocument | None = None
+        self._doc_before_save: StubDocument | None = None
+        self.flags = types.SimpleNamespace(in_insert=False)
         self.saved_count = 0
         if data:
             for key, val in data.items():
@@ -37,7 +49,7 @@ class StubDocument:
 
     def __setattr__(self, key: str, value: Any) -> None:
         super().__setattr__(key, value)
-        if not key.startswith("_") and key not in ("doctype", "saved_count"):
+        if not key.startswith("_") and key not in ("doctype", "flags", "saved_count"):
             if hasattr(self, "_data"):
                 self._data[key] = value
             if key in ("api_key", "webhook_secret", "pairing_key") and hasattr(self, "_passwords"):
@@ -55,8 +67,30 @@ class StubDocument:
         return None
 
     def save(self, ignore_permissions: bool = False) -> StubDocument:
+        """Like Frappe: load the stored version, date the new one, store it. Event handlers do not run."""
+        import frappe
+
+        self._doc_before_save = self._stored
+        self.flags.in_insert = self._stored is None
+        self.modified = (FIRST_SAVE + timedelta(seconds=next(frappe._saves))).strftime("%Y-%m-%d %H:%M:%S.%f")
+        stored = copy.deepcopy(self._data)
+        stored["modified"] = datetime.fromisoformat(self.modified)
+        for field in FLOAT_FIELDS & stored.keys():
+            stored[field] = float(stored[field])
+        self._stored = StubDocument(self.doctype, self.name, stored)
+        frappe._stored_docs[(self.doctype, self.name)] = self._stored
         self.saved_count += 1
         return self
+
+    def get_doc_before_save(self) -> StubDocument | None:
+        return self._doc_before_save
+
+    def db_set(self, fieldname: str, value: Any) -> None:
+        """Like Frappe: load the stored version if there is no previous one, then change both."""
+        setattr(self, fieldname, value)
+        if self._doc_before_save is None:
+            self._doc_before_save = copy.deepcopy(self._stored)
+        setattr(self._stored, fieldname, value)
 
     def check_permission(self, ptype: str = "read") -> None:
         import frappe
@@ -75,6 +109,8 @@ def install_frappe_stub(
     frappe_mod.session = types.SimpleNamespace(user=user)  # type: ignore[attr-defined]
     frappe_mod._singles = {}  # type: ignore[attr-defined]
     frappe_mod._docs = {}  # type: ignore[attr-defined]
+    frappe_mod._stored_docs = {}  # type: ignore[attr-defined]
+    frappe_mod._saves = itertools.count()  # type: ignore[attr-defined]
     frappe_mod._messages = []  # type: ignore[attr-defined]
     frappe_mod._errors = []  # type: ignore[attr-defined]
     frappe_mod._denied_permissions = set()  # type: ignore[attr-defined]
@@ -95,6 +131,8 @@ def install_frappe_stub(
 
     def get_doc(doctype: str, name: str) -> StubDocument:
         key = (doctype, name)
+        if key in frappe_mod._stored_docs:
+            return frappe_mod._stored_docs[key]
         if key not in frappe_mod._docs:
             raise FrappeValidationError(f"Document {doctype} {name} not found")
         return frappe_mod._docs[key]

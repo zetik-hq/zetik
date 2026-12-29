@@ -24,9 +24,10 @@ use zetik_edge::{
     ApiKeyScope, Clock, CreatePrinterEndpointInput, CreatePrinterPoolInput,
     CreateTemplateCommitInput, CreateTemplateInput, CreateWatchedFolderRuleInput, EdgeServer,
     EdgeServerConfig, EdgeStore, EdgeStoreConfig, FieldMappingConfig, FixedWidthColumn,
-    ManualClock, SamplePreviewRequest, SamplePreviewResult, UpdateWatchedFolderRuleInput,
-    WatchedFileFormat, WatchedFolderConfig, WatchedFolderErrorSidecar, WatchedFolderHandle,
-    WatchedFolderRuleRecord, derive_row_idempotency_key, preview_sample_file,
+    MAX_PRINT_QUANTITY, ManualClock, SamplePreviewRequest, SamplePreviewResult,
+    UpdateWatchedFolderRuleInput, WatchedFileFormat, WatchedFolderConfig,
+    WatchedFolderErrorSidecar, WatchedFolderHandle, WatchedFolderRuleRecord,
+    derive_row_idempotency_key, preview_sample_file,
 };
 use zetik_spool::{PoolRole, VirtualPrinter, VirtualPrinterConfig};
 
@@ -590,11 +591,35 @@ async fn watched_folder_moves_malformed_and_unmappable_files_to_error_with_sidec
             directory_path: xml_dir.to_string_lossy().into_owned(),
             file_format: WatchedFileFormat::Xml,
             template_id: "tpl-xml".to_owned(),
-            pool_id: pool.id,
+            pool_id: pool.id.clone(),
             field_mapping: FieldMappingConfig::default(),
             enabled: true,
         })
         .expect("create xml rule");
+
+    let qty_dir = dir.path().join("err_qty");
+    store
+        .create_watched_folder_rule(CreateWatchedFolderRuleInput {
+            id: Some("rule-err-qty".to_owned()),
+            name: "Excessive quantity".to_owned(),
+            directory_path: qty_dir.to_string_lossy().into_owned(),
+            file_format: WatchedFileFormat::Csv,
+            template_id: "tpl-missing".to_owned(),
+            pool_id: pool.id,
+            field_mapping: FieldMappingConfig {
+                mappings: BTreeMap::from([("sku".to_owned(), "item_code".to_owned())]),
+                delimiter: Some(','),
+                has_headers: true,
+                xml_record_path: None,
+                fixed_widths: Vec::new(),
+                quantity_field: Some("qty".to_owned()),
+                height_um: None,
+                gap_um: None,
+                format: None,
+            },
+            enabled: true,
+        })
+        .expect("create quantity rule");
 
     let server =
         EdgeServer::new(store, clock, fast_edge_server_config()).expect("build edge server");
@@ -645,6 +670,19 @@ async fn watched_folder_moves_malformed_and_unmappable_files_to_error_with_sidec
     );
     assert_eq!(xml_sidecar.stage, "parse");
     assert_eq!(xml_sidecar.error_code, "XML_PARSE_ERROR");
+
+    // The valid first row must not print when a later row asks for too many labels.
+    wait_for_path(&qty_dir.join("incoming"), Duration::from_secs(3)).await;
+    let bad_qty = format!("item_code,qty\nSKU-1,1\nSKU-2,{}\n", MAX_PRINT_QUANTITY + 1);
+    fs::write(qty_dir.join("incoming").join("bad_qty.csv"), bad_qty).expect("write bad quantity");
+    let qty_sidecar_path = qty_dir.join("error").join("bad_qty.csv.err.json");
+    wait_for_path(&qty_sidecar_path, Duration::from_secs(5)).await;
+    let qty_sidecar: WatchedFolderErrorSidecar =
+        serde_json::from_slice(&fs::read(&qty_sidecar_path).expect("read quantity sidecar"))
+            .expect("parse quantity sidecar");
+    assert_eq!(qty_sidecar.stage, "mapping");
+    assert_eq!(qty_sidecar.row_index, Some(1));
+    assert_eq!(qty_sidecar.error_code, "INVALID_QUANTITY");
 
     // Zero labels printed from malformed/unmappable files.
     assert_eq!(printer.printed_labels().await.len(), 0);

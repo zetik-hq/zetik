@@ -159,7 +159,8 @@ export function buildExportFilename(
     .toLowerCase()
     .replace(/\.zetik\.json$/i, "")
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+    // Dash runs are already collapsed, so there is at most one dash at each end.
+    .replace(/^-|-$/g, "");
   const base = slug.length > 0 ? slug : "label";
   const suffix = target === "pdf_a2b" && pdfMultiUp ? "-a4-multiup" : "";
   return `${base}${suffix}${spec.extension}`;

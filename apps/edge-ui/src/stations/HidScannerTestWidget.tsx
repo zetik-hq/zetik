@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AlertTriangle, CheckCircle2, ScanBarcode, Trash2 } from "lucide-react";
-import { Badge, Button, SurfaceCard } from "@zetik/ui";
+import { Badge, Button, SurfaceCard, trimEndChars } from "@zetik/ui";
 import {
   normalizeHidScanPayload,
   type HidScanNormalizationResult,
@@ -32,7 +32,7 @@ export function HidScannerTestWidget({
   const lastKeyTimeRef = useRef<number>(0);
 
   const commitScan = (rawPayload: string, avgIntervalMs: number | null) => {
-    const trimmed = rawPayload.replace(/[\r\n]+$/g, "");
+    const trimmed = trimEndChars(rawPayload, "\r\n");
     if (!trimmed) return;
     const result = normalizeHidScanPayload(trimmed);
     const ts = now();

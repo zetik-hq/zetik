@@ -21,8 +21,8 @@ use crate::models::{
     FieldMappingConfig, FixedWidthColumn, WatchedFileFormat, WatchedFolderRuleRecord,
 };
 use crate::print_pipeline::{
-    DEFAULT_LABEL_GAP_UM, DEFAULT_LABEL_HEIGHT_UM, EdgePrintPipeline, PrintAuditMetadata,
-    PrintInput, PrintRequest,
+    DEFAULT_LABEL_GAP_UM, DEFAULT_LABEL_HEIGHT_UM, EdgePrintPipeline, MAX_PRINT_QUANTITY,
+    PrintAuditMetadata, PrintInput, PrintRequest,
 };
 
 /// Default fallback directory scan interval (2 seconds) for SMB/CIFS and NFS shares.
@@ -736,6 +736,15 @@ fn apply_field_mapping(
                 row_index: Some(row_index),
                 error_code: "INVALID_QUANTITY",
                 message: format!("row {row_index} quantity must be at least 1"),
+            });
+        }
+        // Checked while mapping, so that no earlier row of the file prints first.
+        if parsed > MAX_PRINT_QUANTITY {
+            return Err(PipelineFailure {
+                stage: "mapping",
+                row_index: Some(row_index),
+                error_code: "INVALID_QUANTITY",
+                message: format!("row {row_index} quantity must be at most {MAX_PRINT_QUANTITY}"),
             });
         }
         parsed

@@ -8,6 +8,7 @@ import { useService } from "@web/core/utils/hooks";
 import { viewWidgetEntry } from "@odoo_zetik_print/core/odoo_version_adapter";
 
 import {
+    applyLanOutcome,
     buildWeighAndLabelRpcPayload,
     formatMgAsKg,
     formatShopFloorFeedback,
@@ -94,7 +95,7 @@ export class ZetikWeighAndLabelWidget extends Component {
                 lotName: this.state.lotName,
                 useTheoretical,
             });
-            const res = await this.orm.call(
+            let res = await this.orm.call(
                 "mrp.workorder",
                 "action_zetik_weigh_and_label",
                 [[this.workorderId]],
@@ -104,10 +105,7 @@ export class ZetikWeighAndLabelWidget extends Component {
                 const lanService = this.env.services && this.env.services.zetik_lan_print;
                 if (lanService) {
                     const outcomes = await lanService.dispatchFallbackForJobs([res.job_id]);
-                    if (outcomes && outcomes[0] && outcomes[0].ok) {
-                        res.ok = true;
-                        res.error = false;
-                    }
+                    res = applyLanOutcome(res, outcomes && outcomes[0]);
                 }
             }
             const feedback = formatShopFloorFeedback(res || {});

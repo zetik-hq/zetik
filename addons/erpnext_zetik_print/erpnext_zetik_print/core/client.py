@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import json
 import ssl
+from http import client as http_client
 from typing import Any
 from urllib import error as urllib_error
 from urllib import request as urllib_request
 from urllib.parse import quote, urlparse
 
-from .errors import ZetikError, ZetikTransportError, classify_api_error
+from .errors import ZetikError, ZetikLostAnswerError, ZetikTransportError, classify_api_error
 from .pairing import PairExchangeResult, PairingPayload, decode_pairing_key, parse_pair_exchange_response
 
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024  # 4 MiB cap on HTTP response bodies
@@ -29,7 +30,7 @@ def _normalize_base_url(url: str, label: str) -> str:
 def _read_bounded(stream: Any, limit: int = MAX_RESPONSE_BYTES) -> bytes:
     data = stream.read(limit + 1)
     if len(data) > limit:
-        raise ZetikTransportError(f"Zetik Edge response exceeded maximum allowed size of {limit} bytes")
+        raise ZetikLostAnswerError(f"Zetik Edge response exceeded maximum allowed size of {limit} bytes")
     return data
 
 
@@ -132,16 +133,22 @@ class ZetikEdgeClient:
                 try:
                     return json.loads(raw.decode("utf-8"))
                 except (UnicodeDecodeError, json.JSONDecodeError) as err:
-                    raise ZetikTransportError(f"Invalid JSON response from Zetik Edge: {err}") from err
+                    raise ZetikLostAnswerError(f"Invalid JSON response from Zetik Edge: {err}") from err
         except urllib_error.HTTPError as err:
-            raw_err = _read_bounded(err) if err.fp is not None else b""
+            try:
+                raw_err = _read_bounded(err) if err.fp is not None else b""
+            except (OSError, http_client.HTTPException):
+                raw_err = b""
             try:
                 payload: Any = json.loads(raw_err.decode("utf-8")) if raw_err else {}
             except (UnicodeDecodeError, json.JSONDecodeError):
                 payload = {"error": raw_err.decode("utf-8", errors="replace").strip()}
             raise classify_api_error(err.code, payload, fallback_reason=str(err.reason)) from err
-        except (urllib_error.URLError, TimeoutError, OSError) as err:
+        except (urllib_error.URLError, http_client.InvalidURL) as err:
+            # Raised before the request is fully sent: zetik-edge has nothing to print.
             raise ZetikTransportError(str(err)) from err
+        except (OSError, http_client.HTTPException) as err:
+            raise ZetikLostAnswerError(str(err) or type(err).__name__) from err
 
     @classmethod
     def pair(

@@ -67,9 +67,12 @@ export const zetikLanPrintService = {
 registry.category("services").add("zetik_lan_print", zetikLanPrintService);
 
 registry.category("actions").add("zetik_lan_fallback_dispatch", async (env, action) => {
-    const jobIds = (action && action.params && action.params.job_ids) || [];
+    const params = (action && action.params) || {};
+    const jobIds = params.job_ids || [];
     const service = env.services.zetik_lan_print;
     if (service && jobIds.length > 0) {
         await service.dispatchFallbackForJobs(jobIds);
     }
+    // Odoo runs the action that a client action returns.
+    return params.next;
 });

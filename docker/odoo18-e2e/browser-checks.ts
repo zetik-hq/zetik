@@ -1,6 +1,7 @@
 /**
  * Works through the module screens of a live Odoo in Chromium: maps a field, prints from the
- * weigh-and-label panel, and on Odoo 20 validates a delivery whose slip goes to a printer of Odoo.
+ * weigh-and-label panel, reprints a job when the print fails and when the browser must print over the
+ * LAN, and on Odoo 20 validates a delivery whose slip goes to a printer of Odoo.
  * A console error or an uncaught page error fails the run.
  *
  * `scripts/test-odoo-e2e.sh` runs this after `e2e_dod_runner.py`, which writes the record ids to
@@ -91,7 +92,67 @@ const SCREENS: Screen[] = [
     since: 20,
     ready: validateWithLinkedPrinter,
   },
+  {
+    name: "reprint window after zetik-edge refuses the print",
+    action: "odoo_zetik_print.action_zetik_print_job",
+    model: "zetik.print.job",
+    record: "usual_job",
+    async ready(page) {
+      await reprint(page, "Removed Pool (E2E)");
+      await page.locator(".o_notification", { hasText: "Controlled Reprint Failed" }).waitFor();
+    },
+  },
+  {
+    name: "reprint window after the relay fails",
+    action: "odoo_zetik_print.action_zetik_print_job",
+    model: "zetik.print.job",
+    record: "relayed_job",
+    ready: reprintOverTheLan,
+  },
 ];
+
+/** Reprints the job of the open form, on another pool if there is one. The window must close by itself. */
+async function reprint(page: Page, pool?: string): Promise<void> {
+  await page.getByRole("button", { name: "Reprint Identical", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  if (pool) {
+    await dialog.locator("div[name=pool_id] input").fill(pool);
+    await page.locator(".o-autocomplete--dropdown-item", { hasText: pool }).first().click();
+  }
+  await selectReason(page, "Damaged Label");
+  await dialog.getByRole("button", { name: "Authorize & Reprint Identical" }).click();
+  await dialog.waitFor({ state: "detached" });
+}
+
+/** A native list until Odoo 18, then an input that opens a menu. */
+async function selectReason(page: Page, reason: string): Promise<void> {
+  const list = page.getByRole("dialog").locator("div[name=reason] select");
+  const input = page.getByRole("dialog").locator("div[name=reason] input");
+  await list.or(input).waitFor();
+  if ((await list.count()) > 0) {
+    await list.selectOption({ label: reason });
+    return;
+  }
+  await input.click();
+  await page.locator(".o_select_menu_item", { hasText: reason }).click();
+}
+
+/** The browser sends the reprint to zetik-edge by itself, and 1 label comes out. */
+async function reprintOverTheLan(page: Page): Promise<void> {
+  // Only the containers resolve this host name.
+  await page.route("http://zetik-edge:4175/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    const response = await route.fetch({ url: `${requiredEnv("ZETIK_EDGE_URL")}${pathname}` });
+    await route.fulfill({ response });
+  });
+  const printedBefore = (await printedLabels()).length;
+  await reprint(page);
+  await page.locator(".o_notification", { hasText: "directly over LAN" }).waitFor();
+  const printed = (await printedLabels()).length - printedBefore;
+  if (printed !== 1) {
+    throw new Error(`Expected 1 label from the browser, got ${printed}`);
+  }
+}
 
 /** Every label that the printer simulator has received, oldest first. */
 async function printedLabels(): Promise<string[]> {

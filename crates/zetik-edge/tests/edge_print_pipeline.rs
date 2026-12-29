@@ -25,9 +25,9 @@ use zetik_edge::{
     CborValue, Clock, CreatePrinterEndpointInput, CreatePrinterPoolInput,
     CreateTemplateCommitInput, CreateTemplateInput, DEFAULT_LABEL_GAP_UM, DEFAULT_LABEL_HEIGHT_UM,
     EdgeError, EdgeEvent, EdgePrintPipeline, EdgePrintPipelineConfig, EdgeStore, EdgeStoreConfig,
-    LocalWritePort, ManualClock, PrintAuditMetadata, PrintBatchItem, PrintInput, PrintRequest,
-    PrintScaleMetadata, RFID_RECONCILIATION_DECIDED_EVENT_TYPE, RfidDecision, RfidPendingDecision,
-    SystemClock, decode_deterministic_cbor,
+    LocalWritePort, MAX_PRINT_QUANTITY, ManualClock, PrintAuditMetadata, PrintBatchItem,
+    PrintInput, PrintRequest, PrintScaleMetadata, RFID_RECONCILIATION_DECIDED_EVENT_TYPE,
+    RfidDecision, RfidPendingDecision, SystemClock, decode_deterministic_cbor,
 };
 use zetik_spool::{
     FaultKind, PayloadFormat, PoolRole, VirtualPrinter, VirtualPrinterConfig, VirtualPrinterHandle,
@@ -363,6 +363,214 @@ async fn dispatch_compiles_ir_template_captures_flight_frame_and_seals_ledger() 
     let all_printed = fix.printer.printed_labels().await;
     assert_eq!(all_printed.len(), 3);
     assert_ne!(all_printed[1], all_printed[2]);
+
+    fix.printer.shutdown().await;
+    let _ = fix.store.shutdown();
+}
+
+fn pre_rendered_request(
+    pool_id: &str,
+    idem_key: &str,
+    payload: Vec<u8>,
+    quantity: u32,
+) -> PrintRequest {
+    PrintRequest {
+        input: PrintInput::PreRendered {
+            payload,
+            template_commit_id: None,
+            variables: serde_json::json!({}),
+            quantity,
+        },
+        ..template_request(
+            pool_id,
+            idem_key,
+            "",
+            serde_json::Value::Null,
+            1,
+            "REST",
+            "apikey:qty",
+        )
+    }
+}
+
+#[tokio::test]
+async fn dispatch_rejects_a_quantity_above_the_limit_before_reserving_a_job() {
+    let clock = Arc::new(SystemClock);
+    let fix = PipelineFixture::new("pool-qty", "commit-sku-v1", plain_ir_json(), clock, None).await;
+
+    let template = |quantity| {
+        template_request(
+            "pool-qty",
+            "qty-template",
+            "commit-sku-v1",
+            serde_json::json!({ "sku": "SKU-1" }),
+            quantity,
+            "REST",
+            "apikey:qty",
+        )
+    };
+    let pre_rendered =
+        |quantity| pre_rendered_request("pool-qty", "qty-raw", b"^XA^XZ".to_vec(), quantity);
+
+    for request in [
+        template(MAX_PRINT_QUANTITY + 1),
+        pre_rendered(MAX_PRINT_QUANTITY + 1),
+    ] {
+        let err = fix
+            .pipeline
+            .dispatch(request)
+            .await
+            .expect_err("quantity above the limit");
+        assert!(
+            matches!(&err, EdgeError::BadRequest(msg)
+                if msg.contains(&MAX_PRINT_QUANTITY.to_string())),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    // A rejected request must not consume its idempotency key.
+    for request in [template(1), pre_rendered(1)] {
+        let retry = fix
+            .pipeline
+            .dispatch(request)
+            .await
+            .expect("same key with a valid quantity");
+        assert!(!retry.deduplicated);
+    }
+    assert_eq!(fix.printer.printed_labels().await.len(), 2);
+
+    fix.printer.shutdown().await;
+    let _ = fix.store.shutdown();
+}
+
+#[tokio::test]
+async fn dispatch_rejects_copies_that_exceed_the_job_memory_budget() {
+    let clock = Arc::new(SystemClock);
+    let fix = PipelineFixture::new("pool-mem", "commit-sku-v1", plain_ir_json(), clock, None).await;
+
+    let template = |key, variables| {
+        template_request(
+            "pool-mem",
+            key,
+            "commit-sku-v1",
+            variables,
+            MAX_PRINT_QUANTITY,
+            "REST",
+            "apikey:mem",
+        )
+    };
+    // Each job respects the quantity limit but needs gigabytes of copies.
+    let one_mib = 1024 * 1024;
+    let requests = [
+        pre_rendered_request(
+            "pool-mem",
+            "mem-raw",
+            vec![b'A'; one_mib],
+            MAX_PRINT_QUANTITY,
+        ),
+        template(
+            "mem-text",
+            serde_json::json!({ "sku": "A".repeat(one_mib) }),
+        ),
+        // 16 KiB of JSON text, but every element is a full `Value` once parsed.
+        template(
+            "mem-array",
+            serde_json::json!({ "sku": "A", "extra": vec![0_u8; 8 * 1024] }),
+        ),
+    ];
+    for request in requests {
+        let err = fix
+            .pipeline
+            .dispatch(request)
+            .await
+            .expect_err("copies above the memory budget");
+        assert!(
+            matches!(&err, EdgeError::BadRequest(msg) if msg.contains("MiB")),
+            "unexpected error: {err:?}"
+        );
+    }
+    assert_eq!(fix.printer.printed_labels().await, Vec::<Vec<u8>>::new());
+
+    fix.printer.shutdown().await;
+    let _ = fix.store.shutdown();
+}
+
+/// An RFID template whose TSPL2 output is several MiB per label.
+///
+/// TSPL2 sends each text layer as a bitmap of its whole box, whatever its text.
+fn large_bitmap_rfid_ir_json() -> Vec<u8> {
+    let layers: Vec<_> = (0..8)
+        .map(|idx| {
+            serde_json::json!({
+                "type": "rich_text",
+                "layer_id": format!("epc-{idx}"),
+                "x_um": 0,
+                "y_um": 0,
+                "width_um": 200_000,
+                "height_um": 300_000,
+                "rotation": 0,
+                "text_expr": "epc",
+                "font_family": "sans",
+                "font_size_um": 3_000,
+                "align": "left"
+            })
+        })
+        .collect();
+    serde_json::to_vec(&serde_json::json!({
+        "ir_version": "1.1",
+        "id": "0194f1a2-7b3c-7def-8012-3456789abc98",
+        "canvas": {
+            "width_um": 200_000,
+            "height_um": 300_000,
+            "corner_radius_um": 0,
+            "gap_um": 3_000,
+            "media_type": "thermal_transfer",
+            "orientation": 0
+        },
+        "variables": {
+            "epc": { "type": "string", "max_length": 24 }
+        },
+        "layers": layers,
+        "rfid": {
+            "scheme": "raw_hex",
+            "serial_expr": "epc",
+            "verify_after_write": false,
+            "void_pattern_on_fail": true,
+            "filter_value": 0
+        }
+    }))
+    .expect("serialize large bitmap IR")
+}
+
+#[tokio::test]
+async fn dispatch_rejects_compiled_rfid_labels_that_exceed_the_job_memory_budget() {
+    let clock = Arc::new(SystemClock);
+    let ir = large_bitmap_rfid_ir_json();
+    let fix = PipelineFixture::new("pool-rfid-mem", "commit-large-v1", ir, clock, None).await;
+
+    // TSPL2 cannot read a tag back, so all its labels are compiled before the burst.
+    let request = PrintRequest {
+        format: PayloadFormat::Tspl2,
+        ..template_request(
+            "pool-rfid-mem",
+            "rfid-mem",
+            "commit-large-v1",
+            serde_json::json!({ "epc": "3074257BF7194E4000001A85" }),
+            200,
+            "REST",
+            "apikey:mem",
+        )
+    };
+    let err = fix
+        .pipeline
+        .dispatch(request)
+        .await
+        .expect_err("compiled RFID labels above the memory budget");
+    assert!(
+        matches!(&err, EdgeError::BadRequest(msg) if msg.contains("MiB")),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(fix.printer.printed_labels().await, Vec::<Vec<u8>>::new());
 
     fix.printer.shutdown().await;
     let _ = fix.store.shutdown();

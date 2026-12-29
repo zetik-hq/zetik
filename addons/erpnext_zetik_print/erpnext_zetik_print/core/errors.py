@@ -16,6 +16,10 @@ class ZetikTransportError(ZetikError):
     """Raised when `zetik-edge` or `zetik-relay` cannot be reached or times out."""
 
 
+class ZetikLostAnswerError(ZetikTransportError):
+    """Raised when the request left but no readable answer came back."""
+
+
 class ZetikAuthError(ZetikError):
     """Raised on HTTP 401/403 authentication or authorization failures."""
 
@@ -44,6 +48,10 @@ class ZetikVariableContractError(ZetikApiError):
 
 class ZetikTemplateLifecycleError(ZetikApiError):
     """Raised when `zetik-edge` rejects a template commit that is not in `APPROVED_PROD` state."""
+
+
+class ZetikUnconfirmedPrintError(ZetikError):
+    """Raised when `zetik-edge` did not confirm a print: a label may have come out."""
 
 
 _VARIABLE_MARKERS = (
@@ -128,6 +136,14 @@ def format_error_surface(error: Exception) -> dict[str, str]:
             "title": "Zetik Edge Authentication Failed",
             "message": str(error),
             "hint": "Re-pair ERPNext in Zetik Print Settings using a fresh ztk_pair_... pairing key.",
+        }
+    if isinstance(error, ZetikUnconfirmedPrintError):
+        return {
+            "category": "unconfirmed_print",
+            "code": "unconfirmed_print",
+            "title": "Print Not Confirmed",
+            "message": str(error),
+            "hint": "A label may have come out. Check the printer before you print again.",
         }
     if isinstance(error, ZetikTransportError):
         return {

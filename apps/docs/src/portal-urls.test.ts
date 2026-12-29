@@ -156,6 +156,26 @@ describe("portal-urls snapshot and redirect verification", () => {
     }
   });
 
+  it("decodes the entities of a redirect target only once", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "zetik-portal-urls-entities-"));
+    try {
+      const repoRoot = path.join(tmp, "repo");
+      const distDir = path.join(tmp, "dist");
+      writeFixture(repoRoot, ["/old-entity/"]);
+      writeFile(
+        path.join(distDir, "old-entity/index.html"),
+        '<meta http-equiv="refresh" content="0;url=/a&amp;lt;b/">',
+      );
+      writeFile(path.join(distDir, "a&lt;b/index.html"), "<html><body>Target</body></html>");
+
+      const result = verifyPortalUrls({ distDir, repoRoot });
+      expect(result.errors).toEqual([]);
+      expect(result.redirectCount).toBe(1);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("fails closed when the fixture is missing, malformed, empty, duplicated, or contains invalid entries", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "zetik-portal-urls-fixture-"));
     try {

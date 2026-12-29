@@ -11,6 +11,7 @@ from addons.odoo_zetik_print.core.mapping_engine import (
     FieldMappingSpec,
     MappingPathError,
     evaluate_mapping_rule,
+    format_value,
     resolve_field_path,
 )
 
@@ -181,6 +182,19 @@ class TestMappingEngine(unittest.TestCase):
         # line_1 has qty 2, line_2 has qty 1 => 3 labels total
         self.assertEqual(len(payloads), 3)
         self.assertEqual([p["sku"] for p in payloads], ["SKU-ALPHA", "SKU-ALPHA", "SKU-BETA"])
+
+    def test_a_value_that_is_not_a_number_is_a_mapping_error(self):
+        for value in ("LOT-A", "nan", "inf"):
+            with self.subTest(value=value), self.assertRaisesRegex(MappingPathError, value):
+                format_value(value, "int")
+        with self.assertRaisesRegex(MappingPathError, "Organic Flour 25kg"):
+            evaluate_mapping_rule(
+                _sample_picking(),
+                [],
+                granularity="per_unit",
+                line_field="move_line_ids",
+                qty_field="product_id.name",
+            )
 
     def test_rejects_dunder_private_and_unknown_paths_without_eval(self):
         picking = _sample_picking()

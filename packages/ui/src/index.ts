@@ -49,6 +49,7 @@ export {
 } from "./i18n/index.js";
 export { cn } from "./lib/cn.js";
 export { buildLocalizedDocsUrl } from "./lib/docs-url.js";
+export { trimChars, trimEndChars } from "./lib/trim-chars.js";
 export {
   normalizeHidScanPayload,
   normalizeKeyboardWedgePayload,
