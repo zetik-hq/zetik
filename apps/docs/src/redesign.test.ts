@@ -73,7 +73,7 @@ describe("Ticket #283 — Starlight graphite redesign, 3 overrides, and EN/FR ho
     expect(header).toContain("import.meta.url");
     expect(header).not.toContain("process.cwd()");
     expect(header).not.toContain("<script is:inline>");
-    expect(header).not.toContain("v1.4");
+    expect(header, "Header must not hard-code a version").not.toMatch(/\bv\d+\.\d+/);
     expect(header).toContain("zetik.io/fr/");
     expect(header).toContain("Search");
     expect(header).toContain("github.com/zetik-hq/zetik");
@@ -104,6 +104,7 @@ describe("Ticket #283 — Starlight graphite redesign, 3 overrides, and EN/FR ho
   it("structures EN and FR home pages with EditionBadge markers, real appliance formats, and zero dead links", () => {
     const enHome = read("src/content/docs/index.mdx");
     const frHome = read("src/content/docs/fr/index.mdx");
+    const { version } = JSON.parse(read("package.json")) as { version: string };
 
     for (const [label, mdx] of [
       ["EN", enHome],
@@ -120,7 +121,9 @@ describe("Ticket #283 — Starlight graphite redesign, 3 overrides, and EN/FR ho
       expect(mdx, `${label} home must mention real .ova format`).toContain(".ova");
       expect(mdx, `${label} home must mention real .qcow2 format`).toContain(".qcow2");
       expect(mdx, `${label} home must mention real .img.zst format`).toContain(".img.zst");
-      expect(mdx, `${label} home must not leak mockup v1.4`).not.toContain("v1.4");
+      expect(new Set(mdx.match(/\bv\d+\.\d+(?:\.\d+)?/g)), `${label} home must name the current version only`).toEqual(
+        new Set([`v${version}`]),
+      );
       expect(mdx, `${label} home missing featured quickstart grid`).toContain("zetik-featured-grid");
       expect(mdx, `${label} home missing 3x2 pillar grid`).toContain("zetik-pillar-grid");
       expect(mdx, `${label} home missing resource strip`).toContain("zetik-resource-strip");
