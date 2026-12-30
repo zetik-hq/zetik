@@ -78,6 +78,15 @@ PALLET_LABEL = {
     "case_count": "48",
     "best_before_gs1": "271231",
 }
+# The label of a delivery to a customer. Each rule adds its own `sscc`.
+PARCEL_LABEL = {
+    "carrier": ("carrier_id.name", False),
+    "recipient": ("partner_id.name", False),
+    "address": ("partner_id.street", False),
+    "postal_code": ("partner_id.zip", False),
+    "gtin": "09521234543213",
+    "parcel_seq": "1/1",
+}
 # Printed by the rule for the carrier of the delivery, the rule for any carrier, and the rule for another carrier.
 PARCEL_SSCCS = ("095212340000000013", "095212340000000037", "095212340000000044")
 # Odoo 19 renamed the model behind a package and the groups field of a user.
@@ -701,6 +710,23 @@ def controlled_reprint(h: Harness) -> None:
     )
 
 
+def validate_transfer(h: Harness, picking: int):
+    """Click Validate on a transfer, which must then be done. Returns what Odoo answers to the last click."""
+    printed_before = len(h.labels())
+    result = h.click("stock.picking", "button_validate", picking)
+    if ODOO_MAJOR < 17:
+        # Without done quantities, Odoo 16 first asks whether to ship everything that is reserved.
+        assert result["res_model"] == "stock.immediate.transfer", f"Expected the wizard of Odoo 16, got: {result}"
+        assert len(h.labels()) == printed_before, "Expected no label before the transfer is done"
+        context = result["context"]
+        wizard = h.execute("stock.immediate.transfer", "create", [{}], {"context": context})
+        result = h.click("stock.immediate.transfer", "process", wizard, context)
+
+    state = h.execute("stock.picking", "read", [[picking]], {"fields": ["state"]})[0]["state"]
+    assert state == "done", f"Expected the transfer to be done, got: {state} ({result})"
+    return result
+
+
 def validated_delivery(h: Harness) -> None:
     """Validating a delivery with a carrier prints one label for each rule that matches it."""
     carriers = []
@@ -711,14 +737,6 @@ def validated_delivery(h: Harness) -> None:
         carriers.append(h.execute("delivery.carrier", "create", [values]))
     carrier, other_carrier = carriers
 
-    parcel = {
-        "carrier": ("carrier_id.name", False),
-        "recipient": ("partner_id.name", False),
-        "address": ("partner_id.street", False),
-        "postal_code": ("partner_id.zip", False),
-        "gtin": "09521234543213",
-        "parcel_seq": "1/1",
-    }
     # Text is printed as graphics: the SSCC in the barcode tells which rule printed a label.
     carrier_sscc, any_carrier_sscc, other_carrier_sscc = PARCEL_SSCCS
     for name, sscc, extra in (
@@ -731,7 +749,7 @@ def validated_delivery(h: Harness) -> None:
             "stock.picking",
             "on_validate",
             "parcel-shipping",
-            {**parcel, "sscc": sscc},
+            {**PARCEL_LABEL, "sscc": sscc},
             **extra,
         )
 
@@ -743,17 +761,7 @@ def validated_delivery(h: Harness) -> None:
     picking = h.create_transfer(["E2E Parcel Item"], quantity=2, partner_id=customer, carrier_id=carrier)
     h.records["delivery"] = picking
     printed_before = len(h.labels())
-    result = h.click("stock.picking", "button_validate", picking)
-    if ODOO_MAJOR < 17:
-        # Without done quantities, Odoo 16 first asks whether to ship everything that is reserved.
-        assert result["res_model"] == "stock.immediate.transfer", f"Expected the wizard of Odoo 16, got: {result}"
-        assert len(h.labels()) == printed_before, "Expected no label before the delivery is done"
-        context = result["context"]
-        wizard = h.execute("stock.immediate.transfer", "create", [{}], {"context": context})
-        result = h.click("stock.immediate.transfer", "process", wizard, context)
-
-    state = h.execute("stock.picking", "read", [[picking]], {"fields": ["state"]})[0]["state"]
-    assert state == "done", f"Expected the delivery to be done, got: {state} ({result})"
+    result = validate_transfer(h, picking)
     assert any("Shipment sent to carrier" in body for body in h.chatter("stock.picking", picking)), (
         "Expected Odoo to send the shipment to the carrier"
     )
@@ -1553,7 +1561,12 @@ def print_in(h: Harness, language: str) -> tuple[list[str], dict]:
         TRANSFER_LABEL,
         payload_format=language,
     )
-    picking = h.create_transfer(["E2E Language Item"])
+    return print_transfer(h, rule)
+
+
+def print_transfer(h: Harness, rule: int, **values) -> tuple[list[str], dict]:
+    """Click the print button of a new transfer that only `rule` prints. Returns the labels and the job."""
+    picking = h.create_transfer(["E2E Printed Item"], **values)
     printed_before = len(h.labels())
     h.click("stock.picking", "action_zetik_print", picking)
     # A manual rule without a filter would print for the transfers of the other scenarios too.
@@ -1575,6 +1588,35 @@ def printers_that_do_not_speak_zpl(h: Harness) -> None:
     printed, job = print_in(h, "PDF")
     assert (len(printed), job["status"]) == (1, "completed"), f"Expected 1 PDF label, got: {job}"
     assert printed[0].startswith("%PDF-"), f"Expected a PDF label, got: {printed[0][:80]!r}"
+
+
+def print_parcel_to(h: Harness, postal_code: str) -> tuple[list[str], dict]:
+    """Print the parcel label of a transfer to a customer with this postal code. Returns the labels and the job."""
+    mapping = {**PARCEL_LABEL, "carrier": "E2E Carrier", "sscc": PARCEL_SSCCS[0]}
+    rule = h.create_rule(f"Parcel to {postal_code} (E2E)", "stock.picking", "manual", "parcel-shipping", mapping)
+    customer = {"name": f"E2E Customer {postal_code}", "street": "1 Example Street", "zip": postal_code}
+    return print_transfer(h, rule, partner_id=h.execute("res.partner", "create", [customer]))
+
+
+def parcel_to_a_postal_code_with_a_space(h: Harness) -> None:
+    """Odoo sends the postal code of the customer, and the barcode leaves the space out."""
+    printed, job = print_parcel_to(h, "SW1A 1AA")
+    assert (len(printed), job["status"]) == (1, "completed"), f"Expected 1 printed label, got: {job}"
+    (sent,) = json.loads(job["payload_json"])
+    assert sent["variables"]["postal_code"] == "SW1A 1AA", f"Expected the space in the variable, got: {sent}"
+    assert "420SW1A1AA" in printed[0], f"The barcode of the postal code is missing from the label: {printed[0]}"
+
+
+def value_that_zetik_edge_refuses(h: Harness) -> None:
+    """The job and the Chatter show the sentence of zetik-edge: which barcode, and what is wrong with its value."""
+    printed, job = print_parcel_to(h, "75€01")
+    assert (printed, job["status"]) == ([], "failed"), f"Expected a refused print, got: {printed}, {job}"
+    reason = "invalid character `€` at position 2 for AI `420`"
+    assert job["error_message"].startswith("HTTP 400: ") and reason in job["error_message"], (
+        f"Expected {reason!r} in the job, got: {job}"
+    )
+    (note,) = failure_notes(h, "stock.picking", job["res_id"])
+    assert reason in note, f"Expected {reason!r} in the note, got: {note}"
 
 
 @contextmanager
@@ -1859,19 +1901,20 @@ def one_failure_among_several_rules(h: Harness) -> None:
     unpaired = h.execute("zetik.edge.node", "create", [{"name": "Unpaired Node (E2E)", "edge_url": EDGE_INTERNAL_URL}])
     template = {"name": "Unpaired (E2E)", "template_id": "tpl-unpaired", "slug": "unpaired", "edge_node_id": unpaired}
     template_id = h.execute("zetik.template", "create", [template])
-    wrong_field = {**PALLET_LABEL, "batch_lot": ("no_such_field", False)}
     not_a_number = {**PALLET_LABEL, "case_count": {"field_path": "create_uid.name", "formatter": "int"}}
     # The mapping, the settings of the second rule, the jobs that Odoo keeps, and the reason that it shows.
     failures = {
         "Refused": (PALLET_LABEL, {"default_pool_id": unknown_pool(h)}, ["completed", "failed"], "HTTP 404"),
         "No pool": (PALLET_LABEL, {"default_pool_id": False}, ["completed"], "No Printer Pool"),
-        "Wrong field": (wrong_field, {}, ["completed"], "no_such_field"),
+        "Wrong field": (PALLET_LABEL, {}, ["completed"], "no_such_field"),
         "Not a number": (not_a_number, {}, ["completed"], "as a number"),
         "No SSCC": (PALLET_LABEL, {"template_id": template_id}, ["completed"], "Unpaired Node (E2E)"),
     }
     for name, (mapping, settings, expected, reason) in failures.items():
         # After the pallet rule: the default sequence is 10.
         rule = h.create_rule(name, PACKAGE_MODEL, "on_pack", "gs1-a5-pallet", mapping, sequence=20, **settings)
+        if name == "Wrong field":
+            break_field_path(rule, "batch_lot")
         package = h.execute(PACKAGE_MODEL, "create", [{"name": f"PACK-E2E {name}"}])
         printed_before = len(h.labels())
         message = shown_failure(h.click(PACKAGE_MODEL, "action_zetik_print", package))
@@ -1883,6 +1926,190 @@ def one_failure_among_several_rules(h: Harness) -> None:
         printed = h.labels()[printed_before:]
         sscc = package_sscc(h, package)
         assert len(printed) == 1 and sscc and sscc in printed[0], f"{name}: expected 1 label with SSCC {sscc!r}"
+
+
+def break_field_path(rule: int, variable: str) -> None:
+    """Leave a rule as it is after someone removes a field that it prints. Odoo refuses to save such a path."""
+    sql(
+        "UPDATE zetik_field_mapping SET field_path = 'no_such_field' "
+        f"WHERE rule_id = {rule} AND variable_name = '{variable}'"
+    )
+
+
+def not_started_notes(h: Harness, model: str, record_id: int) -> list[str]:
+    return [body for body in h.chatter(model, record_id) if "Zetik: Print Not Started" in body]
+
+
+@contextmanager
+def without_the_other_rules(h: Harness, model: str, *triggers: str):
+    """Turn off the rules of the other scenarios, then those of this one, and turn the first ones on again."""
+    domain = [("model_name", "=", model), ("trigger_event", "in", triggers)]
+    others = h.execute("zetik.print.rule", "search", [domain])
+    h.execute("zetik.print.rule", "write", [others, {"active": False}])
+    try:
+        yield
+    finally:
+        h.execute("zetik.print.rule", "write", [h.execute("zetik.print.rule", "search", [domain]), {"active": False}])
+        h.execute("zetik.print.rule", "write", [others, {"active": True}])
+
+
+def wrong_field_paths_are_refused(h: Harness) -> None:
+    """Odoo does not save a path that no record can have. It names the wrong part, and the rule stays as it was."""
+    mapping = {**TRANSFER_LABEL, "batch_lot": ("origin", "NO-LOT")}
+    rule = h.create_rule("Checked paths (E2E)", "stock.picking", "manual", "gs1-a5-pallet", mapping)
+
+    def saved() -> tuple[list[dict], list[dict]]:
+        fields = {"fields": ["variable_name", "field_path"], "order": "id"}
+        return (
+            h.execute("zetik.print.rule", "read", [[rule], ["model_id", "granularity", "line_field", "qty_field"]]),
+            h.execute("zetik.field.mapping", "search_read", [[("rule_id", "=", rule)]], fields),
+        )
+
+    def mapped_to(path: str) -> dict:
+        return {"mapping_ids": [(0, 0, {"variable_name": "note", "field_path": path})]}
+
+    before = saved()
+    package_model = h.execute("ir.model", "search", [[("model", "=", PACKAGE_MODEL)]])[0]
+    refusals = (
+        (mapped_to("partner_id.no_such_field"), "`no_such_field` does not exist on model `res.partner`"),
+        (mapped_to("origin.name"), "Cannot traverse through non-relational field `stock.picking.origin`"),
+        ({"model_id": package_model}, f"`origin` does not exist on model `{PACKAGE_MODEL}`"),
+        ({"granularity": "per_line", "line_field": "no_such_lines"}, "`no_such_lines` does not exist"),
+        ({"granularity": "per_line", "line_field": "partner_id"}, "`partner_id` on model `stock.picking` is not a list"),
+        (
+            {"granularity": "per_unit", "line_field": "move_ids", "qty_field": "no_such_quantity"},
+            "`no_such_quantity` does not exist on model `stock.move`",
+        ),
+    )
+    for values, reason in refusals:
+        refusal = h.refused("zetik.print.rule", "write", [[rule], values])
+        assert reason in refusal, f"Expected {reason!r} for {values}, got: {refusal}"
+    rows = [{"variable_name": "ship_to", "field_path": "partner_id.no_such_field"}]
+    refusal = h.refused("zetik.print.rule", "action_save_visual_mappings", [[rule], rows])
+    assert refusals[0][1] in refusal, f"Expected the visual mapper to get the reason, got: {refusal}"
+    assert saved() == before, f"Expected an unchanged rule, got: {saved()}"
+
+    h.execute("zetik.print.rule", "write", [[rule], {**mapped_to(""), "active": False}])
+
+
+def one_label_per_line_or_unit(h: Harness) -> None:
+    """A rule can print the lines of a transfer. A path starts from the line, or else from the transfer."""
+    # A line has a product. Only the transfer has a tracking reference.
+    mapping = {**TRANSFER_LABEL, "ship_to": ("product_id.name", False), "batch_lot": ("carrier_tracking_ref", False)}
+    items = ["E2E Line Item 1", "E2E Line Item 2"]
+    for granularity, expected in (("per_line", items), ("per_unit", [item for item in items for _ in range(3)])):
+        rule = h.create_rule(
+            f"{granularity} (E2E)",
+            "stock.picking",
+            "manual",
+            "gs1-a5-pallet",
+            mapping,
+            granularity=granularity,
+            line_field="move_ids",
+            qty_field="product_uom_qty",
+        )
+        picking = h.create_transfer(items, quantity=3, carrier_tracking_ref="TRACK-430")
+        printed_before = len(h.labels())
+        h.click("stock.picking", "action_zetik_print", picking)
+        h.execute("zetik.print.rule", "write", [[rule], {"active": False}])
+        (job,) = h.jobs("stock.picking", picking)
+        sent = [item["variables"] for item in json.loads(job["payload_json"])]
+        assert job["status"] == "completed", f"Expected a completed {granularity} job, got: {job}"
+        assert [label["ship_to"] for label in sent] == expected, f"Unexpected {granularity} labels: {sent}"
+        assert {label["batch_lot"] for label in sent} == {"TRACK-430"}, f"Unexpected value of the transfer: {sent}"
+        printed = len(h.labels()) - printed_before
+        assert printed == len(expected), f"Expected {len(expected)} {granularity} labels, got: {printed}"
+
+
+def print_that_cannot_start(h: Harness) -> None:
+    """A rule that cannot print leaves 1 note that says why. Validation goes on, and so do the other rules."""
+    with without_the_other_rules(h, "stock.picking", "on_validate", "manual"):
+        wrong_path, no_pool, wrong_value, _ = (
+            h.create_rule(name, "stock.picking", "on_validate", "gs1-a5-pallet", {**TRANSFER_LABEL, **mapping}, **extra)
+            for name, mapping, extra in (
+                ("<b>Wrong</b> path (E2E)", {}, {"sequence": 1}),
+                ("No pool (E2E)", {}, {"sequence": 2, "default_pool_id": False}),
+                ("Wrong value (E2E)", {"case_count": {"field_path": "origin", "formatter": "int"}}, {"sequence": 3}),
+                ("Right path (E2E)", {}, {"sequence": 4}),
+            )
+        )
+        break_field_path(wrong_path, "ship_to")
+        picking = h.create_transfer(["E2E Unprinted Item"], origin="<i>many</i>")
+        printed_before = len(h.labels())
+        validate_transfer(h, picking)
+        for clicks in (1, 2):
+            jobs = [job["status"] for job in h.jobs("stock.picking", picking)]
+            assert jobs == ["completed"] * clicks, f"Expected only the jobs of the right rule, got: {jobs}"
+            assert len(h.labels()) == printed_before + clicks, "Expected 1 label from the right rule"
+            notes = not_started_notes(h, "stock.picking", picking)[3 * (clicks - 1) :]
+            assert len(notes) == 3, f"Expected 1 note for each rule that cannot print, got: {notes}"
+            expected = (
+                ("&lt;b&gt;Wrong&lt;/b&gt; path (E2E)", "`no_such_field`", "`stock.picking`"),
+                ("No pool (E2E)", "No Printer Pool"),
+                ("Wrong value (E2E)", "&lt;i&gt;many&lt;/i&gt;", "`origin`"),
+            )
+            for note, texts in zip(notes, expected, strict=True):
+                assert all(text in note for text in texts), f"Expected {texts} in the note, got: {note}"
+            if clicks == 1:
+                # Without a manual rule, the button prints with the rules of the validation.
+                h.click("stock.picking", "action_zetik_print", picking)
+
+
+def pack_with_a_wrong_field_path(h: Harness) -> None:
+    """Put in Pack still packs, and the new package gets 1 note."""
+    with without_the_other_rules(h, PACKAGE_MODEL, "on_pack"):
+        rule = h.create_rule("Wrong pallet path (E2E)", PACKAGE_MODEL, "on_pack", "gs1-a5-pallet", PALLET_LABEL)
+        break_field_path(rule, "ship_to")
+        picking = h.create_transfer(["E2E Unprinted Pallet Item"])
+        h.click("stock.picking", "action_put_in_pack", picking)
+        (package,) = h.packed_lines(picking).values()
+        assert package and h.jobs(PACKAGE_MODEL, package) == [], "Expected a package without a job"
+        (note,) = not_started_notes(h, PACKAGE_MODEL, package)
+        assert "Wrong pallet path (E2E)" in note and "`no_such_field`" in note, f"Unexpected note: {note}"
+
+
+def work_order_with_a_wrong_field_path(h: Harness) -> None:
+    """The weigh-and-label panel shows the wrong path, and the manufacturing order gets 1 note."""
+    order = create_work_order(h, "E2E Unprinted Cheese")
+    with without_the_other_rules(h, "mrp.workorder", "workorder_step"):
+        rule = h.create_rule(
+            "Wrong work order path (E2E)",
+            "mrp.workorder",
+            "workorder_step",
+            "weigh-and-label",
+            {"operator": ("name", False)},
+        )
+        break_field_path(rule, "operator")
+        result = h.execute("mrp.workorder", "action_zetik_weigh_and_label", [[order["workorder"]]], {})
+    assert not result["ok"] and h.jobs("mrp.workorder", order["workorder"]) == [], f"Expected no print, got: {result}"
+    (note,) = not_started_notes(h, "mrp.production", order["production"])
+    for shown in (result["error"], note):
+        assert "Wrong work order path (E2E)" in shown and "`no_such_field`" in shown, f"Unexpected reason: {shown}"
+
+
+def wrong_field_path_from_an_older_version(h: Harness) -> None:
+    """A rule saved before Odoo checked the paths survives the update, and its other fields can change."""
+    rule = h.create_rule("Older rule (E2E)", "stock.picking", "manual", "gs1-a5-pallet", TRANSFER_LABEL)
+    break_field_path(rule, "ship_to")
+    update_core_module(core_version())
+    # An archived rule would not be found.
+    mapping = h.execute(
+        "zetik.field.mapping",
+        "search_read",
+        [[("rule_id", "=", rule), ("rule_id.active", "=", True), ("variable_name", "=", "ship_to")]],
+        {"fields": ["field_path"]},
+    )[0]
+    assert mapping["field_path"] == "no_such_field", f"Expected the path as it was, got: {mapping}"
+
+    def change_mapping(values: dict) -> list:
+        return [[rule], {"mapping_ids": [(1, mapping["id"], values)]}]
+
+    h.execute("zetik.print.rule", "write", [[rule], {"name": "Older rule, renamed (E2E)", "sequence": 30}])
+    h.execute("zetik.print.rule", "write", change_mapping({"prefix": "To "}))
+    refusal = h.refused("zetik.print.rule", "write", change_mapping({"field_path": "no_such_field_either"}))
+    assert "`no_such_field_either`" in refusal, f"Expected the new wrong path in the refusal, got: {refusal}"
+    h.execute("zetik.print.rule", "write", change_mapping({"field_path": "origin"}))
+    h.execute("zetik.print.rule", "write", [[rule], {"active": False}])
 
 
 def pool_behind_a_dead_relay(h: Harness) -> int:
@@ -1962,8 +2189,12 @@ def ledger_integrity(h: Harness) -> None:
     """Every label printed so far must be in a valid ledger."""
     _, ledger = h.edge.request_json("GET", "/api/v1/ledger/verify")
     assert ledger.get("valid") is True, f"Ledger verification failed: {ledger}"
+    _, entries = h.edge.request_json("GET", "/api/v1/ledger/entries?from_seq=1&limit=1000")
+    # One entry can count several labels: a job with a label for each line has only one entry.
+    jobs = {entry["job_id"] for entry in entries if entry["job_id"]}
+    counted = sum(h.edge.request_json("GET", f"/api/v1/jobs/{job}")[1]["printed_count"] for job in jobs)
     printed = len(h.labels())
-    assert ledger.get("total_entries", 0) >= printed, f"Expected >= {printed} ledger entries, got: {ledger}"
+    assert counted == printed, f"Expected {printed} labels in the jobs of the ledger, got: {counted}"
 
 
 SCENARIOS = (
@@ -1995,8 +2226,16 @@ SCENARIOS = (
     printer_linked_to_the_delivery_slip,
     routing_order,
     printers_that_do_not_speak_zpl,
+    parcel_to_a_postal_code_with_a_space,
+    value_that_zetik_edge_refuses,
     retry_after_zetik_edge_was_unreachable,
     one_failure_among_several_rules,
+    wrong_field_paths_are_refused,
+    print_that_cannot_start,
+    pack_with_a_wrong_field_path,
+    work_order_with_a_wrong_field_path,
+    wrong_field_path_from_an_older_version,
+    one_label_per_line_or_unit,
     print_over_the_lan,
     new_package_while_zetik_edge_is_unreachable,
     pack_while_the_print_fails,

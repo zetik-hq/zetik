@@ -281,6 +281,44 @@ $runner->test('client: maps 401/403 to ZetikAuthException, 5xx to ZetikApiExcept
     );
 });
 
+$runner->test('client: an error shows the sentence of zetik-edge, then its code, then the HTTP status', function (): void {
+    $sentence = 'bad request: invalid character ` ` at position 4 for AI `420` (expected CSET 82)';
+    $cases = [
+        // The body of the answer, the reason after "HTTP 400: ", and the reason of a 401 or 403.
+        [json_encode(['error' => 'bad_request', 'message' => $sentence]), $sentence, $sentence],
+        ['{"error":"bad_request"}', 'bad_request', 'bad_request'],
+        ['{"error":"bad_request","message":""}', 'bad_request', 'bad_request'],
+        ['{"error":"bad_request","message":{"text":"x"}}', 'bad_request', 'bad_request'],
+        ['{}', 'HTTP 400', 'HTTP 401'],
+        ['', 'HTTP 400', 'HTTP 401'],
+        ['{"error":{"code":7}}', 'HTTP 400', 'HTTP 401'],
+        ["upstream is down\n", 'upstream is down', 'upstream is down'],
+    ];
+    foreach ($cases as [$body, $apiReason, $authReason]) {
+        $client = new ZetikEdgeClient(
+            baseUrl: 'http://127.0.0.1:8080',
+            apiKey: 'ok_key',
+            transport: new FakeHttpTransport([
+                new ZetikHttpResponse(400, (string) $body),
+                new ZetikHttpResponse(401, (string) $body),
+            ])
+        );
+        try {
+            $client->healthz();
+            ZetikTestRunner::assertSame('an exception', 'none');
+        } catch (ZetikApiException $error) {
+            ZetikTestRunner::assertSame("HTTP 400: {$apiReason}", $error->getMessage());
+            ZetikTestRunner::assertSame(400, $error->statusCode);
+        }
+        try {
+            $client->healthz();
+            ZetikTestRunner::assertSame('an exception', 'none');
+        } catch (ZetikAuthException $error) {
+            ZetikTestRunner::assertSame($authReason, $error->getMessage());
+        }
+    }
+});
+
 // --- Slice 3: ZetikConfig & ZetikPayloadMapper ---
 
 $runner->test('config: loads Dolibarr conf->global values, parses event mappings, and redacts API key', function (): void {

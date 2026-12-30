@@ -4,7 +4,7 @@
 {
     "name": "Thermal Labels: Barcode",
     "summary": "Print and retry labels from the footer of the Barcode app, and see the result without leaving the operation.",
-    "version": "18.0.1.1.0",
+    "version": "18.0.1.1.1",
     "category": "Inventory/Inventory",
     "author": "Zetik",
     "website": "https://docs.zetik.io/connect-your-erp-or-machines/odoo/",

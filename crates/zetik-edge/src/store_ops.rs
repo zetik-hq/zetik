@@ -24,7 +24,7 @@ use crate::models::{
     PrinterEndpointRecord, PrinterPoolRecord, PrinterRfidCalibration, PrinterVoidLogEntry,
     ReservePrintJobInput, SerialLeaseRecord, TemplateCommitRecord, TemplateRecord,
     UpdateWatchedFolderRuleInput, UpsertMqttConfigInput, WatchedFileFormat,
-    WatchedFolderRuleRecord,
+    WatchedFolderRuleRecord, parse_printer_ip,
 };
 use crate::ot::IsoGrade;
 use crate::pairing::{
@@ -889,6 +889,8 @@ impl EdgeStore {
 
     /// Registers a printer endpoint inside an existing printer pool.
     ///
+    /// The host must be an IP address, for an inline coder too.
+    ///
     /// # Errors
     ///
     /// Returns [`EdgeError::BadRequest`] on invalid parameters or [`EdgeError::Conflict`] on duplicates.
@@ -906,6 +908,7 @@ impl EdgeStore {
                 "head_max_um must be positive".to_owned(),
             ));
         }
+        let _ = parse_printer_ip(&input.name, &input.host).map_err(EdgeError::BadRequest)?;
 
         let hook = self.mutation_hook();
         self.run_write(move |conn, _, now_ms, _, _, _| {
@@ -974,6 +977,8 @@ impl EdgeStore {
     }
 
     /// Lists printer endpoints, optionally filtered by `pool_id`.
+    ///
+    /// A printer whose saved address is not usable has the status `FAULT`.
     ///
     /// # Errors
     ///
@@ -1051,7 +1056,7 @@ impl EdgeStore {
                     updated_at,
                 ) = row_res
                     .map_err(|err| map_sqlite_err("failed to decode printer_endpoint", &err))?;
-                out.push(PrinterEndpointRecord {
+                let mut endpoint = PrinterEndpointRecord {
                     id,
                     pool_id: pool_id_val,
                     name,
@@ -1069,9 +1074,87 @@ impl EdgeStore {
                     rfid,
                     offset_x_um: print_offsets_um.0,
                     offset_y_um: print_offsets_um.1,
-                });
+                };
+                if endpoint.address_fault().is_some() {
+                    "FAULT".clone_into(&mut endpoint.status);
+                }
+                out.push(endpoint);
             }
             Ok(out)
+        })
+    }
+
+    /// Describes each saved printer whose address is not usable.
+    ///
+    /// Each sentence names the printer, its host and its pool. Edge starts without
+    /// these printers, so the program shows the sentences to its operator.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::Storage`] on SQLite query failure.
+    pub fn printer_address_warnings(&self) -> Result<Vec<String>, EdgeError> {
+        Ok(self
+            .list_printer_endpoints(None)?
+            .iter()
+            .filter_map(|ep| {
+                let fault = ep.address_fault()?;
+                Some(format!("{fault}; pool `{}` runs without it", ep.pool_id))
+            })
+            .collect())
+    }
+
+    /// Removes a printer that no print job or camera refers to.
+    ///
+    /// An inline coder is not found here: see [`Self::delete_coder_endpoint`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EdgeError::NotFound`] when the printer is not in the pool,
+    /// [`EdgeError::Conflict`] when a print job or a camera refers to it,
+    /// [`EdgeError::ServiceUnavailable`] when the node is part of a high
+    /// availability cluster, or [`EdgeError::Storage`] on SQLite failure.
+    pub fn delete_printer_endpoint(
+        &self,
+        pool_id: &str,
+        printer_id: &str,
+    ) -> Result<(), EdgeError> {
+        let hook = self.mutation_hook();
+        let pid = pool_id.to_owned();
+        let eid = printer_id.to_owned();
+        self.run_write(move |conn, _, _, _, _, _| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| {
+                    map_sqlite_err("failed to begin delete_printer_endpoint tx", &err)
+                })?;
+            let removed = tx
+                .execute(
+                    "DELETE FROM printer_endpoints
+                     WHERE id = ?1 AND pool_id = ?2 AND protocol NOT LIKE 'CODER\\_%' ESCAPE '\\'",
+                    params![eid, pid],
+                )
+                .map_err(|err| {
+                    match map_sqlite_err("failed to delete printer endpoint", &err) {
+                        EdgeError::Conflict(_) => EdgeError::Conflict(format!(
+                            "printer `{eid}` cannot be removed: a print job or a camera refers to it"
+                        )),
+                        other => other,
+                    }
+                })?;
+            if removed == 0 {
+                return Err(EdgeError::NotFound(format!(
+                    "printer `{eid}` not found in pool `{pid}`"
+                )));
+            }
+            let mutation = DomainMutation::ConfigUpdated {
+                resource_kind: "printer_endpoint".to_owned(),
+                resource_id: eid,
+            };
+            hook.before_mutation(&mutation)?;
+            tx.commit()
+                .map_err(|err| map_sqlite_err("failed to commit printer endpoint delete", &err))?;
+            hook.after_mutation(&mutation);
+            Ok(())
         })
     }
 
@@ -1620,7 +1703,9 @@ impl EdgeStore {
                             |r| Ok((r.get(0)?, r.get(1)?)),
                         )
                         .optional()
-                        .map_err(|err| map_sqlite_err("failed to look up print_job by key", &err))?
+                        .map_err(|err| {
+                            map_sqlite_err("failed to look up print_job by key", &err)
+                        })?
                     else {
                         return Err(EdgeError::NotFound(format!(
                             "unknown print job for idempotency_key `{key}`"
@@ -1635,11 +1720,19 @@ impl EdgeStore {
                     printer_endpoint_id,
                     printed_count,
                 } => {
+                    // The printer may have been removed while it printed this job.
                     tx.execute(
                         "UPDATE print_jobs
-                         SET status = 'COMPLETED', printed_count = ?1, printer_endpoint_id = ?2, updated_at = ?3
+                         SET status = 'COMPLETED', printed_count = ?1,
+                             printer_endpoint_id = (SELECT id FROM printer_endpoints WHERE id = ?2),
+                             updated_at = ?3
                          WHERE id = ?4",
-                        params![i64::from(printed_count), printer_endpoint_id, now_str, job_id],
+                        params![
+                            i64::from(printed_count),
+                            printer_endpoint_id,
+                            now_str,
+                            job_id
+                        ],
                     )
                     .map_err(|err| map_sqlite_err("failed to complete print_job", &err))?;
                     ("COMPLETED", printed_count)

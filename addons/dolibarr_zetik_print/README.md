@@ -36,7 +36,7 @@ Version 1.0.0 was installed in `htdocs/custom/dolibarr_zetik_print`. The setup p
 
 1. Disable **Zetik Print Connector**. The pairing, the default pool, and the event rules stay in the Dolibarr database. Dolibarr deletes the connection mode, the default format, and the TLS verification setting.
 2. Delete `htdocs/custom/dolibarr_zetik_print`.
-3. Install version 2.0.0 as described above and enable the module.
+3. Install the new version as described above and enable the module.
 4. Open the setup page and check these three settings. They are back to `lan`, `ZPL2`, and verification on.
 
 ## Test on a real Dolibarr

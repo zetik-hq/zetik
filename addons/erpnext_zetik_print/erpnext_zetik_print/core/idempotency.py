@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from urllib.parse import quote
 
 MAX_CLICK_NUMBER = 2**53 - 1  # JavaScript's Number.MAX_SAFE_INTEGER
 
@@ -14,23 +15,36 @@ _WHITESPACE_RE = re.compile(r"\s+")
 _CLICK_NUMBER_RE = re.compile(r"[0-9]{1,16}")
 
 
-def _validate_strict_segment(value: str, field_name: str) -> str:
+def _strip_required_text(value: str, field_name: str) -> str:
     if not isinstance(value, str):
         raise ValueError(f"{field_name} must be a string")
     cleaned = value.strip()
     if not cleaned:
         raise ValueError(f"{field_name} must not be empty")
+    return cleaned
+
+
+def _validate_strict_segment(value: str, field_name: str) -> str:
+    cleaned = _strip_required_text(value, field_name)
     if ":" in cleaned or any(ch.isspace() for ch in cleaned):
         raise ValueError(f"{field_name} must not contain ':' or whitespace")
     return cleaned
 
 
+def _docname_segments(docname: str) -> str:
+    """Write a document name with printable ASCII characters only, so that zetik-edge can read the key.
+
+    A name that is already safe stays as it is. Any other name becomes `encoded:{percent-encoded name}`.
+    The extra segment keeps `A B` apart from a document really named `A%20B`.
+    """
+    cleaned = _strip_required_text(docname, "docname")
+    if all("!" <= ch <= "~" and ch != ":" for ch in cleaned):
+        return cleaned
+    return f"encoded:{quote(cleaned, safe='')}"
+
+
 def _normalize_doctype_segment(doctype: str) -> str:
-    if not isinstance(doctype, str):
-        raise ValueError("doctype must be a string")
-    cleaned = doctype.strip()
-    if not cleaned:
-        raise ValueError("doctype must not be empty")
+    cleaned = _strip_required_text(doctype, "doctype")
     if ":" in cleaned:
         raise ValueError("doctype must not contain ':'")
     return _WHITESPACE_RE.sub("_", cleaned)
@@ -69,10 +83,13 @@ def build_idempotency_key(
     trigger: str,
     seq: int = 1,
 ) -> str:
-    """Build a deterministic print Idempotency-Key: `erpnext:{site}:{doctype}:{docname}:{trigger}:v{seq}`."""
+    """Build a deterministic print Idempotency-Key: `erpnext:{site}:{doctype}:{docname}:{trigger}:v{seq}`.
+
+    `_docname_segments` says how a name with a space, a colon or a non-ASCII character appears.
+    """
     site = _validate_strict_segment(site_name, "site_name")
     dt = _normalize_doctype_segment(doctype)
-    name = _validate_strict_segment(docname, "docname")
+    name = _docname_segments(docname)
     trig = _validate_strict_segment(trigger, "trigger")
     version = _validate_positive_int(seq, "seq")
     return f"erpnext:{site}:{dt}:{name}:{trig}:v{version}"
@@ -84,9 +101,12 @@ def build_reprint_idempotency_key(
     docname: str,
     seq: int,
 ) -> str:
-    """Build the key of a Print Label click or a reprint: `erpnext:{site}:{doctype}:{docname}:reprint:{seq}`."""
+    """Build the key of a Print Label click or a reprint: `erpnext:{site}:{doctype}:{docname}:reprint:{seq}`.
+
+    `_docname_segments` says how a name with a space, a colon or a non-ASCII character appears.
+    """
     site = _validate_strict_segment(site_name, "site_name")
     dt = _normalize_doctype_segment(doctype)
-    name = _validate_strict_segment(docname, "docname")
+    name = _docname_segments(docname)
     reprint_seq = _validate_positive_int(seq, "seq")
     return f"erpnext:{site}:{dt}:{name}:reprint:{reprint_seq}"

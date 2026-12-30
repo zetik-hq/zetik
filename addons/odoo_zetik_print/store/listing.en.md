@@ -1,6 +1,6 @@
 # Thermal Label Printing
 
-Store page: `static/description/index.html`, and `store/index-20.0.html` for Odoo 20.0. Version 1.1.0 for the Odoo versions listed in `scripts/erp_store_assets.py`.
+Store page: `static/description/index.html`, and `store/index-20.0.html` for Odoo 20.0. Version 1.1.1 for the Odoo versions listed in `scripts/erp_store_assets.py`.
 
 ![Icon](../static/description/icon.png)
 ![Banner](../static/description/banner.png)

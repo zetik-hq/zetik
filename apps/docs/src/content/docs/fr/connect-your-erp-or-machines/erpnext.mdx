@@ -65,6 +65,8 @@ Connectez ERPNext (Frappe v14, v15 ou v16) à `zetik-edge` pour imprimer vos ét
 
    Les relances réutilisent `Idempotency-Key` (`erpnext:{site}:{doctype}:{docname}:{trigger}:v{seq}`). Pour un `Item`, `{seq}` est la date et l'heure de l'enregistrement, en chiffres. Pour les autres DocTypes, c'est `1`. Chaque clic sur **Print Label** imprime une nouvelle étiquette. Sa clé se termine par `:reprint:{seq}`, avec un nouveau numéro à chaque clic. ERPNext transmet l'utilisateur connecté comme opérateur et ne demande aucun motif.
 
+   À partir de la version `1.0.2` de l'addon, un document s'imprime quels que soient les caractères de son nom. Si le nom contient une espace, un deux-points ou un caractère hors ASCII, comme un accent, `{docname}` devient `encoded:` suivi du nom encodé en pourcentage. `SKU 5` apparaît dans la clé sous la forme `encoded:SKU%205`. Les autres noms apparaissent tels quels, et l'étiquette montre toujours le vrai nom.
+
 Si une impression échoue, ERPNext affiche une erreur et conserve le document. Si l'erreur est **Print Not Confirmed**, une étiquette est peut-être sortie. Vérifiez d'abord l'imprimante, puis cliquez sur **Print Label** si l'étiquette manque. Si le message dit que la tâche n'est pas encore imprimée, ne cliquez pas à nouveau : vérifiez la tâche dans Zetik Edge.
 
 ## Vérifier que cela fonctionne

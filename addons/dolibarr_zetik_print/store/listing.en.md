@@ -1,6 +1,6 @@
 # Zetik Print Connector
 
-Version 2.0.0 for Dolibarr 18 or later and PHP 8.1 or later.
+Version 2.0.1 for Dolibarr 18 or later and PHP 8.1 or later.
 
 ![Icon](../img/icon.png)
 ![Banner](../img/banner.png)

@@ -10,11 +10,15 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import math
 import re
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 _SAFE_SEGMENT_RE = re.compile(r"^[a-z][a-z0-9_]*$")
-_RELATIONAL_TYPES = frozenset({"many2one", "one2many", "many2many"})
+_MULTI_RECORD_TYPES = frozenset({"one2many", "many2many"})
+_RELATIONAL_TYPES = _MULTI_RECORD_TYPES | {"many2one"}
 _DEFAULT_MAX_PER_UNIT_LABELS = 1000
+
+# Gives the fields of a model from its name.
+FieldsOf = Callable[[str], Mapping[str, Any]]
 
 VALID_GRANULARITIES = ("record", "per_line", "per_unit")
 VALID_FORMATTERS = (
@@ -121,8 +125,26 @@ def _validate_path_segments(field_path: str) -> list[str]:
     return segments
 
 
-def resolve_field_path(record: Any, field_path: str) -> Any:
-    """Resolve a dotted field path (`a.b.c`) strictly via `_fields` metadata, with zero `eval`."""
+def _segment_descriptor(
+    fields_map: Mapping[str, Any], model_name: str, segments: Sequence[str], idx: int
+) -> Any:
+    """Return the field that a segment names on a model, or say why the path cannot go through it."""
+    segment = segments[idx]
+    path = ".".join(segments)
+    if segment not in fields_map:
+        raise MappingPathError(f"Field `{segment}` does not exist on model `{model_name}` (path `{path}`)")
+    descriptor = fields_map[segment]
+    ftype = _field_type(descriptor)
+    if idx < len(segments) - 1 and ftype not in _RELATIONAL_TYPES:
+        raise MappingPathError(
+            f"Cannot traverse through non-relational field `{model_name}.{segment}` "
+            f"of type `{ftype}` (path `{path}`)"
+        )
+    return descriptor
+
+
+def _follow_path(record: Any, field_path: str) -> Any:
+    """Read the last field of a dotted path as Odoo gives it. A relation gives its records."""
     segments = _validate_path_segments(field_path)
     current = record
 
@@ -130,35 +152,30 @@ def resolve_field_path(record: Any, field_path: str) -> Any:
         if _is_empty_record(current):
             return None
 
-        fields_map = _get_fields_map(current)
-        if segment not in fields_map:
-            model_name = getattr(current, "_name", type(current).__name__)
-            raise MappingPathError(
-                f"Field `{segment}` does not exist on model `{model_name}`"
-            )
-
-        descriptor = fields_map[segment]
-        ftype = _field_type(descriptor)
+        model_name = getattr(current, "_name", type(current).__name__)
         is_last = idx == len(segments) - 1
-
-        if not is_last and ftype not in _RELATIONAL_TYPES:
-            model_name = getattr(current, "_name", type(current).__name__)
-            raise MappingPathError(
-                f"Cannot traverse through non-relational field `{model_name}.{segment}` (type `{ftype}`)"
-            )
+        ftype = _field_type(_segment_descriptor(_get_fields_map(current), model_name, segments, idx))
 
         value = _read_field_value(current, segment)
-        if not is_last and ftype in ("one2many", "many2many"):
+        if not is_last and ftype in _MULTI_RECORD_TYPES:
             # On multi-record relations mid-path, take the first record if present.
             items = list(value) if value else []
             current = items[0] if items else None
         else:
             current = value
 
-    if _is_empty_record(current):
-        return None
+    return None if _is_empty_record(current) else current
+
+
+def resolve_field_path(record: Any, field_path: str) -> Any:
+    """Resolve a dotted field path (`a.b.c`) strictly via `_fields` metadata, with zero `eval`."""
+    current = _follow_path(record, field_path)
     # For a terminal many2one record, return its display name or name if available.
     if hasattr(current, "_fields"):
+        if hasattr(current, "__len__") and len(current) > 1:
+            raise MappingPathError(
+                f"`{field_path.strip()}` gives {len(current)} `{current._name}` records, but a label value needs only one"
+            )
         fields_map = _get_fields_map(current)
         if "display_name" in fields_map:
             return _read_field_value(current, "display_name")
@@ -173,16 +190,61 @@ def _try_resolve_with_fallback_record(
     field_path: str,
 ) -> Any:
     """Resolve `field_path` on `primary_record`, falling back to `parent_record` if first segment belongs to parent."""
-    segments = _validate_path_segments(field_path)
-    primary_fields = _get_fields_map(primary_record)
-    if segments[0] in primary_fields:
-        return resolve_field_path(primary_record, field_path)
-    if parent_record is not None:
-        parent_fields = _get_fields_map(parent_record)
-        if segments[0] in parent_fields:
-            return resolve_field_path(parent_record, field_path)
-    # Trigger standard MappingPathError with primary model context.
+    parent_fields = None if parent_record is None else _get_fields_map(parent_record)
+    if _starts_from_parent(field_path, _get_fields_map(primary_record), parent_fields):
+        return resolve_field_path(parent_record, field_path)
+    # When neither has the field, the error names the primary model.
     return resolve_field_path(primary_record, field_path)
+
+
+def _starts_from_parent(
+    field_path: str, primary_fields: Mapping[str, Any], parent_fields: Mapping[str, Any] | None
+) -> bool:
+    """Tell whether only the parent record has the first field of `field_path`."""
+    first = _validate_path_segments(field_path)[0]
+    return first not in primary_fields and parent_fields is not None and first in parent_fields
+
+
+def _check_path(model_name: str, field_path: str, fields_of: FieldsOf) -> tuple[str, str, Any]:
+    """Follow `field_path` from model to model. Returns the model and the name of its last field, and the field."""
+    segments = _validate_path_segments(field_path)
+    last = len(segments) - 1
+    for idx in range(last):
+        model_name = _segment_descriptor(fields_of(model_name), model_name, segments, idx).comodel_name
+    return model_name, segments[last], _segment_descriptor(fields_of(model_name), model_name, segments, last)
+
+
+def check_rule_paths(
+    model_name: str,
+    field_paths: Iterable[str],
+    fields_of: FieldsOf,
+    granularity: str = "record",
+    line_field: str | None = None,
+    qty_field: str = "quantity",
+) -> None:
+    """Refuse the paths that `evaluate_mapping_rule` could not read on any record of `model_name`.
+
+    `fields_of` gives the fields of a model from its name. No record is read, so an empty relation does not
+    hide a wrong field after it. An empty path is valid: the static fallback gives the value.
+    """
+    target_model, parent_fields = model_name, None
+    if granularity != "record":
+        lines_owner, lines_name, lines = _check_path(
+            model_name, _required_line_field(granularity, line_field), fields_of
+        )
+        if _field_type(lines) not in _MULTI_RECORD_TYPES:
+            raise MappingPathError(
+                f"Field `{lines_name}` on model `{lines_owner}` is not a list of lines (type `{lines.type}`)"
+            )
+        target_model, parent_fields = lines.comodel_name, fields_of(model_name)
+        if granularity == "per_unit":
+            _check_path(target_model, qty_field, fields_of)
+
+    for field_path in field_paths:
+        if not field_path or not field_path.strip():
+            continue
+        from_parent = _starts_from_parent(field_path, fields_of(target_model), parent_fields)
+        _check_path(model_name if from_parent else target_model, field_path, fields_of)
 
 
 def format_value(
@@ -270,14 +332,25 @@ def _evaluate_single_context(
         raw_value = _try_resolve_with_fallback_record(
             primary_record, parent_record, spec.field_path
         )
-        result[var_name] = format_value(
-            raw_value,
-            formatter=spec.formatter,
-            prefix=spec.prefix,
-            suffix=spec.suffix,
-            static_fallback=spec.static_fallback,
-        )
+        try:
+            result[var_name] = format_value(
+                raw_value,
+                formatter=spec.formatter,
+                prefix=spec.prefix,
+                suffix=spec.suffix,
+                static_fallback=spec.static_fallback,
+            )
+        except MappingPathError as err:
+            raise MappingPathError(f"{err} (path `{spec.field_path.strip()}`)") from err
     return result
+
+
+def _required_line_field(granularity: str, line_field: str | None) -> str:
+    if not line_field:
+        raise MappingPathError(
+            f"`line_field` is required for granularity `{granularity}`"
+        )
+    return line_field
 
 
 def evaluate_mapping_rule(
@@ -297,12 +370,7 @@ def evaluate_mapping_rule(
     if granularity == "record":
         return [_evaluate_single_context(record, None, mappings)]
 
-    if not line_field:
-        raise MappingPathError(
-            f"`line_field` is required for granularity `{granularity}`"
-        )
-
-    lines_raw = resolve_field_path(record, line_field)
+    lines_raw = _follow_path(record, _required_line_field(granularity, line_field))
     if not lines_raw:
         return []
     lines: Iterable[Any] = lines_raw

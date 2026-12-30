@@ -129,6 +129,7 @@ Avant qu'aucune trame thermique ne quitte le processus, `zetik-edge` réserve at
 ```
 
 - `format` (`PayloadFormat`, `SCREAMING_SNAKE_CASE`, défaut `"ZPL2"`) : `"ZPL2"`, `"TSPL2"`, `"SBPL"`, `"DPL"` ou `"PDF"`.
+- `quantity` (défaut `1`) : de `1` à `10000` étiquettes par travail. Au-delà, ou si les copies d'un travail demandent plus de 256 MiB de mémoire, l'edge répond `400`. Découpez un tirage plus grand en plusieurs travaux, chacun avec sa propre clé d'idempotence.
 - `raw_payload` *(chaîne optionnelle)* : court-circuite le rendu de modèle et transmet directement les commandes natives imprimante.
 - `reprint_reason` et `reprint_operator` *(chaînes optionnelles)* : consignés dans la charge CBOR d'audit `print_ledger` lors des réimpressions contrôlées.
 - Pour `POST /api/v1/print/batch`, remplacez `variables`/`quantity` par `"items": [{ "variables": { ... }, "raw_payload": null }, ...]`.
@@ -163,6 +164,7 @@ Avant qu'aucune trame thermique ne quitte le processus, `zetik-edge` réserve at
 | `GET` | `/api/v1/pools/{pool_id}` | Consulte la santé du pool, ses imprimantes et son usure tête. |
 | `POST` | `/api/v1/pools/{pool_id}/failover` | Déclenche une bascule manuelle d'imprimante. |
 | `POST` | `/api/v1/pools/{pool_id}/printers` | Enregistre une imprimante dans un pool. |
+| `DELETE` | `/api/v1/pools/{pool_id}/printers/{printer_id}` | Supprime une imprimante qui n'a jamais imprimé de travail. |
 | `POST` | `/api/v1/pools/{pool_id}/printers/{printer_id}/recover` | Marque une imprimante en défaut comme rétablie. |
 | `PUT` | `/api/v1/pools/{pool_id}/printers/{printer_id}/rfid` | Met à jour la calibration RFID d'une imprimante. |
 | `GET` | `/api/v1/pools/{pool_id}/printers/{printer_id}/rfid/voids` | Liste les entrées de puces annulées (`VOID_RFID`). |
@@ -174,6 +176,18 @@ Avant qu'aucune trame thermique ne quitte le processus, `zetik-edge` réserve at
 | `GET` | `/api/v1/scales/{scale_id}/health` | Interroge l'état de connexion de la balance. |
 | `GET` | `/api/v1/scales/{scale_id}/weight` | Lit le poids stabilisé en milligrammes entiers. |
 | `POST` | `/api/v1/scales/{scale_id}/tare` et `.../zero` | Envoie une commande de tare ou de mise à zéro à la balance. |
+
+### Enregistrer et supprimer une imprimante
+
+`host` doit être une adresse IPv4 ou IPv6. Pour toute autre valeur, comme un nom d'hôte, le nœud répond `400` avec le nom de l'imprimante et la valeur refusée. Il n'enregistre rien : vous pouvez renvoyer le même `id` avec une adresse correcte.
+
+Jusqu'à la `v1.4.0`, le nœud enregistrait l'imprimante avant de refuser son adresse, puis ne redémarrait plus. Une version ultérieure démarre avec une telle imprimante. Elle l'affiche en défaut, écrit un avertissement au démarrage et imprime sur les autres imprimantes. Un travail pour un pool qui n'a pas d'autre imprimante reçoit `409`.
+
+`DELETE /api/v1/pools/{pool_id}/printers/{printer_id}` demande une clé `admin` et répond `204`. Le pool cesse aussitôt d'utiliser l'imprimante.
+
+- `404` : le pool n'a pas d'imprimante avec cet `id`. Un codeur en ligne se supprime par sa propre route.
+- `409` : un travail d'impression ou une caméra fait référence à l'imprimante, qui doit donc rester dans la base.
+- `503` : le nœud appartient à un cluster haute disponibilité, qui ne réplique pas cette suppression.
 
 ### Créer et approuver un modèle d'étiquette
 

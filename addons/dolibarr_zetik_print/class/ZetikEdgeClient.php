@@ -333,19 +333,26 @@ final class ZetikEdgeClient
 
         $status = $response->statusCode;
         if ($status === 401 || $status === 403) {
-            $msg = is_array($payload) && isset($payload['error']) && is_string($payload['error'])
-                ? $payload['error']
-                : "HTTP {$status}";
-            throw new ZetikAuthException($msg);
+            throw new ZetikAuthException(self::errorReason($payload, $status));
         }
 
         if ($status < 200 || $status >= 300) {
-            $msg = is_array($payload) && isset($payload['error']) && is_string($payload['error'])
-                ? $payload['error']
-                : "HTTP {$status}";
-            throw new ZetikApiException($status, $msg);
+            throw new ZetikApiException($status, self::errorReason($payload, $status));
         }
 
         return $payload;
+    }
+
+    /** The sentence of a zetik-edge error (`message`), else its code (`error`), else the HTTP status. */
+    private static function errorReason(mixed $payload, int $status): string
+    {
+        if (is_array($payload)) {
+            foreach (['message', 'error'] as $key) {
+                if (isset($payload[$key]) && is_string($payload[$key]) && trim($payload[$key]) !== '') {
+                    return $payload[$key];
+                }
+            }
+        }
+        return "HTTP {$status}";
     }
 }

@@ -10,6 +10,7 @@ from addons.odoo_zetik_print.core.mapping_engine import (
     FieldDescriptor,
     FieldMappingSpec,
     MappingPathError,
+    check_rule_paths,
     evaluate_mapping_rule,
     format_value,
     resolve_field_path,
@@ -116,6 +117,46 @@ def _sample_picking() -> DictRecord:
     )
 
 
+class _Recordset:
+    """Records of one model, as Odoo gives them: only a set of one record has field values."""
+
+    def __init__(self, model, fields, rows):
+        self._name = model
+        self._fields = fields
+        self._rows = rows
+
+    def __len__(self):
+        return len(self._rows)
+
+    def __iter__(self):
+        return (_Recordset(self._name, self._fields, [row]) for row in self._rows)
+
+    def __getitem__(self, field_name):
+        if len(self._rows) != 1:
+            raise ValueError(f"Expected singleton: {self._name}")
+        return self._rows[0][field_name]
+
+
+def _picking_with_recordset_lines():
+    moves = _Recordset(
+        "stock.move",
+        {
+            "display_name": FieldDescriptor("char"),
+            "product": FieldDescriptor("char"),
+            "quantity": FieldDescriptor("float"),
+        },
+        [
+            {"display_name": "Move 1", "product": "Flour", "quantity": 2.0},
+            {"display_name": "Move 2", "product": "Salt", "quantity": 1.0},
+        ],
+    )
+    return _Recordset(
+        "stock.picking",
+        {"name": FieldDescriptor("char"), "move_ids": FieldDescriptor("one2many", comodel_name="stock.move")},
+        [{"name": "WH/OUT/1", "move_ids": moves}],
+    )
+
+
 class TestMappingEngine(unittest.TestCase):
     def test_resolves_typed_dotted_path_and_formatters(self):
         picking = _sample_picking()
@@ -183,10 +224,26 @@ class TestMappingEngine(unittest.TestCase):
         self.assertEqual(len(payloads), 3)
         self.assertEqual([p["sku"] for p in payloads], ["SKU-ALPHA", "SKU-ALPHA", "SKU-BETA"])
 
+    def test_reads_the_lines_that_odoo_gives_as_one_recordset(self):
+        mappings = [FieldMappingSpec("item", "product"), FieldMappingSpec("picking", "name")]
+        for granularity, items in (("per_line", ["Flour", "Salt"]), ("per_unit", ["Flour", "Flour", "Salt"])):
+            with self.subTest(granularity=granularity):
+                payloads = evaluate_mapping_rule(
+                    _picking_with_recordset_lines(), mappings, granularity=granularity, line_field="move_ids"
+                )
+                self.assertEqual(payloads, [{"item": item, "picking": "WH/OUT/1"} for item in items])
+
+    def test_a_path_that_ends_on_several_records_is_a_mapping_error(self):
+        with self.assertRaisesRegex(MappingPathError, r"`move_ids` gives 2 `stock.move` records"):
+            resolve_field_path(_picking_with_recordset_lines(), "move_ids")
+
     def test_a_value_that_is_not_a_number_is_a_mapping_error(self):
         for value in ("LOT-A", "nan", "inf"):
             with self.subTest(value=value), self.assertRaisesRegex(MappingPathError, value):
                 format_value(value, "int")
+        number = FieldMappingSpec("case_count", "partner_id.name", formatter="int")
+        with self.assertRaisesRegex(MappingPathError, r"'Acme Logistics' as a number \(path `partner_id.name`\)"):
+            evaluate_mapping_rule(_sample_picking(), [number])
         with self.assertRaisesRegex(MappingPathError, "Organic Flour 25kg"):
             evaluate_mapping_rule(
                 _sample_picking(),
@@ -223,6 +280,68 @@ class TestMappingEngine(unittest.TestCase):
         ]
         payloads = evaluate_mapping_rule(picking, mappings, granularity="record")
         self.assertEqual(payloads, [{"site": "SITE-01"}])
+
+
+_MODELS = {
+    "stock.picking": {
+        "name": FieldDescriptor("char"),
+        "partner_id": FieldDescriptor("many2one", comodel_name="res.partner"),
+        "move_line_ids": FieldDescriptor("one2many", comodel_name="stock.move.line"),
+    },
+    "stock.move.line": {
+        "product_id": FieldDescriptor("many2one", comodel_name="product.product"),
+        "quantity": FieldDescriptor("float"),
+    },
+    "res.partner": {"name": FieldDescriptor("char")},
+    "product.product": {"default_code": FieldDescriptor("char")},
+}
+
+
+def _check(*field_paths, **rule):
+    check_rule_paths("stock.picking", field_paths, _MODELS.__getitem__, **rule)
+
+
+class TestRulePathCheck(unittest.TestCase):
+    def test_refuses_a_path_that_no_record_can_satisfy(self):
+        refused = {
+            "no_such_field": "Field `no_such_field` does not exist on model `stock.picking`",
+            "partner_id.zipp": r"Field `zipp` does not exist on model `res.partner` \(path `partner_id.zipp`\)",
+            "name.upper": "Cannot traverse through non-relational field `stock.picking.name`",
+            "partner_id.__class__": "Illegal field path segment `__class__`",
+        }
+        for path, reason in refused.items():
+            with self.subTest(path=path), self.assertRaisesRegex(MappingPathError, reason):
+                _check("name", path)
+
+    def test_accepts_an_empty_path_and_the_paths_that_a_print_can_read(self):
+        _check("", "  ", "name", "partner_id", "partner_id.name", "move_line_ids.product_id.default_code")
+
+    def test_a_path_starts_from_the_line_then_falls_back_to_the_record(self):
+        for granularity in ("per_line", "per_unit"):
+            with self.subTest(granularity=granularity):
+                rule = {"granularity": granularity, "line_field": "move_line_ids"}
+                _check("product_id.default_code", "partner_id.name", **rule)
+                with self.assertRaisesRegex(MappingPathError, "`no_such_field` .* `stock.move.line`"):
+                    _check("no_such_field", **rule)
+        with self.assertRaisesRegex(MappingPathError, "`product_id` .* `stock.picking`"):
+            _check("product_id.default_code", granularity="record", line_field="move_line_ids")
+
+    def test_refuses_a_line_field_that_gives_no_lines(self):
+        refused = {
+            None: "`line_field` is required",
+            "no_such_lines": "`no_such_lines` does not exist on model `stock.picking`",
+            "partner_id": "`partner_id` .* not a list of lines",
+            "name": "`name` .* not a list of lines",
+        }
+        for line_field, reason in refused.items():
+            with self.subTest(line_field=line_field), self.assertRaisesRegex(MappingPathError, reason):
+                _check(granularity="per_line", line_field=line_field)
+
+    def test_checks_the_quantity_field_only_when_it_counts_the_labels(self):
+        rule = {"line_field": "move_line_ids", "qty_field": "qty_done"}
+        _check(granularity="per_line", **rule)
+        with self.assertRaisesRegex(MappingPathError, "`qty_done` does not exist on model `stock.move.line`"):
+            _check(granularity="per_unit", **rule)
 
 
 if __name__ == "__main__":

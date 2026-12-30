@@ -33,7 +33,7 @@ class modZetikPrint extends DolibarrModules
         $this->descriptionlong = 'Open-source GPL-3.0-or-later Dolibarr module connecting shipments, orders, products, stock movements, and manufacturing orders to Zetik Edge via 1-click pairing and deterministic REST print dispatch.';
         $this->editor_name = 'Zetik';
         $this->editor_url = 'https://zetik.io';
-        $this->version = '2.0.0';
+        $this->version = '2.0.1';
         $this->license = 'GPL-3.0-or-later';
         $this->const_name = 'MAIN_MODULE_ZETIKPRINT';
         $this->picto = 'fa-print';

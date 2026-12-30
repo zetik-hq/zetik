@@ -45,6 +45,18 @@ def _normalize_base_url(url: str, label: str) -> str:
     return cleaned
 
 
+def _error_reason(payload: Any) -> str:
+    """Return the sentence of a `zetik-edge` error (`message`), else its code (`error`), else ""."""
+    if isinstance(payload, str):
+        return payload
+    if isinstance(payload, dict):
+        for key in ("message", "error"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+    return ""
+
+
 class ZetikEdgeClient:
     """Stateless-friendly HTTP client talking to `zetik-edge` directly (LAN) or via `zetik-relay`."""
 
@@ -137,12 +149,11 @@ class ZetikEdgeClient:
             payload = {"error": response.text.strip() or response.reason}
 
         if response.status_code in (401, 403):
-            msg = payload.get("error") if isinstance(payload, dict) else str(payload)
-            raise ZetikAuthError(msg or f"HTTP {response.status_code}")
+            raise ZetikAuthError(_error_reason(payload) or f"HTTP {response.status_code}")
 
         if not (200 <= response.status_code < 300):
-            msg = payload.get("error") if isinstance(payload, dict) else str(payload)
-            raise ZetikApiError(response.status_code, msg or response.reason)
+            reason = _error_reason(payload) or response.reason or f"HTTP {response.status_code}"
+            raise ZetikApiError(response.status_code, reason)
 
         return payload
 

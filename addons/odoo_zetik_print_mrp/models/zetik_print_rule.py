@@ -28,3 +28,9 @@ class ZetikPrintRuleMrp(models.Model):
                 if wh and "zetik_default_pool_id" in wh._fields and wh.zetik_default_pool_id:
                     candidates["warehouse_pool"] = wh.zetik_default_pool_id
         return candidates
+
+    def _zetik_note_record(self, record):
+        """A work order has no Chatter: its notes go to the manufacturing order."""
+        if record._name == "mrp.workorder":
+            return record.production_id
+        return super()._zetik_note_record(record)

@@ -24,6 +24,8 @@ To turn automatic `Item` labels off, add this rule to `doctype_rules_json` in **
 
 The key of an automatic `Item` print is `erpnext:{site}:Item:{name}:on_update:v{seq}`. `{seq}` is the date and time of the save, in digits down to the microsecond: `v20261228090507000042`.
 
+If the name of a document contains a space, a colon, or a character outside ASCII, `{name}` becomes `encoded:` and the percent-encoded name: `encoded:SKU%205` for `SKU 5`. This applies to every key, for all seven document types. Other names appear as they are.
+
 ## Printing Again
 
 Each click on **Print Label** prints a new label, even if the document changed since the last print. ERPNext sends the logged-in user to Zetik Edge as the operator, without a reason. For the six other document types, automatic prints keep one key per document and event. For an `Item`, they keep one key per save. The same event does not print twice.

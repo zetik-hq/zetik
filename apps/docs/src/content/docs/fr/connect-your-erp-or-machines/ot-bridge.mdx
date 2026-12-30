@@ -44,7 +44,7 @@ Sur une édition Community, les routes OT renvoient `403 Forbidden`. En cluster 
 
    ![Formulaire Vision Escalation Policy du tableau de bord Edge pour line-1-fresh-deli avec le bouton Save Policy encadré en orange](/screenshots/erp-ot-escalation-en.png)
 
-   Enregistrez les codeurs Domino, Markem-Imaje ou Videojet via `POST /api/v1/ot/coders` (les routes d'imprimantes classiques refusent `CODER_*`).
+   Enregistrez les codeurs Domino, Markem-Imaje ou Videojet via `POST /api/v1/ot/coders` (les routes d'imprimantes classiques refusent `CODER_*`). Donnez l'adresse IP du codeur : un nom d'hôte est refusé.
 
 4. **Lancez un déclenchement de test.** Incrémentez `trigger_seq` sur l'automate ou le simulateur pour un carton **Fraîcheur & Co** sur `line-1-fresh-deli`. Edge imprime, attend la note caméra (`ISO_15415` ou `ISO_15416`), puis écrit `ack_seq` (A/B) ou `reject_code` (D/F).
 

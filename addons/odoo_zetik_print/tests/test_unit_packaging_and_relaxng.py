@@ -412,7 +412,7 @@ class TestOdooMultiVersionPackagingAndRelaxNG(unittest.TestCase):
                 self.assertIn('"stock.quant.package"', script)
                 self.assertIn('"stock.package"', script)
         manifest = ast.literal_eval(self._packaged_sources(19)["odoo_zetik_print/__manifest__.py"])
-        self.assertEqual(manifest["version"], "19.0.1.1.0")
+        self.assertEqual(manifest["version"], "19.0.1.1.1")
 
     def test_groups_use_a_privilege_from_odoo_19(self):
         self.assertEqual(self.build_proc.returncode, 0)

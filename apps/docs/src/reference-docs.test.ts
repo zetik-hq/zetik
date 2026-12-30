@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 const srcDir = path.dirname(fileURLToPath(import.meta.url));
 const contentRoot = path.join(srcDir, "content/docs");
+const setupScriptPath = path.resolve(srcDir, "../../../packaging/scripts/zetik-edge-setup.sh");
 
 function readDoc(localePrefix: "" | "fr", slug: string): string {
   return fs.readFileSync(path.join(contentRoot, localePrefix, "reference", `${slug}.mdx`), "utf-8");
@@ -23,6 +24,19 @@ const REFERENCE_SLUGS = [
 ] as const;
 
 describe("Ticket #303 — Reference depth, trimmed CLI, and zetik-relay admin page", () => {
+  it.each(["", "fr"] as const)("lists every option and variable of zetik-edge-setup in reference/cli.mdx (%s)", (locale) => {
+    const usage = /^usage\(\) \{\n([\s\S]*?)^\}/m.exec(fs.readFileSync(setupScriptPath, "utf-8"))?.[1] ?? "";
+    const names = usage.match(/--[a-z]+|ZETIK_[A-Z_]+/g) ?? [];
+    expect(names).toContain("ZETIK_ADMIN_KEY");
+    const cli = readDoc(locale, "cli");
+    const start = cli.indexOf("\n## `zetik-edge-setup`");
+    expect(start).toBeGreaterThan(-1);
+    const section = cli.slice(start, cli.indexOf("\n---", start));
+    for (const name of new Set(names)) {
+      expect(section).toContain(name);
+    }
+  });
+
   it("trims reference/cli.mdx to user-run tools and drops zetik-image and dev/release flags in EN and FR", () => {
     for (const locale of ["", "fr"] as const) {
       const cli = readDoc(locale, "cli");

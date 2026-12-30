@@ -1,6 +1,6 @@
 # Thermal Labels: Barcode
 
-Page de la boutique : `static/description/index.html` (en anglais, comme l'exige Odoo Apps). Version 1.1.0 pour les versions d'Odoo citées dans `scripts/erp_store_assets.py`.
+Page de la boutique : `static/description/index.html` (en anglais, comme l'exige Odoo Apps). Version 1.1.1 pour les versions d'Odoo citées dans `scripts/erp_store_assets.py`.
 
 ![Icône](../static/description/icon.png)
 ![Bannière](../static/description/banner.png)

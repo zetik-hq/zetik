@@ -44,6 +44,58 @@ class TestIdempotencyAndErrors(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_idempotency_key("site1", "Item", "ITEM-01", "manual", seq=True)  # type: ignore[arg-type]
 
+    def _keys_of(self, docname: str) -> tuple[str, str]:
+        from erpnext_zetik_print.core.idempotency import (
+            build_idempotency_key,
+            build_reprint_idempotency_key,
+        )
+
+        return (
+            build_idempotency_key("site1", "Item", docname, "manual"),
+            build_reprint_idempotency_key("site1", "Item", docname, seq=2),
+        )
+
+    def test_a_name_that_already_printed_keeps_its_key(self):
+        # A new key would print a second label for a request sent again after an upgrade.
+        for name in ("SKU-1", "100%", "A%20B", "A/B#1", "encoded", "!~", "X" * 140):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    self._keys_of(name),
+                    (f"erpnext:site1:Item:{name}:manual:v1", f"erpnext:site1:Item:{name}:reprint:2"),
+                )
+
+    def test_a_name_with_other_characters_is_encoded_behind_a_marker(self):
+        encoded_names = {
+            "SKU 5": "SKU%205",
+            "A:B": "A%3AB",
+            "SKU\u00a05": "SKU%C2%A05",
+            "CRÈME-1": "CR%C3%88ME-1",
+            "商品-1": "%E5%95%86%E5%93%81-1",
+            "A\x7fB": "A%7FB",
+            "50% A/B": "50%25%20A%2FB",
+        }
+        for name, encoded in encoded_names.items():
+            with self.subTest(name=name):
+                self.assertEqual(
+                    self._keys_of(name),
+                    (
+                        f"erpnext:site1:Item:encoded:{encoded}:manual:v1",
+                        f"erpnext:site1:Item:encoded:{encoded}:reprint:2",
+                    ),
+                )
+
+    def test_different_names_never_share_a_key(self):
+        names = ("A B", "A_B", "A%20B", "A:B", "A%3AB", "A\u00a0B", "encoded:A%20B", "encoded", "A  B")
+        keys = [key for name in names for key in self._keys_of(name)]
+        self.assertEqual(len(set(keys)), 2 * len(names))
+        for key in keys:
+            self.assertRegex(key, r"\A[!-~]+\Z")
+
+    def test_an_empty_name_is_refused(self):
+        for name in ("", "  ", "\u00a0", None):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "docname"):
+                self._keys_of(name)  # type: ignore[arg-type]
+
     def test_the_text_and_the_datetime_of_one_save_give_the_same_sequence_number(self):
         from erpnext_zetik_print.core.idempotency import seq_from_save_date
 

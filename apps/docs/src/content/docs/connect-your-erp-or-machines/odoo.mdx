@@ -1,5 +1,5 @@
 ---
-title: Connect Odoo (16–19)
+title: Connect Odoo (16–20)
 description: Pair the open-source odoo_zetik_print addon with Zetik Edge so stock pickings, MRP orders, and packages print labels automatically.
 kind: how-to
 sidebar:
@@ -12,31 +12,37 @@ import EditionBadge from "../../../components/EditionBadge.astro";
   <EditionBadge edition="community" />
 </div>
 
-Connect Odoo 16 to 19 (Community or Enterprise) to `zetik-edge` so warehouse validations and packages print labels automatically.
+Connect Odoo 16 to 20 (Community or Enterprise) to `zetik-edge` so warehouse validations and packages print labels automatically.
 
 ## What you need
 
-- Odoo 16, 17, 18, or 19 with `base`, `mail`, and `stock` installed, plus Python `requests`.
+- Odoo 16, 17, 18, 19, or 20 with `base`, `mail`, and `stock` installed, plus Python `requests`.
 - Odoo.sh or a self-hosted Odoo. Odoo Online cannot run Zetik, because it does not accept modules from the Odoo Apps Store or custom ones.
-- A running Community or Pro `zetik-edge` node with `pool-line-1` and an administrator login. See [Install Zetik](/install/).
-- A thermal printer on the network, usually on TCP port `9100`, that reads `ZPL II`, `TSPL2`, `SBPL`, or `DPL`. USB printers are not supported.
-- An approved label template. Follow [Create and approve a label template](/reference/edge-rest-api/#create-and-approve-a-label-template) if you have none yet.
+- A running Community or Pro `zetik-edge` node and an administrator login. See [Install Zetik](/install/).
+- A thermal printer on the network, usually on TCP port `9100`, that reads `ZPL II`, `TSPL2`, `SBPL`, or `DPL`. USB printers are not supported. Without a printer, use the simulator.
+- That printer or simulator in Zetik Edge, and an approved label template. For `ZPL II`, the `zetik-edge-setup` script adds both: follow [Add a printer or simulator](/connect-a-printer/add-a-printer/). For another language or your own label, also follow [Create and approve a label template](/reference/edge-rest-api/#create-and-approve-a-label-template).
 
 `odoo_zetik_print` (`LGPL-3`) needs no Enterprise license on Zetik.
 
 ## Steps
 
-1. **Install the addon bundle.** The same four modules are published in three places:
+1. **Install the Odoo modules.** The same modules are published in three places:
 
-   - **Odoo Apps Store**: open the `odoo_zetik_print` page for your version: [16.0](https://apps.odoo.com/apps/modules/16.0/odoo_zetik_print) · [17.0](https://apps.odoo.com/apps/modules/17.0/odoo_zetik_print) · [18.0](https://apps.odoo.com/apps/modules/18.0/odoo_zetik_print) · [19.0](https://apps.odoo.com/apps/modules/19.0/odoo_zetik_print). The three companion modules have their own pages.
-   - **Git repository**: [`zetik-hq/odoo-zetik-print`](https://github.com/zetik-hq/odoo-zetik-print) has one branch per version (`16.0`, `17.0`, `18.0`, `19.0`), with the modules at its root.
-   - **ZIP archives**: the [latest Zetik release](https://github.com/zetik-hq/zetik/releases/latest) has one file per module and per Odoo version, such as `odoo_zetik_print-18.0.1.0.1.zip`.
+   - **Odoo Apps Store**: open the `odoo_zetik_print` page for your version: [16.0](https://apps.odoo.com/apps/modules/16.0/odoo_zetik_print) · [17.0](https://apps.odoo.com/apps/modules/17.0/odoo_zetik_print) · [18.0](https://apps.odoo.com/apps/modules/18.0/odoo_zetik_print) · [19.0](https://apps.odoo.com/apps/modules/19.0/odoo_zetik_print) · [20.0](https://apps.odoo.com/apps/modules/20.0/odoo_zetik_print). The companion modules have their own pages.
+   - **Git repository**: [`zetik-hq/odoo-zetik-print`](https://github.com/zetik-hq/odoo-zetik-print) has one branch per version (`16.0`, `17.0`, `18.0`, `19.0`, `20.0`), with the modules at its root.
+   - **ZIP archives**: the [latest Zetik release](https://github.com/zetik-hq/zetik/releases/latest) has one file per module and per Odoo version, such as `odoo_zetik_print-18.0.1.1.1.zip`.
 
-   Put `odoo_zetik_print` and the companions you want in your Odoo `addons_path`, or commit them to your Odoo.sh branch. Run **Apps -> Update Apps List**, then install **Zetik Industrial Thermal Printing**. Each companion installs by itself when its Odoo app is present:
+   Put `odoo_zetik_print` and the companions you want in your Odoo `addons_path`, or commit them to your Odoo.sh branch.
 
-   - `odoo_zetik_print_barcode` (with `stock_barcode`): glove-friendly **Print Label** button, no page reload.
-   - `odoo_zetik_print_mrp` (with `mrp`): workcenter pool routing and **Weigh & Label** on `mrp.workorder`.
-   - `odoo_zetik_print_delivery` (with `delivery`): carrier filtering, and an A4 delivery slip with the manual print button.
+   On a self-hosted server, restart Odoo now, for example with `sudo systemctl restart odoo` or `docker restart <container>`. Odoo reads `addons_path` when it starts and ignores a folder that has no module in it yet. Without the restart, the search below can answer **No module found!**
+
+   In Odoo, open **Settings** and click **Activate the developer mode**, because Odoo hides the next menu without it. Open **Apps -> Update Apps List** and click **Update**. Search for `Thermal Label`, then click **Activate** on **Thermal Label Printing**.
+
+   Each companion installs by itself when its Odoo app is present:
+
+   - **Thermal Labels: Barcode** (`odoo_zetik_print_barcode`, with `stock_barcode`): glove-friendly **Print Label** button, no page reload. It exists for Odoo 16.0 to 19.0. Odoo 20.0 has the other three modules.
+   - **Thermal Labels: MRP** (`odoo_zetik_print_mrp`, with `mrp`): workcenter pool routing and **Weigh & Label** on `mrp.workorder`.
+   - **Thermal Labels: Delivery** (`odoo_zetik_print_delivery`, with `delivery`): carrier filtering, and an A4 delivery slip with the manual print button.
 
    The **A4 Delivery Slip (Manual Button)** option on a print rule only applies to the **Print Zetik Labels** button. Validating a delivery prints the thermal label, not the A4 slip.
 
@@ -57,19 +63,96 @@ Connect Odoo 16 to 19 (Community or Enterprise) to `zetik-edge` so warehouse val
 
    The second line puts that address in the pairing keys you generate next. The certificate must be one the Odoo server trusts, because **Verify TLS Certificates** is on by default. Don't expose port `4175` directly: it is plain HTTP.
 
+   **No public domain?** Caddy can sign the certificate itself. On the Edge machine, put this in `/etc/caddy/Caddyfile`, then run `sudo systemctl reload caddy`:
+
+   ```text
+   edge.example.com {
+       tls internal
+       reverse_proxy 127.0.0.1:4175
+   }
+   ```
+
+   Still on the Edge machine, export the root certificate of Caddy:
+
+   ```bash
+   sudo cat /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt > zetik-edge-ca.crt
+   ```
+
+   Copy `zetik-edge-ca.crt` to the Odoo server. Leave `root.key`, in the same folder, where it is: it is the private key. On an Odoo server that runs Debian or Ubuntu, add the certificate to the trusted ones:
+
+   ```bash
+   sudo cp zetik-edge-ca.crt /usr/local/share/ca-certificates/
+   sudo update-ca-certificates
+   ```
+
+   The Odoo server must also find the Edge machine by that name. Add the name to your local DNS, or to `/etc/hosts` on the Odoo server. Then restart Odoo, so that it reads the new certificate list.
+
+   **Odoo in Docker?** Set the name first, with `extra_hosts` in your Compose file or `--add-host` in `docker run`. Don't edit `/etc/hosts` inside the container, because Docker writes that file again at each start. Then add the certificate to the container, and repeat these commands each time you recreate it:
+
+   ```bash
+   docker cp zetik-edge-ca.crt <container>:/usr/local/share/ca-certificates/
+   docker exec -u root <container> update-ca-certificates
+   docker restart <container>
+   ```
+
+   If you installed the Python packages of Odoo with `pip`, `requests` has its own certificate list. Set `REQUESTS_CA_BUNDLE` to `/etc/ssl/certs/ca-certificates.crt` in the environment of Odoo, then restart Odoo.
+
 3. **Pair Odoo with Zetik Edge.** Open the Edge dashboard, click **API Keys**, and click **Generate Pairing Key**.
 
    ![Edge dashboard 1-Click Odoo / ERP Pairing card with the Generate Pairing Key button outlined in orange](/screenshots/erp-pairing-key-en.png)
 
-   Copy the single-use `ztk_pair_...` key. In Odoo, open **Zetik Print -> Configuration -> Edge Nodes**, create a record, and paste the key. Click **Pair Edge Node (1-Click)**. Odoo detects direct LAN (`lan`) or relay (`cloud_relay`) automatically and saves a `connector` API key plus webhook secret. Click **Sync Pools & Templates** and **Register Odoo Webhook**.
+   Copy the single-use `ztk_pair_...` key. In Odoo, open **Zetik Print -> Configuration -> Edge Nodes**, click **New**, name the node, and paste the key. Click **Pair Edge Node (1-Click)**. Odoo detects direct LAN (`lan`) or relay (`cloud_relay`) automatically and saves a `connector` API key plus webhook secret. Click **Sync Pools & Templates** and **Register Odoo Webhook**.
 
-4. **Map documents, fields, and target pool.** Open **Zetik Print -> Mapping Rules** and create a rule for `stock.picking` (or `stock.quant.package` for pallet SSCC-18 codes). Odoo 19 calls the second model `stock.package`. Click **Load Variables from Template**, then map dotted Odoo fields like `partner_id.name` or `lot_id.expiration_date`.
+4. **Map the parcel label to your deliveries.** Open **Zetik Print -> Mapping Rules**, click **New**, and name the rule. Then fill in these fields:
 
-   Pick a granularity (`record`, `per_line`, or `per_unit`), formatters, and a default pool such as `pool-line-1`. Odoo picks the printer pool in four steps: operator (`res.users`), operation type or location, warehouse, then rule default.
+   - **Odoo Model**: **Transfer** (`stock.picking`), not **Batch Transfer**.
+   - **Trigger Event**: **On Picking Validation**.
+   - **Zetik Template**: **Parcel label 100 x 150 mm**, the template that `zetik-edge-setup` adds.
+   - **Default Printer Pool**: **Parcel labels**, the pool that the script adds.
+   - **Payload Format**: keep `ZPL II (Zebra)`, or choose the language of your printer.
+   - **Operation Types Filter**: **Delivery Orders**. If you leave it empty, receipts and internal transfers print a label too.
 
-5. **Send a test print.** Validate a test delivery picking for **Alderbrook Valley Foods** in Odoo, or click the print button on the picking form. For `stock.quant.package`, Odoo checks an existing SSCC-18 or pulls a fresh one from Edge.
+   Click **Load Variables from Template**. Enter these values for a first label, then click **Save Mappings**:
 
-6. **Verify status and retry safety.** Check **Fleet Pools** in the Edge dashboard to confirm **Line 1 Printer A** printed the job.
+   | Variable | **Odoo Field Path** | **Fallback** |
+   | --- | --- | --- |
+   | `address` | `partner_id.street` | |
+   | `carrier` | | `Carrier test` |
+   | `gtin` | | `09521234543213` |
+   | `parcel_seq` | | `1/1` |
+   | `postal_code` | `partner_id.zip` | |
+   | `recipient` | `partner_id.name` | |
+   | `sscc` | | `095212340000000013` |
+
+   `gtin`, `postal_code`, and `sscc` are barcodes. If one of them has no value, the print fails. The print job and the Chatter show the reason. It names the barcode by its GS1 number, such as `420` for the postal code.
+
+   A postal code can contain a space, such as `SW1A 1AA`: the label shows it, and the barcode leaves it out. If your label comes from `v1.4.0`, that space still stops the print. [Update the parcel label template](/reference/cli/#update-the-parcel-label-template) once.
+
+   The fallbacks in this table are test values. Replace them before you ship real parcels:
+
+   - `carrier`: turn on **Delivery Methods** in **Inventory -> Configuration -> Settings**, then use `carrier_id.name`. Without **Delivery Methods**, Odoo refuses to save that path and names the missing field.
+   - `gtin`: use `move_line_ids.product_id.barcode` for deliveries of one product. The label needs 14 digits, so enter `0` as the prefix if your barcodes have 13.
+   - `sscc`: this code belongs to the package. First, set your **GS1 Company Prefix** on the Edge node.
+     - On Odoo 19.0 and 20.0, create a rule on `stock.package` instead of the transfer, with the **On Put in Pack / Palletize** trigger. Map `sscc` to `zetik_sscc`. Start the paths of the customer with `picking_ids`, such as `picking_ids.partner_id.zip`.
+     - On Odoo 16.0 to 18.0, a package has no link to the customer, so keep this label on the transfer. Map `sscc` to `move_line_ids.result_package_id.zetik_sscc`, which reads the first package. The package gets its code from another rule on `stock.quant.package`, with its own template.
+
+   For your own templates, map other dotted fields the same way, such as `lot_id.expiration_date`. Pick a granularity (`record`, `per_line`, or `per_unit`), formatters, and a default pool. Odoo picks the printer pool in four steps: operator (`res.users`), operation type or location, warehouse, then rule default.
+
+5. **Send a test print.** Create a delivery for a test customer, such as **Alderbrook Valley Foods**. The customer's address needs a street and a postal code. Validate the delivery, and the label prints. If a rule cannot start its print, the Chatter of the delivery shows **Zetik: Print Not Started** with the reason. To print it again, click **Print Zetik Labels** on the delivery. For a package, Odoo checks an existing SSCC-18 or pulls a fresh one from Edge.
+
+   Odoo 20.0 has its own `printer` module, which can print the delivery slip. Zetik never prints the slip itself. When you link a printer to the slip in Odoo, you get:
+
+   | What you do in Odoo | Zetik | Odoo's own printer |
+   | --- | --- | --- |
+   | Validate, with **Delivery Slip** ticked | One label per matching rule. | The A4 slip, once. |
+   | Validate, with **Delivery Slip** not ticked | One label per matching rule. | Nothing. |
+   | Click **Print Zetik Labels**, with the A4 option on the rule | One label per matching rule. | The A4 slip, once. |
+
+   With an ePOS printer, the browser asks which printer to use. If you close that window, you get the slip as a `PDF` file. With a `ZPL II` printer, Odoo always downloads the slip as a `PDF` file.
+
+   Odoo 20.0 can also send the carrier's shipping label to a linked printer. It comes out in addition to the Zetik label.
+
+6. **Verify status and retry safety.** Check **Fleet Pools** in the Edge dashboard to confirm your printer printed the job. The `zetik-edge-setup` script names it **Parcel label printer**. The picture shows another example, **Line 1 Printer A**.
 
    ![Edge dashboard Fleet Pools card showing Line 1 Printer A outlined in orange with 1 labels printed](/screenshots/printer-test-print-done-en.png)
 
@@ -78,7 +161,7 @@ Connect Odoo 16 to 19 (Community or Enterprise) to `zetik-edge` so warehouse val
 ## Check that it worked
 
 - The Edge node record in Odoo shows paired status, pools, and approved templates.
-- **Line 1 Printer A** counter increments by `1` in **Fleet Pools**.
+- The counter of your printer increments by `1` in **Fleet Pools**.
 - The picking Chatter shows a green audit badge with a link to Zetik Station.
 - You can run the offline unit tests without an Odoo server:
 

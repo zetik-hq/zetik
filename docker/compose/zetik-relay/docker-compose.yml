@@ -9,7 +9,7 @@
 
 services:
   zetik-relay:
-    image: ghcr.io/zetik-hq/zetik-relay:${ZETIK_VERSION:-1.4.0}
+    image: ghcr.io/zetik-hq/zetik-relay:${ZETIK_VERSION:-1.4.1}
     build:
       context: ../../..
       dockerfile: docker/zetik-relay/Dockerfile

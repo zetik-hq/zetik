@@ -4,7 +4,7 @@
 {
     "name": "Thermal Labels: MRP",
     "summary": "Weigh a finished unit and print its label from the work order, on the printer of its work center.",
-    "version": "18.0.1.1.0",
+    "version": "18.0.1.1.1",
     "category": "Manufacturing/Manufacturing",
     "author": "Zetik",
     "website": "https://docs.zetik.io/connect-your-erp-or-machines/odoo/",

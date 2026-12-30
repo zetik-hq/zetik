@@ -1,6 +1,6 @@
 ---
-title: "CLI Reference (v1.4.0)"
-description: "Code-verified commands, flags, environment variables, and exit codes for user-run Zetik binaries: zetik-edge, zetik-dr, zetik-os, and zetik-printer-sim."
+title: "CLI Reference (v1.4.1)"
+description: "Code-verified commands, flags, environment variables, and exit codes for user-run Zetik binaries: zetik-edge, zetik-edge-setup, zetik-dr, zetik-os, and zetik-printer-sim."
 sidebar:
   order: 1
 ---
@@ -13,7 +13,7 @@ import EditionBadge from "../../../components/EditionBadge.astro";
   <EditionBadge edition="enterprise" />
 </div>
 
-This reference documents the user-run CLI binaries in Zetik `v1.4.0`, verified against the Rust source tree. All binaries exit with `0` on success; binary-specific error exit codes are listed under each tool.
+This reference documents the user-run CLI binaries in Zetik `v1.4.1`, verified against the Rust source tree. All binaries exit with `0` on success; binary-specific error exit codes are listed under each tool.
 
 For self-hosted relay administration, see [Self-Hosted `zetik-relay` Administration](/reference/zetik-relay/). For release signing, image packaging, and developer tools, see [Contribute](/contribute/).
 
@@ -89,6 +89,47 @@ Decompiles legacy ZPL II, TSPL2, or `.prn` print streams into `Zetik IR` documen
 
 - `import <FILE>` (<EditionBadge edition="community" />): writes `<stem>.ir.json` (`--out-ir`), `<stem>.report.json` (`--out-report`), and `<stem>.ir.assets/legacy/<id>.pbm` for embedded bitmaps. Accepts `--dpi <203|300|600>` and `--strict`.
 - `import-batch <DIR>` (<EditionBadge edition="pro" />): groups a folder of legacy streams by label structure into `--out <DIR>` (default `<DIR>/zetik-import`), emitting `structure-<n>.ir.json`, `structure-<n>.report.json`, and `batch.report.json`. Accepts `--dpi <203|300|600>` and `--strict`.
+
+---
+
+## `zetik-edge-setup`
+
+Registers one `ZPL II` network printer in a running `zetik-edge`, with its pool and an approved parcel label template of 100 x 150 mm. The `zetik-edge` packages and archives contain it from `v1.4.0` on: see [Add a printer or simulator](/connect-a-printer/add-a-printer/).
+
+```bash
+zetik-edge-setup [--dpi 203|300|600] [PRINTER_ADDRESS[:PORT]]
+```
+
+| Argument | Default | Description |
+| --- | --- | --- |
+| `PRINTER_ADDRESS[:PORT]` | *(asked)*, port `9100` | IPv4 address of the printer. The script asks for it when you leave it out. |
+| `--dpi <DPI>` | `203` | Resolution of the printer: `203`, `300`, or `600`. |
+| `--help` | — | Prints the usage text. |
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ZETIK_ADMIN_KEY` | *(asked)* | API key with the `admin` scope. The script refuses `ztk_pair_...` pairing keys. Never pass the key as an argument. |
+| `ZETIK_EDGE_URL` | `http://127.0.0.1:4175` | Address of `zetik-edge`. |
+
+The script needs `curl`, `jq`, and `timeout`. It creates `pool-parcel-labels`, `printer-parcel-labels`, and the template `tpl-parcel-shipping`. It creates nothing if the printer does not answer, and a second run only adds what is missing. It handles one printer and does not change the address or resolution of a registered one.
+
+**Exit codes**: `0` on success (including `--help`), `1` on any error.
+
+### Update the parcel label template
+
+An update of Zetik Edge does not change the templates that you approved, and the script skips them. The parcel label of `v1.4.0` refuses a postal code that contains a space, such as `SW1A 1AA`. To get the corrected one, update Zetik Edge first, because `v1.4.0` refuses the new template. Then send the file of the new version as a new revision. This replaces the changes that you made to this template.
+
+```bash
+export ZETIK_ADMIN_KEY="ztk_paste_your_admin_key"
+
+jq '{ir_payload: ., commit_message: "Postal codes with a space"}' /usr/share/zetik-edge/parcel-shipping.zetik.json \
+  | curl -fsS -X POST http://127.0.0.1:4175/api/v1/templates/tpl-parcel-shipping/commits \
+      -H "Authorization: Bearer $ZETIK_ADMIN_KEY" \
+      -H "Content-Type: application/json" \
+      -d @- | jq .
+```
+
+If you installed Edge from an archive, the file is next to `zetik-edge-setup`. In Odoo, click **Sync Pools & Templates** on the Edge node afterwards. Until you do, Odoo prints with the old revision.
 
 ---
 

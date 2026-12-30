@@ -129,6 +129,7 @@ Before any thermal payload leaves the process, `zetik-edge` atomically reserves 
 ```
 
 - `format` (`PayloadFormat`, `SCREAMING_SNAKE_CASE`, default `"ZPL2"`): `"ZPL2"`, `"TSPL2"`, `"SBPL"`, `"DPL"`, or `"PDF"`.
+- `quantity` (default `1`): from `1` to `10000` labels per job. The edge answers `400` above that, or when the copies of a job need more than 256 MiB of memory. Split a larger run into several jobs, each with its own idempotency key.
 - `raw_payload` *(optional string)*: bypasses template rendering and dispatches pre-rendered printer commands directly.
 - `reprint_reason` and `reprint_operator` *(optional strings)*: recorded in the `print_ledger` CBOR audit payload for controlled reprints.
 - For `POST /api/v1/print/batch`, replace `variables`/`quantity` with `"items": [{ "variables": { ... }, "raw_payload": null }, ...]`.
@@ -163,6 +164,7 @@ Before any thermal payload leaves the process, `zetik-edge` atomically reserves 
 | `GET` | `/api/v1/pools/{pool_id}` | Inspect pool health, endpoints, and wear metrics. |
 | `POST` | `/api/v1/pools/{pool_id}/failover` | Trigger a manual printer failover. |
 | `POST` | `/api/v1/pools/{pool_id}/printers` | Register a printer endpoint in a pool. |
+| `DELETE` | `/api/v1/pools/{pool_id}/printers/{printer_id}` | Remove a printer that has never printed a job. |
 | `POST` | `/api/v1/pools/{pool_id}/printers/{printer_id}/recover` | Mark a faulted printer recovered. |
 | `PUT` | `/api/v1/pools/{pool_id}/printers/{printer_id}/rfid` | Update printer RFID calibration. |
 | `GET` | `/api/v1/pools/{pool_id}/printers/{printer_id}/rfid/voids` | List `VOID_RFID` dead-chip log entries. |
@@ -174,6 +176,18 @@ Before any thermal payload leaves the process, `zetik-edge` atomically reserves 
 | `GET` | `/api/v1/scales/{scale_id}/health` | Query scale connection health. |
 | `GET` | `/api/v1/scales/{scale_id}/weight` | Read stabilized weight in integer milligrams. |
 | `POST` | `/api/v1/scales/{scale_id}/tare` & `.../zero` | Send tare or zero command to the scale. |
+
+### Register and remove a printer
+
+`host` must be an IPv4 or IPv6 address. For anything else, such as a host name, the node answers `400` with the name of the printer and the refused value. It saves nothing, so you can send the same `id` again with a correct address.
+
+Versions up to `v1.4.0` saved the printer before they refused its address, and then did not start again. A later version starts with such a printer. It shows the printer as faulted, writes a warning when it starts, and prints on the other printers. A job for a pool that has no other printer gets `409`.
+
+`DELETE /api/v1/pools/{pool_id}/printers/{printer_id}` needs an `admin` key and answers `204`. The pool stops using the printer at once.
+
+- `404`: the pool has no printer with this `id`. Remove an inline coder with its own route.
+- `409`: a print job or a camera refers to the printer, so it must stay in the database.
+- `503`: the node belongs to a high-availability cluster, which does not replicate this removal.
 
 ### Create and approve a label template
 

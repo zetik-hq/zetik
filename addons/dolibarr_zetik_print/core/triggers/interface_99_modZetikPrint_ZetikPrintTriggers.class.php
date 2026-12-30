@@ -29,7 +29,7 @@ class InterfaceZetikPrintTriggers extends DolibarrTriggers
         parent::__construct($db);
         $this->family = 'interface';
         $this->description = 'Dispatches verified Dolibarr shipment, order, product, stock, and manufacturing events to Zetik Edge.';
-        $this->version = '2.0.0';
+        $this->version = '2.0.1';
         $this->picto = 'fa-print';
         $this->transport = $transport;
     }

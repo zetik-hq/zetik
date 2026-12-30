@@ -82,20 +82,17 @@ class StockPickingBarcodeZetik(models.Model):
         )
 
         jobs = self.env["zetik.print.job"]
+        not_started = []
         for rule in rules:
-            job = rule.dispatch_for_record(self, extra_variables=extra_vars, raise_on_error=False)
+            job = rule.dispatch_for_record(
+                self, extra_variables=extra_vars, raise_on_error=False, not_started=not_started
+            )
             if job:
                 jobs |= job
 
         primary_job = jobs[:1]
         if not primary_job:
-            return build_barcode_dispatch_result(
-                ok=False,
-                error_message=_(
-                    "No Printer Pool resolved for operator or zone. "
-                    "Configure a belt printer on the user or a dock pool on the operation type."
-                ),
-            )
+            return build_barcode_dispatch_result(ok=False, error_message="\n".join(not_started))
         return self._job_to_barcode_result(primary_job)
 
     def action_zetik_barcode_retry(self, job_id):

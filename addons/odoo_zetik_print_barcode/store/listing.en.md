@@ -1,6 +1,6 @@
 # Thermal Labels: Barcode
 
-Store page: `static/description/index.html`. Version 1.1.0 for the Odoo versions listed in `scripts/erp_store_assets.py`.
+Store page: `static/description/index.html`. Version 1.1.1 for the Odoo versions listed in `scripts/erp_store_assets.py`.
 
 ![Icon](../static/description/icon.png)
 ![Banner](../static/description/banner.png)

@@ -259,6 +259,16 @@ export function classifyDiagnostics(diagnostics = []) {
 }
 
 /**
+ * The text to show for a failed server call. The message of an Odoo error is always "Odoo Server Error":
+ * the reason is in its data.
+ * @param {any} err
+ * @returns {string}
+ */
+export function rpcErrorText(err) {
+    return String((err && ((err.data && err.data.message) || err.message)) || err);
+}
+
+/**
  * Create a cancellable debounce wrapper for live thermal preview refreshes.
  * @param {Function} fn
  * @param {number} delayMs

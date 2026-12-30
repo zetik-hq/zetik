@@ -6,6 +6,7 @@ import unittest
 from addons.odoo_zetik_print.core.chatter import (
     render_failover_badge,
     render_failed_badge,
+    render_not_started_badge,
     render_printed_badge,
 )
 
@@ -74,6 +75,16 @@ class TestChatterBadges(unittest.TestCase):
 
         html = render_failed_badge(**badge, next_step="Check <the label>, then print again.")
         self.assertIn("Check &lt;the label&gt;, then print again.", html)
+        self.assertNotIn("Retry", html)
+
+    def test_not_started_badge_names_the_rule_and_shows_html_as_text(self):
+        html = render_not_started_badge(
+            rule_name="Parcel <b>label</b>",
+            reason="Cannot read value '<img src=x>' as a number",
+        )
+        self.assertIn("bg-danger", html)
+        self.assertIn("Parcel &lt;b&gt;label&lt;/b&gt;", html)
+        self.assertIn("&lt;img src=x&gt;", html)
         self.assertNotIn("Retry", html)
 
 

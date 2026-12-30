@@ -60,6 +60,56 @@ fn evaluates_string_concatenation_and_helpers() {
 }
 
 #[test]
+fn remove_spaces_keeps_every_other_character() {
+    let expr = Expression::parse("remove_spaces(raw)").expect("parse");
+    for (raw, expected) in [
+        ("SW1A 1AA", "SW1A1AA"),
+        ("1 2  3", "123"),
+        // A spreadsheet or a web form can leave a no-break space.
+        ("SW1A\u{a0}1AA", "SW1A1AA"),
+        ("114\u{202f}55", "11455"),
+        ("\tSW1A 1AA \n", "SW1A1AA"),
+        ("00-950", "00-950"),
+        ("75001", "75001"),
+        ("   ", ""),
+        ("", ""),
+    ] {
+        let ctx = EvalContext::new().with_var("raw", raw);
+        assert_eq!(
+            expr.eval(&ctx),
+            Ok(Value::Str(expected.to_owned())),
+            "remove_spaces({raw:?})"
+        );
+    }
+}
+
+#[test]
+fn remove_spaces_takes_one_string() {
+    let ctx = EvalContext::new();
+    for (source, actual) in [("remove_spaces()", 0), ("remove_spaces(\"a\", \"b\")", 2)] {
+        let expr = Expression::parse(source).expect("parse");
+        assert_eq!(
+            expr.eval(&ctx),
+            Err(ExprError::InvalidArgumentCount {
+                function: "remove_spaces".to_owned(),
+                expected: "1".to_owned(),
+                actual,
+            }),
+            "{source}"
+        );
+    }
+
+    let number = Expression::parse("remove_spaces(75001)").expect("parse");
+    assert_eq!(
+        number.eval(&ctx),
+        Err(ExprError::TypeMismatch {
+            expected: "string".to_owned(),
+            actual: "int".to_owned(),
+        })
+    );
+}
+
+#[test]
 fn evaluates_fixed_decimal_arithmetic_rounding_and_overflow_in_dsl() {
     let ctx = EvalContext::new()
         .with_var("net_kg", FixedDecimal::parse("0.350").expect("valid"))

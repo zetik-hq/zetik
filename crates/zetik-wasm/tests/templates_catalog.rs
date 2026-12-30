@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::{Value as JsonValue, json};
+use zetik_expr::EvalContext;
 use zetik_ir::{IrVersion, LabelDocument, Layer, MediaType};
+use zetik_render::{EmptyAssetResolver, QuantizedLayer, ThermalHeadProfile, prepare_label};
 use zetik_wasm::{
     IsoOpticalGrade, LabelAuditReport, audit_gs1_and_dpi_inner, compile_to_printer_lang_inner,
 };
@@ -400,6 +402,54 @@ fn all_25_templates_are_grade_a_certified_and_compile_to_zpl2_tspl2_and_pdf_a2b(
 
         certify_template_grade_a(entry, &doc_json, &data_json);
         verify_template_compiles(entry, &doc_json, &data_json);
+    }
+}
+
+/// Renders the parcel label for `postal_code`. Returns the text and the barcode of the postal code.
+fn parcel_postal_code(postal_code: &str) -> (String, String) {
+    let path = catalog_root().join("logistics/parcel-shipping.zetik.json");
+    let doc_json =
+        fs::read_to_string(path).unwrap_or_else(|err| panic!("read parcel template: {err}"));
+    let doc = LabelDocument::from_json(&doc_json)
+        .unwrap_or_else(|err| panic!("parse parcel template: {err}"));
+    let data = EvalContext::new()
+        .with_var("carrier", "CARRIER")
+        .with_var("recipient", "RECIPIENT")
+        .with_var("address", "1 EXAMPLE STREET")
+        .with_var("postal_code", postal_code)
+        .with_var("sscc", "337601234500004569")
+        .with_var("gtin", "03760123450508")
+        .with_var("parcel_seq", "1 / 1");
+    let pages = prepare_label(&doc, &data, ThermalHeadProfile::Dpi203, &EmptyAssetResolver)
+        .unwrap_or_else(|err| panic!("parcel label for `{postal_code}`: {err}"));
+
+    let mut text = String::new();
+    let mut barcode = String::new();
+    for layer in &pages[0].layers {
+        match layer {
+            QuantizedLayer::RichText(layer) if layer.layer_id == "val_zip" => {
+                text = layer.spans.iter().map(|span| span.text.as_str()).collect();
+            }
+            QuantizedLayer::Barcode1d(layer) if layer.layer_id == "bc_postal" => {
+                barcode.clone_from(&layer.hri);
+            }
+            _ => {}
+        }
+    }
+    (text, barcode)
+}
+
+#[test]
+fn parcel_label_prints_a_postal_code_that_contains_a_space() {
+    for (postal_code, text, barcode) in [
+        ("SW1A 1AA", "ZIP: SW1A 1AA", "(420)SW1A1AA"),
+        ("75001", "ZIP: 75001", "(420)75001"),
+        ("00-950", "ZIP: 00-950", "(420)00-950"),
+    ] {
+        assert_eq!(
+            parcel_postal_code(postal_code),
+            (text.to_owned(), barcode.to_owned())
+        );
     }
 }
 

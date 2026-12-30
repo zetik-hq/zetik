@@ -77,7 +77,7 @@ parse_address() {
     host="${1%:*}"
     port="${1##*:}"
   fi
-  # zetik-edge refuses a host name, but only after it has saved the printer, and no route can remove it.
+  # zetik-edge refuses a host name too. Checked here, the error comes before the key is asked for.
   if ! [[ "${host}" =~ ^(${byte}\.){3}${byte}$ && "${port}" =~ ^[1-9][0-9]{0,4}$ ]] || [ "${port}" -gt 65535 ]; then
     die "This is not a printer address. Give the IPv4 address of the printer, for example 192.168.1.50." \
       "A host name does not work. Add the port only if it is not 9100, for example 192.168.1.50:6101." "${KEY_RULE}"
@@ -184,7 +184,7 @@ set_up_printer() {
     registered="$(jq -r '.endpoints[0] // empty | "\(.host):\(.port)"' <<<"${existing}")"
     [ -z "${registered}" ] || die "The pool \"${PRINTER_POOL}\" already has a printer at ${registered}." \
       "This script sets up one printer, and Zetik Edge cannot change the address of a registered one." \
-      "To register another printer, see https://docs.zetik.io/connect-a-printer/add-a-printer/"
+      "To remove that printer or to register another one, see https://docs.zetik.io/connect-a-printer/add-a-printer/"
   fi
 
   check_printer

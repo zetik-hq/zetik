@@ -3,12 +3,14 @@
 // Rust guideline compliant 2026-12-09
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 use zetik_spool::{PayloadFormat, PoolRole};
 
 use crate::auth::ApiKeyScope;
 use crate::error::EdgeError;
+use crate::ot::is_coder_protocol;
 
 /// Local administrator user record stored in `edge_admin_users`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,7 +142,7 @@ pub struct CreatePrinterEndpointInput {
     pub pool_id: String,
     /// Unique printer name within the pool.
     pub name: String,
-    /// Printer IP address or hostname.
+    /// Printer IP address (a host name is refused).
     pub host: String,
     /// Raw TCP port (default `9100`).
     pub port: u16,
@@ -163,7 +165,7 @@ pub struct PrinterEndpointRecord {
     pub pool_id: String,
     /// Unique printer name within the pool.
     pub name: String,
-    /// Printer IP address or hostname.
+    /// Printer IP address (Edge 1.4.0 and earlier could save a host name).
     pub host: String,
     /// Raw TCP port.
     pub port: u16,
@@ -177,7 +179,10 @@ pub struct PrinterEndpointRecord {
     pub head_odometer_um: i64,
     /// Rated thermal printhead lifetime in micrometers.
     pub head_max_um: i64,
-    /// Persisted operational status (`ONLINE`, `DEGRADED`, `OFFLINE`, `FAULT`).
+    /// Operational status (`ONLINE`, `DEGRADED`, `OFFLINE`, `FAULT`).
+    ///
+    /// The database holds it, but a printer whose address is not usable always
+    /// reads as `FAULT`.
     pub status: String,
     /// Optional UTC RFC 3339 last-seen timestamp.
     pub last_seen_at: Option<String>,
@@ -194,6 +199,26 @@ pub struct PrinterEndpointRecord {
     /// Vertical print origin offset in micrometers (`0` when untuned).
     #[serde(default)]
     pub offset_y_um: i64,
+}
+
+/// Parses the address of a spooled printer, or explains why it is not usable.
+pub(crate) fn parse_printer_ip(name: &str, host: &str) -> Result<IpAddr, String> {
+    host.parse()
+        .map_err(|err| format!("printer `{name}` host `{host}` must be a valid IP address: {err}"))
+}
+
+impl PrinterEndpointRecord {
+    /// Returns why the spooler cannot reach this printer, or `None`.
+    ///
+    /// Edge 1.4.0 and earlier saved a printer before it checked the address, so
+    /// a database can still hold a host name. The spooler does not run inline
+    /// coders, so they never have a fault here.
+    pub(crate) fn address_fault(&self) -> Option<String> {
+        if is_coder_protocol(&self.protocol) {
+            return None;
+        }
+        parse_printer_ip(&self.name, &self.host).err()
+    }
 }
 
 /// Per-printer RFID calibration stored on the printer profile.

@@ -19,7 +19,7 @@ Ce guide vous montre comment créer un groupe d'imprimantes et enregistrer une i
 - Un serveur `zetik-edge` actif sur `http://127.0.0.1:4175` (voir [Installer](/fr/install/)).
 - Un compte administrateur sur le tableau de bord Edge.
 - Une imprimante Zebra, TSC, SATO ou Honeywell sur le port TCP `9100`, ou l'outil `zetik-printer-sim`.
-- Les outils `curl` et `jq` sur votre poste, et `zstd` si vous installez le simulateur.
+- Les outils `curl` et `jq` sur la machine qui exécute `zetik-edge`, et `zstd` si vous installez le simulateur. Sur Debian ou Ubuntu, lancez `sudo apt install curl jq zstd`.
 
 ## Étapes
 
@@ -49,7 +49,21 @@ Ce guide vous montre comment créer un groupe d'imprimantes et enregistrer une i
 
    Copiez la clé affichée. La portée `admin` est nécessaire pour créer des groupes et des imprimantes.
 
-3. Exportez la clé et créez un groupe d'imprimantes pour votre ligne.
+3. **Lancez le script de configuration** si votre imprimante lit le `ZPL II`, ou si vous utilisez le simulateur. Sinon, passez à l'étape 4.
+
+   ```bash
+   zetik-edge-setup 127.0.0.1
+   ```
+
+   Remplacez `127.0.0.1` par l'adresse IP de votre imprimante physique. Collez la clé quand le script la demande. Elle reste masquée pendant la saisie. Si votre tête thermique n'est pas en 203 dpi, ajoutez `--dpi 300` ou `--dpi 600` avant l'adresse.
+
+   Le paquet `zetik-edge` contient le script à partir de la `v1.4.0`. Si vous avez installé Edge autrement, extrayez l'archive `zetik-edge` de la version et lancez `./zetik-edge-setup` dans son dossier.
+
+   Le script vérifie que l'imprimante répond. Il ajoute ensuite un groupe nommé **Parcel labels**, votre imprimante et un modèle d'étiquette approuvé de 100 x 150 mm. Vous pouvez le relancer : il n'ajoute que ce qui manque.
+
+   Quand il affiche `Zetik Edge is ready to print parcel labels.`, sautez les étapes 4 et 5. Pour imprimer depuis Odoo, continuez avec [Connecter Odoo](/fr/connect-your-erp-or-machines/odoo/).
+
+4. **Ou créez le groupe avec l'API.** Choisissez cette voie pour un autre langage d'imprimante, pour plusieurs imprimantes ou pour choisir les noms. Exportez la clé et créez un groupe d'imprimantes pour votre ligne.
 
    ```bash
    export ZETIK_ADMIN_KEY="ztk_collez_votre_cle_admin_ici"
@@ -66,7 +80,7 @@ Ce guide vous montre comment créer un groupe d'imprimantes et enregistrer une i
 
    Utilisez `LOAD_BALANCED` au lieu de `ACTIVE_STANDBY` pour répartir les travaux entre plusieurs imprimantes.
 
-4. Enregistrez votre imprimante ou simulateur dans `pool-line-1`. Remplacez `127.0.0.1` par l'adresse IP de votre imprimante physique.
+5. **Enregistrez l'imprimante avec l'API.** Ajoutez votre imprimante ou simulateur dans `pool-line-1`. Remplacez `127.0.0.1` par l'adresse IP de votre imprimante physique.
 
    ```bash
    curl -fsS -X POST http://127.0.0.1:4175/api/v1/pools/pool-line-1/printers \
@@ -85,7 +99,7 @@ Ce guide vous montre comment créer un groupe d'imprimantes et enregistrer une i
 
    Remplacez `protocol` par `TSPL`, `SBPL` ou `DPL` selon votre imprimante. Réglez `dpi` sur `203`, `300` ou `600` selon votre tête thermique.
 
-5. Ouvrez **Fleet Pools** dans le tableau de bord Edge pour voir votre nouveau groupe.
+6. Ouvrez **Fleet Pools** dans le tableau de bord Edge pour voir votre nouveau groupe. Si la page était déjà ouverte, rechargez-la.
 
    ![Carte Fleet Pools du tableau de bord Edge pour Line 1 Fresh Deli avec Line 1 Printer A entourée en orange](/screenshots/edge-ui-fleet-pools-en.png)
 
@@ -93,12 +107,25 @@ Ce guide vous montre comment créer un groupe d'imprimantes et enregistrer une i
 
 ## Vérifier que cela fonctionne
 
-- Les deux appels API renvoient le code HTTP `201`.
-- **Line 1 — Fresh Deli** affiche `Nominal` dans **Fleet Pools**.
-- **Line 1 Printer A** affiche `PRIMARY`, `127.0.0.1:9100` (ou votre IP) et `0 labels`.
+- Avec le script, **Fleet Pools** affiche **Parcel label printer** dans le groupe **Parcel labels**.
+- Avec l'API, les deux appels renvoient le code HTTP `201`, et **Line 1 — Fresh Deli** affiche `Nominal` dans **Fleet Pools**.
+- Avec l'API, **Line 1 Printer A** affiche `PRIMARY`, `127.0.0.1:9100` (ou votre IP) et `0 labels`.
+
+## Supprimer une imprimante dont l'adresse est fausse
+
+L'adresse d'une imprimante enregistrée ne se modifie pas. Supprimez l'imprimante, puis enregistrez-la de nouveau avec la bonne adresse.
+
+Cette commande supprime l'imprimante de l'étape 5. Elle fonctionne tant que l'imprimante n'a imprimé aucun travail. Ensuite, Edge garde l'imprimante pour son historique d'impression.
+
+```bash
+curl -fsS -X DELETE http://127.0.0.1:4175/api/v1/pools/pool-line-1/printers/avf-prt-01 \
+  -H "Authorization: Bearer $ZETIK_ADMIN_KEY"
+```
+
+Pour une imprimante ajoutée par le script, trouvez les deux `id` avec `GET /api/v1/pools`. La [référence de l'API REST](/fr/reference/edge-rest-api/#enregistrer-et-supprimer-une-imprimante) donne toutes les réponses.
 
 ## Étape suivante
 
 Poursuivez avec [Lancer une impression de test](/fr/connect-a-printer/run-a-test-print/) pour envoyer une étiquette et valider la connexion.
 
-Pour toutes les options du simulateur et d'injection de pannes, consultez la [référence CLI `zetik-printer-sim`](/fr/reference/cli/#zetik-printer-sim).
+Pour toutes les options, consultez la référence CLI de [`zetik-edge-setup`](/fr/reference/cli/#zetik-edge-setup) et de [`zetik-printer-sim`](/fr/reference/cli/#zetik-printer-sim).

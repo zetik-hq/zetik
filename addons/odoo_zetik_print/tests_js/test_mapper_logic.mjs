@@ -13,8 +13,18 @@ import {
     mergeSchemaWithMappings,
     parseFieldPath,
     popPathSegment,
+    rpcErrorText,
     serializeFieldPath,
 } from "../static/src/core/mapper_logic.js";
+
+test("rpcErrorText shows the reason of Odoo, which is in the data of the error", () => {
+    const refused = Object.assign(new Error("Odoo Server Error"), {
+        data: { message: "Field `zipp` does not exist on model `res.partner` (path `partner_id.zipp`)" },
+    });
+    assert.equal(rpcErrorText(refused), refused.data.message);
+    assert.equal(rpcErrorText(new Error("Connection lost")), "Connection lost");
+    assert.equal(rpcErrorText("aborted"), "aborted");
+});
 
 test("serializeFieldPath and parseFieldPath validate and roundtrip safe dotted paths", () => {
     assert.equal(serializeFieldPath(["partner_id", "country_id", "code"]), "partner_id.country_id.code");

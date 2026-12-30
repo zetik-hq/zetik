@@ -14,6 +14,7 @@ import {
     formatRoutingLevelBadge,
     mergeSchemaWithMappings,
     popPathSegment,
+    rpcErrorText,
 } from "../../core/mapper_logic";
 import { viewWidgetEntry } from "../../core/odoo_version_adapter";
 
@@ -150,7 +151,7 @@ export class ZetikVisualMapper extends Component {
                 await this.searchSampleRecords("");
             }
         } catch (err) {
-            this.state.error = String((err && err.message) || err);
+            this.state.error = rpcErrorText(err);
         } finally {
             this.state.loading = false;
         }
@@ -303,10 +304,7 @@ export class ZetikVisualMapper extends Component {
             this.state.dirty = false;
             this.notification.add("Zetik field mappings saved.", { type: "success" });
         } catch (err) {
-            this.notification.add(
-                `Failed to save mappings: ${(err && err.message) || err}`,
-                { type: "danger" },
-            );
+            this.notification.add(`Failed to save mappings: ${rpcErrorText(err)}`, { type: "danger" });
         } finally {
             this.state.saving = false;
         }
@@ -400,7 +398,7 @@ export class ZetikVisualMapper extends Component {
                 this.state.previewHeightDots = Number(result.height_dots || 0);
             }
         } catch (err) {
-            this.state.previewError = String((err && err.message) || err);
+            this.state.previewError = rpcErrorText(err);
             this.state.previewPngBase64 = "";
         } finally {
             this.state.previewLoading = false;

@@ -135,6 +135,17 @@ def render_failed_badge(
     )
 
 
+def render_not_started_badge(rule_name: str, reason: str) -> str:
+    """Render a red Chatter badge for a print that stopped before there was a job, so there is no Retry."""
+    return (
+        "<div class=\"o_zetik_chatter_badge\">"
+        "<span class=\"badge rounded-pill bg-danger text-white\">Zetik: Print Not Started</span> "
+        f"<strong>Rule:</strong> {escape(rule_name)}"
+        f" &middot; <strong>Error:</strong> {escape(reason)}"
+        "</div>"
+    )
+
+
 def render_hardware_alert_badge(
     event_type: str,
     pool_name: str,

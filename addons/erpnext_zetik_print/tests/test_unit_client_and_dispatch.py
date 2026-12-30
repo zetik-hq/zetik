@@ -143,8 +143,9 @@ def _build_handler(state: _MockEdgeState):
                     )
                     return
 
-                idem = self.headers.get("Idempotency-Key")
-                if not idem:
+                # zetik-edge ignores a header value that is not printable ASCII, so it finds no key.
+                idem = self.headers.get("Idempotency-Key") or ""
+                if not idem or not all(" " <= ch <= "~" for ch in idem):
                     self._send_json(400, {"error": "bad_request", "message": "missing Idempotency-Key"})
                     return
                 if idem in state.printed_by_key:

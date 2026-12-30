@@ -19,7 +19,7 @@ This guide shows you how to create a printer pool and register a thermal printer
 - A running `zetik-edge` server at `http://127.0.0.1:4175` (see [Install](/install/)).
 - An administrator login for the Edge dashboard.
 - A Zebra, TSC, SATO, or Honeywell printer on TCP port `9100`, or the `zetik-printer-sim` tool.
-- `curl` and `jq` on your workstation, and `zstd` if you install the simulator.
+- `curl` and `jq` on the machine that runs `zetik-edge`, and `zstd` if you install the simulator. On Debian or Ubuntu, run `sudo apt install curl jq zstd`.
 
 ## Steps
 
@@ -49,7 +49,21 @@ This guide shows you how to create a printer pool and register a thermal printer
 
    Copy the key shown on screen. You need `admin` scope to create pools and register printers.
 
-3. Export the key and create a printer pool for your line.
+3. **Run the setup script** if your printer reads `ZPL II`, or if you use the simulator. Otherwise, go to step 4.
+
+   ```bash
+   zetik-edge-setup 127.0.0.1
+   ```
+
+   Replace `127.0.0.1` with your printer's IP address for real hardware. Paste the key when the script asks for it. The key stays hidden while you paste. If your printhead is not 203 dpi, add `--dpi 300` or `--dpi 600` before the address.
+
+   The `zetik-edge` package installs the script from `v1.4.0` on. If you installed Edge another way, extract the `zetik-edge` archive of the release and run `./zetik-edge-setup` in its folder.
+
+   The script checks that the printer answers. Then it adds a pool named **Parcel labels**, your printer, and an approved label template of 100 x 150 mm. You can run it again: it only adds what is missing.
+
+   When it says `Zetik Edge is ready to print parcel labels.`, skip steps 4 and 5. To print from Odoo, continue with [Connect Odoo](/connect-your-erp-or-machines/odoo/).
+
+4. **Or create the pool with the API.** Use this way for another printer language, for several printers, or to choose the names. Export the key and create a printer pool for your line.
 
    ```bash
    export ZETIK_ADMIN_KEY="ztk_paste_your_admin_key_here"
@@ -66,7 +80,7 @@ This guide shows you how to create a printer pool and register a thermal printer
 
    Use `LOAD_BALANCED` instead of `ACTIVE_STANDBY` if you want to split jobs across printers.
 
-4. Register your printer or simulator inside `pool-line-1`. Replace `127.0.0.1` with your printer's IP address for real hardware.
+5. **Register the printer with the API.** Add your printer or simulator to `pool-line-1`. Replace `127.0.0.1` with your printer's IP address for real hardware.
 
    ```bash
    curl -fsS -X POST http://127.0.0.1:4175/api/v1/pools/pool-line-1/printers \
@@ -85,7 +99,7 @@ This guide shows you how to create a printer pool and register a thermal printer
 
    Change `protocol` to `TSPL`, `SBPL`, or `DPL` if your printer uses another language. Set `dpi` to `203`, `300`, or `600` to match your printhead.
 
-5. Open **Fleet Pools** in the Edge dashboard to view your new pool.
+6. Open **Fleet Pools** in the Edge dashboard to view your new pool. If the page was already open, reload it.
 
    ![Edge dashboard Fleet Pools card for Line 1 Fresh Deli with Line 1 Printer A outlined in orange](/screenshots/edge-ui-fleet-pools-en.png)
 
@@ -93,12 +107,25 @@ This guide shows you how to create a printer pool and register a thermal printer
 
 ## Check that it worked
 
-- Both API calls return HTTP `201`.
-- **Line 1 — Fresh Deli** shows `Nominal` in **Fleet Pools**.
-- **Line 1 Printer A** shows `PRIMARY`, `127.0.0.1:9100` (or your printer IP), and `0 labels`.
+- With the script, **Fleet Pools** shows **Parcel label printer** in the **Parcel labels** pool.
+- With the API, both calls return HTTP `201`, and **Line 1 — Fresh Deli** shows `Nominal` in **Fleet Pools**.
+- With the API, **Line 1 Printer A** shows `PRIMARY`, `127.0.0.1:9100` (or your printer IP), and `0 labels`.
+
+## Remove a printer with a wrong address
+
+You cannot change the address of a registered printer. Remove the printer, then register it again with the right address.
+
+This command removes the printer from step 5. It works until the printer has printed its first job. After that, Edge keeps the printer for its print history.
+
+```bash
+curl -fsS -X DELETE http://127.0.0.1:4175/api/v1/pools/pool-line-1/printers/avf-prt-01 \
+  -H "Authorization: Bearer $ZETIK_ADMIN_KEY"
+```
+
+For a printer from the setup script, find both `id` values with `GET /api/v1/pools`. The [REST API reference](/reference/edge-rest-api/#register-and-remove-a-printer) lists every answer.
 
 ## Next step
 
 Continue to [Run a test print](/connect-a-printer/run-a-test-print/) to send one test label and confirm the connection.
 
-For all simulator flags and fault-injection options, see the [`zetik-printer-sim` CLI reference](/reference/cli/#zetik-printer-sim).
+For all options, see the CLI reference of [`zetik-edge-setup`](/reference/cli/#zetik-edge-setup) and [`zetik-printer-sim`](/reference/cli/#zetik-printer-sim).

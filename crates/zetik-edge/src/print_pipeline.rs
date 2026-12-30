@@ -8,7 +8,7 @@
 // Rust guideline compliant 2026-10-09
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,7 +19,8 @@ use zetik_backends::PrintJobConfig;
 use zetik_crypto::compute_content_hash;
 use zetik_spool::{
     BurstReport, FailoverRecord, LabelUnit, PayloadFormat, PoolRole, PrinterConfig, PrinterHealth,
-    PrinterPoolSpooler, SpoolEvent, SpoolerConfig, WearAlert, WearThresholds,
+    PrinterPoolSpooler, PrinterSnapshot, SpoolEvent, SpoolerConfig, WearAlert, WearAlertLevel,
+    WearThresholds,
 };
 
 use crate::auth::{encode_hex, generate_id, hash_domain_32};
@@ -33,7 +34,7 @@ use crate::ledger::{
 };
 use crate::models::{
     IdempotencyReservation, PrinterEndpointRecord, PrinterPoolRecord, PrinterRfidCalibration,
-    ReservePrintJobInput, is_zero_u32,
+    ReservePrintJobInput, is_zero_u32, parse_printer_ip,
 };
 use crate::ot::{OtIdempotencyStateRecord, UpsertOtIdempotencyStateInput, is_coder_protocol};
 use crate::ports::{
@@ -593,14 +594,9 @@ impl EdgePrintPipeline {
     /// Returns [`EdgeError::Storage`] if listing pools from SQLite fails.
     pub async fn pool_states(&self) -> Result<Vec<PoolStateEvent>, EdgeError> {
         let pools = self.inner.store.list_printer_pools()?;
-        let spoolers = self.inner.spoolers.read().await;
         let mut out = Vec::with_capacity(pools.len());
         for pool in pools {
-            let printers = if let Some(spooler) = spoolers.get(&pool.id) {
-                spooler.snapshots().await
-            } else {
-                Vec::new()
-            };
+            let printers = self.live_printers(&pool.id).await?;
             out.push(PoolStateEvent {
                 pool_id: pool.id,
                 printers,
@@ -609,7 +605,88 @@ impl EdgePrintPipeline {
         Ok(out)
     }
 
+    /// Returns the printers of the spooler, then the ones it had to leave out.
+    pub(crate) async fn live_printers(
+        &self,
+        pool_id: &str,
+    ) -> Result<Vec<PrinterSnapshot>, EdgeError> {
+        let mut printers = match self.spooler_for_pool(pool_id).await {
+            Some(spooler) => spooler.snapshots().await,
+            None => Vec::new(),
+        };
+        printers.extend(self.unusable_printers(pool_id)?);
+        Ok(printers)
+    }
+
+    /// Reports each printer of the pool without a usable address as faulted.
+    fn unusable_printers(&self, pool_id: &str) -> Result<Vec<PrinterSnapshot>, EdgeError> {
+        let endpoints = self.inner.store.list_printer_endpoints(Some(pool_id))?;
+        Ok(endpoints
+            .into_iter()
+            .filter_map(|ep| {
+                let reason = ep.address_fault()?;
+                Some(PrinterSnapshot {
+                    id: ep.id,
+                    name: ep.name,
+                    role: ep.role,
+                    health: PrinterHealth::Faulted { reason },
+                    printed_labels: 0,
+                    head_odometer_mm: ep.head_odometer_um / 1_000,
+                    total_um: ep.head_odometer_um,
+                    head_limit_mm: ep.head_max_um / 1_000,
+                    wear_level: WearAlertLevel::Normal,
+                })
+            })
+            .collect())
+    }
+
+    /// Explains why `pool_id` has no spooler to print with.
+    fn no_spooler_error(&self, pool_id: &str) -> EdgeError {
+        let reasons: Vec<String> = match self.inner.store.list_printer_endpoints(Some(pool_id)) {
+            Ok(endpoints) => endpoints
+                .iter()
+                .filter_map(PrinterEndpointRecord::address_fault)
+                .collect(),
+            Err(err) => return err,
+        };
+        if reasons.is_empty() {
+            EdgeError::NotFound(format!(
+                "printer pool `{pool_id}` has no registered printers"
+            ))
+        } else {
+            EdgeError::Conflict(format!(
+                "printer pool `{pool_id}` has no usable printer: {}",
+                reasons.join("; ")
+            ))
+        }
+    }
+
+    /// Returns the spooler of the pool that holds `printer_id`.
+    ///
+    /// Fails with the address fault when the spooler had to leave the printer out.
+    pub(crate) async fn spooler_for_printer(
+        &self,
+        pool_id: &str,
+        printer_id: &str,
+    ) -> Result<PrinterPoolSpooler, EdgeError> {
+        let Some(spooler) = self.spooler_for_pool(pool_id).await else {
+            return Err(self.no_spooler_error(pool_id));
+        };
+        let endpoints = self.inner.store.list_printer_endpoints(Some(pool_id))?;
+        match endpoints
+            .iter()
+            .find(|ep| ep.id == printer_id)
+            .and_then(PrinterEndpointRecord::address_fault)
+        {
+            Some(reason) => Err(EdgeError::Conflict(reason)),
+            None => Ok(spooler),
+        }
+    }
+
     /// Rebuilds the in-memory spooler for `pool_id` from SQLite endpoints.
+    ///
+    /// Leaves out each printer without a usable address. A pool with no usable
+    /// printer left has no spooler.
     ///
     /// # Errors
     ///
@@ -621,6 +698,9 @@ impl EdgePrintPipeline {
                 "printer pool `{pool_id}` not found"
             )));
         };
+        // Held from the read to the swap, so that a slower rebuild cannot put
+        // back a printer that was removed in the meantime.
+        let mut guard = self.inner.spoolers.write().await;
         let endpoints = self.inner.store.list_printer_endpoints(Some(pool_id))?;
         let built = build_spooler_for_pool(&pool, &endpoints, &self.inner.config)?;
         if let Some(spooler) = built {
@@ -654,8 +734,9 @@ impl EdgePrintPipeline {
                     }
                 }
             });
-            let mut guard = self.inner.spoolers.write().await;
             guard.insert(pool.id, spooler);
+        } else {
+            guard.remove(pool_id);
         }
         Ok(())
     }
@@ -668,6 +749,7 @@ impl EdgePrintPipeline {
     /// # Errors
     ///
     /// Returns [`EdgeError::NotFound`] if the pool has no registered printers,
+    /// [`EdgeError::Conflict`] if the printer has no usable address,
     /// [`EdgeError::Spool`] if failover fails, or [`EdgeError::Storage`] on SQLite error.
     pub async fn fail_over_printer(
         &self,
@@ -677,21 +759,13 @@ impl EdgePrintPipeline {
         actor_id: &str,
         trigger: FailoverTrigger,
     ) -> Result<FailoverRecord, EdgeError> {
-        let spooler = {
-            let guard = self.inner.spoolers.read().await;
-            guard.get(pool_id).cloned()
-        };
-        let Some(spooler) = spooler else {
-            return Err(EdgeError::NotFound(format!(
-                "printer pool `{pool_id}` has no registered printers"
-            )));
-        };
+        let spooler = self.spooler_for_printer(pool_id, from_printer_id).await?;
         let record = spooler
             .trigger_manual_failover(from_printer_id, reason)
             .await
             .map_err(EdgeError::Spool)?;
 
-        let snapshots = spooler.snapshots().await;
+        let mut snapshots = spooler.snapshots().await;
         for snap in &snapshots {
             let status_str = match snap.health {
                 PrinterHealth::Online => "ONLINE",
@@ -701,6 +775,7 @@ impl EdgePrintPipeline {
                 .store
                 .update_printer_telemetry(&snap.id, snap.total_um, status_str)?;
         }
+        snapshots.extend(self.unusable_printers(pool_id)?);
 
         let mut fo_payload = BTreeMap::new();
         fo_payload.insert("pool_id".to_owned(), CborValue::Text(pool_id.to_owned()));
@@ -965,7 +1040,7 @@ impl EdgePrintPipeline {
         self.inner.spoolers.read().await.get(pool_id).cloned()
     }
 
-    /// Checks that every printer pool with endpoints has a live spooler tracking them.
+    /// Checks that each pool with usable printers has a live spooler tracking them.
     pub(crate) async fn spooler_self_test(&self) -> Result<usize, EdgeError> {
         let pools = self.inner.store.list_printer_pools()?;
         let spoolers = self.inner.spoolers.read().await;
@@ -976,7 +1051,7 @@ impl EdgePrintPipeline {
                 .store
                 .list_printer_endpoints(Some(&pool.id))?
                 .into_iter()
-                .filter(|ep| !is_coder_protocol(&ep.protocol))
+                .filter(|ep| !is_coder_protocol(&ep.protocol) && ep.address_fault().is_none())
                 .count();
             if thermal == 0 {
                 continue;
@@ -1376,17 +1451,9 @@ impl EdgePrintPipeline {
             return Ok(sp);
         }
         self.rebuild_pool_spooler(pool_id).await?;
-        self.inner
-            .spoolers
-            .read()
+        self.spooler_for_pool(pool_id)
             .await
-            .get(pool_id)
-            .cloned()
-            .ok_or_else(|| {
-                EdgeError::NotFound(format!(
-                    "printer pool `{pool_id}` has no registered printers"
-                ))
-            })
+            .ok_or_else(|| self.no_spooler_error(pool_id))
     }
 
     async fn mark_print_job_failed(&self, idem_key: &str, err: &EdgeError) {
@@ -1423,9 +1490,10 @@ impl EdgePrintPipeline {
             dpi: 203,
             job_config: PrintJobConfig::default(),
         };
-        let Ok(endpoints) = self.inner.store.list_printer_endpoints(Some(pool_id)) else {
+        let Ok(mut endpoints) = self.inner.store.list_printer_endpoints(Some(pool_id)) else {
             return fallback();
         };
+        endpoints.retain(|ep| ep.address_fault().is_none());
         let Some(primary) = endpoints
             .iter()
             .find(|ep| ep.role == PoolRole::Primary)
@@ -2063,8 +2131,8 @@ impl EdgePrintPipeline {
         &self,
         spooler: &PrinterPoolSpooler,
         pool_id: &str,
-    ) -> Result<Vec<zetik_spool::PrinterSnapshot>, EdgeError> {
-        let snapshots = spooler.snapshots().await;
+    ) -> Result<Vec<PrinterSnapshot>, EdgeError> {
+        let mut snapshots = spooler.snapshots().await;
         for snap in &snapshots {
             let status_str = match snap.health {
                 PrinterHealth::Online => "ONLINE",
@@ -2084,6 +2152,7 @@ impl EdgePrintPipeline {
                     head_limit_mm: snap.head_limit_mm,
                 }));
         }
+        snapshots.extend(self.unusable_printers(pool_id)?);
         Ok(snapshots)
     }
 
@@ -2160,21 +2229,25 @@ fn build_spooler_for_pool(
     endpoints: &[PrinterEndpointRecord],
     config: &EdgePrintPipelineConfig,
 ) -> Result<Option<PrinterPoolSpooler>, EdgeError> {
-    let thermal: Vec<&PrinterEndpointRecord> = endpoints
+    let mut printers = Vec::with_capacity(endpoints.len());
+    for ep in endpoints
         .iter()
         .filter(|ep| !is_coder_protocol(&ep.protocol))
-        .collect();
-    if thermal.is_empty() {
-        return Ok(None);
-    }
-    let mut printers = Vec::with_capacity(thermal.len());
-    for ep in thermal {
-        let ip: IpAddr = ep.host.parse().map_err(|err| {
-            EdgeError::BadRequest(format!(
-                "printer `{}` host `{}` must be a valid IP address: {err}",
-                ep.name, ep.host
-            ))
-        })?;
+    {
+        let ip = match parse_printer_ip(&ep.name, &ep.host) {
+            Ok(ip) => ip,
+            Err(reason) => {
+                event!(
+                    Level::WARN,
+                    pool_id = %pool.id,
+                    printer_id = %ep.id,
+                    host = %ep.host,
+                    reason = %reason,
+                    "left a printer out of its pool: its address is not usable"
+                );
+                continue;
+            }
+        };
         let addr = SocketAddr::new(ip, ep.port);
         let head_limit_mm = (ep.head_max_um / 1_000).max(1);
         printers.push(
@@ -2183,6 +2256,9 @@ fn build_spooler_for_pool(
                 .with_wear_thresholds(WearThresholds::DEFAULT)
                 .with_rfid_capable(ep.rfid.rfid_capable),
         );
+    }
+    if printers.is_empty() {
+        return Ok(None);
     }
     let spooler_cfg = SpoolerConfig::new(&pool.id)
         .with_window_size(pool.max_in_flight)

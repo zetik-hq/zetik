@@ -4,7 +4,7 @@
 {
     "name": "Thermal Label Printing",
     "summary": "Sharp ZPL labels from Odoo, with the result of each print in the chatter. Needs Zetik Edge on a Linux machine.",
-    "version": "18.0.1.1.0",
+    "version": "18.0.1.1.1",
     "category": "Inventory/Inventory",
     "author": "Zetik",
     "website": "https://docs.zetik.io/connect-your-erp-or-machines/odoo/",

@@ -132,7 +132,17 @@ def _make_server_handler(state: _StubServerState):
                     )
                     return
                 state.print_requests += 1
-                idem = self.headers.get("Idempotency-Key")
+                idem = self.headers.get("Idempotency-Key") or ""
+                # zetik-edge ignores a header value that is not printable ASCII, so it finds no key.
+                if not idem or not all(" " <= ch <= "~" for ch in idem):
+                    self._send_json(
+                        400,
+                        {
+                            "error": "bad_request",
+                            "message": "missing Idempotency-Key header or JSON idempotency_key field",
+                        },
+                    )
+                    return
                 known = state.stored.get(idem)
                 if known is not None:
                     # zetik-edge replays the stored job whatever its status, and refuses other data.
@@ -732,6 +742,29 @@ class TestFrappeIntegration(unittest.TestCase):
         )
         self.assertNotIn("reprint_operator", self.state.jobs[0]["body"])
         self.assertEqual(self.state.jobs[2]["body"]["reprint_reason"], "Damaged label")
+
+    def test_an_item_prints_whatever_characters_its_name_contains(self):
+        import erpnext_zetik_print.api as api
+        import erpnext_zetik_print.events as events
+
+        self._configure_item_printing()
+        # The last two: a no-break space, and the longest name Frappe allows, 4 bytes per character.
+        for name in ("SKU 5", "A:B", "CRÈME-1", "商品-1", "SKU\u00a05", "\U00020000" * 140):
+            with self.subTest(name=name):
+                self.state.reset()
+                item = StubDocument("Item", name, {"item_code": name, "item_name": "Sensor"})
+                self.frappe._docs[("Item", name)] = item
+                item.save()
+
+                # Each request arrives twice: the second one must find the job of the first.
+                clicks = [api.print_document("Item", name, click_number=7)["outcome"] for _ in range(2)]
+                self.assertEqual(clicks, ["printed", "already_printed"])
+                saves = [events.on_item_update(item) for _ in range(2)]
+                self.assertEqual(self.frappe._messages, [])
+                self.assertEqual([result["outcome"] for result in saves], ["printed", "already_printed"])
+
+                self.assertEqual(self.state.labels_out, 2)
+                self.assertEqual([v["item_code"] for v in self._printed_variables()], [name, name])
 
 
 if __name__ == "__main__":

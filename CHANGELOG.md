@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-30
+
+This release repairs prints that did not start in Odoo and ERPNext, and shows why Zetik Edge refused one. The parcel label now accepts postal codes that contain a space, and a printer registered by host name no longer stops Zetik Edge from starting.
+
+Before you update:
+
+- In Odoo, mapping rules set to one label per line or one label per unit printed nothing until now. They start to print after the update. If you do not want that, turn these rules off first.
+- Update the Odoo core, Barcode, and Manufacturing addons together. Barcode and Manufacturing `1.1.1` need the core addon at `1.1.1`.
+- To print postal codes with a space, update Zetik Edge first, then send the new parcel label template to it. The template that you already have does not change by itself.
+
+### Changed
+
+- **Addon versions**: The Odoo core, Barcode, and Manufacturing addons move to `1.1.1`, after the Odoo version: `18.0.1.1.1` on Odoo 18.0, for example. The Delivery addon stays at `1.1.0`. ERPNext moves to `1.0.2` and Dolibarr to `2.0.1`.
+- **Workspace and SBOM versions**: The Rust workspace, the ten package manifests, the Docker Compose files, and the CycloneDX SBOM move to `1.4.1`.
+
+### Fixed
+
+- **Odoo menu for a pairing key (`apps/edge-ui/src/components/ApiKeysPanel.tsx`)**: After you generate a pairing key, the Edge dashboard sent you to an Odoo settings page that does not exist. It now names Zetik Print → Configuration → Edge Nodes (`#439`).
+- **Reason of a refused print in Odoo and Dolibarr (`addons/odoo_zetik_print/core/zetik_client.py`, `addons/dolibarr_zetik_print/class/ZetikEdgeClient.php`)**: When Zetik Edge refused a print, both modules showed only an error code, such as `HTTP 400: bad_request`. They now show the sentence that Zetik Edge sends with it, which names the barcode and what is wrong with its value (`#429`).
+- **Postal codes with a space on the parcel label (`templates-catalog/logistics/parcel-shipping.zetik.json`, `crates/zetik-expr`)**: Zetik Edge refused the parcel label for a postal code such as `SW1A 1AA` or `114 55`. The barcode now leaves the space out, and the text keeps it. The template uses the new formula function `remove_spaces`, so an older Zetik Edge refuses it. A template that is already installed does not change by itself: see "Update the parcel label template" in the CLI reference (`#431`).
+- **Automatic prints that do not start in Odoo (`addons/odoo_zetik_print/models/zetik_print_rule.py`, `addons/odoo_zetik_print/core/mapping_engine.py`)**: When a mapping rule had a wrong field path or no printer pool, nothing printed and Odoo said nothing. The record now gets a Chatter note that names the rule and the reason. For a work order, the note is on its manufacturing order. Validation, packing, and the other rules go on as before. Odoo also refuses to save a field path that does not exist. A rule that already has one still loads, and you can still change its other fields (`#430`).
+- **One label per line or per unit in Odoo (`addons/odoo_zetik_print/core/mapping_engine.py`)**: A mapping rule with this setting never printed: Odoo stopped on `Expected singleton` for a record with several lines, and one line failed too. Each line now gives its label, or one label per unit.
+- **Printer registered by host name (`crates/zetik-edge/src/store_ops.rs`, `crates/zetik-edge/src/print_pipeline.rs`)**: Zetik Edge saved a printer with a host name as its address, refused it, and then did not start again. It now refuses such a printer before it saves anything. An installation that already has one starts, shows the printer as faulted with a warning that names it, and prints on its other printers. The new route `DELETE /api/v1/pools/{pool_id}/printers/{printer_id}` removes a printer that has never printed a job. An inline coder with a host name could be saved but never print, and is now refused too (`#406`).
+- **ERPNext documents with a space, a colon, or an accent in their name (`addons/erpnext_zetik_print/erpnext_zetik_print/core/idempotency.py`)**: A document such as the Item `SKU 5` or `CRÈME-1` could not be printed. It now prints, from the button and automatically, and the label shows its real name. Only the idempotency key of such a document has a new form, with the name percent-encoded: `erpnext:{site}:Item:encoded:SKU%205:reprint:{seq}`. The keys of all other documents stay the same (`#414`).
+
+### Known limits
+
+- The Odoo addons were tested with simulated printers, and the Barcode addon was not run, because it needs Odoo Enterprise. The ERPNext fix was tested without a real ERPNext server. The update of Odoo from 18.0 to 19.0 has still not been tried on a real database converted by Odoo's upgrade service. Make a backup and try the update on a copy first.
+- On Odoo 20.0, weigh-and-label without a typed lot prints a label with an empty lot, and Odoo generates the lot later, when the order is closed. Type the lot before you print (`#398`).
+- In weigh-and-label, the Manual Weight field of the work order form is read in the unit of the order and does not say so. Quantities in pounds can print with too many digits. From 19.0 on, a rule that maps `lot_producing_id` or `finished_lot_id` prints nothing: map `lot_name` instead (`#394`).
+- Zetik Edge cannot change the address of a registered printer, and does not remove one that has already printed. If such a printer gets a new address, register it as a second printer (`#441`).
+- `POST /api/v1/print/batch` does not apply the limit of 10,000 labels and 256 MiB of label copies that a single print job has (`#435`).
+- Zetik Edge sends the Zebra status command `~HS` to TSPL2, SBPL, and DPL printers too. One that does not answer it could print a label twice, or print it and report a failure. This comes from reading the code and has not been tested on such a printer (`#402`).
+- After a failover in a high-availability cluster, the new leader skips printers with an IPv6 address when it resumes the pending jobs. This also comes from reading the code (`#442`).
+- Zetik Hub and Zetik Portal images that you build from source with Docker Compose show a placeholder page instead of the web interface. The release images are not affected (`#433`).
+
 ## [1.4.0] - 2026-12-29
 
 This release brings the Odoo addons to Odoo 20.0, and makes the first label easier to get: one script sets up the first printer, and a printer simulator comes with the release files. It also repairs prints that failed without a trace in Odoo and ERPNext, and puts the web interfaces in the release files, where they were missing.

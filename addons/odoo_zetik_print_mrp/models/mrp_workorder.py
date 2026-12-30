@@ -377,8 +377,11 @@ class MrpWorkorder(models.Model):
         )
 
         jobs = self.env["zetik.print.job"]
+        not_started = []
         for rule in rules:
-            job = rule.dispatch_for_record(self, extra_variables=extra_vars, raise_on_error=False)
+            job = rule.dispatch_for_record(
+                self, extra_variables=extra_vars, raise_on_error=False, not_started=not_started
+            )
             if job:
                 jobs |= job
                 self._post_production_chatter_for_job(
@@ -390,7 +393,7 @@ class MrpWorkorder(models.Model):
         if not primary_job:
             return {
                 "ok": False,
-                "error": _("No Printer Pool could be resolved for this workorder."),
+                "error": "\n".join(not_started),
                 "retry_job_id": False,
                 "lan_fallback_eligible": False,
             }

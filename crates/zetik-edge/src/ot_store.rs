@@ -523,7 +523,8 @@ impl EdgeStore {
     ///
     /// # Errors
     ///
-    /// Returns [`EdgeError::BadRequest`] when the protocol is not a `CODER_*` one.
+    /// Returns [`EdgeError::BadRequest`] when the protocol is not a `CODER_*` one
+    /// or the host is not an IP address.
     pub fn create_coder_endpoint(
         &self,
         input: CreatePrinterEndpointInput,

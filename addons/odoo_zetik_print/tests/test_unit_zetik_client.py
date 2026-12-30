@@ -36,6 +36,8 @@ class _StubEdgeState:
         self.expected_api_key = "ztk_connector_secret_123"
         self.paired_tokens: set[str] = set()
         self.printed_keys: dict[str, dict] = {}
+        # Status and raw body of the next answers, by path.
+        self.raw_answers: dict[str, tuple[int, bytes]] = {}
 
 
 def _make_handler(state: _StubEdgeState):
@@ -44,7 +46,9 @@ def _make_handler(state: _StubEdgeState):
             return
 
         def _send_json(self, code: int, payload):
-            body = json.dumps(payload).encode("utf-8")
+            self._send_raw(code, json.dumps(payload).encode("utf-8"))
+
+        def _send_raw(self, code: int, body: bytes):
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -68,6 +72,9 @@ def _make_handler(state: _StubEdgeState):
                     "auth": self.headers.get("Authorization"),
                 }
             )
+            if self.path in state.raw_answers:
+                self._send_raw(*state.raw_answers[self.path])
+                return
             if not self._check_auth():
                 self._send_json(401, {"error": "unauthorized"})
                 return
@@ -363,6 +370,41 @@ class TestZetikEdgeClient(unittest.TestCase):
         good = ZetikEdgeClient(base_url=self.base_url, api_key=self.state.expected_api_key)
         with self.assertRaises(ZetikApiError):
             good.get_template_schema("nonexistent")
+
+    def test_an_error_shows_the_sentence_of_zetik_edge(self):
+        sentence = "bad request: invalid character ` ` at position 4 for AI `420` (expected CSET 82)"
+        for body, expected in (
+            ({"error": "bad_request", "message": sentence}, sentence),
+            ({"error": "bad_request"}, "bad_request"),
+            ({"error": "bad_request", "message": ""}, "bad_request"),
+            ({"error": "bad_request", "message": {"text": sentence}}, "bad_request"),
+        ):
+            with self.subTest(body=body):
+                raw = json.dumps(body).encode("utf-8")
+                self.assertEqual(self._refusal(400, raw), f"HTTP 400: {expected}")
+                self.assertEqual(self._refusal(401, raw), expected)
+                self.assertEqual(self._refusal(403, raw), expected)
+
+    def test_an_error_without_a_reason_shows_the_http_status(self):
+        for raw in (b"", b"{}", b'{"detail": 1}', b'{"error": {"code": 7}}', b"[]"):
+            with self.subTest(raw=raw):
+                self.assertEqual(self._refusal(503, raw), "HTTP 503: Service Unavailable")
+                self.assertEqual(self._refusal(401, raw), "HTTP 401")
+
+    def test_an_error_that_is_not_json_shows_its_text(self):
+        self.assertEqual(self._refusal(502, b"upstream is down\n"), "HTTP 502: upstream is down")
+        self.assertEqual(self._refusal(403, b"blocked by the proxy"), "blocked by the proxy")
+
+    def _refusal(self, status: int, raw: bytes) -> str:
+        """The text of the error that the client raises for this answer of zetik-edge."""
+        self.state.raw_answers["/api/v1/templates"] = (status, raw)
+        self.addCleanup(self.state.raw_answers.clear)
+        client = ZetikEdgeClient(base_url=self.base_url, api_key=self.state.expected_api_key)
+        with self.assertRaises(ZetikAuthError if status in (401, 403) else ZetikApiError) as caught:
+            client.list_templates()
+        if status not in (401, 403):
+            self.assertEqual(caught.exception.status_code, status)
+        return str(caught.exception)
 
     def test_read_scale_weight_enforces_integer_mg_and_validates_scale_id(self):
         client = ZetikEdgeClient(

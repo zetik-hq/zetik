@@ -136,6 +136,9 @@ impl Evaluator<'_> {
             "upper" => eval_single_str(name, &evaluated, str::to_uppercase),
             "lower" => eval_single_str(name, &evaluated, str::to_lowercase),
             "trim" => eval_single_str(name, &evaluated, |s| s.trim().to_owned()),
+            "remove_spaces" => {
+                eval_single_str(name, &evaluated, |s| s.split_whitespace().collect())
+            }
             "len" => eval_len(&evaluated),
             "round" => eval_round(&evaluated),
             "div" => eval_div(&evaluated),

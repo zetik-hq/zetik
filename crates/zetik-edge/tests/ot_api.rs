@@ -596,6 +596,15 @@ async fn coder_crud_accepts_only_coder_protocols() {
     let refused = rig.send("POST", "/api/v1/ot/coders", Some(&thermal)).await;
     assert_eq!(refused.status, 400, "{}", refused.body);
 
+    // The coder driver takes an IP address only, so a host name is never saved.
+    let mut named = coder.clone();
+    named["id"] = serde_json::json!("coder-2");
+    named["name"] = serde_json::json!("line 2 coder");
+    named["host"] = serde_json::json!("coder.local");
+    let refused = rig.send("POST", "/api/v1/ot/coders", Some(&named)).await;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(refused.body.contains("coder.local"), "{}", refused.body);
+
     let listed = rig.send("GET", "/api/v1/ot/coders", None).await;
     assert_eq!(listed.status, 200);
     let ids: Vec<String> = listed

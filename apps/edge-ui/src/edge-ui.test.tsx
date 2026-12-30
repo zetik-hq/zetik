@@ -697,6 +697,7 @@ describe("EdgeCockpitApp (Screen 4)", () => {
     expect(pairingBanner).toHaveTextContent(
       "ztk_pair_eyJlZGdlX3VybCI6Imh0dHA6Ly8xMjcuMC4wLjE6NDE3NSJ9",
     );
+    expect(pairingBanner).toHaveTextContent("Zetik Print → Configuration → Edge Nodes");
     expect(client.createPairingKey).toHaveBeenCalledWith("odoo-connector");
   });
 

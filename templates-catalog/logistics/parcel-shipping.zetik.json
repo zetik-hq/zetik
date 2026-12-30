@@ -170,7 +170,7 @@
       "gs1_elements": [
         {
           "ai": "420",
-          "expr": "postal_code"
+          "expr": "remove_spaces(postal_code)"
         }
       ]
     },

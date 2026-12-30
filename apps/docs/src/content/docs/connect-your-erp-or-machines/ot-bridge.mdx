@@ -44,7 +44,7 @@ On Community builds, OT endpoints return `403 Forbidden`. In high-availability c
 
    ![Edge dashboard Vision Escalation Policy form for line-1-fresh-deli with the Save Policy button outlined in orange](/screenshots/erp-ot-escalation-en.png)
 
-   To drive Domino, Markem-Imaje, or Videojet inline coders, register them via `POST /api/v1/ot/coders` (generic printer routes reject `CODER_*`).
+   To drive Domino, Markem-Imaje, or Videojet inline coders, register them via `POST /api/v1/ot/coders` (generic printer routes reject `CODER_*`). Give the IP address of the coder: a host name is refused.
 
 4. **Send a test trigger.** Increment `trigger_seq` on your PLC or simulator for one **Fraîcheur & Co** carton on `line-1-fresh-deli`. Edge prints, waits for the camera grade (`ISO_15415` or `ISO_15416`), and writes `ack_seq` (grades A/B) or `reject_code` (grades D/F).
 

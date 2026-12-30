@@ -1216,6 +1216,15 @@ async fn run_serve(opts: ServeOptions) -> ExitCode {
         ..EdgeServerConfig::default()
     };
 
+    match store.printer_address_warnings() {
+        Ok(warnings) => {
+            for warning in warnings {
+                eprintln!("warning: {warning}");
+            }
+        }
+        Err(err) => eprintln!("warning: cannot check the printer addresses: {err}"),
+    }
+
     let server = match EdgeServer::new(store, clock, server_cfg) {
         Ok(s) => s,
         Err(err) => {

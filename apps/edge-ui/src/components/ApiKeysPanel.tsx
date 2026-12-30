@@ -128,8 +128,8 @@ export function ApiKeysPanel({
                 {issuedPairing.expires_at})
               </div>
               <p className="mt-1 text-[var(--text-secondary)]">
-                Paste this key in Odoo Settings &rarr; Zetik Print. It burns
-                atomically on first use.
+                In Odoo, paste this key in Zetik Print &rarr; Configuration
+                &rarr; Edge Nodes. It burns atomically on first use.
               </p>
               <div className="mt-2 break-all rounded-[var(--radius-control)] bg-[var(--surface-1)] px-2.5 py-1.5 font-mono text-xs font-semibold text-[var(--text-primary)]">
                 {issuedPairing.pairing_key}

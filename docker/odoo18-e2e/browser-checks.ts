@@ -1,5 +1,5 @@
 /**
- * Works through the module screens of a live Odoo in Chromium: maps a field, prints from the
+ * Works through the module screens of a live Odoo in Chromium: maps a right and a wrong field, prints from the
  * weigh-and-label panel, reprints a job when the print fails and when the browser must print over the
  * LAN, and on Odoo 20 validates a delivery whose slip goes to a printer of Odoo.
  * A console error or an uncaught page error fails the run.
@@ -8,7 +8,7 @@
  * the file named by ZETIK_E2E_RECORDS. To check another screen, add it to `SCREENS`.
  */
 import fs from "node:fs";
-import { chromium, type Page } from "@playwright/test";
+import { chromium, type Locator, type Page } from "@playwright/test";
 import { failOnErrors, logIn, openContext, requiredEnv } from "./browser.ts";
 
 type Records = Record<string, number>;
@@ -40,6 +40,7 @@ const SCREENS: Screen[] = [
         await sample.selectOption({ index: 1 });
       }
       await mapField(page, "ship_to", "name");
+      await showWrongField(page, "ship_to", "no_such_field");
     },
   },
   {
@@ -165,7 +166,7 @@ async function printedLabels(): Promise<string[]> {
 async function mapField(page: Page, variable: string, field: string): Promise<void> {
   const mapper = page.locator(".o_zetik_visual_mapper");
   const before = await mapper.locator(".o_zetik_preview_img").getAttribute("src");
-  const row = mapper.locator("tbody tr", { has: page.getByText(variable, { exact: true }) });
+  const row = mappingRow(page, variable);
   const path = row.getByPlaceholder("Click Pick...");
   if ((await path.inputValue()) === field) {
     throw new Error(`${variable} already prints ${field}, so this check would prove nothing`);
@@ -193,6 +194,21 @@ async function mapField(page: Page, variable: string, field: string): Promise<vo
   if (saved !== field) {
     throw new Error(`The rule was saved with "${saved}" for ${variable} instead of "${field}"`);
   }
+}
+
+/** Types a field that does not exist. Odoo refuses to save it, and the mapper says why. */
+async function showWrongField(page: Page, variable: string, field: string): Promise<void> {
+  await mappingRow(page, variable).getByPlaceholder("Click Pick...").fill(field);
+  const mapper = page.locator(".o_zetik_visual_mapper");
+  await mapper.getByRole("button", { name: "Save Mappings" }).click();
+  await page.locator(".o_notification", { hasText: `\`${field}\` does not exist on model` }).waitFor();
+  await mapper.getByText("Unsaved changes").waitFor();
+}
+
+function mappingRow(page: Page, variable: string): Locator {
+  return page
+    .locator(".o_zetik_visual_mapper tbody tr")
+    .filter({ has: page.getByText(variable, { exact: true }) });
 }
 
 /** Clicks "Weigh & Print Label", and checks the barcodes of the 1 label that comes out of the printer. */

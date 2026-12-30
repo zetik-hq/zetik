@@ -1,6 +1,6 @@
 # Zetik Print
 
-Version 1.0.1 for ERPNext and Frappe 14 or later. Category: Stock.
+Version 1.0.2 for ERPNext and Frappe 14 or later. Category: Stock.
 
 ![Icon](../erpnext_zetik_print/public/images/icon.png)
 ![Banner](../erpnext_zetik_print/public/images/banner.png)

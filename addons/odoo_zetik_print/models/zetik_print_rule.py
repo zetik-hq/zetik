@@ -4,13 +4,15 @@
 import json
 import logging
 
-from odoo import _, fields, models
-from odoo.exceptions import UserError
+from odoo import _, api, fields, models
+from odoo.exceptions import UserError, ValidationError
 
+from ..core.chatter import render_not_started_badge
 from ..core.idempotency import build_initial_idempotency_key
 from ..core.mapping_engine import (
     FieldMappingSpec,
     MappingPathError,
+    check_rule_paths,
     evaluate_mapping_rule,
 )
 from ..core.print_response import print_job_values
@@ -118,6 +120,32 @@ class ZetikPrintRule(models.Model):
         string="Field Mappings",
         copy=True,
     )
+
+    @api.constrains("model_id", "granularity", "line_field", "qty_field")
+    def _check_mapping_paths(self):
+        """Check every path again, because these fields decide where a path starts."""
+        for rule in self:
+            rule._check_field_paths(rule.mapping_ids.mapped("field_path"))
+
+    def _check_field_paths(self, field_paths):
+        """Refuse the field paths that no record of the model of this rule can have."""
+        self.ensure_one()
+        try:
+            check_rule_paths(
+                self.model_id.model,
+                field_paths,
+                self._fields_of_model,
+                granularity=self.granularity,
+                line_field=self.line_field or None,
+                qty_field=self.qty_field or "quantity",
+            )
+        except MappingPathError as err:
+            raise ValidationError(str(err)) from err
+
+    def _fields_of_model(self, model_name):
+        if model_name not in self.env:
+            raise MappingPathError(f"Model `{model_name}` does not exist")
+        return self.env[model_name]._fields
 
     def action_populate_mappings_from_schema(self):
         """Seed missing `zetik.field.mapping` rows from the linked template's variable schema."""
@@ -242,12 +270,18 @@ class ZetikPrintRule(models.Model):
         reprint_reason=False,
         reprint_note=False,
         raise_on_error=False,
+        not_started=None,
     ):
         """Evaluate mappings, resolve printer pool, dispatch to `zetik-edge`, log job, and post Chatter.
 
         `raise_on_error` is only for a print that cannot start: no pool for the record, or a mapping that
         fails. After a job is recorded, a failure never raises, because a rollback would remove the job.
         The caller reads the `status` of the job, and `_failure_text()` for the operator.
+
+        Without `raise_on_error`, a print that cannot start returns no job, and a Chatter note says why. A
+        caller with a screen of its own passes a list as `not_started`, and gets the text to show in it.
+
+        A record without lines is not an error: it never raises and has no note. Only `not_started` tells it.
         """
         self.ensure_one()
         record.ensure_one()
@@ -257,8 +291,7 @@ class ZetikPrintRule(models.Model):
         except RoutingError as err:
             if raise_on_error:
                 raise UserError(str(err)) from err
-            _logger.warning("Zetik routing failed for %s(%s): %s", record._name, record.id, err)
-            return self.env["zetik.print.job"]
+            return self._report_not_started(record, str(err), not_started)
 
         pool = decision.pool
         node = pool.edge_node_id
@@ -268,10 +301,12 @@ class ZetikPrintRule(models.Model):
         except MappingPathError as err:
             if raise_on_error:
                 raise UserError(_("Zetik mapping evaluation failed: %s") % err) from err
-            _logger.warning("Zetik mapping failed for %s(%s): %s", record._name, record.id, err)
-            return self.env["zetik.print.job"]
+            return self._report_not_started(record, str(err), not_started)
 
         if not label_payloads:
+            # Not an error, so no note: a record without lines has no label to print.
+            if not_started is not None:
+                not_started.append(f"{self.name}: {_('There is no line to print a label for.')}")
             return self.env["zetik.print.job"]
 
         key_seq = seq or self._next_sequence_for_record(record)
@@ -355,6 +390,18 @@ class ZetikPrintRule(models.Model):
         announce_first_print(job, response)
         return job
 
+    def _report_not_started(self, record, reason, not_started):
+        """Say in the Chatter why no print started. Returns the empty job that the caller expects."""
+        _logger.warning("Zetik rule %s printed nothing for %s(%s): %s", self.id, record._name, record.id, reason)
+        post_chatter_note(self._zetik_note_record(record), render_not_started_badge(self.name, reason))
+        if not_started is not None:
+            not_started.append(f"{self.name}: {reason}")
+        return self.env["zetik.print.job"]
+
+    def _zetik_note_record(self, record):
+        """The record whose Chatter gets the note. Other modules override it for a record without a Chatter."""
+        return record
+
 
 class ZetikFieldMapping(models.Model):
     _name = "zetik.field.mapping"
@@ -400,6 +447,11 @@ class ZetikFieldMapping(models.Model):
         default="",
         help="Used when the resolved field path is empty or blank.",
     )
+
+    @api.constrains("rule_id", "field_path")
+    def _check_field_path(self):
+        for mapping in self.filtered("field_path"):
+            mapping.rule_id._check_field_paths([mapping.field_path])
 
 
 def _extract_identifier_label(payloads, record):

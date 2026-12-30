@@ -745,6 +745,10 @@ impl EdgeServer {
                 post(create_printer_handler),
             )
             .route(
+                "/api/v1/pools/{pool_id}/printers/{printer_id}",
+                delete(delete_printer_handler),
+            )
+            .route(
                 "/api/v1/pools/{pool_id}/printers/{printer_id}/rfid",
                 put(update_printer_rfid_handler),
             )
@@ -1980,12 +1984,7 @@ async fn list_pools_handler(
     let mut out = Vec::with_capacity(pools.len());
     for pool in pools {
         let endpoints = server.inner.store.list_printer_endpoints(Some(&pool.id))?;
-        let live_printers = if let Some(sp) = server.inner.pipeline.spooler_for_pool(&pool.id).await
-        {
-            sp.snapshots().await
-        } else {
-            Vec::new()
-        };
+        let live_printers = server.inner.pipeline.live_printers(&pool.id).await?;
         out.push(PoolOverview {
             pool,
             endpoints,
@@ -2010,11 +2009,7 @@ async fn get_pool_handler(
         return Err(EdgeError::NotFound(format!("printer pool `{pool_id}` not found")).into());
     };
     let endpoints = server.inner.store.list_printer_endpoints(Some(&pool.id))?;
-    let live_printers = if let Some(sp) = server.inner.pipeline.spooler_for_pool(&pool.id).await {
-        sp.snapshots().await
-    } else {
-        Vec::new()
-    };
+    let live_printers = server.inner.pipeline.live_printers(&pool.id).await?;
     Ok(Json(PoolOverview {
         pool,
         endpoints,
@@ -2063,19 +2058,17 @@ async fn recover_printer_handler(
     let Some(pool) = server.inner.store.get_printer_pool(&pool_id)? else {
         return Err(EdgeError::NotFound(format!("printer pool `{pool_id}` not found")).into());
     };
-    let Some(spooler) = server.inner.pipeline.spooler_for_pool(&pool_id).await else {
-        return Err(EdgeError::NotFound(format!(
-            "printer pool `{pool_id}` has no registered printers"
-        ))
-        .into());
-    };
+    let spooler = server
+        .inner
+        .pipeline
+        .spooler_for_printer(&pool_id, &printer_id)
+        .await?;
 
     spooler
         .mark_online(&printer_id)
         .await
         .map_err(EdgeError::Spool)?;
-    let snapshots = spooler.snapshots().await;
-    for snap in &snapshots {
+    for snap in &spooler.snapshots().await {
         let status_str = match snap.health {
             PrinterHealth::Online => "ONLINE",
             PrinterHealth::Faulted { .. } => "FAULT",
@@ -2086,6 +2079,7 @@ async fn recover_printer_handler(
             .update_printer_telemetry(&snap.id, snap.total_um, status_str)?;
     }
 
+    let snapshots = server.inner.pipeline.live_printers(&pool_id).await?;
     server.publish_event(EdgeEvent::PoolState {
         pools: vec![PoolStateEvent {
             pool_id: pool_id.clone(),
@@ -2174,6 +2168,23 @@ async fn create_printer_handler(
     let pools = server.collect_pool_states().await?;
     server.publish_event(EdgeEvent::PoolState { pools });
     Ok((StatusCode::CREATED, Json(record)))
+}
+
+async fn delete_printer_handler(
+    State(server): State<EdgeServer>,
+    headers: HeaderMap,
+    Path((pool_id, printer_id)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let principal = server.authenticate(&headers)?;
+    principal.require_scope(ApiKeyScope::Admin)?;
+    server
+        .inner
+        .store
+        .delete_printer_endpoint(&pool_id, &printer_id)?;
+    server.rebuild_pool_spooler(&pool_id).await?;
+    let pools = server.collect_pool_states().await?;
+    server.publish_event(EdgeEvent::PoolState { pools });
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Most VOID log entries returned for one printer.

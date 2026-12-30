@@ -65,6 +65,8 @@ Connect ERPNext (Frappe v14, v15, or v16) to `zetik-edge` so deliveries, stock e
 
    Background retries reuse `Idempotency-Key` (`erpnext:{site}:{doctype}:{docname}:{trigger}:v{seq}`). For an `Item`, `{seq}` is the date and time of the save, in digits. For the other DocTypes, it is `1`. Each click on **Print Label** prints a new label. Its key ends in `:reprint:{seq}`, with a new number for each click. ERPNext sends the logged-in user as the operator and asks for no reason.
 
+   From addon version `1.0.2` on, a document prints whatever characters its name contains. If the name has a space, a colon, or a character outside ASCII, such as an accent, `{docname}` becomes `encoded:` and the percent-encoded name. `SKU 5` appears in the key as `encoded:SKU%205`. Other names appear as they are, and the label always shows the real name.
+
 If a print fails, ERPNext shows an error and keeps the document. When the error is **Print Not Confirmed**, a label may have come out. Check the printer first, then click **Print Label** if the label is missing. If the message says the job is not printed yet, do not click again: check the job in Zetik Edge.
 
 ## Check that it worked
